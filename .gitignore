@@ -1,0 +1,20 @@
+# Local state and generated artifacts
+.superpowers/
+outputs/
+build/
+cmake-build-*/
+node_modules/
+dist/
+.DS_Store
+*.log
+*.o
+*.obj
+*.a
+*.lib
+*.dylib
+*.so
+*.dll
+*.vst3/
+*.component/
+.env
+.env.*
