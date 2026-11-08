@@ -1,0 +1,10 @@
+STDOUT
+PASS state_full_roundtrip_and_integrity
+PASS state_save_daw_capture_applied_only
+PASS state_identity_import_undo
+PASS state_sha_assets_atomic_real_readback
+6 cases, 2 failures
+
+STDERR
+FAIL state_capture_updates_active_scene_without_mutating_original: /Users/fc/Documents/bessel audio/bessel-main/tests/integration/state_codec_test.cpp:31: copy.controls.scenes[0].values[0].value==.2f
+FAIL state_rejects_duplicate_readback_and_null_identifiers: /Users/fc/Documents/bessel audio/bessel-main/tests/integration/state_codec_test.cpp:34: !encodeDawState(makeDawState(p,f))

@@ -1,0 +1,23 @@
+{
+  "adapters/juce/HostState.hpp": "7823d80c59da1c11ed1f18ef989df35d22f8f61affe38ff7a286f0a44b3d8a91",
+  "adapters/juce/HostState.cpp": "53ff6034d93d9f3672459b0056adafc5c4b850e1641de74abe03d7c2bfb50ad2",
+  "tests/desktop/host_state_test.cpp": "e65a9fdff4c91f3ffd23b73485b732a2ee0061e5f693e85875305e0b8477dccc",
+  "tests/test_main.cpp": "d346871422117424325502eaa71101a2a2bb857ba19665e8b26f506b08779c46",
+  "tests/support/allocation_probe.cpp": "c74293bb6bb65eddcd7627751a23580945e34be82670e4c18bc67757b5593853",
+  "tests/support/allocation_probe.hpp": "32b9da89e59993de585514d3ad1b25e3717ff29848b1219c6933ae9a3b57de48",
+  "tests/support/test_harness.hpp": "c63d2ac8e8fe53294c8f1a834c2649ddd06c032f4eea3f77fa74acd7b74bd07c",
+  "src/persistence/state_codec.cpp": "3c8584c8978f02e7195e14a4f8a5994683aa0294e371265d4d21cb1bf767bf35",
+  "src/engine/realtime_guard.cpp": "2e99af9cbb7dbc5bc9861eabcbaa5bb030ea544f83991057198c0ac35f8540d5",
+  "build/m4-host-contract/frozen-include/bessel/engine/engine.hpp": "ab97da6b8af5608cc7f159f62095129a8f8256fa4b32aaad34376b3f9a5c4c2e",
+  "build/m4-host-state/bessel_host_state_tests": "12d6e0747ff896af50749cfd8217edd4221322a0706ebe5e82c97d20b1be0179",
+  "include/bessel/application/rig_service.hpp": "f39eb4852df4eb2152e5061cf8d0b3f57218873303c23bddf4c825076895a145",
+  "include/bessel/control/control_runtime.hpp": "74bd2b12e0c94b40d7dcbe0a258af78f28a7a54741e9712b5125176a4a9c51bc",
+  "include/bessel/desktop/host_contract.hpp": "8aeda3f4e01d0af906b66a6a525ef1105c2deb901422994f7deb459f21cc9971",
+  "include/bessel/domain/control_document.hpp": "08fb6ced6d316a5c955f269043c3e6a8ca87af9a10e51c4e90a347a1a987ff4a",
+  "include/bessel/domain/parameter.hpp": "4db1ed3b71f246a7c0bfacf3202f4014dc35b561c41273496272329c38cb345a",
+  "include/bessel/domain/rig_document.hpp": "9e73b79708b2a2710b09432ca2f6f76b71582a53cce9f332395cbd4ad470ed1a",
+  "include/bessel/engine/detail/spsc_queue.hpp": "9cc8cce44b1607460fc27736f8ab682a0920bef3bd16f3127470eecd99cd6e12",
+  "include/bessel/engine/realtime_engine.hpp": "be02edc3dcebc204b694a3f74c672dc6537bcdbcf6e97448032264329b2dc1a8",
+  "include/bessel/engine/realtime_guard.hpp": "7c3fcc9864d7d88a0fda22907b44ef410d68694663a45b8b96af27653757aed3",
+  "include/bessel/persistence/state_codec.hpp": "8f9c056d6a50e5dfc0451afa5dcc6dc54227ad51abbbead61451d4d6c23420b4"
+}

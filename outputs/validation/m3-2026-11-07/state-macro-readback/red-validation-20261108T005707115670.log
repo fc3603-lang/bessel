@@ -1,0 +1,5 @@
+STDOUT
+1 cases, 1 failures
+
+STDERR
+FAIL state_daw_macro_readback_invalid_identity_and_position_reject: tests/integration/state_codec_test.cpp:346: !encodeDawState(makeDawState(p, frame))

@@ -1,0 +1,6 @@
+STDOUT
+2 cases, 2 failures
+
+STDERR
+FAIL controlled_service_acceptance_is_pending_and_owns_unresolved_document: /Users/fc/Documents/bessel audio/bessel-main/tests/integration/control_integration_test.cpp:31: request.outcome==RequestOutcome::accepted
+FAIL controlled_scene_atomicity_bounded_receipts_and_actual_audio: /Users/fc/Documents/bessel audio/bessel-main/tests/integration/control_integration_test.cpp:42: request.outcome==RequestOutcome::accepted

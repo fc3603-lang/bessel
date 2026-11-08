@@ -1,0 +1,60 @@
+STDOUT
+Test project /Users/fc/Documents/bessel audio/bessel-main/build/core-debug
+      Start  1: core_smoke
+ 1/17 Test  #1: core_smoke .......................   Passed    0.52 sec
+      Start  2: core_graph
+ 2/17 Test  #2: core_graph .......................   Passed    0.01 sec
+      Start  3: core_blocks
+ 3/17 Test  #3: core_blocks ......................   Passed    0.01 sec
+      Start  4: core_latency
+ 4/17 Test  #4: core_latency .....................   Passed    0.01 sec
+      Start  5: core_parameters
+ 5/17 Test  #5: core_parameters ..................   Passed    0.01 sec
+      Start  6: core_process
+ 6/17 Test  #6: core_process .....................   Passed    0.01 sec
+      Start  7: core_queue
+ 7/17 Test  #7: core_queue .......................   Passed    0.02 sec
+      Start  8: core_guard
+ 8/17 Test  #8: core_guard .......................   Passed    0.01 sec
+      Start  9: core_transaction
+ 9/17 Test  #9: core_transaction .................   Passed    0.01 sec
+      Start 10: core_service
+10/17 Test #10: core_service .....................   Passed    0.01 sec
+      Start 11: core_stress
+11/17 Test #11: core_stress ......................   Passed    0.51 sec
+      Start 12: core_control
+12/17 Test #12: core_control .....................   Passed    0.06 sec
+      Start 13: core_state
+13/17 Test #13: core_state .......................   Passed    0.14 sec
+      Start 14: core_version
+14/17 Test #14: core_version .....................   Passed    0.01 sec
+      Start 15: core_control_integration
+15/17 Test #15: core_control_integration .........   Passed    0.01 sec
+      Start 16: offline_tools
+16/17 Test #16: offline_tools ....................   Passed    1.00 sec
+      Start 17: state_process
+17/17 Test #17: state_process ....................   Passed    0.54 sec
+
+100% tests passed, 0 tests failed out of 17
+
+Label Time Summary:
+blocks                 =   0.01 sec*proc (1 test)
+control                =   0.06 sec*proc (1 test)
+control_integration    =   0.01 sec*proc (1 test)
+graph                  =   0.01 sec*proc (1 test)
+guard                  =   0.01 sec*proc (1 test)
+latency                =   0.01 sec*proc (1 test)
+parameters             =   0.01 sec*proc (1 test)
+process                =   0.54 sec*proc (2 tests)
+queue                  =   0.02 sec*proc (1 test)
+service                =   0.01 sec*proc (1 test)
+smoke                  =   1.52 sec*proc (2 tests)
+state                  =   0.67 sec*proc (2 tests)
+stress                 =   0.51 sec*proc (1 test)
+tools                  =   1.00 sec*proc (1 test)
+transaction            =   0.01 sec*proc (1 test)
+version                =   0.01 sec*proc (1 test)
+
+Total Test time (real) =   2.90 sec
+
+STDERR

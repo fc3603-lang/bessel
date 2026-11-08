@@ -1,0 +1,70 @@
+[
+  {
+    "command": [
+      "c++",
+      "-std=c++20",
+      "-Wall",
+      "-Wextra",
+      "-Wpedantic",
+      "-pthread",
+      "-Iinclude",
+      "outputs/validation/m3-2026-11-07/review-control/repros.cpp",
+      "src/control/control_runtime.cpp",
+      "src/engine/realtime_guard.cpp",
+      "-o",
+      "build/m3-control-review/recheck-repros"
+    ],
+    "exit_code": 0,
+    "output": ""
+  },
+  {
+    "command": [
+      "build/m3-control-review/recheck-repros",
+      "metadata"
+    ],
+    "exit_code": 0,
+    "output": "budget=1048576 ignored_address_bytes=8388608 compile_accepted=0\n"
+  },
+  {
+    "command": [
+      "build/m3-control-review/recheck-repros",
+      "adopt"
+    ],
+    "exit_code": 0,
+    "output": "host_slots=0 gain=2 source=1 expected_gain=2 expected_source=1\n"
+  },
+  {
+    "command": [
+      "build/m3-control-review/recheck-repros",
+      "invalid-host"
+    ],
+    "exit_code": 0,
+    "output": "after_semantic_change=2 after_unrelated_transition=2 expected=2 retained_slots=1\n"
+  },
+  {
+    "command": [
+      "build/m3-control-review/recheck-repros",
+      "invalid-host-restore"
+    ],
+    "exit_code": 0,
+    "output": "saved_gain=2 restored_gain=2 expected=2\n"
+  },
+  {
+    "command": [
+      "build/m3-control/bin/bessel_core_tests",
+      "--case",
+      "control_revision_exhaustion_rejects_commands_without_mutation"
+    ],
+    "exit_code": 0,
+    "output": "PASS control_revision_exhaustion_rejects_commands_without_mutation\n1 cases, 0 failures\n"
+  },
+  {
+    "command": [
+      "build/m3-control/bin/bessel_core_tests",
+      "--case",
+      "control_revision_exhaustion_rejects_raw_events_and_saturates_migration"
+    ],
+    "exit_code": 0,
+    "output": "PASS control_revision_exhaustion_rejects_raw_events_and_saturates_migration\n1 cases, 0 failures\n"
+  }
+]

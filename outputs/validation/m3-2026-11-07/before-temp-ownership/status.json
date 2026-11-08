@@ -1,0 +1,4 @@
+{
+  "status": "superseded",
+  "reason": "Tests passed but final review found fixed temp directories may delete preexisting contents. Only test ownership changes; final matrix must bind corrected tests."
+}

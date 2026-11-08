@@ -1,0 +1,5 @@
+STDOUT
+1 cases, 1 failures
+
+STDERR
+FAIL state_macro_fanout_budget: tests/integration/state_codec_test.cpp:208: !encodePreset(p)

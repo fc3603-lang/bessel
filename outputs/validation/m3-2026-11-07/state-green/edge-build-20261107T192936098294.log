@@ -1,0 +1,16 @@
+STDOUT
+[  7%] Building CXX object CMakeFiles/bessel_core.dir/src/persistence/state_codec.cpp.o
+[  7%] Building CXX object CMakeFiles/bessel_core.dir/src/control/control_runtime.cpp.o
+
+STDERR
+/Users/fc/Documents/bessel audio/bessel-main/src/control/control_runtime.cpp:333:2: error: expected '}'
+  333 | }
+      |  ^
+/Users/fc/Documents/bessel audio/bessel-main/src/control/control_runtime.cpp:11:18: note: to match this '{'
+   11 | namespace bessel {
+      |                  ^
+1 error generated.
+make[2]: *** [CMakeFiles/bessel_core.dir/src/control/control_runtime.cpp.o] Error 1
+make[2]: *** Waiting for unfinished jobs....
+make[1]: *** [CMakeFiles/bessel_core.dir/all] Error 2
+make: *** [all] Error 2

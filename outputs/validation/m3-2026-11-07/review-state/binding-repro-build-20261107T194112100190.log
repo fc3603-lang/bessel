@@ -1,0 +1,8 @@
+STDOUT
+
+STDERR
+Undefined symbols for architecture arm64:
+  "bessel::realtime::noteForbidden(bessel::realtime::Operation)", referenced from:
+      bessel::PreparedControl::~PreparedControl() in control_runtime-f6d34b.o
+ld: symbol(s) not found for architecture arm64
+clang++: error: linker command failed with exit code 1 (use -v to see invocation)

@@ -1,0 +1,8 @@
+STDOUT
+Test project /Users/fc/Documents/bessel audio/bessel-main/build/controller-debug
+
+STDERR
+No tests were found!!!
+Errors while running CTest
+Output from these tests are in: /Users/fc/Documents/bessel audio/bessel-main/build/controller-debug/Testing/Temporary/LastTest.log
+Use "--rerun-failed --output-on-failure" to re-run the failed cases verbosely.

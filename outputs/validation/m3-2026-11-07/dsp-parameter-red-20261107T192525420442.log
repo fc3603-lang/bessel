@@ -1,0 +1,5 @@
+STDOUT
+1 cases, 1 failures
+
+STDERR
+FAIL parameter_descriptors_and_sample_offset_gain_ramp: /Users/fc/Documents/bessel audio/bessel-main/tests/unit/parameter_test.cpp:53: module.descriptor.parameters.size()==2

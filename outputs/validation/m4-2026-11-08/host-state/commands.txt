@@ -1,0 +1,12 @@
+Working directory: /Users/fc/Documents/bessel audio/bessel-main
+
+RED (linkable stubs):
+clang++ -std=c++20 -O0 -g -Wall -Wextra -Wpedantic -Ibuild/m4-host-contract/frozen-include -Iinclude -Iadapters/juce -Itests tests/test_main.cpp tests/support/allocation_probe.cpp src/persistence/state_codec.cpp src/engine/realtime_guard.cpp adapters/juce/HostState.cpp tests/desktop/host_state_test.cpp -o build/m4-host-state/bessel_host_state_tests
+build/m4-host-state/bessel_host_state_tests --group host_state
+
+GREEN (production implementation and strengthened diagnostic assertions):
+clang++ -std=c++20 -O0 -g -Wall -Wextra -Wpedantic -Ibuild/m4-host-contract/frozen-include -Iinclude -Iadapters/juce -Itests tests/test_main.cpp tests/support/allocation_probe.cpp src/persistence/state_codec.cpp src/engine/realtime_guard.cpp adapters/juce/HostState.cpp tests/desktop/host_state_test.cpp -o build/m4-host-state/bessel_host_state_tests
+build/m4-host-state/bessel_host_state_tests --group host_state
+
+FORMAT:
+/Applications/Xcode.app/Contents/Developer/Toolchains/XcodeDefault.xctoolchain/usr/bin/clang-format --dry-run --Werror --style='{BasedOnStyle: LLVM, IndentWidth: 4, ColumnLimit: 100, SortIncludes: Never}' adapters/juce/HostState.hpp adapters/juce/HostState.cpp tests/desktop/host_state_test.cpp

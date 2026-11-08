@@ -1,0 +1,5 @@
+STDOUT
+1 cases, 1 failures
+
+STDERR
+FAIL queue_single_slot_full_and_wraparound: /Users/fc/Documents/bessel audio/bessel-main/tests/unit/queue_test.cpp:15: queue.tryPush(i)

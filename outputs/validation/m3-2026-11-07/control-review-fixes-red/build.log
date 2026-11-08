@@ -1,0 +1,31 @@
+-- GLOB mismatch!
+The following files were added:
+  +/Users/fc/Documents/bessel audio/bessel-main/tests/integration/state_control_roundtrip_test.cpp
+-- GLOB mismatch!
+The following files were added:
+  +/Users/fc/Documents/bessel audio/bessel-main/tests/stress/control_lifecycle_test.cpp
+-- Configuring done (0.3s)
+-- Generating done (0.1s)
+-- Build files have been written to: /Users/fc/Documents/bessel audio/bessel-main/build/m3-control
+[  3%] Building CXX object CMakeFiles/bessel_core.dir/src/application/rig_service.cpp.o
+[  9%] Building CXX object CMakeFiles/bessel_core.dir/src/control/control_runtime.cpp.o
+[  9%] Building CXX object CMakeFiles/bessel_core.dir/src/engine/realtime_engine.cpp.o
+[ 12%] Building CXX object CMakeFiles/bessel_core.dir/src/persistence/state_codec.cpp.o
+[ 15%] Linking CXX static library libbessel_core.a
+[ 24%] Built target bessel_core
+[ 27%] Building CXX object CMakeFiles/bessel_state_probe.dir/tools/state/state_probe.cpp.o
+[ 30%] Linking CXX executable bin/bessel_render
+[ 39%] Built target bessel_render
+[ 45%] Building CXX object CMakeFiles/bessel_core_tests.dir/tests/integration/state_codec_test.cpp.o
+[ 45%] Building CXX object CMakeFiles/bessel_core_tests.dir/tests/integration/control_integration_test.cpp.o
+[ 48%] Building CXX object CMakeFiles/bessel_core_tests.dir/tests/integration/state_control_roundtrip_test.cpp.o
+[ 51%] Linking CXX executable bin/bessel_state_probe
+[ 51%] Built target bessel_state_probe
+[ 54%] Building CXX object CMakeFiles/bessel_core_tests.dir/tests/integration/version_test.cpp.o
+[ 57%] Building CXX object CMakeFiles/bessel_core_tests.dir/tests/stress/control_lifecycle_test.cpp.o
+[ 60%] Building CXX object CMakeFiles/bessel_core_tests.dir/tests/stress/lifecycle_test.cpp.o
+[ 63%] Building CXX object CMakeFiles/bessel_core_tests.dir/tests/unit/control_test.cpp.o
+[ 66%] Building CXX object CMakeFiles/bessel_core_tests.dir/tests/unit/rig_service_test.cpp.o
+[ 69%] Building CXX object CMakeFiles/bessel_core_tests.dir/tests/unit/transaction_test.cpp.o
+[ 72%] Linking CXX executable bin/bessel_core_tests
+[100%] Built target bessel_core_tests

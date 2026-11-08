@@ -1,0 +1,4 @@
+exit=1
+stdout=collection threw=1 retry first applied=0 first retired=1
+
+stderr=

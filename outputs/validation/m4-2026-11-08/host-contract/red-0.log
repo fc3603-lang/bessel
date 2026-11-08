@@ -1,0 +1,14 @@
+In file included from src/desktop/host_contract.cpp:1:
+include/bessel/desktop/host_contract.hpp:41:19: warning: private field 'samplePosition_' is not used [-Wunused-private-field]
+   41 |     std::uint64_t samplePosition_{};
+      |                   ^
+include/bessel/desktop/host_contract.hpp:42:12: warning: private field 'tempo_' is not used [-Wunused-private-field]
+   42 |     double tempo_{120.0};
+      |            ^
+include/bessel/desktop/host_contract.hpp:43:10: warning: private field 'playing_' is not used [-Wunused-private-field]
+   43 |     bool playing_{false};
+      |          ^
+include/bessel/desktop/host_contract.hpp:44:10: warning: private field 'externalSync_' is not used [-Wunused-private-field]
+   44 |     bool externalSync_{false};
+      |          ^
+4 warnings generated.

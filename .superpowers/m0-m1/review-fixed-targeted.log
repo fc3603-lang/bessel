@@ -1,0 +1,9 @@
+test_immutable_report_preserves_both_old_files (review_cli_tests.Tools.test_immutable_report_preserves_both_old_files) ... ok
+test_invalid_utf8_rig_preserves_old_files (review_cli_tests.Tools.test_invalid_utf8_rig_preserves_old_files) ... ok
+test_unicode_text_and_invalid_utf8_path (review_cli_tests.Tools.test_unicode_text_and_invalid_utf8_path) ... ok
+
+----------------------------------------------------------------------
+Ran 3 tests in 0.084s
+
+OK
+selected_cases: 3 skipped: 0

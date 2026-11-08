@@ -1,0 +1,158 @@
+{
+  "version": 6,
+  "cmakeMinimumRequired": {
+    "major": 3,
+    "minor": 25,
+    "patch": 0
+  },
+  "configurePresets": [
+    {
+      "name": "core-debug",
+      "generator": "Unix Makefiles",
+      "binaryDir": "${sourceDir}/build/core-debug",
+      "cacheVariables": {
+        "CMAKE_BUILD_TYPE": "Debug",
+        "BUILD_TESTING": "ON",
+        "BESSEL_SANITIZER": "none",
+        "BESSEL_BUILD_DESKTOP": "OFF"
+      }
+    },
+    {
+      "name": "core-release",
+      "inherits": "core-debug",
+      "binaryDir": "${sourceDir}/build/core-release",
+      "cacheVariables": {
+        "CMAKE_BUILD_TYPE": "Release"
+      }
+    },
+    {
+      "name": "core-asan",
+      "inherits": "core-debug",
+      "binaryDir": "${sourceDir}/build/core-asan",
+      "cacheVariables": {
+        "BESSEL_SANITIZER": "address"
+      }
+    },
+    {
+      "name": "core-tsan",
+      "inherits": "core-debug",
+      "binaryDir": "${sourceDir}/build/core-tsan",
+      "cacheVariables": {
+        "BESSEL_SANITIZER": "thread"
+      }
+    },
+    {
+      "name": "desktop-macos-debug",
+      "inherits": "core-debug",
+      "binaryDir": "${sourceDir}/build/desktop-macos-debug",
+      "cacheVariables": {
+        "BESSEL_BUILD_DESKTOP": "ON",
+        "BESSEL_JUCE_SOURCE_DIR": "${sourceDir}/build/dependencies/JUCE-d60b7a78030661574a615b586d9325ba7a7fa7dd",
+        "CMAKE_OSX_DEPLOYMENT_TARGET": "14.0",
+        "CMAKE_OSX_ARCHITECTURES": "arm64"
+      }
+    },
+    {
+      "name": "desktop-macos-release",
+      "inherits": "desktop-macos-debug",
+      "binaryDir": "${sourceDir}/build/desktop-macos-release",
+      "cacheVariables": {
+        "CMAKE_BUILD_TYPE": "Release"
+      }
+    }
+  ],
+  "buildPresets": [
+    {
+      "name": "core-debug",
+      "configurePreset": "core-debug",
+      "jobs": 4
+    },
+    {
+      "name": "core-release",
+      "configurePreset": "core-release",
+      "jobs": 4
+    },
+    {
+      "name": "core-asan",
+      "configurePreset": "core-asan",
+      "jobs": 4
+    },
+    {
+      "name": "core-tsan",
+      "configurePreset": "core-tsan",
+      "jobs": 4
+    },
+    {
+      "name": "desktop-macos-debug",
+      "configurePreset": "desktop-macos-debug",
+      "jobs": 4
+    },
+    {
+      "name": "desktop-macos-release",
+      "configurePreset": "desktop-macos-release",
+      "jobs": 4
+    }
+  ],
+  "testPresets": [
+    {
+      "name": "core-debug",
+      "configurePreset": "core-debug",
+      "output": {
+        "outputOnFailure": true
+      },
+      "execution": {
+        "noTestsAction": "error"
+      }
+    },
+    {
+      "name": "core-release",
+      "configurePreset": "core-release",
+      "output": {
+        "outputOnFailure": true
+      },
+      "execution": {
+        "noTestsAction": "error"
+      }
+    },
+    {
+      "name": "core-asan",
+      "configurePreset": "core-asan",
+      "output": {
+        "outputOnFailure": true
+      },
+      "execution": {
+        "noTestsAction": "error"
+      }
+    },
+    {
+      "name": "core-tsan",
+      "configurePreset": "core-tsan",
+      "output": {
+        "outputOnFailure": true
+      },
+      "execution": {
+        "noTestsAction": "error"
+      }
+    },
+    {
+      "name": "desktop-macos-debug",
+      "configurePreset": "desktop-macos-debug",
+      "output": {
+        "outputOnFailure": true
+      },
+      "execution": {
+        "noTestsAction": "error"
+      }
+    },
+    {
+      "name": "desktop-macos-release",
+      "configurePreset": "desktop-macos-release",
+      "output": {
+        "outputOnFailure": true
+      },
+      "execution": {
+        "noTestsAction": "error"
+      }
+    }
+  ]
+}

@@ -1,0 +1,5 @@
+STDOUT
+PASS state_reverse_direct_binding_production_frame_roundtrip
+1 cases, 0 failures
+
+STDERR

@@ -1,0 +1,158 @@
+{
+  "result": "PASS",
+  "reference": "independent Python struct/math; no core-generated golden",
+  "binarySha256": "3eaf60ff9cdaf72ba6bc36555ead2a7b9a78e048b9ba7f40eb066a281b393ac2",
+  "checks": [
+    {
+      "rig": "identity",
+      "maxAbsError": 0.0,
+      "nonzeroFrames": [
+        1,
+        2,
+        3
+      ],
+      "inputSha256": "3442f6bf3d6716fdbbacafae834e09d1ade0b28add8b274f377bde27d8fd59aa",
+      "outputSha256": "3442f6bf3d6716fdbbacafae834e09d1ade0b28add8b274f377bde27d8fd59aa",
+      "reportSha256": "46e41808c1c90781ec6dea26b50b5c8baa341e96c2b1bc770d28eb48b026c7c8",
+      "metadata": {
+        "schemaVersion": 1,
+        "rigId": "identity",
+        "inputPath": "/Users/fc/Documents/bessel audio/bessel-main/outputs/validation/m0-m1-2026-11-06/audio/reference.wav",
+        "outputPath": "/Users/fc/Documents/bessel audio/bessel-main/outputs/validation/m0-m1-2026-11-06/audio/identity.wav",
+        "inputFrames": 4,
+        "outputFrames": 4,
+        "inputChannels": 1,
+        "outputChannels": 1,
+        "sampleRate": 48000,
+        "blockSize": 31,
+        "latencyFrames": 0,
+        "tailFrames": 0,
+        "declaredTailFrames": 0,
+        "inputSanitized": 0,
+        "nonFiniteOutput": 0,
+        "peak": 1,
+        "rms": 0.7180703308172536
+      }
+    },
+    {
+      "rig": "order-gain-square",
+      "maxAbsError": 0.0,
+      "nonzeroFrames": [
+        1,
+        2,
+        3
+      ],
+      "inputSha256": "3442f6bf3d6716fdbbacafae834e09d1ade0b28add8b274f377bde27d8fd59aa",
+      "outputSha256": "4434651d2d3eb41f6bebf202d9b5810d63ce5aff68725fccf8b916d62bf14a36",
+      "reportSha256": "50e9161b7e3a8f07c413a4bfca1766f6f273e1dd93b40999c7efeb5b6f2fef60",
+      "metadata": {
+        "schemaVersion": 1,
+        "rigId": "order-gain-square",
+        "inputPath": "/Users/fc/Documents/bessel audio/bessel-main/outputs/validation/m0-m1-2026-11-06/audio/reference.wav",
+        "outputPath": "/Users/fc/Documents/bessel audio/bessel-main/outputs/validation/m0-m1-2026-11-06/audio/order-gain-square.wav",
+        "inputFrames": 4,
+        "outputFrames": 4,
+        "inputChannels": 1,
+        "outputChannels": 1,
+        "sampleRate": 48000,
+        "blockSize": 31,
+        "latencyFrames": 0,
+        "tailFrames": 0,
+        "declaredTailFrames": 0,
+        "inputSanitized": 0,
+        "nonFiniteOutput": 0,
+        "peak": 4,
+        "rms": 2.831187913226531
+      }
+    },
+    {
+      "rig": "order-square-gain",
+      "maxAbsError": 0.0,
+      "nonzeroFrames": [
+        1,
+        2,
+        3
+      ],
+      "inputSha256": "3442f6bf3d6716fdbbacafae834e09d1ade0b28add8b274f377bde27d8fd59aa",
+      "outputSha256": "b3e4b06a7f0a208ea5d4701ce563d3345b1d4797ac72866a0034321afb8a076e",
+      "reportSha256": "8e421364844d84a530390702926d138feac8040ecb2af3db128528c0c7d7ce76",
+      "metadata": {
+        "schemaVersion": 1,
+        "rigId": "order-square-gain",
+        "inputPath": "/Users/fc/Documents/bessel audio/bessel-main/outputs/validation/m0-m1-2026-11-06/audio/reference.wav",
+        "outputPath": "/Users/fc/Documents/bessel audio/bessel-main/outputs/validation/m0-m1-2026-11-06/audio/order-square-gain.wav",
+        "inputFrames": 4,
+        "outputFrames": 4,
+        "inputChannels": 1,
+        "outputChannels": 1,
+        "sampleRate": 48000,
+        "blockSize": 31,
+        "latencyFrames": 0,
+        "tailFrames": 0,
+        "declaredTailFrames": 0,
+        "inputSanitized": 0,
+        "nonFiniteOutput": 0,
+        "peak": 2,
+        "rms": 1.4155939566132656
+      }
+    },
+    {
+      "rig": "latency",
+      "maxAbsError": 0.0,
+      "nonzeroFrames": [
+        17
+      ],
+      "inputSha256": "f3059578e94a328d6eb097e1caa02d78e46defcdcb0051b4755fcf4ed6842858",
+      "outputSha256": "7d5f254b2d26cf38309b8773b4d391134b77e08433223ffd49f31772a5cc27b9",
+      "reportSha256": "2a8634194a55c0e9dcdb0fc7705c5b6fcd66b148176f6431c6900337f8524ce3",
+      "metadata": {
+        "schemaVersion": 1,
+        "rigId": "latency",
+        "inputPath": "/Users/fc/Documents/bessel audio/bessel-main/outputs/validation/m0-m1-2026-11-06/audio/impulse.wav",
+        "outputPath": "/Users/fc/Documents/bessel audio/bessel-main/outputs/validation/m0-m1-2026-11-06/audio/latency.wav",
+        "inputFrames": 512,
+        "outputFrames": 512,
+        "inputChannels": 1,
+        "outputChannels": 1,
+        "sampleRate": 48000,
+        "blockSize": 31,
+        "latencyFrames": 17,
+        "tailFrames": 0,
+        "declaredTailFrames": 0,
+        "inputSanitized": 0,
+        "nonFiniteOutput": 0,
+        "peak": 1,
+        "rms": 0.04419417382415922
+      }
+    },
+    {
+      "rig": "delay",
+      "maxAbsError": 0.0,
+      "nonzeroFrames": [
+        240
+      ],
+      "inputSha256": "f3059578e94a328d6eb097e1caa02d78e46defcdcb0051b4755fcf4ed6842858",
+      "outputSha256": "15c553ecbd78c462ba79985fd38b096ccff001341efa66bd65e47169a4f61aa2",
+      "reportSha256": "f510d80f4191caddc074e0ef52af3cfd9c8e877e41beb48017675b4e424e9dfd",
+      "metadata": {
+        "schemaVersion": 1,
+        "rigId": "delay",
+        "inputPath": "/Users/fc/Documents/bessel audio/bessel-main/outputs/validation/m0-m1-2026-11-06/audio/impulse.wav",
+        "outputPath": "/Users/fc/Documents/bessel audio/bessel-main/outputs/validation/m0-m1-2026-11-06/audio/delay.wav",
+        "inputFrames": 512,
+        "outputFrames": 512,
+        "inputChannels": 1,
+        "outputChannels": 1,
+        "sampleRate": 48000,
+        "blockSize": 31,
+        "latencyFrames": 0,
+        "tailFrames": 0,
+        "declaredTailFrames": 240,
+        "inputSanitized": 0,
+        "nonFiniteOutput": 0,
+        "peak": 1,
+        "rms": 0.04419417382415922
+      }
+    }
+  ]
+}

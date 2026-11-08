@@ -1,0 +1,10 @@
+FAIL transaction_accepted_is_not_applied_and_zero_invalid_blocks_do_not_commit: /Users/fc/Documents/bessel audio/bessel-main/tests/unit/transaction_test.cpp:21: r.outcome==RequestOutcome::accepted
+FAIL transaction_slow_late_and_already_queued_old_intentions_cannot_apply: /Users/fc/Documents/bessel audio/bessel-main/tests/unit/transaction_test.cpp:21: r.outcome==RequestOutcome::accepted
+FAIL transaction_retirement_reports_applied_and_retired_once_without_collection_gap: /Users/fc/Documents/bessel audio/bessel-main/tests/unit/transaction_test.cpp:21: r.outcome==RequestOutcome::accepted
+FAIL transaction_queue_repository_capacity_duplicate_cancel_and_ticket_aba: /Users/fc/Documents/bessel audio/bessel-main/tests/unit/transaction_test.cpp:21: r.outcome==RequestOutcome::accepted
+FAIL transaction_revisions_generation_preconditions_rejection_preserve_running_audio: /Users/fc/Documents/bessel audio/bessel-main/tests/unit/transaction_test.cpp:21: r.outcome==RequestOutcome::accepted
+FAIL transaction_parameters_own_addresses_coalesce_sequence_and_do_not_migrate: /Users/fc/Documents/bessel audio/bessel-main/tests/unit/transaction_test.cpp:21: r.outcome==RequestOutcome::accepted
+FAIL transaction_shutdown_without_callback_reclaims_and_control_outlives_engine: /Users/fc/Documents/bessel audio/bessel-main/tests/unit/transaction_test.cpp:21: r.outcome==RequestOutcome::accepted
+FAIL transaction_rt_process_is_guarded_and_bounded_events_are_reported: /Users/fc/Documents/bessel audio/bessel-main/tests/unit/transaction_test.cpp:21: r.outcome==RequestOutcome::accepted
+8 cases, 8 failures
+FAIL service_deterministic_slow_a_fast_b_and_payload_is_owned: /Users/fc/Documents/bessel audio/bessel-main/tests/unit/rig_service_test.cpp:17: a.outcome==RequestOutcome::accepted

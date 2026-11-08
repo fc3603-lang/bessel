@@ -1,0 +1,26 @@
+STDOUT
+
+STDERR
+.E.E
+======================================================================
+ERROR: test_daw_restore_in_separate_process_reproduces_actual_samples (__main__.StateProcesses.test_daw_restore_in_separate_process_reproduces_actual_samples)
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "/Users/fc/Documents/bessel audio/bessel-main/tests/integration/test_state_process.py", line 44, in test_daw_restore_in_separate_process_reproduces_actual_samples
+    self.assertTrue(report["macroHasValue"])
+                    ~~~~~~^^^^^^^^^^^^^^^^^
+KeyError: 'macroHasValue'
+
+======================================================================
+ERROR: test_preset_save_excludes_temporary_stomp_and_restores_default_scene (__main__.StateProcesses.test_preset_save_excludes_temporary_stomp_and_restores_default_scene)
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "/Users/fc/Documents/bessel audio/bessel-main/tests/integration/test_state_process.py", line 54, in test_preset_save_excludes_temporary_stomp_and_restores_default_scene
+    self.assertFalse(report["macroHasValue"])
+                     ~~~~~~^^^^^^^^^^^^^^^^^
+KeyError: 'macroHasValue'
+
+----------------------------------------------------------------------
+Ran 4 tests in 0.502s
+
+FAILED (errors=2)

@@ -1,0 +1,30 @@
+[
+  {
+    "command": [
+      "build/m3-control-review/repros",
+      "metadata"
+    ],
+    "exit_code": 0
+  },
+  {
+    "command": [
+      "build/m3-control-review/repros",
+      "adopt"
+    ],
+    "exit_code": 0
+  },
+  {
+    "command": [
+      "build/m3-control-review/repros",
+      "invalid-host"
+    ],
+    "exit_code": 0
+  },
+  {
+    "command": [
+      "build/m3-control-review/repros",
+      "invalid-host-restore"
+    ],
+    "exit_code": 0
+  }
+]

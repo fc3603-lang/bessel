@@ -1,0 +1,35 @@
+STDOUT
+
+STDERR
+FFF
+======================================================================
+FAIL: test_missing_source_rejects (__main__.DependencyGate.test_missing_source_rejects)
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "/Users/fc/Documents/bessel audio/bessel-main/tests/desktop/test_dependency.py", line 29, in test_missing_source_rejects
+    self.assertNotEqual(result.returncode, 0)
+    ~~~~~~~~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^
+AssertionError: 0 == 0
+
+======================================================================
+FAIL: test_pinned_real_source_matches_locked_tree (__main__.DependencyGate.test_pinned_real_source_matches_locked_tree)
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "/Users/fc/Documents/bessel audio/bessel-main/tests/desktop/test_dependency.py", line 22, in test_pinned_real_source_matches_locked_tree
+    self.assertEqual(report.get('version'), '9.0.5')
+    ~~~~~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+AssertionError: None != '9.0.5'
+
+======================================================================
+FAIL: test_same_declared_version_is_insufficient_without_exact_sources (__main__.DependencyGate.test_same_declared_version_is_insufficient_without_exact_sources)
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "/Users/fc/Documents/bessel audio/bessel-main/tests/desktop/test_dependency.py", line 36, in test_same_declared_version_is_insufficient_without_exact_sources
+    self.assertNotEqual(result.returncode, 0)
+    ~~~~~~~~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^
+AssertionError: 0 == 0
+
+----------------------------------------------------------------------
+Ran 3 tests in 0.068s
+
+FAILED (failures=3)

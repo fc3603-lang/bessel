@@ -1,0 +1,5 @@
+STDOUT
+1 cases, 1 failures
+
+STDERR
+FAIL service_diagnostic_allocation_failure_releases_compiler_lease: /Users/fc/Documents/bessel audio/bessel-main/tests/unit/rig_service_test.cpp:93: service.readRequest(request.ticket).state==RequestState::rejected

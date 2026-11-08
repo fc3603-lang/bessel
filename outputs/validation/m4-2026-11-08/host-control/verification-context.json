@@ -1,0 +1,30 @@
+{
+  "platform": "Darwin-25.2.0-arm64-arm-64bit-Mach-O",
+  "machine": "arm64",
+  "artifacts": {
+    "build/m4-host-control/bin/bessel_core_tests": "e6b3a695e3bbd668408b08829419e0a74d06cc471e4fe47b112b4830671da286",
+    "build/m4-host-control/CMakeCache.txt": "a5764d6fd780f4d366a8db062bdf14518e08f35d7f6bbfc8d48d7589f1a74450",
+    "tests/support/allocation_probe.cpp": "512bdfb4dd114b9de7d0b3abb25d3330d1345d77f07d95566d4b4579ffee93ff",
+    "CMakeLists.txt": "ebe36c61220fbd386c69e9ddc25467c081a277249d4b3e37a9d64b3871ffa700"
+  },
+  "commands": {
+    "compiler": {
+      "command": [
+        "clang++",
+        "--version"
+      ],
+      "exitCode": 0,
+      "stdout": "Apple clang version 17.0.0 (clang-1700.6.3.2)\nTarget: arm64-apple-darwin25.2.0\nThread model: posix\nInstalledDir: /Applications/Xcode.app/Contents/Developer/Toolchains/XcodeDefault.xctoolchain/usr/bin\n",
+      "stderr": ""
+    },
+    "cmake": {
+      "command": [
+        "cmake",
+        "--version"
+      ],
+      "exitCode": 0,
+      "stdout": "cmake version 4.3.3\n\nCMake suite maintained and supported by Kitware (kitware.com/cmake).\n",
+      "stderr": ""
+    }
+  }
+}

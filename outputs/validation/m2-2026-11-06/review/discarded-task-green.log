@@ -1,0 +1,4 @@
+exit=0
+stdout=first accepted=1 remains preparing=0 collected=1 next busy=0
+
+stderr=

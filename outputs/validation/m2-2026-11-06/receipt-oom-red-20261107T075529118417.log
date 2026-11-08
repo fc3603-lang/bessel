@@ -1,0 +1,5 @@
+STDOUT
+1 cases, 1 failures
+
+STDERR
+FAIL transaction_collection_oom_does_not_consume_unreturned_receipts: /Users/fc/Documents/bessel audio/bessel-main/tests/unit/transaction_test.cpp:255: appliedA == 1

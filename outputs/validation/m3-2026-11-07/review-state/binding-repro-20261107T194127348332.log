@@ -1,0 +1,9 @@
+STDOUT
+valid preset encode=1
+production control compile=1
+binding tuple=(a,x/y,gain)
+binding tuple=(a/x,y,gain)
+DAW encode=0
+state.invalid: empty, null or duplicate ID
+
+STDERR

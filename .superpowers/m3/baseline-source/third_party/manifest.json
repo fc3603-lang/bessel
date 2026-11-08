@@ -1,0 +1,6 @@
+{
+  "schemaVersion": 1,
+  "stage": "M0-M1",
+  "dependencies": [],
+  "notes": "Core and renderer use the C++20 standard library. Validation uses Python standard library, CMake/CTest and the installed C++ toolchain; tool versions are recorded per run. No JUCE, DSP backend, model, IR or SDK is bundled."
+}

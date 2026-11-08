@@ -1,0 +1,5 @@
+STDOUT
+deliberate-failure: exit=7, expected=0, log=/Users/fc/Documents/bessel audio/bessel-main/outputs/validation/m0-m1-2026-11-06/recorder-selftest/deliberate-failure-20261106T230911771183.log
+
+STDERR
+

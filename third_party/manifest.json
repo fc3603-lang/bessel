@@ -1,0 +1,16 @@
+{
+  "schemaVersion": 1,
+  "stage": "M0-M4",
+  "dependencies": [
+    {
+      "name": "JUCE",
+      "version": "9.0.5",
+      "optional": true,
+      "usedBy": "desktop adapters only",
+      "lock": "juce.lock.json",
+      "licence": "AGPL-3.0-only OR commercial JUCE licence",
+      "distributionDecision": "unconfirmed; internal development artifacts only"
+    }
+  ],
+  "notes": "Core and offline renderer remain C++20 standard-library only. Desktop builds explicitly opt into the pinned JUCE source, including its bundled VST3 SDK; default core builds never download dependencies. Tool versions and exact dependency source identity are recorded per run. No real DSP backend, model or IR is bundled."
+}

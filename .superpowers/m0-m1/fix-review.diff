@@ -1,0 +1,361 @@
+--- before/tests/integration/test_render.py
++++ after/tests/integration/test_render.py
+@@ -1,6 +1,6 @@
+ #!/usr/bin/env python3
+ """Black-box offline tests. WAV fixtures are independently encoded with struct."""
+-import json, math, pathlib, struct, subprocess, sys, tempfile, unittest
++import json, math, os, pathlib, stat, struct, subprocess, sys, tempfile, unittest
+ BIN = str(pathlib.Path(sys.argv[1]).resolve())
+ ROOT = pathlib.Path(sys.argv[2])
+ sys.argv[1:] = []
+@@ -347,6 +347,89 @@
+         self.assertEqual(out.read_bytes(), b'old output')
+         self.assertEqual(report.read_bytes(), b'old report')
+ 
++    @unittest.skipUnless(sys.platform == 'darwin', 'requires macOS immutable file flags')
++    def test_immutable_report_preserves_both_old_files(self):
++        inp = self.wav('in.wav', [1])
++        out = self.p / 'out.wav'
++        report = self.p / 'report.json'
++        for locked_path, had_audio in [(report, True), (out, True), (report, False)]:
++            with self.subTest(locked_path=locked_path.name, had_audio=had_audio):
++                if had_audio:
++                    out.write_bytes(b'previous output')
++                else:
++                    out.unlink()
++                report.write_bytes(b'previous report')
++                os.chflags(locked_path, stat.UF_IMMUTABLE)
++                try:
++                    result = self.runcli(
++                        'render', '--rig', ROOT / 'tests/fixtures/rigs/identity.rig',
++                        '--input', inp, '--output', out, '--report', report, ok=False,
++                    )
++                    self.assertIn('output publication failed', result.stderr)
++                    if had_audio:
++                        self.assertEqual(out.read_bytes(), b'previous output')
++                    else:
++                        self.assertFalse(out.exists())
++                    self.assertEqual(report.read_bytes(), b'previous report')
++                finally:
++                    os.chflags(locked_path, 0)
++                self.assertEqual(list(self.p.glob('*.bessel-tmp-*')), [])
++
++    def test_invalid_utf8_rig_preserves_old_files(self):
++        inp = self.wav('in.wav', [1])
++        out = self.p / 'out.wav'
++        report = self.p / 'report.json'
++        rig = self.p / 'bad-text.rig'
++        original = (ROOT / 'tests/fixtures/rigs/identity.rig').read_bytes()
++        malformed = [b'\xff', b'\x80', b'\xc0\x80', b'\xed\xa0\x80',
++                     b'\xf4\x90\x80\x80', b'\xe4\xb8', b'\xe4(\xa1']
++        for bad in malformed:
++            with self.subTest(utf8=bad):
++                out.write_bytes(b'previous output')
++                report.write_bytes(b'previous report')
++                rig.write_bytes(original.replace(b'rig identity', b'rig ' + bad))
++                self.runcli(
++                    'render', '--rig', rig, '--input', inp,
++                    '--output', out, '--report', report, ok=False,
++                )
++                self.assertEqual(out.read_bytes(), b'previous output')
++                self.assertEqual(report.read_bytes(), b'previous report')
++
++    def test_unicode_text_and_invalid_utf8_path(self):
++        rig_id = '音色é"\\😀'
++        rig = self.rig(
++            f'rig {rig_id}\nio 1 1\nnode i utility.input\n'
++            'node o utility.output\nconnect i:out o:in\n'
++        )
++        inp = self.wav('输入"\\😀.wav', [0.25])
++        (_, samples), report = self.render(rig, inp)
++        self.assertEqual(samples, (0.25,))
++        self.assertEqual(report['rigId'], rig_id)
++        self.assertEqual(report['inputPath'], str(inp))
++        # POSIX argv may carry arbitrary bytes, even where the filesystem refuses them.
++        raw_path = os.fsencode(self.p) + b'/bad-\xff.wav'
++        result = subprocess.run(
++            [BIN, 'generate', '--signal', 'silence', '--output', os.fsdecode(raw_path),
++             '--sample-rate', '48000', '--channels', '1', '--frames', '1'],
++            capture_output=True,
++        )
++        self.assertNotEqual(result.returncode, 0)
++        self.assertIn('UTF-8', result.stderr.decode('utf-8'))
++        out_path = self.p / 'out.wav'
++        report_path = self.p / 'report.json'
++        old_audio = out_path.read_bytes()
++        old_report = report_path.read_bytes()
++        for option in ['--input', '--output', '--report', '--rig']:
++            with self.subTest(invalid_path_option=option):
++                args = [BIN, 'render', '--rig', str(rig), '--input', str(inp),
++                        '--output', str(out_path), '--report', str(report_path)]
++                args[args.index(option) + 1] = os.fsdecode(raw_path)
++                result = subprocess.run(args, capture_output=True)
++                self.assertNotEqual(result.returncode, 0)
++                self.assertIn('UTF-8', result.stderr.decode('utf-8'))
++                self.assertEqual(out_path.read_bytes(), old_audio)
++                self.assertEqual(report_path.read_bytes(), old_report)
++
+     def test_report_write_failure_preserves_output(self):
+         inp = self.wav('in.wav', [1])
+         out = self.p / 'out.wav'
+--- before/tests/unit/process_test.cpp
++++ after/tests/unit/process_test.cpp
+@@ -44,7 +44,8 @@
+ 
+ BESSEL_TEST(process_does_not_allocate_or_deallocate_across_chunks_and_events, "process") {
+     Engine engine; engine.prepare({48000, 31, 4});
+-    RigDocument rig{"allocation-probe"};
++    RigDocument rig{};
++    rig.rigId = "allocation-probe";
+     rig.nodes = {{"i", "utility.input"}, {"lat", "utility.latency"},
+                  {"g", "utility.gain"}, {"o", "utility.output"}};
+     rig.nodes[1].algorithmLatencyFrames = 17;
+@@ -68,7 +69,8 @@
+ 
+ BESSEL_TEST(in_place_cross_channel_mapping_preloads_all_inputs, "process") {
+     Engine engine; engine.prepare({48000, 31, 4});
+-    RigDocument rig{"swap-channels"};
++    RigDocument rig{};
++    rig.rigId = "swap-channels";
+     rig.nodes = {{"i0", "utility.input"}, {"i1", "utility.input"},
+                  {"o0", "utility.output"}, {"o1", "utility.output"}};
+     rig.nodes[1].interfaceChannel = 1; rig.nodes[3].interfaceChannel = 1;
+@@ -84,7 +86,8 @@
+ 
+ BESSEL_TEST(null_or_absent_inputs_and_unmapped_outputs_are_silent, "process") {
+     Engine engine; engine.prepare({});
+-    RigDocument rig{"null-input"};
++    RigDocument rig{};
++    rig.rigId = "null-input";
+     rig.nodes = {{"i", "utility.input"}, {"o", "utility.output"}};
+     rig.connections = {{"i", "out", "o", "in"}};
+     CHECK(engine.loadRig(rig, {}).empty());
+--- before/tests/unit/smoke_test.cpp
++++ after/tests/unit/smoke_test.cpp
+@@ -8,7 +8,8 @@
+ 
+ namespace {
+ RigDocument identity() {
+-    RigDocument rig{"smoke-identity"};
++    RigDocument rig{};
++    rig.rigId = "smoke-identity";
+     rig.nodes = {{"input", "utility.input"}, {"output", "utility.output"}};
+     rig.connections = {{"input", "out", "output", "in"}};
+     return rig;
+--- before/tools/render/main.cpp
++++ after/tools/render/main.cpp
+@@ -1,8 +1,10 @@
+ #include "bessel/engine/engine.hpp"
+ #include "rig_io.hpp"
+ #include "test_modules.hpp"
++#include "text.hpp"
+ #include "wav.hpp"
+ #include <algorithm>
++#include <array>
+ #include <atomic>
+ #include <charconv>
+ #include <chrono>
+@@ -71,6 +73,7 @@
+     return x;
+ }
+ std::string quote(const std::string &s) {
++    offline::requireUtf8(s, "JSON string");
+     std::ostringstream o;
+     o << '"';
+     for (unsigned char c : s) {
+@@ -118,7 +121,10 @@
+ // Stage all files beside their destination. No destination is touched during DSP,
+ // encoding, or report generation. A rename is atomic for each individual file.
+ class Staged {
+-    fs::path destination_, temporary_;
++    fs::path destination_, temporary_, backup_;
++    bool hadOriginal_{false};
++    bool published_{false};
++    bool preserveBackup_{false};
+ 
+   public:
+     explicit Staged(fs::path destination) : destination_(std::move(destination)) {
+@@ -132,7 +138,9 @@
+         for (unsigned i = 0; i < 100; ++i) {
+             temporary_ = destination_;
+             temporary_ += ".bessel-tmp-" + std::to_string(stamp) + "-" + std::to_string(serial++);
+-            if (!fs::exists(temporary_))
++            backup_ = temporary_;
++            backup_ += ".backup";
++            if (!fs::exists(temporary_) && !fs::exists(backup_))
+                 return;
+         }
+         throw std::runtime_error("cannot choose output staging path");
+@@ -140,10 +148,67 @@
+     ~Staged() {
+         std::error_code ec;
+         fs::remove(temporary_, ec);
++        if (!preserveBackup_)
++            fs::remove(backup_, ec);
+     }
+     const fs::path &path() const { return temporary_; }
+-    void commit() { fs::rename(temporary_, destination_); }
++    void backupOriginal() {
++        if (!fs::exists(destination_))
++            return;
++        // Copy bytes without inheriting immutable flags from the destination.
++        // Both snapshots finish before either destination is replaced.
++        std::ifstream in(destination_, std::ios::binary);
++        std::ofstream out(backup_, std::ios::binary | std::ios::trunc);
++        if (!in || !out)
++            throw std::runtime_error("cannot back up output: " + destination_.string());
++        std::array<char, 65536> buffer{};
++        while (in) {
++            in.read(buffer.data(), buffer.size());
++            if (in.gcount())
++                out.write(buffer.data(), in.gcount());
++        }
++        if (!in.eof() || in.bad() || !out)
++            throw std::runtime_error("output backup failed: " + destination_.string());
++        out.close();
++        if (!out)
++            throw std::runtime_error("output backup close failed: " + destination_.string());
++        hadOriginal_ = true;
++    }
++    void commit() {
++        fs::rename(temporary_, destination_);
++        published_ = true;
++    }
++    std::string rollback() {
++        if (!published_)
++            return {};
++        std::error_code ec;
++        if (hadOriginal_)
++            fs::rename(backup_, destination_, ec);
++        else
++            fs::remove(destination_, ec);
++        if (!ec) {
++            published_ = false;
++            return {};
++        }
++        preserveBackup_ = hadOriginal_;
++        return "\nrollback failed for " + destination_.string() + ": " + ec.message() +
++               (hadOriginal_ ? "; original bytes retained at backup: " + backup_.string()
++                             : "; no original file existed; new file remains at destination");
++    }
+ };
++void commitPair(Staged &audio, Staged &report) {
++    audio.backupOriginal();
++    report.backupOriginal();
++    try {
++        audio.commit();
++        report.commit();
++    } catch (const std::exception &e) {
++        const auto reportRecovery = report.rollback();
++        const auto audioRecovery = audio.rollback();
++        throw std::runtime_error(std::string("output publication failed: ") + e.what() +
++                                 reportRecovery + audioRecovery);
++    }
++}
+ void textFile(const fs::path &path, const std::string &text) {
+     std::ofstream out(path, std::ios::binary);
+     if (!out || !(out << text))
+@@ -271,8 +336,7 @@
+     Staged audioStage(output), reportStage(reportPath);
+     offline::writeWav(audioStage.path(), out);
+     textFile(reportStage.path(), report.str());
+-    audioStage.commit();
+-    reportStage.commit();
++    commitPair(audioStage, reportStage);
+ }
+ void compare(const Args &a) {
+     auto limit = number<double>(get(a, "--max-error", "0.000001"));
+@@ -319,6 +383,8 @@
+ } // namespace
+ int main(int argc, char **argv) {
+     try {
++        for (int i = 1; i < argc; ++i)
++            offline::requireUtf8(argv[i], "command-line argument");
+         if (argc < 2)
+             throw std::runtime_error("missing command; use bessel_render help");
+         std::string command = argv[1];
+--- before/tools/render/rig_io.cpp
++++ after/tools/render/rig_io.cpp
+@@ -1,4 +1,5 @@
+ #include "rig_io.hpp"
++#include "text.hpp"
+ #include <charconv>
+ #include <cmath>
+ #include <fstream>
+@@ -27,6 +28,7 @@
+ }
+ } // namespace
+ Rig readRig(const std::filesystem::path &path) {
++    requireUtf8(path.string(), "rig path");
+     std::ifstream in(path);
+     if (!in)
+         throw std::runtime_error("cannot open rig: " + path.string());
+@@ -36,6 +38,7 @@
+     std::string line;
+     if (!std::getline(in, line))
+         throw std::runtime_error("missing rig version");
++    requireUtf8(line, "rig version line");
+     if (!line.empty() && line.back() == '\r')
+         line.pop_back();
+     if (line != "bessel-rig 1")
+@@ -45,6 +48,7 @@
+     unsigned lineno = 1;
+     while (std::getline(in, line)) {
+         ++lineno;
++        requireUtf8(line, "rig line " + std::to_string(lineno));
+         std::istringstream ss(line);
+         std::vector<std::string> t;
+         std::string part;
+--- before/tools/render/text.hpp
++++ after/tools/render/text.hpp
+@@ -0,0 +1,50 @@
++#pragma once
++
++#include <cstdint>
++#include <stdexcept>
++#include <string>
++#include <string_view>
++
++namespace offline {
++// Accept Unicode scalar values encoded in their shortest UTF-8 form. Reject
++// isolated continuations, truncation, overlong encodings, surrogates, and >U+10FFFF.
++inline void requireUtf8(std::string_view text, std::string_view context) {
++    const auto invalid = [&] {
++        throw std::runtime_error(std::string(context) + " must contain valid UTF-8");
++    };
++    std::size_t i = 0;
++    while (i < text.size()) {
++        const auto first = static_cast<unsigned char>(text[i++]);
++        if (first <= 0x7f)
++            continue;
++        unsigned remaining = 0;
++        std::uint32_t codepoint = 0, minimum = 0;
++        if (first >= 0xc2 && first <= 0xdf) {
++            remaining = 1;
++            codepoint = first & 0x1f;
++            minimum = 0x80;
++        } else if (first >= 0xe0 && first <= 0xef) {
++            remaining = 2;
++            codepoint = first & 0x0f;
++            minimum = 0x800;
++        } else if (first >= 0xf0 && first <= 0xf4) {
++            remaining = 3;
++            codepoint = first & 0x07;
++            minimum = 0x10000;
++        } else {
++            invalid();
++        }
++        if (remaining > text.size() - i)
++            invalid();
++        while (remaining--) {
++            const auto next = static_cast<unsigned char>(text[i++]);
++            if ((next & 0xc0) != 0x80)
++                invalid();
++            codepoint = (codepoint << 6) | (next & 0x3f);
++        }
++        if (codepoint < minimum || codepoint > 0x10ffff ||
++            (codepoint >= 0xd800 && codepoint <= 0xdfff))
++            invalid();
++    }
++}
++} // namespace offline

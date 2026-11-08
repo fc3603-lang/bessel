@@ -1,0 +1,273 @@
+{
+  "scope": "sha256 identifies reviewed inputs including scoped fixes; initialSha256 retains original whole-review inputs. Post-fix matrix remains root-owned.",
+  "sha256": {
+    "CMakeLists.txt": "9d266d2a09834f53c8f05a06a91058c06d7e8a98e288c9105417710820b0ea97",
+    "CMakePresets.json": "b5bb09bed8b90ce2892c3662ea5c472523d235cf80dd6d95349900746de104df",
+    "include/bessel/application/rig_service.hpp": "f39eb4852df4eb2152e5061cf8d0b3f57218873303c23bddf4c825076895a145",
+    "include/bessel/control/README.md": "26bfd80a0e07e89f288597b514c4367676cadba273fc086fb4d9710ecfc5313e",
+    "include/bessel/control/control_runtime.hpp": "a33814292ebc8fc2d87bd10206e4a4c191e774db99d1c3fe5d83c3066462f9b5",
+    "include/bessel/domain/control_document.hpp": "08fb6ced6d316a5c955f269043c3e6a8ca87af9a10e51c4e90a347a1a987ff4a",
+    "include/bessel/domain/parameter.hpp": "4db1ed3b71f246a7c0bfacf3202f4014dc35b561c41273496272329c38cb345a",
+    "include/bessel/domain/rig_document.hpp": "9e73b79708b2a2710b09432ca2f6f76b71582a53cce9f332395cbd4ad470ed1a",
+    "include/bessel/engine/engine.hpp": "ab97da6b8af5608cc7f159f62095129a8f8256fa4b32aaad34376b3f9a5c4c2e",
+    "include/bessel/engine/realtime_engine.hpp": "9452968c9c0dfdea662bbfad45a9a03a23f458037282edaf95e1b76f5215d257",
+    "include/bessel/persistence/state_codec.hpp": "8f9c056d6a50e5dfc0451afa5dcc6dc54227ad51abbbead61451d4d6c23420b4",
+    "src/application/rig_service.cpp": "d3aee994a0d6251a697f801d829c80e78ba41a4aa21050ca3cba458655d919a8",
+    "src/control/control_runtime.cpp": "13960fec87632889cec422567df0eb9ca1f211a7e5d901f40eabf01db419a47b",
+    "src/engine/core.cpp": "65441f9cb6852ebf751dcc3d7b7822ef4f6d9eb542464227fbd7765b69a2eca6",
+    "src/engine/realtime_engine.cpp": "fb674533130b41a3c3e244bd07cb2575982eccd410f762b93522cf59e1bd28dd",
+    "src/modules/utility/modules.cpp": "8b0529ff4aa265c979fc702ffe89755a2c4a8b9b676711537e87b2947b4bfc8d",
+    "src/persistence/state_codec.cpp": "3c8584c8978f02e7195e14a4f8a5994683aa0294e371265d4d21cb1bf767bf35",
+    "tests/integration/control_integration_test.cpp": "1656334d173761efd16529bb54f9e90eadf71e90cbb90ae0a32c2b23be56eb42",
+    "tests/integration/state_codec_test.cpp": "3df567d2edb019be5d30da8c85ecec245a1d7afaea55dc668939bbbc6d1c4cf9",
+    "tests/integration/state_control_roundtrip_test.cpp": "e3a66b1e6e9f7706b064875ba6d5a4a706ca61dd91859dd7bab1ce49500d32df",
+    "tests/integration/test_state_process.py": "38c7c4312a49b931cdd7ad65642b08553aec0ae63822d41fa73579781dbcaa23",
+    "tests/integration/version_test.cpp": "9c47c65a54a7543077711981de1f3d1d61661011ee69e72c122cfd685de8fe6d",
+    "tests/stress/control_lifecycle_test.cpp": "f9701671d44cb7a4b3b97c146da07b7d094f926ce716b704ffc974aaa3f9b13d",
+    "tests/test_main.cpp": "d346871422117424325502eaa71101a2a2bb857ba19665e8b26f506b08779c46",
+    "tests/unit/control_test.cpp": "72d514dc1b32e47607a48e05881a7940fe432f2beea4a602e7792811ce200935",
+    "tests/unit/parameter_test.cpp": "94ee110e04edc79375f0d36c592294591fbadd3369c12cea8dea2b204ff0e53e",
+    "tools/render/test_modules.hpp": "6eabf25d656fd7ee36e752c42dd81fcaf7f684271d7907ce6966357c8229a09f",
+    "tools/state/state_probe.cpp": "88154144c1dc3c1d6b67cdafacb549596db88e1ef1096fcce7510e7c9118a235",
+    "tools/validation/capture-run.py": "5defeec9b77eaa527d253d3ea980be01cf3687b37957598fce3d0d124cc3cbeb",
+    "tools/validation/verify-core.py": "9ad81e30dfd6d64d2ca0e30e7db08c2de47a13e5c0743a6556b446f7fb9a0dd8"
+  },
+  "buildInputCount": 30,
+  "diffSha256": "ec20af709ce74bb285f4e4003a9d8574112b43a97ea42e4987308381d9226063",
+  "diffExactlyMatchesCurrentBaselineComparison": false,
+  "currentDriftFromInitiallyReviewed": [
+    "src/control/control_runtime.cpp",
+    "tests/integration/state_codec_test.cpp",
+    "tests/unit/control_test.cpp"
+  ],
+  "reviewEvidenceSha256": {
+    "temp-ownership-probe.py": "63cc6d00c9123fe501ad4dfb9d4872773e3ff08db8402a9f08ca1da8a0f348f6",
+    "temp-ownership-result.json": "1270658bba313086c3f8512a8cec5bdad13b44736862a497f74cb3c926bad0b6",
+    "invalid-host-rebind-probe.cpp": "7e95cf897d9665a8a84c868dad3bf0c413452fced4f33f59dc2d05205d3a5bdb",
+    "invalid-host-rebind-probe": "fcb8c558ca166934c51e882f50327ea4536efb4b25ebcaec1178fb84b0e525e3"
+  },
+  "baselineDiffReconstruction": [
+    {
+      "path": "CMakeLists.txt",
+      "baselineContextMatches": true,
+      "reconstructedSha256": "9d266d2a09834f53c8f05a06a91058c06d7e8a98e288c9105417710820b0ea97",
+      "matchesReviewStart": true
+    },
+    {
+      "path": "include/bessel/application/rig_service.hpp",
+      "baselineContextMatches": true,
+      "reconstructedSha256": "f39eb4852df4eb2152e5061cf8d0b3f57218873303c23bddf4c825076895a145",
+      "matchesReviewStart": true
+    },
+    {
+      "path": "include/bessel/control/README.md",
+      "baselineContextMatches": true,
+      "reconstructedSha256": "26bfd80a0e07e89f288597b514c4367676cadba273fc086fb4d9710ecfc5313e",
+      "matchesReviewStart": true
+    },
+    {
+      "path": "include/bessel/control/control_runtime.hpp",
+      "baselineContextMatches": true,
+      "reconstructedSha256": "a33814292ebc8fc2d87bd10206e4a4c191e774db99d1c3fe5d83c3066462f9b5",
+      "matchesReviewStart": true
+    },
+    {
+      "path": "include/bessel/domain/control_document.hpp",
+      "baselineContextMatches": true,
+      "reconstructedSha256": "08fb6ced6d316a5c955f269043c3e6a8ca87af9a10e51c4e90a347a1a987ff4a",
+      "matchesReviewStart": true
+    },
+    {
+      "path": "include/bessel/domain/parameter.hpp",
+      "baselineContextMatches": true,
+      "reconstructedSha256": "4db1ed3b71f246a7c0bfacf3202f4014dc35b561c41273496272329c38cb345a",
+      "matchesReviewStart": true
+    },
+    {
+      "path": "include/bessel/domain/rig_document.hpp",
+      "baselineContextMatches": true,
+      "reconstructedSha256": "9e73b79708b2a2710b09432ca2f6f76b71582a53cce9f332395cbd4ad470ed1a",
+      "matchesReviewStart": true
+    },
+    {
+      "path": "include/bessel/engine/engine.hpp",
+      "baselineContextMatches": true,
+      "reconstructedSha256": "ab97da6b8af5608cc7f159f62095129a8f8256fa4b32aaad34376b3f9a5c4c2e",
+      "matchesReviewStart": true
+    },
+    {
+      "path": "include/bessel/engine/realtime_engine.hpp",
+      "baselineContextMatches": true,
+      "reconstructedSha256": "9452968c9c0dfdea662bbfad45a9a03a23f458037282edaf95e1b76f5215d257",
+      "matchesReviewStart": true
+    },
+    {
+      "path": "include/bessel/persistence/state_codec.hpp",
+      "baselineContextMatches": true,
+      "reconstructedSha256": "8f9c056d6a50e5dfc0451afa5dcc6dc54227ad51abbbead61451d4d6c23420b4",
+      "matchesReviewStart": true
+    },
+    {
+      "path": "src/application/rig_service.cpp",
+      "baselineContextMatches": true,
+      "reconstructedSha256": "d3aee994a0d6251a697f801d829c80e78ba41a4aa21050ca3cba458655d919a8",
+      "matchesReviewStart": true
+    },
+    {
+      "path": "src/control/control_runtime.cpp",
+      "baselineContextMatches": true,
+      "reconstructedSha256": "45476d81178a14ab00368fbce97cf2e7666f0787d49d3bc96b69dc6911caa90d",
+      "matchesReviewStart": true
+    },
+    {
+      "path": "src/engine/core.cpp",
+      "baselineContextMatches": true,
+      "reconstructedSha256": "65441f9cb6852ebf751dcc3d7b7822ef4f6d9eb542464227fbd7765b69a2eca6",
+      "matchesReviewStart": true
+    },
+    {
+      "path": "src/engine/realtime_engine.cpp",
+      "baselineContextMatches": true,
+      "reconstructedSha256": "fb674533130b41a3c3e244bd07cb2575982eccd410f762b93522cf59e1bd28dd",
+      "matchesReviewStart": true
+    },
+    {
+      "path": "src/modules/utility/modules.cpp",
+      "baselineContextMatches": true,
+      "reconstructedSha256": "8b0529ff4aa265c979fc702ffe89755a2c4a8b9b676711537e87b2947b4bfc8d",
+      "matchesReviewStart": true
+    },
+    {
+      "path": "src/persistence/state_codec.cpp",
+      "baselineContextMatches": true,
+      "reconstructedSha256": "3c8584c8978f02e7195e14a4f8a5994683aa0294e371265d4d21cb1bf767bf35",
+      "matchesReviewStart": true
+    },
+    {
+      "path": "tests/integration/control_integration_test.cpp",
+      "baselineContextMatches": true,
+      "reconstructedSha256": "1656334d173761efd16529bb54f9e90eadf71e90cbb90ae0a32c2b23be56eb42",
+      "matchesReviewStart": true
+    },
+    {
+      "path": "tests/integration/state_codec_test.cpp",
+      "baselineContextMatches": true,
+      "reconstructedSha256": "0e9025ed767b7034727b520fd86bda93bab833a2ba0c29af01719f89c40c4192",
+      "matchesReviewStart": true
+    },
+    {
+      "path": "tests/integration/state_control_roundtrip_test.cpp",
+      "baselineContextMatches": true,
+      "reconstructedSha256": "e3a66b1e6e9f7706b064875ba6d5a4a706ca61dd91859dd7bab1ce49500d32df",
+      "matchesReviewStart": true
+    },
+    {
+      "path": "tests/integration/test_state_process.py",
+      "baselineContextMatches": true,
+      "reconstructedSha256": "38c7c4312a49b931cdd7ad65642b08553aec0ae63822d41fa73579781dbcaa23",
+      "matchesReviewStart": true
+    },
+    {
+      "path": "tests/integration/version_test.cpp",
+      "baselineContextMatches": true,
+      "reconstructedSha256": "9c47c65a54a7543077711981de1f3d1d61661011ee69e72c122cfd685de8fe6d",
+      "matchesReviewStart": true
+    },
+    {
+      "path": "tests/stress/control_lifecycle_test.cpp",
+      "baselineContextMatches": true,
+      "reconstructedSha256": "f9701671d44cb7a4b3b97c146da07b7d094f926ce716b704ffc974aaa3f9b13d",
+      "matchesReviewStart": true
+    },
+    {
+      "path": "tests/unit/control_test.cpp",
+      "baselineContextMatches": true,
+      "reconstructedSha256": "342fede5c3ce04ff377ff53d4f3f2197ed01130685e27c5a42dbe33462cc3f52",
+      "matchesReviewStart": true
+    },
+    {
+      "path": "tests/unit/parameter_test.cpp",
+      "baselineContextMatches": true,
+      "reconstructedSha256": "94ee110e04edc79375f0d36c592294591fbadd3369c12cea8dea2b204ff0e53e",
+      "matchesReviewStart": true
+    },
+    {
+      "path": "tools/render/test_modules.hpp",
+      "baselineContextMatches": true,
+      "reconstructedSha256": "6eabf25d656fd7ee36e752c42dd81fcaf7f684271d7907ce6966357c8229a09f",
+      "matchesReviewStart": true
+    },
+    {
+      "path": "tools/state/state_probe.cpp",
+      "baselineContextMatches": true,
+      "reconstructedSha256": "88154144c1dc3c1d6b67cdafacb549596db88e1ef1096fcce7510e7c9118a235",
+      "matchesReviewStart": true
+    },
+    {
+      "path": "tools/validation/verify-core.py",
+      "baselineContextMatches": true,
+      "reconstructedSha256": "9ad81e30dfd6d64d2ca0e30e7db08c2de47a13e5c0743a6556b446f7fb9a0dd8",
+      "matchesReviewStart": true
+    }
+  ],
+  "baselineDiffAllInitiallyReviewedInputsMatch": true,
+  "initialSha256": {
+    "CMakeLists.txt": "9d266d2a09834f53c8f05a06a91058c06d7e8a98e288c9105417710820b0ea97",
+    "CMakePresets.json": "b5bb09bed8b90ce2892c3662ea5c472523d235cf80dd6d95349900746de104df",
+    "include/bessel/application/rig_service.hpp": "f39eb4852df4eb2152e5061cf8d0b3f57218873303c23bddf4c825076895a145",
+    "include/bessel/control/README.md": "26bfd80a0e07e89f288597b514c4367676cadba273fc086fb4d9710ecfc5313e",
+    "include/bessel/control/control_runtime.hpp": "a33814292ebc8fc2d87bd10206e4a4c191e774db99d1c3fe5d83c3066462f9b5",
+    "include/bessel/domain/control_document.hpp": "08fb6ced6d316a5c955f269043c3e6a8ca87af9a10e51c4e90a347a1a987ff4a",
+    "include/bessel/domain/parameter.hpp": "4db1ed3b71f246a7c0bfacf3202f4014dc35b561c41273496272329c38cb345a",
+    "include/bessel/domain/rig_document.hpp": "9e73b79708b2a2710b09432ca2f6f76b71582a53cce9f332395cbd4ad470ed1a",
+    "include/bessel/engine/engine.hpp": "ab97da6b8af5608cc7f159f62095129a8f8256fa4b32aaad34376b3f9a5c4c2e",
+    "include/bessel/engine/realtime_engine.hpp": "9452968c9c0dfdea662bbfad45a9a03a23f458037282edaf95e1b76f5215d257",
+    "include/bessel/persistence/state_codec.hpp": "8f9c056d6a50e5dfc0451afa5dcc6dc54227ad51abbbead61451d4d6c23420b4",
+    "src/application/rig_service.cpp": "d3aee994a0d6251a697f801d829c80e78ba41a4aa21050ca3cba458655d919a8",
+    "src/control/control_runtime.cpp": "45476d81178a14ab00368fbce97cf2e7666f0787d49d3bc96b69dc6911caa90d",
+    "src/engine/core.cpp": "65441f9cb6852ebf751dcc3d7b7822ef4f6d9eb542464227fbd7765b69a2eca6",
+    "src/engine/realtime_engine.cpp": "fb674533130b41a3c3e244bd07cb2575982eccd410f762b93522cf59e1bd28dd",
+    "src/modules/utility/modules.cpp": "8b0529ff4aa265c979fc702ffe89755a2c4a8b9b676711537e87b2947b4bfc8d",
+    "src/persistence/state_codec.cpp": "3c8584c8978f02e7195e14a4f8a5994683aa0294e371265d4d21cb1bf767bf35",
+    "tests/integration/control_integration_test.cpp": "1656334d173761efd16529bb54f9e90eadf71e90cbb90ae0a32c2b23be56eb42",
+    "tests/integration/state_codec_test.cpp": "0e9025ed767b7034727b520fd86bda93bab833a2ba0c29af01719f89c40c4192",
+    "tests/integration/state_control_roundtrip_test.cpp": "e3a66b1e6e9f7706b064875ba6d5a4a706ca61dd91859dd7bab1ce49500d32df",
+    "tests/integration/test_state_process.py": "38c7c4312a49b931cdd7ad65642b08553aec0ae63822d41fa73579781dbcaa23",
+    "tests/integration/version_test.cpp": "9c47c65a54a7543077711981de1f3d1d61661011ee69e72c122cfd685de8fe6d",
+    "tests/stress/control_lifecycle_test.cpp": "f9701671d44cb7a4b3b97c146da07b7d094f926ce716b704ffc974aaa3f9b13d",
+    "tests/test_main.cpp": "d346871422117424325502eaa71101a2a2bb857ba19665e8b26f506b08779c46",
+    "tests/unit/control_test.cpp": "342fede5c3ce04ff377ff53d4f3f2197ed01130685e27c5a42dbe33462cc3f52",
+    "tests/unit/parameter_test.cpp": "94ee110e04edc79375f0d36c592294591fbadd3369c12cea8dea2b204ff0e53e",
+    "tools/render/test_modules.hpp": "6eabf25d656fd7ee36e752c42dd81fcaf7f684271d7907ce6966357c8229a09f",
+    "tools/state/state_probe.cpp": "88154144c1dc3c1d6b67cdafacb549596db88e1ef1096fcce7510e7c9118a235",
+    "tools/validation/capture-run.py": "5defeec9b77eaa527d253d3ea980be01cf3687b37957598fce3d0d124cc3cbeb",
+    "tools/validation/verify-core.py": "9ad81e30dfd6d64d2ca0e30e7db08c2de47a13e5c0743a6556b446f7fb9a0dd8"
+  },
+  "scopedRechecks": [
+    {
+      "finding": "state test temporary ownership",
+      "resolved": true,
+      "source": "tests/integration/state_codec_test.cpp",
+      "sha256": "3df567d2edb019be5d30da8c85ecec245a1d7afaea55dc668939bbbc6d1c4cf9",
+      "binarySha256": "a17f504c3bc18ef4e78ee15c95ff1c9556ff30b4447a7783b7d98475c30c51f4",
+      "probeExitCode": 0,
+      "log": "fixed-temp-ownership-20261108T010922080997.log"
+    },
+    {
+      "finding": "invalid retained host alias and new valid owner restoration",
+      "resolved": true,
+      "sources": {
+        "src/control/control_runtime.cpp": "13960fec87632889cec422567df0eb9ca1f211a7e5d901f40eabf01db419a47b",
+        "tests/unit/control_test.cpp": "72d514dc1b32e47607a48e05881a7940fe432f2beea4a602e7792811ce200935"
+      },
+      "originalProbeUnchanged": true,
+      "binarySha256": "d204d681398470be9fd82373c15b9afcc5040b2e375c9d95231a9ba825d34d0e",
+      "buildExitCode": 0,
+      "probeExitCode": 0,
+      "buildLog": "fixed-invalid-host-rebind-build-20261108T071630209852.log",
+      "log": "fixed-invalid-host-rebind-20261108T071641157781.log"
+    }
+  ],
+  "currentDriftFromReviewed": [],
+  "verdict": "Approved for reviewed implemented M3 scope; both identified P2 findings resolved. Root owns final matrix and any explicitly unreviewed later integration-test additions."
+}

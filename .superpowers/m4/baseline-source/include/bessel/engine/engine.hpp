@@ -1,0 +1,182 @@
+#pragma once
+
+#include "bessel/domain/rig_document.hpp"
+#include "bessel/domain/parameter.hpp"
+
+#include <cstdint>
+#include <functional>
+#include <map>
+#include <memory>
+#include <span>
+#include <string>
+#include <string_view>
+#include <vector>
+
+namespace bessel {
+
+struct ProcessSpec {
+    double sampleRate{48'000.0};
+    std::uint32_t maxBlockFrames{128};
+    std::uint32_t maxChannels{8};
+};
+
+// Caller owns planar buffers for the entire call. Exact in-place aliasing is
+// supported (including channel permutations); partial/offset overlaps are not.
+// Missing/null input channels are silence. Output pointers must be non-null.
+struct AudioBlockView {
+    std::span<const float *const> inputs;
+    std::span<float *const> outputs;
+    std::uint32_t frames{};
+};
+
+struct ProcessContext {
+    std::uint64_t samplePosition{};
+    double tempo{120.0};
+    bool playing{true};
+};
+
+// M1: immediate physical gain events. M3 adds smoothing/ownership/versioning.
+// Events must be sorted by offset and inside [0, frames). Zero-frame calls do
+// not consume events. The referenced strings must outlive this call.
+struct ParameterEvent {
+    std::string_view instanceId;
+    std::string_view parameterId;
+    float value{};
+    std::uint32_t sampleOffset{};
+    std::uint32_t rampFrames{}; // Zero preserves the immediate M1 event contract.
+};
+
+struct EngineStats {
+    std::uint64_t processedFrames{};
+    std::uint64_t sanitizedInputSamples{};
+    std::uint64_t nonFiniteOutputSamples{};
+    std::uint64_t invalidEvents{};
+    std::uint64_t invalidBlocks{};
+};
+
+struct PortDescriptor {
+    std::string id;
+    std::uint32_t channels{1};
+    PortKind kind{PortKind::audio};
+};
+
+struct ConstAudioPort {
+    std::span<const float *const> channels;
+};
+struct AudioPort {
+    std::span<float *const> channels;
+};
+
+struct ModuleDescriptor {
+    std::vector<PortDescriptor> inputs;
+    std::vector<PortDescriptor> outputs;
+    std::uint32_t latencyFrames{};
+    std::uint32_t tailFrames{};
+    std::uint32_t warmupFrames{};
+    bool interfaceInput{false};
+    bool interfaceOutput{false};
+    std::uint32_t algorithmVersion{1}, parameterSchemaVersion{1};
+    std::vector<ParameterDefinition> parameters;
+};
+
+class Processor {
+  public:
+    virtual ~Processor() = default;
+    virtual void process(std::span<const ConstAudioPort> inputs, std::span<const AudioPort> outputs,
+                         std::uint32_t frames) noexcept = 0;
+    virtual void reset() noexcept = 0;
+    virtual bool setParameter(std::string_view, float) noexcept { return false; }
+    virtual bool setParameterSmooth(std::string_view id, float value, std::uint32_t) noexcept {
+        return setParameter(id, value);
+    }
+};
+
+struct ModuleDefinition {
+    ModuleDescriptor descriptor;
+    std::unique_ptr<Processor> processor;
+};
+
+using ModuleFactory = std::function<ModuleDefinition(const NodeSpec &, const ProcessSpec &)>;
+
+class ModuleRegistry {
+  public:
+    void add(std::string typeId, ModuleFactory factory);
+    [[nodiscard]] ModuleDefinition create(const NodeSpec &, const ProcessSpec &) const;
+
+  private:
+    std::map<std::string, ModuleFactory, std::less<>> factories_;
+};
+
+// utility.input/output/gain/split/merge/mono_to_stereo/stereo_to_mono/delay/latency.
+// Test nonlinear processors are injected from tests/support, not built-ins.
+[[nodiscard]] ModuleRegistry makeBuiltinRegistry();
+
+struct Diagnostic {
+    std::string code;
+    std::string nodeId;
+    std::string portId;
+    std::string message;
+};
+
+class RuntimePlan {
+  public:
+    struct Impl;
+    explicit RuntimePlan(std::unique_ptr<Impl>);
+    ~RuntimePlan();
+    RuntimePlan(RuntimePlan &&) noexcept;
+    RuntimePlan &operator=(RuntimePlan &&) noexcept;
+    RuntimePlan(const RuntimePlan &) = delete;
+    RuntimePlan &operator=(const RuntimePlan &) = delete;
+    [[nodiscard]] bool valid() const noexcept; // False after moving out its payload.
+    [[nodiscard]] bool matchesDocument(const RigDocument &) const noexcept;
+    [[nodiscard]] std::vector<ParameterSpec> parameterCatalog() const; // Non-RT owning copy.
+    [[nodiscard]] bool matchesParameterCatalog(std::span<const ParameterSpec>) const noexcept;
+    [[nodiscard]] ProcessSpec processSpec() const noexcept;
+    [[nodiscard]] std::uint32_t latencyFrames() const noexcept;
+    [[nodiscard]] std::uint32_t tailFrames() const noexcept;
+    void reset() noexcept;
+
+  private:
+    std::unique_ptr<Impl> impl_;
+    friend class Engine;
+    friend class RealtimeEngine;
+    void process(AudioBlockView, std::span<const ParameterEvent>, EngineStats &) noexcept;
+};
+
+struct CompileResult {
+    std::unique_ptr<RuntimePlan> plan;
+    std::vector<Diagnostic> diagnostics;
+    explicit operator bool() const noexcept { return plan != nullptr && diagnostics.empty(); }
+};
+
+[[nodiscard]] CompileResult compileRig(const RigDocument &, const DeviceProfile &,
+                                       const ProcessSpec &, const ModuleRegistry &);
+[[nodiscard]] CompileResult compileRig(const RigDocument &, const DeviceProfile &,
+                                       const ProcessSpec &);
+
+class Engine {
+  public:
+    // Non-realtime only. prepare resets the plan/history/stats; an invalid spec
+    // throws std::invalid_argument before changing a valid engine.
+    void prepare(const ProcessSpec &);
+    // M0/M1 synchronous offline load; never call concurrently with process.
+    // Failed compile preserves the existing plan and DSP state. M2 will add
+    // asynchronous publication/retirement rather than pretending this is safe.
+    [[nodiscard]] std::vector<Diagnostic> loadRig(const RigDocument &, const DeviceProfile &,
+                                                  const ModuleRegistry &);
+    [[nodiscard]] std::vector<Diagnostic> loadRig(const RigDocument &, const DeviceProfile &);
+    void process(AudioBlockView, std::span<const ParameterEvent> = {},
+                 const ProcessContext & = {}) noexcept;
+    void reset() noexcept;
+    [[nodiscard]] const EngineStats &stats() const noexcept { return stats_; }
+    [[nodiscard]] std::uint32_t latencyFrames() const noexcept;
+    [[nodiscard]] std::uint32_t tailFrames() const noexcept;
+
+  private:
+    ProcessSpec spec_{};
+    bool prepared_{false};
+    std::unique_ptr<RuntimePlan> plan_;
+    EngineStats stats_{};
+};
+
+} // namespace bessel

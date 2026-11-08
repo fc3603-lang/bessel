@@ -1,0 +1,11 @@
+STDOUT
+-- Configuring done (0.3s)
+-- Generating done (0.0s)
+-- Build files have been written to: /Users/fc/Documents/bessel audio/bessel-main/build/core-debug
+[ 28%] Built target bessel_core
+[ 32%] Building CXX object CMakeFiles/bessel_core_tests.dir/tests/support/allocation_probe.cpp.o
+[ 35%] Building CXX object CMakeFiles/bessel_core_tests.dir/tests/unit/process_test.cpp.o
+[ 39%] Linking CXX executable bin/bessel_core_tests
+[100%] Built target bessel_core_tests
+
+STDERR

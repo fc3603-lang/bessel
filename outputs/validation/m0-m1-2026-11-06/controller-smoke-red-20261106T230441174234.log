@@ -1,0 +1,8 @@
+STDOUT
+4 cases, 4 failures
+
+STDERR
+FAIL identity_preserves_real_samples: /Users/fc/Documents/bessel audio/bessel-main/tests/unit/smoke_test.cpp:21: engine.loadRig(identity(), {}).empty()
+FAIL unconnected_outputs_are_silent: /Users/fc/Documents/bessel audio/bessel-main/tests/unit/smoke_test.cpp:34: engine.loadRig(rig, {}).empty()
+FAIL nonfinite_input_is_sanitized_and_counted: /Users/fc/Documents/bessel audio/bessel-main/tests/unit/smoke_test.cpp:44: engine.loadRig(identity(), {}).empty()
+FAIL unprepared_engine_silences_without_crashing: /Users/fc/Documents/bessel audio/bessel-main/tests/unit/smoke_test.cpp:60: engine.stats().invalidBlocks == 1

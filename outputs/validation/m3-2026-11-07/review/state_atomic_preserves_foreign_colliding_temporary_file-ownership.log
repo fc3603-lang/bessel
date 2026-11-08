@@ -1,0 +1,4 @@
+STDOUT
+PASS state_atomic_preserves_foreign_colliding_temporary_file
+1 cases, 0 failures
+STDERR

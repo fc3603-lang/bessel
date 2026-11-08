@@ -1,0 +1,6 @@
+{
+  "argv": [
+    "build/m4-device/device_session_tests"
+  ],
+  "exit": 1
+}

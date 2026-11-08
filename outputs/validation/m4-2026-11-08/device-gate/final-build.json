@@ -1,0 +1,18 @@
+{
+  "cwd": "/Users/fc/Documents/bessel audio/bessel-main",
+  "argv": [
+    "/usr/bin/clang++",
+    "-std=c++20",
+    "-Wall",
+    "-Wextra",
+    "-Werror",
+    "-Iinclude",
+    "-Itests",
+    "tests/test_main.cpp",
+    "tests/desktop/device_session_test.cpp",
+    "src/desktop/device_session.cpp",
+    "-o",
+    "build/m4-device/device_session_tests"
+  ],
+  "exit": 0
+}

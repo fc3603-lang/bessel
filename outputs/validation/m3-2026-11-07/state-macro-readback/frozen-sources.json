@@ -1,0 +1,77 @@
+[
+  {
+    "source": "/Users/fc/Documents/bessel audio/bessel-main/include/bessel/domain/control_document.hpp",
+    "frozen": "/Users/fc/Documents/bessel audio/bessel-main/build/m3-state/frozen-macro-codec/include/bessel/domain/control_document.hpp",
+    "sha256": "6dcb8eaf1268fbe4ffa66e6abcf327e53cb1270668bc86248de2963009273bbe"
+  },
+  {
+    "source": "/Users/fc/Documents/bessel audio/bessel-main/include/bessel/domain/rig_document.hpp",
+    "frozen": "/Users/fc/Documents/bessel audio/bessel-main/build/m3-state/frozen-macro-codec/include/bessel/domain/rig_document.hpp",
+    "sha256": "d52ab30491f700ad7022381a6dc2d533569ecd8b6d8efb168175f3baa4f6d023"
+  },
+  {
+    "source": "/Users/fc/Documents/bessel audio/bessel-main/include/bessel/domain/parameter.hpp",
+    "frozen": "/Users/fc/Documents/bessel audio/bessel-main/build/m3-state/frozen-macro-codec/include/bessel/domain/parameter.hpp",
+    "sha256": "4df130a6969152223b97f1f00f60efb570165e26775ad44286482c1377841754"
+  },
+  {
+    "source": "/Users/fc/Documents/bessel audio/bessel-main/include/bessel/engine/engine.hpp",
+    "frozen": "/Users/fc/Documents/bessel audio/bessel-main/build/m3-state/frozen-macro-codec/include/bessel/engine/engine.hpp",
+    "sha256": "df779af713f569f0bd296cf6589efc7b70d96b536cc7b6dc366e21af2c99a5ae"
+  },
+  {
+    "source": "/Users/fc/Documents/bessel audio/bessel-main/include/bessel/engine/realtime_guard.hpp",
+    "frozen": "/Users/fc/Documents/bessel audio/bessel-main/build/m3-state/frozen-macro-codec/include/bessel/engine/realtime_guard.hpp",
+    "sha256": "7c3fcc9864d7d88a0fda22907b44ef410d68694663a45b8b96af27653757aed3"
+  },
+  {
+    "source": "/Users/fc/Documents/bessel audio/bessel-main/include/bessel/control/control_runtime.hpp",
+    "frozen": "/Users/fc/Documents/bessel audio/bessel-main/build/m3-state/frozen-macro-codec/include/bessel/control/control_runtime.hpp",
+    "sha256": "8b43c0192ce0b53154b0d8cdc6095db71437e062454c722ce44c9eadc42ece92"
+  },
+  {
+    "source": "/Users/fc/Documents/bessel audio/bessel-main/include/bessel/persistence/state_codec.hpp",
+    "frozen": "/Users/fc/Documents/bessel audio/bessel-main/build/m3-state/frozen-macro-codec/include/bessel/persistence/state_codec.hpp",
+    "sha256": "44ed593e77e07d785a800ab699a1ecbb7a358c2f58ccdaed19f834bcb34f2588"
+  },
+  {
+    "source": "/Users/fc/Documents/bessel audio/bessel-main/src/engine/realtime_guard.cpp",
+    "frozen": "/Users/fc/Documents/bessel audio/bessel-main/build/m3-state/frozen-macro-codec/src/engine/realtime_guard.cpp",
+    "sha256": "2e99af9cbb7dbc5bc9861eabcbaa5bb030ea544f83991057198c0ac35f8540d5"
+  },
+  {
+    "source": "/Users/fc/Documents/bessel audio/bessel-main/src/control/control_runtime.cpp",
+    "frozen": "/Users/fc/Documents/bessel audio/bessel-main/build/m3-state/frozen-macro-codec/src/control/control_runtime.cpp",
+    "sha256": "fb8836aa4b2835472f051f960b3208b1083a04c52db9f3dab77e1941979c147b"
+  },
+  {
+    "source": "/Users/fc/Documents/bessel audio/bessel-main/src/persistence/state_codec.cpp",
+    "frozen": "/Users/fc/Documents/bessel audio/bessel-main/build/m3-state/frozen-macro-codec/src/persistence/state_codec.cpp",
+    "sha256": "85e560b35115be16e6238b2fd4bd84b32467580c00c1bb47f783a9790b28c1af"
+  },
+  {
+    "source": "/Users/fc/Documents/bessel audio/bessel-main/tests/test_main.cpp",
+    "frozen": "/Users/fc/Documents/bessel audio/bessel-main/build/m3-state/frozen-macro-codec/tests/test_main.cpp",
+    "sha256": "d346871422117424325502eaa71101a2a2bb857ba19665e8b26f506b08779c46"
+  },
+  {
+    "source": "/Users/fc/Documents/bessel audio/bessel-main/tests/support/test_harness.hpp",
+    "frozen": "/Users/fc/Documents/bessel audio/bessel-main/build/m3-state/frozen-macro-codec/tests/support/test_harness.hpp",
+    "sha256": "c63d2ac8e8fe53294c8f1a834c2649ddd06c032f4eea3f77fa74acd7b74bd07c"
+  },
+  {
+    "source": "/Users/fc/Documents/bessel audio/bessel-main/tests/integration/state_codec_test.cpp",
+    "frozen": "/Users/fc/Documents/bessel audio/bessel-main/build/m3-state/frozen-macro-codec/tests/integration/state_codec_test.cpp",
+    "sha256": "6c89640d55f2e9828ecec1458ca1e3fa0de4edd5210b39eaea50458328791f22"
+  },
+  {
+    "source": "/Users/fc/Documents/bessel audio/bessel-main/tests/integration/state_control_roundtrip_test.cpp",
+    "frozen": "/Users/fc/Documents/bessel audio/bessel-main/build/m3-state/frozen-macro-codec/tests/integration/state_control_roundtrip_test.cpp",
+    "sha256": "d8cffb17be7c4aea408b0636feaf186ead80460ee02665ff7f6d1e5bcda421cd"
+  },
+  {
+    "source": "/Users/fc/Documents/bessel audio/bessel-main/tests/integration/version_test.cpp",
+    "frozen": "/Users/fc/Documents/bessel audio/bessel-main/build/m3-state/frozen-macro-codec/tests/integration/version_test.cpp",
+    "sha256": "22be15ab2e9115dd480cc2286cb205a53352c38d79d02e6a4ab5fc66d25dbf69"
+  }
+]

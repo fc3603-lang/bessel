@@ -1,0 +1,9 @@
+{
+  "version": "9.0.5",
+  "commit": "d60b7a78030661574a615b586d9325ba7a7fa7dd",
+  "url": "https://codeload.github.com/juce-framework/JUCE/tar.gz/d60b7a78030661574a615b586d9325ba7a7fa7dd",
+  "archiveSha256": "8237b2976871982eb9107fd67b576d95bf02355d99540a0127c4e7c001ecd9f5",
+  "archiveBytes": 24964726,
+  "memberCount": 5828,
+  "source": "build/dependencies/JUCE-d60b7a78030661574a615b586d9325ba7a7fa7dd"
+}

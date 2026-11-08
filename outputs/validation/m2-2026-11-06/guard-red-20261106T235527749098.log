@@ -1,0 +1,5 @@
+STDOUT
+1 cases, 1 failures
+
+STDERR
+FAIL guard_scope_is_thread_local_and_nested: /Users/fc/Documents/bessel audio/bessel-main/tests/unit/guard_test.cpp:12: isAudioThread()

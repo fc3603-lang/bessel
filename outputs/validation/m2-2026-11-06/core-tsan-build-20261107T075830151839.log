@@ -1,0 +1,10 @@
+STDOUT
+[  4%] Building CXX object CMakeFiles/bessel_core.dir/src/engine/realtime_engine.cpp.o
+[  8%] Linking CXX static library libbessel_core.a
+[ 26%] Built target bessel_core
+[ 30%] Linking CXX executable bin/bessel_render
+[ 39%] Linking CXX executable bin/bessel_core_tests
+[ 47%] Built target bessel_render
+[100%] Built target bessel_core_tests
+
+STDERR

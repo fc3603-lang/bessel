@@ -1,0 +1,72 @@
+test_compare (__main__.Tools.test_compare) ... ok
+test_generators (__main__.Tools.test_generators) ... ok
+test_help_and_usage (__main__.Tools.test_help_and_usage) ... ok
+test_identity_float_pcm_and_metadata (__main__.Tools.test_identity_float_pcm_and_metadata) ... FAIL
+test_json_paths_and_zero_frames (__main__.Tools.test_json_paths_and_zero_frames) ... FAIL
+test_nonfinite_output_preserves_files (__main__.Tools.test_nonfinite_output_preserves_files) ... ok
+test_rejections_preserve_outputs (__main__.Tools.test_rejections_preserve_outputs) ... ok
+test_routing_order_parallel_and_delay (__main__.Tools.test_routing_order_parallel_and_delay) ... FAIL
+test_sanitize_and_test_module_gate (__main__.Tools.test_sanitize_and_test_module_gate) ... FAIL
+test_wav_validation_without_core (__main__.Tools.test_wav_validation_without_core) ... ok
+
+======================================================================
+FAIL: test_identity_float_pcm_and_metadata (__main__.Tools.test_identity_float_pcm_and_metadata)
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "/Users/fc/Documents/bessel audio/bessel-main/tests/integration/test_render.py", line 53, in test_identity_float_pcm_and_metadata
+    (fmt,actual),rep=self.render(rig,inp,block_size=3)
+                     ~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^
+  File "/Users/fc/Documents/bessel audio/bessel-main/tests/integration/test_render.py", line 36, in render
+    self.runcli(*args); return self.readwav(out),json.loads(report.read_text())
+    ~~~~~~~~~~~^^^^^^^
+  File "/Users/fc/Documents/bessel audio/bessel-main/tests/integration/test_render.py", line 11, in runcli
+    self.assertEqual(r.returncode == 0, ok, (r.returncode,r.stdout,r.stderr,args))
+    ~~~~~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+AssertionError: False != True : (1, '', 'bessel_render: rig compilation failed\nunimplemented node= port=: core not implemented\n', ('render', '--rig', PosixPath('tests/fixtures/rigs/identity.rig'), '--input', PosixPath('/var/folders/5n/pyt44xr55q33mrpqygcscc7c0000gn/T/tmper1yo7ce/in.wav'), '--output', PosixPath('/var/folders/5n/pyt44xr55q33mrpqygcscc7c0000gn/T/tmper1yo7ce/out.wav'), '--report', PosixPath('/var/folders/5n/pyt44xr55q33mrpqygcscc7c0000gn/T/tmper1yo7ce/report.json'), '--block-size', 3))
+
+======================================================================
+FAIL: test_json_paths_and_zero_frames (__main__.Tools.test_json_paths_and_zero_frames)
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "/Users/fc/Documents/bessel audio/bessel-main/tests/integration/test_render.py", line 77, in test_json_paths_and_zero_frames
+    self.runcli('render','--rig',ROOT/'tests/fixtures/rigs/identity.rig','--input',inp,'--output',out,'--report',report)
+    ~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/Users/fc/Documents/bessel audio/bessel-main/tests/integration/test_render.py", line 11, in runcli
+    self.assertEqual(r.returncode == 0, ok, (r.returncode,r.stdout,r.stderr,args))
+    ~~~~~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+AssertionError: False != True : (1, '', 'bessel_render: rig compilation failed\nunimplemented node= port=: core not implemented\n', ('render', '--rig', PosixPath('tests/fixtures/rigs/identity.rig'), '--input', PosixPath('/var/folders/5n/pyt44xr55q33mrpqygcscc7c0000gn/T/tmpgthjq1ei/in"\\quoted.wav'), '--output', PosixPath('/var/folders/5n/pyt44xr55q33mrpqygcscc7c0000gn/T/tmpgthjq1ei/out"\\quoted.wav'), '--report', PosixPath('/var/folders/5n/pyt44xr55q33mrpqygcscc7c0000gn/T/tmpgthjq1ei/report.json')))
+
+======================================================================
+FAIL: test_routing_order_parallel_and_delay (__main__.Tools.test_routing_order_parallel_and_delay)
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "/Users/fc/Documents/bessel audio/bessel-main/tests/integration/test_render.py", line 61, in test_routing_order_parallel_and_delay
+    (_,actual),_=self.render(ROOT/f'tests/fixtures/rigs/{fixture}.rig',inp,enable_test_modules=True)
+                 ~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/Users/fc/Documents/bessel audio/bessel-main/tests/integration/test_render.py", line 36, in render
+    self.runcli(*args); return self.readwav(out),json.loads(report.read_text())
+    ~~~~~~~~~~~^^^^^^^
+  File "/Users/fc/Documents/bessel audio/bessel-main/tests/integration/test_render.py", line 11, in runcli
+    self.assertEqual(r.returncode == 0, ok, (r.returncode,r.stdout,r.stderr,args))
+    ~~~~~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+AssertionError: False != True : (1, '', 'bessel_render: rig compilation failed\nunimplemented node= port=: core not implemented\n', ('render', '--rig', PosixPath('tests/fixtures/rigs/gain.rig'), '--input', PosixPath('/var/folders/5n/pyt44xr55q33mrpqygcscc7c0000gn/T/tmpkeip25zu/in.wav'), '--output', PosixPath('/var/folders/5n/pyt44xr55q33mrpqygcscc7c0000gn/T/tmpkeip25zu/out.wav'), '--report', PosixPath('/var/folders/5n/pyt44xr55q33mrpqygcscc7c0000gn/T/tmpkeip25zu/report.json'), '--enable-test-modules'))
+
+======================================================================
+FAIL: test_sanitize_and_test_module_gate (__main__.Tools.test_sanitize_and_test_module_gate)
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "/Users/fc/Documents/bessel audio/bessel-main/tests/integration/test_render.py", line 71, in test_sanitize_and_test_module_gate
+    (_,actual),rep=self.render(ROOT/'tests/fixtures/rigs/identity.rig',self.wav('badfloats.wav',[float('nan'),float('inf'),-.5]))
+                   ~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/Users/fc/Documents/bessel audio/bessel-main/tests/integration/test_render.py", line 36, in render
+    self.runcli(*args); return self.readwav(out),json.loads(report.read_text())
+    ~~~~~~~~~~~^^^^^^^
+  File "/Users/fc/Documents/bessel audio/bessel-main/tests/integration/test_render.py", line 11, in runcli
+    self.assertEqual(r.returncode == 0, ok, (r.returncode,r.stdout,r.stderr,args))
+    ~~~~~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+AssertionError: False != True : (1, '', 'bessel_render: rig compilation failed\nunimplemented node= port=: core not implemented\n', ('render', '--rig', PosixPath('tests/fixtures/rigs/identity.rig'), '--input', PosixPath('/var/folders/5n/pyt44xr55q33mrpqygcscc7c0000gn/T/tmpil33i2bn/badfloats.wav'), '--output', PosixPath('/var/folders/5n/pyt44xr55q33mrpqygcscc7c0000gn/T/tmpil33i2bn/out.wav'), '--report', PosixPath('/var/folders/5n/pyt44xr55q33mrpqygcscc7c0000gn/T/tmpil33i2bn/report.json')))
+
+----------------------------------------------------------------------
+Ran 10 tests in 0.298s
+
+FAILED (failures=4)

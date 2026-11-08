@@ -1,0 +1,4 @@
+STDOUT
+PASS: four configurations, 125 C++ + 19 CLI each, 12 stress reports, independent render and source/review identity
+
+STDERR

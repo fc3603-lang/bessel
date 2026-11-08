@@ -1,0 +1,186 @@
+{
+  "commands": 9,
+  "allExpected": false,
+  "records": [
+    {
+      "label": "binding-repro-build",
+      "command": [
+        "clang++",
+        "-std=c++20",
+        "-Wall",
+        "-Wextra",
+        "-Wpedantic",
+        "-Iinclude",
+        "outputs/validation/m3-2026-11-07/review-state/repro.cpp",
+        "src/persistence/state_codec.cpp",
+        "src/control/control_runtime.cpp",
+        "-o",
+        "build/m3-state-review/repro"
+      ],
+      "cwd": "/Users/fc/Documents/bessel audio/bessel-main",
+      "startedAt": "2026-11-07T19:41:12.100190+08:00",
+      "durationSeconds": 2.789243,
+      "exitCode": 1,
+      "expectedExitCode": 0,
+      "matchedExpectedExit": false,
+      "log": "binding-repro-build-20261107T194112100190.log",
+      "logSha256": "d3ec238cd32b8f372d1d0777c6c9250873f57bcb86ca00feb85a84c7a3d7a9e1"
+    },
+    {
+      "label": "binding-repro-build-linked",
+      "command": [
+        "clang++",
+        "-std=c++20",
+        "-Wall",
+        "-Wextra",
+        "-Wpedantic",
+        "-Iinclude",
+        "outputs/validation/m3-2026-11-07/review-state/repro.cpp",
+        "src/persistence/state_codec.cpp",
+        "src/control/control_runtime.cpp",
+        "src/engine/realtime_guard.cpp",
+        "-o",
+        "build/m3-state-review/repro"
+      ],
+      "cwd": "/Users/fc/Documents/bessel audio/bessel-main",
+      "startedAt": "2026-11-07T19:41:24.188527+08:00",
+      "durationSeconds": 3.06176,
+      "exitCode": 0,
+      "expectedExitCode": 0,
+      "matchedExpectedExit": true,
+      "log": "binding-repro-build-linked-20261107T194124188527.log",
+      "logSha256": "3cadabec897fd961a14ae0f164fbcc2d872da835fd7c259079ac6fab44594c72"
+    },
+    {
+      "label": "binding-repro",
+      "command": [
+        "build/m3-state-review/repro"
+      ],
+      "cwd": "/Users/fc/Documents/bessel audio/bessel-main",
+      "startedAt": "2026-11-07T19:41:27.348332+08:00",
+      "durationSeconds": 0.387817,
+      "exitCode": 1,
+      "expectedExitCode": 1,
+      "matchedExpectedExit": true,
+      "log": "binding-repro-20261107T194127348332.log",
+      "logSha256": "2a89ec970e0b209d765ba51aeff37332dd516fdac334e32c0baa756195332f85"
+    },
+    {
+      "label": "reverse-repro-build",
+      "command": [
+        "clang++",
+        "-std=c++20",
+        "-Wall",
+        "-Wextra",
+        "-Wpedantic",
+        "-Iinclude",
+        "outputs/validation/m3-2026-11-07/review-state/reverse-repro.cpp",
+        "src/persistence/state_codec.cpp",
+        "src/control/control_runtime.cpp",
+        "src/engine/realtime_guard.cpp",
+        "-o",
+        "build/m3-state-review/reverse-repro"
+      ],
+      "cwd": "/Users/fc/Documents/bessel audio/bessel-main",
+      "startedAt": "2026-11-08T00:31:38.008591+08:00",
+      "durationSeconds": 3.329274,
+      "exitCode": 0,
+      "expectedExitCode": 0,
+      "matchedExpectedExit": true,
+      "log": "reverse-repro-build-20261108T003138008591.log",
+      "logSha256": "3cadabec897fd961a14ae0f164fbcc2d872da835fd7c259079ac6fab44594c72"
+    },
+    {
+      "label": "reverse-repro",
+      "command": [
+        "build/m3-state-review/reverse-repro"
+      ],
+      "cwd": "/Users/fc/Documents/bessel audio/bessel-main",
+      "startedAt": "2026-11-08T00:31:41.435890+08:00",
+      "durationSeconds": 0.470847,
+      "exitCode": 1,
+      "expectedExitCode": 1,
+      "matchedExpectedExit": true,
+      "log": "reverse-repro-20261108T003141435890.log",
+      "logSha256": "c61d25cc6fe731e87aa27b2b40afe3752e81e81f3176ebe4399f0e9d2fa6cfb6"
+    },
+    {
+      "label": "fixed-binding-repro-build",
+      "command": [
+        "clang++",
+        "-std=c++20",
+        "-Wall",
+        "-Wextra",
+        "-Wpedantic",
+        "-Iinclude",
+        "outputs/validation/m3-2026-11-07/review-state/repro.cpp",
+        "src/persistence/state_codec.cpp",
+        "src/control/control_runtime.cpp",
+        "src/engine/realtime_guard.cpp",
+        "-o",
+        "build/m3-state-review/repro"
+      ],
+      "cwd": "/Users/fc/Documents/bessel audio/bessel-main",
+      "startedAt": "2026-11-08T00:47:39.572870+08:00",
+      "durationSeconds": 3.017114,
+      "exitCode": 0,
+      "expectedExitCode": 0,
+      "matchedExpectedExit": true,
+      "log": "fixed-binding-repro-build-20261108T004739572870.log",
+      "logSha256": "3cadabec897fd961a14ae0f164fbcc2d872da835fd7c259079ac6fab44594c72"
+    },
+    {
+      "label": "fixed-binding-repro",
+      "command": [
+        "build/m3-state-review/repro"
+      ],
+      "cwd": "/Users/fc/Documents/bessel audio/bessel-main",
+      "startedAt": "2026-11-08T00:47:42.687366+08:00",
+      "durationSeconds": 0.406694,
+      "exitCode": 0,
+      "expectedExitCode": 0,
+      "matchedExpectedExit": true,
+      "log": "fixed-binding-repro-20261108T004742687366.log",
+      "logSha256": "a37509d250d2652fe7ae6e6d391c95c617652fd970d4c206a8bee2571044bf37"
+    },
+    {
+      "label": "fixed-reverse-repro-build",
+      "command": [
+        "clang++",
+        "-std=c++20",
+        "-Wall",
+        "-Wextra",
+        "-Wpedantic",
+        "-Iinclude",
+        "outputs/validation/m3-2026-11-07/review-state/reverse-repro.cpp",
+        "src/persistence/state_codec.cpp",
+        "src/control/control_runtime.cpp",
+        "src/engine/realtime_guard.cpp",
+        "-o",
+        "build/m3-state-review/reverse-repro"
+      ],
+      "cwd": "/Users/fc/Documents/bessel audio/bessel-main",
+      "startedAt": "2026-11-08T00:47:43.203700+08:00",
+      "durationSeconds": 3.098616,
+      "exitCode": 0,
+      "expectedExitCode": 0,
+      "matchedExpectedExit": true,
+      "log": "fixed-reverse-repro-build-20261108T004743203700.log",
+      "logSha256": "3cadabec897fd961a14ae0f164fbcc2d872da835fd7c259079ac6fab44594c72"
+    },
+    {
+      "label": "fixed-reverse-repro",
+      "command": [
+        "build/m3-state-review/reverse-repro"
+      ],
+      "cwd": "/Users/fc/Documents/bessel audio/bessel-main",
+      "startedAt": "2026-11-08T00:47:46.404484+08:00",
+      "durationSeconds": 0.411394,
+      "exitCode": 0,
+      "expectedExitCode": 0,
+      "matchedExpectedExit": true,
+      "log": "fixed-reverse-repro-20261108T004746404484.log",
+      "logSha256": "2eba239ee80b5d66de9a37945fd72571111acea26e5fcc89aec6945829f8d3ca"
+    }
+  ]
+}

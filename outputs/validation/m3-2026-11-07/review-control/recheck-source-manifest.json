@@ -1,0 +1,14 @@
+{
+  "scope": "C1/C2/C3 and revision exhaustion only; independent macro state work excluded",
+  "sha256": {
+    "src/control/control_runtime.cpp": "abd9334bb8693c9bc77ac4211010603c18aef731ddd24a9a6ab919228db53a74",
+    "tests/unit/control_test.cpp": "ebb0958ee9705ab3cc60011b9c16548b4f3f4de0a37b993c47591ba54d031d1c",
+    "include/bessel/control/control_runtime.hpp": "8b43c0192ce0b53154b0d8cdc6095db71437e062454c722ce44c9eadc42ece92",
+    "include/bessel/control/README.md": "75b936611d90c3beb5726ce56b6a466d1e693c7fc5f9f1cbfbfcb5c4e01d3388",
+    "include/bessel/domain/control_document.hpp": "6dcb8eaf1268fbe4ffa66e6abcf327e53cb1270668bc86248de2963009273bbe",
+    ".superpowers/m3/control-fix-review.patch": "170e982e69221980ff16461901c07efcb8f707e8430666b1e2d59360d06b885d",
+    "outputs/validation/m3-2026-11-07/review-control/repros.cpp": "717894bf3824505d4e9fe1c98c2df3dfe0641427abd4b73c019bc46e8546f9f0"
+  },
+  "recorded_fix_source_hashes": "8b43c0192ce0b53154b0d8cdc6095db71437e062454c722ce44c9eadc42ece92  include/bessel/control/control_runtime.hpp\nabd9334bb8693c9bc77ac4211010603c18aef731ddd24a9a6ab919228db53a74  src/control/control_runtime.cpp\nebb0958ee9705ab3cc60011b9c16548b4f3f4de0a37b993c47591ba54d031d1c  tests/unit/control_test.cpp\n75b936611d90c3beb5726ce56b6a466d1e693c7fc5f9f1cbfbfcb5c4e01d3388  include/bessel/control/README.md\n8e1003447c9abd7435d32939f74a3a1ca4c19a24c9c53090ddea0afe33ab9feb  include/bessel/domain/control_document.hpp\n",
+  "binary_sha256": "7f8cdeb9eeabdb7af83e474baa65229f000b715a52b2d921c1eed3af63f94a92"
+}

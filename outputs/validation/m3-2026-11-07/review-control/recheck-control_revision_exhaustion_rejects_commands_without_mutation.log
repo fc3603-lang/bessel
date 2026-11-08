@@ -1,0 +1,2 @@
+PASS control_revision_exhaustion_rejects_commands_without_mutation
+1 cases, 0 failures

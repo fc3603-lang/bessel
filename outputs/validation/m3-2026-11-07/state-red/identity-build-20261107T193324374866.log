@@ -1,0 +1,10 @@
+STDOUT
+
+STDERR
+tests/integration/state_codec_test.cpp:140:52: warning: missing field 'temporaryNonce' initializer [-Wmissing-field-initializers]
+  140 |     CHECK(!atomicSave(file, "replacement", {failure}).empty());
+      |                                                    ^
+tests/integration/state_codec_test.cpp:142:62: warning: missing field 'temporaryNonce' initializer [-Wmissing-field-initializers]
+  142 |     CHECK(!atomicSave(dir / "absent", "replacement", {failure}).empty());
+      |                                                              ^
+2 warnings generated.

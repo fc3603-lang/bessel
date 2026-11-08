@@ -1,0 +1,7 @@
+{
+  "cwd": "/Users/fc/Documents/bessel audio/bessel-main",
+  "argv": [
+    "build/m4-device/device_session_tests_asan"
+  ],
+  "exit": 0
+}

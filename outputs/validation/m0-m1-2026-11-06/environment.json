@@ -1,0 +1,33 @@
+{
+  "recordedAt": "2026-11-06T23:25:21.939150+08:00",
+  "platform": "Darwin-25.2.0-arm64-arm-64bit-Mach-O",
+  "machine": "arm64",
+  "python": "3.14.6 (main, Jun 10 2026, 10:03:53) [Clang 21.0.0 (clang-2100.0.123.102)]",
+  "workingDirectory": "/Users/fc/Documents/bessel audio/bessel-main",
+  "git": {
+    "exitCode": 128,
+    "stdout": "",
+    "stderr": "fatal: not a git repository (or any of the parent directories): .git"
+  },
+  "compiler": {
+    "exitCode": 0,
+    "stdout": "Apple clang version 17.0.0 (clang-1700.6.3.2)\nTarget: arm64-apple-darwin25.2.0\nThread model: posix\nInstalledDir: /Applications/Xcode.app/Contents/Developer/Toolchains/XcodeDefault.xctoolchain/usr/bin",
+    "stderr": ""
+  },
+  "cmake": {
+    "exitCode": 0,
+    "stdout": "cmake version 4.3.3\n\nCMake suite maintained and supported by Kitware (kitware.com/cmake).",
+    "stderr": ""
+  },
+  "cpu": {
+    "exitCode": 1,
+    "stdout": "",
+    "stderr": "sysctl: sysctl fmt -1 1024 1: Operation not permitted"
+  },
+  "dependencies": {
+    "schemaVersion": 1,
+    "stage": "M0-M1",
+    "dependencies": [],
+    "notes": "Core and renderer use the C++20 standard library. Validation uses Python standard library, CMake/CTest and the installed C++ toolchain; tool versions are recorded per run. No JUCE, DSP backend, model, IR or SDK is bundled."
+  }
+}

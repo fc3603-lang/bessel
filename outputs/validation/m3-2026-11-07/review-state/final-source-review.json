@@ -1,0 +1,19 @@
+{
+  "fixPatchMatchesCurrent": {
+    "src/persistence/state_codec.cpp": true,
+    "tests/integration/state_codec_test.cpp": true,
+    "tests/integration/state_control_roundtrip_test.cpp": true
+  },
+  "sha256": {
+    "src/persistence/state_codec.cpp": "6380660134a811a170fcc32b832d6bcf5134ab69389dfed6cb05f7c942586b7a",
+    "tests/integration/state_codec_test.cpp": "6ded0e8dbe81f8bce77f8b082a82adf47afd40d3ff9255e20b2b322ffefd22e1",
+    "tests/integration/state_control_roundtrip_test.cpp": "7ce3e9f1ea4577c3a73da995c45be515d8eddc6f04c7842a59cb3f0924b0c5f0",
+    "include/bessel/persistence/state_codec.hpp": "44ed593e77e07d785a800ab699a1ecbb7a358c2f58ccdaed19f834bcb34f2588",
+    "include/bessel/domain/control_document.hpp": "8e1003447c9abd7435d32939f74a3a1ca4c19a24c9c53090ddea0afe33ab9feb",
+    "include/bessel/domain/parameter.hpp": "4df130a6969152223b97f1f00f60efb570165e26775ad44286482c1377841754",
+    "src/control/control_runtime.cpp": "abd9334bb8693c9bc77ac4211010603c18aef731ddd24a9a6ab919228db53a74",
+    "src/engine/realtime_guard.cpp": "2e99af9cbb7dbc5bc9861eabcbaa5bb030ea544f83991057198c0ac35f8540d5",
+    ".superpowers/m3/persistence-fix-review.patch": "4fd5bf0f9d106485616ad3fc8ac2788185e6ea31b78fedbfdc6378d3960fb585"
+  },
+  "scope": "Persistence fix recheck; runtime hashed as linked repro dependency only. Root owns Git/baseline and broader runtime validation."
+}

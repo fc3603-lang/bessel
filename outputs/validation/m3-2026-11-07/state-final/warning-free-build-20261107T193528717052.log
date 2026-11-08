@@ -1,0 +1,14 @@
+STDOUT
+[  3%] Building CXX object CMakeFiles/bessel_core.dir/src/engine/realtime_engine.cpp.o
+[  6%] Building CXX object CMakeFiles/bessel_core.dir/src/persistence/state_codec.cpp.o
+[ 10%] Linking CXX static library libbessel_core.a
+[ 27%] Built target bessel_core
+[ 31%] Linking CXX executable bin/bessel_render
+[ 41%] Built target bessel_render
+[ 44%] Building CXX object CMakeFiles/bessel_core_tests.dir/tests/integration/control_integration_test.cpp.o
+[ 48%] Building CXX object CMakeFiles/bessel_core_tests.dir/tests/integration/state_codec_test.cpp.o
+[ 51%] Building CXX object CMakeFiles/bessel_core_tests.dir/tests/integration/version_test.cpp.o
+[ 55%] Linking CXX executable bin/bessel_core_tests
+[100%] Built target bessel_core_tests
+
+STDERR

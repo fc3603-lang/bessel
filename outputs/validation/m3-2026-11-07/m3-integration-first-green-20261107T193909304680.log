@@ -1,0 +1,4 @@
+STDOUT
+
+STDERR
+[Errno 2] No such file or directory: 'build/m3-controller/bin/bessel_core_tests'

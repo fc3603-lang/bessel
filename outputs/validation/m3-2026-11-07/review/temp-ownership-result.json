@@ -1,0 +1,33 @@
+{
+  "binarySha256": "a17f504c3bc18ef4e78ee15c95ff1c9556ff30b4447a7783b7d98475c30c51f4",
+  "records": [
+    {
+      "command": [
+        "/Users/fc/Documents/bessel audio/bessel-main/build/core-debug/bin/bessel_core_tests",
+        "--case",
+        "state_sha_assets_atomic_real_readback"
+      ],
+      "cwd": "/Users/fc/Documents/bessel audio/bessel-main",
+      "TMPDIR": "/Users/fc/Documents/bessel audio/bessel-main/outputs/validation/m3-2026-11-07/review/review-owned-tmp-d30sghcj",
+      "exitCode": 0,
+      "sentinelPreserved": true,
+      "sentinel": "/Users/fc/Documents/bessel audio/bessel-main/outputs/validation/m3-2026-11-07/review/review-owned-tmp-d30sghcj/bessel-m3-state-test/preexisting-review-sentinel.txt",
+      "log": "/Users/fc/Documents/bessel audio/bessel-main/outputs/validation/m3-2026-11-07/review/state_sha_assets_atomic_real_readback-ownership.log",
+      "logSha256": "25799ba3e16a28d3e76709b6ca914ac79374528823bf85bdfd75a5771ebc423b"
+    },
+    {
+      "command": [
+        "/Users/fc/Documents/bessel audio/bessel-main/build/core-debug/bin/bessel_core_tests",
+        "--case",
+        "state_atomic_preserves_foreign_colliding_temporary_file"
+      ],
+      "cwd": "/Users/fc/Documents/bessel audio/bessel-main",
+      "TMPDIR": "/Users/fc/Documents/bessel audio/bessel-main/outputs/validation/m3-2026-11-07/review/review-owned-tmp-6abphne8",
+      "exitCode": 0,
+      "sentinelPreserved": true,
+      "sentinel": "/Users/fc/Documents/bessel audio/bessel-main/outputs/validation/m3-2026-11-07/review/review-owned-tmp-6abphne8/bessel-m3-collision/preexisting-review-sentinel.txt",
+      "log": "/Users/fc/Documents/bessel audio/bessel-main/outputs/validation/m3-2026-11-07/review/state_atomic_preserves_foreign_colliding_temporary_file-ownership.log",
+      "logSha256": "1c36fd51e42154050abced22518be046366f323be4bde93f29d60070b816e912"
+    }
+  ]
+}

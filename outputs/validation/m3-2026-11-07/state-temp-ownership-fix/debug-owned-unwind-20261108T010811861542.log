@@ -1,0 +1,5 @@
+STDOUT
+PASS state_owned_temporary_directory_cleans_up_after_assertion_exception
+1 cases, 0 failures
+
+STDERR

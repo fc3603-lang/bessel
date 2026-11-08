@@ -1,0 +1,5 @@
+STDOUT
+1 cases, 1 failures
+
+STDERR
+FAIL state_orphan_host_target_validity_survives_persistence_and_identity: /Users/fc/Documents/bessel audio/bessel-main/tests/integration/state_codec_test.cpp:287: !decoded.value->controls.hostSlots[0].targetValid

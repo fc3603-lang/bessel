@@ -1,0 +1,5 @@
+STDOUT
+PASS state_binding_identity_tuple_roundtrips_production_frame
+1 cases, 0 failures
+
+STDERR

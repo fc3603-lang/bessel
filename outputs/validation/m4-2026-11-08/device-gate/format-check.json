@@ -1,0 +1,13 @@
+{
+  "cwd": "/Users/fc/Documents/bessel audio/bessel-main",
+  "argv": [
+    "/Applications/Xcode.app/Contents/Developer/Toolchains/XcodeDefault.xctoolchain/usr/bin/clang-format",
+    "--dry-run",
+    "--Werror",
+    "-style={BasedOnStyle: LLVM, IndentWidth: 4, ColumnLimit: 100, SortIncludes: Never}",
+    "include/bessel/desktop/device_session.hpp",
+    "src/desktop/device_session.cpp",
+    "tests/desktop/device_session_test.cpp"
+  ],
+  "exit": 0
+}

@@ -1,0 +1,2 @@
+FAIL transaction_cancelled_inflight_preparation_keeps_repository_lease_until_completion: /Users/fc/Documents/bessel audio/bessel-main/tests/unit/transaction_test.cpp:95: e.beginRequest({2,{},"gain-rig"}).outcome==RequestOutcome::busy
+1 cases, 1 failures

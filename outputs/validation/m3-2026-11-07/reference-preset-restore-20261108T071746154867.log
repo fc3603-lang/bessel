@@ -1,0 +1,4 @@
+STDOUT
+{"rigId":"state-fixture","scene":"A","generation":1,"controlRevision":1,"macroHasValue":false,"macroPosition":0,"frames":128,"sampleRate":48000,"channels":1,"pendingDraftApplied":false,"samplesSha256":"02722f124d0f1736a9dd7c4ddcd05630dcf16ee1ce3454e9a876005ce005d4ac"}
+
+STDERR

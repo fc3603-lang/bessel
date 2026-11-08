@@ -1,0 +1,34 @@
+[
+  {
+    "command": [
+      "build/m3-control-review/repros",
+      "metadata"
+    ],
+    "exit_code": 1,
+    "output": "budget=1048576 ignored_address_bytes=8388608 compile_accepted=1\nretained_address_bytes=8388608\n"
+  },
+  {
+    "command": [
+      "build/m3-control-review/repros",
+      "adopt"
+    ],
+    "exit_code": 1,
+    "output": "host_slots=0 gain=8 source=3 expected_gain=2 expected_source=1\n"
+  },
+  {
+    "command": [
+      "build/m3-control-review/repros",
+      "invalid-host"
+    ],
+    "exit_code": 1,
+    "output": "after_semantic_change=2 after_unrelated_transition=8 expected=2 retained_slots=1\n"
+  },
+  {
+    "command": [
+      "build/m3-control-review/repros",
+      "invalid-host-restore"
+    ],
+    "exit_code": 1,
+    "output": "saved_gain=2 restored_gain=8 expected=2\n"
+  }
+]

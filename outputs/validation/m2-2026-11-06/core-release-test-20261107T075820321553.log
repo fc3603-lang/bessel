@@ -1,0 +1,46 @@
+STDOUT
+Test project /Users/fc/Documents/bessel audio/bessel-main/build/core-release
+      Start  1: core_smoke
+ 1/12 Test  #1: core_smoke .......................   Passed    0.38 sec
+      Start  2: core_graph
+ 2/12 Test  #2: core_graph .......................   Passed    0.01 sec
+      Start  3: core_blocks
+ 3/12 Test  #3: core_blocks ......................   Passed    0.01 sec
+      Start  4: core_latency
+ 4/12 Test  #4: core_latency .....................   Passed    0.00 sec
+      Start  5: core_parameters
+ 5/12 Test  #5: core_parameters ..................   Passed    0.00 sec
+      Start  6: core_process
+ 6/12 Test  #6: core_process .....................   Passed    0.00 sec
+      Start  7: core_queue
+ 7/12 Test  #7: core_queue .......................   Passed    0.01 sec
+      Start  8: core_guard
+ 8/12 Test  #8: core_guard .......................   Passed    0.01 sec
+      Start  9: core_transaction
+ 9/12 Test  #9: core_transaction .................   Passed    0.01 sec
+      Start 10: core_service
+10/12 Test #10: core_service .....................   Passed    0.01 sec
+      Start 11: core_stress
+11/12 Test #11: core_stress ......................   Passed    0.12 sec
+      Start 12: offline_tools
+12/12 Test #12: offline_tools ....................   Passed    0.69 sec
+
+100% tests passed, 0 tests failed out of 12
+
+Label Time Summary:
+blocks         =   0.01 sec*proc (1 test)
+graph          =   0.01 sec*proc (1 test)
+guard          =   0.01 sec*proc (1 test)
+latency        =   0.00 sec*proc (1 test)
+parameters     =   0.00 sec*proc (1 test)
+process        =   0.00 sec*proc (1 test)
+queue          =   0.01 sec*proc (1 test)
+service        =   0.01 sec*proc (1 test)
+smoke          =   1.06 sec*proc (2 tests)
+stress         =   0.12 sec*proc (1 test)
+tools          =   0.69 sec*proc (1 test)
+transaction    =   0.01 sec*proc (1 test)
+
+Total Test time (real) =   1.24 sec
+
+STDERR

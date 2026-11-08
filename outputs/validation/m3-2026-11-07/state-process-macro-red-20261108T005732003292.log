@@ -1,0 +1,112 @@
+STDOUT
+
+STDERR
+EEEE
+======================================================================
+ERROR: test_bad_or_newer_state_does_not_overwrite_existing_output (__main__.StateProcesses.test_bad_or_newer_state_does_not_overwrite_existing_output)
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "/Users/fc/Documents/bessel audio/bessel-main/tests/integration/test_state_process.py", line 19, in setUp
+    result = self.run_probe("--fixture", self.directory)
+  File "/Users/fc/Documents/bessel audio/bessel-main/tests/integration/test_state_process.py", line 23, in run_probe
+    return subprocess.run([str(PROBE), *map(str, args)], capture_output=True, text=True, timeout=25)
+           ~~~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/opt/homebrew/Cellar/python@3.14/3.14.6/Frameworks/Python.framework/Versions/3.14/lib/python3.14/subprocess.py", line 555, in run
+    with Popen(*popenargs, **kwargs) as process:
+         ~~~~~^^^^^^^^^^^^^^^^^^^^^^
+  File "/opt/homebrew/Cellar/python@3.14/3.14.6/Frameworks/Python.framework/Versions/3.14/lib/python3.14/subprocess.py", line 1039, in __init__
+    self._execute_child(args, executable, preexec_fn, close_fds,
+    ~~~~~~~~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+                        pass_fds, cwd, env,
+                        ^^^^^^^^^^^^^^^^^^^
+    ...<5 lines>...
+                        gid, gids, uid, umask,
+                        ^^^^^^^^^^^^^^^^^^^^^^
+                        start_new_session, process_group)
+                        ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/opt/homebrew/Cellar/python@3.14/3.14.6/Frameworks/Python.framework/Versions/3.14/lib/python3.14/subprocess.py", line 1990, in _execute_child
+    raise child_exception_type(errno_num, err_msg, err_filename)
+FileNotFoundError: [Errno 2] No such file or directory: '/Users/fc/Documents/bessel audio/bessel-main/build/core-debug/bin/bessel_state_probe'
+
+======================================================================
+ERROR: test_daw_restore_in_separate_process_reproduces_actual_samples (__main__.StateProcesses.test_daw_restore_in_separate_process_reproduces_actual_samples)
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "/Users/fc/Documents/bessel audio/bessel-main/tests/integration/test_state_process.py", line 19, in setUp
+    result = self.run_probe("--fixture", self.directory)
+  File "/Users/fc/Documents/bessel audio/bessel-main/tests/integration/test_state_process.py", line 23, in run_probe
+    return subprocess.run([str(PROBE), *map(str, args)], capture_output=True, text=True, timeout=25)
+           ~~~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/opt/homebrew/Cellar/python@3.14/3.14.6/Frameworks/Python.framework/Versions/3.14/lib/python3.14/subprocess.py", line 555, in run
+    with Popen(*popenargs, **kwargs) as process:
+         ~~~~~^^^^^^^^^^^^^^^^^^^^^^
+  File "/opt/homebrew/Cellar/python@3.14/3.14.6/Frameworks/Python.framework/Versions/3.14/lib/python3.14/subprocess.py", line 1039, in __init__
+    self._execute_child(args, executable, preexec_fn, close_fds,
+    ~~~~~~~~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+                        pass_fds, cwd, env,
+                        ^^^^^^^^^^^^^^^^^^^
+    ...<5 lines>...
+                        gid, gids, uid, umask,
+                        ^^^^^^^^^^^^^^^^^^^^^^
+                        start_new_session, process_group)
+                        ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/opt/homebrew/Cellar/python@3.14/3.14.6/Frameworks/Python.framework/Versions/3.14/lib/python3.14/subprocess.py", line 1990, in _execute_child
+    raise child_exception_type(errno_num, err_msg, err_filename)
+FileNotFoundError: [Errno 2] No such file or directory: '/Users/fc/Documents/bessel audio/bessel-main/build/core-debug/bin/bessel_state_probe'
+
+======================================================================
+ERROR: test_native_restore_accepts_unicode_paths_without_ui (__main__.StateProcesses.test_native_restore_accepts_unicode_paths_without_ui)
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "/Users/fc/Documents/bessel audio/bessel-main/tests/integration/test_state_process.py", line 19, in setUp
+    result = self.run_probe("--fixture", self.directory)
+  File "/Users/fc/Documents/bessel audio/bessel-main/tests/integration/test_state_process.py", line 23, in run_probe
+    return subprocess.run([str(PROBE), *map(str, args)], capture_output=True, text=True, timeout=25)
+           ~~~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/opt/homebrew/Cellar/python@3.14/3.14.6/Frameworks/Python.framework/Versions/3.14/lib/python3.14/subprocess.py", line 555, in run
+    with Popen(*popenargs, **kwargs) as process:
+         ~~~~~^^^^^^^^^^^^^^^^^^^^^^
+  File "/opt/homebrew/Cellar/python@3.14/3.14.6/Frameworks/Python.framework/Versions/3.14/lib/python3.14/subprocess.py", line 1039, in __init__
+    self._execute_child(args, executable, preexec_fn, close_fds,
+    ~~~~~~~~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+                        pass_fds, cwd, env,
+                        ^^^^^^^^^^^^^^^^^^^
+    ...<5 lines>...
+                        gid, gids, uid, umask,
+                        ^^^^^^^^^^^^^^^^^^^^^^
+                        start_new_session, process_group)
+                        ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/opt/homebrew/Cellar/python@3.14/3.14.6/Frameworks/Python.framework/Versions/3.14/lib/python3.14/subprocess.py", line 1990, in _execute_child
+    raise child_exception_type(errno_num, err_msg, err_filename)
+FileNotFoundError: [Errno 2] No such file or directory: '/Users/fc/Documents/bessel audio/bessel-main/build/core-debug/bin/bessel_state_probe'
+
+======================================================================
+ERROR: test_preset_save_excludes_temporary_stomp_and_restores_default_scene (__main__.StateProcesses.test_preset_save_excludes_temporary_stomp_and_restores_default_scene)
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "/Users/fc/Documents/bessel audio/bessel-main/tests/integration/test_state_process.py", line 19, in setUp
+    result = self.run_probe("--fixture", self.directory)
+  File "/Users/fc/Documents/bessel audio/bessel-main/tests/integration/test_state_process.py", line 23, in run_probe
+    return subprocess.run([str(PROBE), *map(str, args)], capture_output=True, text=True, timeout=25)
+           ~~~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/opt/homebrew/Cellar/python@3.14/3.14.6/Frameworks/Python.framework/Versions/3.14/lib/python3.14/subprocess.py", line 555, in run
+    with Popen(*popenargs, **kwargs) as process:
+         ~~~~~^^^^^^^^^^^^^^^^^^^^^^
+  File "/opt/homebrew/Cellar/python@3.14/3.14.6/Frameworks/Python.framework/Versions/3.14/lib/python3.14/subprocess.py", line 1039, in __init__
+    self._execute_child(args, executable, preexec_fn, close_fds,
+    ~~~~~~~~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+                        pass_fds, cwd, env,
+                        ^^^^^^^^^^^^^^^^^^^
+    ...<5 lines>...
+                        gid, gids, uid, umask,
+                        ^^^^^^^^^^^^^^^^^^^^^^
+                        start_new_session, process_group)
+                        ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/opt/homebrew/Cellar/python@3.14/3.14.6/Frameworks/Python.framework/Versions/3.14/lib/python3.14/subprocess.py", line 1990, in _execute_child
+    raise child_exception_type(errno_num, err_msg, err_filename)
+FileNotFoundError: [Errno 2] No such file or directory: '/Users/fc/Documents/bessel audio/bessel-main/build/core-debug/bin/bessel_state_probe'
+
+----------------------------------------------------------------------
+Ran 4 tests in 0.012s
+
+FAILED (errors=4)

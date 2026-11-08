@@ -1,0 +1,32 @@
+{
+  "ownedSourceMatches": 6,
+  "patchMatchesBaselineAndCurrent": true,
+  "validatedLogHashes": 10,
+  "contextArtifacts": {
+    "build/m4-host-control/bin/bessel_core_tests": {
+      "recorded": "e6b3a695e3bbd668408b08829419e0a74d06cc471e4fe47b112b4830671da286",
+      "current": "e6b3a695e3bbd668408b08829419e0a74d06cc471e4fe47b112b4830671da286",
+      "matches": true
+    },
+    "build/m4-host-control/CMakeCache.txt": {
+      "recorded": "a5764d6fd780f4d366a8db062bdf14518e08f35d7f6bbfc8d48d7589f1a74450",
+      "current": "a5764d6fd780f4d366a8db062bdf14518e08f35d7f6bbfc8d48d7589f1a74450",
+      "matches": true
+    },
+    "tests/support/allocation_probe.cpp": {
+      "recorded": "512bdfb4dd114b9de7d0b3abb25d3330d1345d77f07d95566d4b4579ffee93ff",
+      "current": "c74293bb6bb65eddcd7627751a23580945e34be82670e4c18bc67757b5593853",
+      "matches": false
+    },
+    "CMakeLists.txt": {
+      "recorded": "ebe36c61220fbd386c69e9ddc25467c081a277249d4b3e37a9d64b3871ffa700",
+      "current": "fb4bf61a68bab813e3b94d6984b9b58cc0443840c47eed623cd0c44b14107a6d",
+      "matches": false
+    }
+  },
+  "runtimeSuitesRerun": false,
+  "sourceEdits": false,
+  "specCompliance": "PASS",
+  "taskQuality": "PASS",
+  "findings": []
+}

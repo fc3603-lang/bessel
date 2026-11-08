@@ -1,0 +1,277 @@
+{
+  "commands": 14,
+  "allExpected": true,
+  "records": [
+    {
+      "label": "configure",
+      "command": [
+        "cmake",
+        "-S",
+        ".",
+        "-B",
+        "build/m3-state",
+        "-DCMAKE_BUILD_TYPE=Debug"
+      ],
+      "cwd": "/Users/fc/Documents/bessel audio/bessel-main",
+      "startedAt": "2026-11-07T19:25:50.484950+08:00",
+      "durationSeconds": 0.747883,
+      "exitCode": 0,
+      "expectedExitCode": 0,
+      "matchedExpectedExit": true,
+      "log": "configure-20261107T192550484950.log",
+      "logSha256": "c48700564fe2394c3fd0f75c31222a95dcf6ee62cd4c87099540f424d959bc08"
+    },
+    {
+      "label": "build",
+      "command": [
+        "cmake",
+        "--build",
+        "build/m3-state",
+        "-j",
+        "2"
+      ],
+      "cwd": "/Users/fc/Documents/bessel audio/bessel-main",
+      "startedAt": "2026-11-07T19:25:51.291646+08:00",
+      "durationSeconds": 9.301652,
+      "exitCode": 0,
+      "expectedExitCode": 0,
+      "matchedExpectedExit": true,
+      "log": "build-20261107T192551291646.log",
+      "logSha256": "6d3f7204820fa15fc4a9bcb69cf7a5c4abc4b4a34971eb4bb3418a1818116d3e"
+    },
+    {
+      "label": "state",
+      "command": [
+        "build/m3-state/bin/bessel_core_tests",
+        "--group",
+        "state"
+      ],
+      "cwd": "/Users/fc/Documents/bessel audio/bessel-main",
+      "startedAt": "2026-11-07T19:26:00.653947+08:00",
+      "durationSeconds": 0.423248,
+      "exitCode": 1,
+      "expectedExitCode": 1,
+      "matchedExpectedExit": true,
+      "log": "state-20261107T192600653947.log",
+      "logSha256": "bddaeff78d7254b0991fbd9a90b999d07539749ddbf98974c9272d08ae8f744b"
+    },
+    {
+      "label": "version",
+      "command": [
+        "build/m3-state/bin/bessel_core_tests",
+        "--group",
+        "version"
+      ],
+      "cwd": "/Users/fc/Documents/bessel audio/bessel-main",
+      "startedAt": "2026-11-07T19:26:01.137511+08:00",
+      "durationSeconds": 0.007656,
+      "exitCode": 1,
+      "expectedExitCode": 1,
+      "matchedExpectedExit": true,
+      "log": "version-20261107T192601137511.log",
+      "logSha256": "70159ed3f226c96392ad7b0868778dd36f1fc224bbc676365dc46ba255b3ff44"
+    },
+    {
+      "label": "edge-build",
+      "command": [
+        "cmake",
+        "--build",
+        "build/m3-state",
+        "-j",
+        "2"
+      ],
+      "cwd": "/Users/fc/Documents/bessel audio/bessel-main",
+      "startedAt": "2026-11-07T19:29:08.138288+08:00",
+      "durationSeconds": 2.682027,
+      "exitCode": 0,
+      "expectedExitCode": 0,
+      "matchedExpectedExit": true,
+      "log": "edge-build-20261107T192908138288.log",
+      "logSha256": "5cf32897000345fcb9dfa4ef7d6ff705d90b7923b458f51e14a4e4a745ad1818"
+    },
+    {
+      "label": "edge-state",
+      "command": [
+        "build/m3-state/bin/bessel_core_tests",
+        "--group",
+        "state"
+      ],
+      "cwd": "/Users/fc/Documents/bessel audio/bessel-main",
+      "startedAt": "2026-11-07T19:29:10.877827+08:00",
+      "durationSeconds": 0.411066,
+      "exitCode": 1,
+      "expectedExitCode": 1,
+      "matchedExpectedExit": true,
+      "log": "edge-state-20261107T192910877827.log",
+      "logSha256": "9f71f5cde40b7f508fdeb33f10ee9922a52ae61b1718b9273545336a1c19dd98"
+    },
+    {
+      "label": "bounds-build",
+      "command": [
+        "clang++",
+        "-std=c++20",
+        "-Wall",
+        "-Wextra",
+        "-Wpedantic",
+        "-Iinclude",
+        "-Itests",
+        "tests/test_main.cpp",
+        "tests/integration/state_codec_test.cpp",
+        "tests/integration/version_test.cpp",
+        "src/persistence/state_codec.cpp",
+        "-o",
+        "build/m3-state/bin/bessel_state_tests"
+      ],
+      "cwd": "/Users/fc/Documents/bessel audio/bessel-main",
+      "startedAt": "2026-11-07T19:30:44.135307+08:00",
+      "durationSeconds": 2.959716,
+      "exitCode": 0,
+      "expectedExitCode": 0,
+      "matchedExpectedExit": true,
+      "log": "bounds-build-20261107T193044135307.log",
+      "logSha256": "3cadabec897fd961a14ae0f164fbcc2d872da835fd7c259079ac6fab44594c72"
+    },
+    {
+      "label": "bounds-state",
+      "command": [
+        "build/m3-state/bin/bessel_state_tests",
+        "--case",
+        "state_canonicalization_and_macro_fanout_budget"
+      ],
+      "cwd": "/Users/fc/Documents/bessel audio/bessel-main",
+      "startedAt": "2026-11-07T19:30:55.054406+08:00",
+      "durationSeconds": 1.144739,
+      "exitCode": 1,
+      "expectedExitCode": 1,
+      "matchedExpectedExit": true,
+      "log": "bounds-state-20261107T193055054406.log",
+      "logSha256": "6e2794b9e8dde041dd43d9fed1767d8c7213a11c1452bdb88eb93502aeac6dc6"
+    },
+    {
+      "label": "fanout-build",
+      "command": [
+        "clang++",
+        "-std=c++20",
+        "-Wall",
+        "-Wextra",
+        "-Wpedantic",
+        "-Iinclude",
+        "-Itests",
+        "tests/test_main.cpp",
+        "tests/integration/state_codec_test.cpp",
+        "tests/integration/version_test.cpp",
+        "src/persistence/state_codec.cpp",
+        "-o",
+        "build/m3-state/bin/bessel_state_tests"
+      ],
+      "cwd": "/Users/fc/Documents/bessel audio/bessel-main",
+      "startedAt": "2026-11-07T19:31:04.645572+08:00",
+      "durationSeconds": 2.93959,
+      "exitCode": 0,
+      "expectedExitCode": 0,
+      "matchedExpectedExit": true,
+      "log": "fanout-build-20261107T193104645572.log",
+      "logSha256": "3cadabec897fd961a14ae0f164fbcc2d872da835fd7c259079ac6fab44594c72"
+    },
+    {
+      "label": "fanout-state",
+      "command": [
+        "build/m3-state/bin/bessel_state_tests",
+        "--case",
+        "state_macro_fanout_budget"
+      ],
+      "cwd": "/Users/fc/Documents/bessel audio/bessel-main",
+      "startedAt": "2026-11-07T19:31:14.172952+08:00",
+      "durationSeconds": 0.407015,
+      "exitCode": 1,
+      "expectedExitCode": 1,
+      "matchedExpectedExit": true,
+      "log": "fanout-state-20261107T193114172952.log",
+      "logSha256": "35a789715235f82bb136c332d15c87f7c8391c527c90d03749c77250ec2f36ca"
+    },
+    {
+      "label": "collision-build",
+      "command": [
+        "clang++",
+        "-std=c++20",
+        "-Wall",
+        "-Wextra",
+        "-Wpedantic",
+        "-Iinclude",
+        "-Itests",
+        "tests/test_main.cpp",
+        "tests/integration/state_codec_test.cpp",
+        "tests/integration/version_test.cpp",
+        "src/persistence/state_codec.cpp",
+        "-o",
+        "build/m3-state/bin/bessel_state_tests"
+      ],
+      "cwd": "/Users/fc/Documents/bessel audio/bessel-main",
+      "startedAt": "2026-11-07T19:32:24.148284+08:00",
+      "durationSeconds": 3.052019,
+      "exitCode": 0,
+      "expectedExitCode": 0,
+      "matchedExpectedExit": true,
+      "log": "collision-build-20261107T193224148284.log",
+      "logSha256": "7999864ea12e49f98258b8b15a54ca855280677761a027e439e77c87cfc26339"
+    },
+    {
+      "label": "collision-state",
+      "command": [
+        "build/m3-state/bin/bessel_state_tests",
+        "--case",
+        "state_atomic_preserves_foreign_colliding_temporary_file"
+      ],
+      "cwd": "/Users/fc/Documents/bessel audio/bessel-main",
+      "startedAt": "2026-11-07T19:32:32.122945+08:00",
+      "durationSeconds": 0.382852,
+      "exitCode": 1,
+      "expectedExitCode": 1,
+      "matchedExpectedExit": true,
+      "log": "collision-state-20261107T193232122945.log",
+      "logSha256": "53ccb60421f882febc0c46e9af1b36523cac2f131274132cf62ad25299028b66"
+    },
+    {
+      "label": "identity-build",
+      "command": [
+        "clang++",
+        "-std=c++20",
+        "-Wall",
+        "-Wextra",
+        "-Wpedantic",
+        "-Iinclude",
+        "-Itests",
+        "tests/test_main.cpp",
+        "tests/integration/state_codec_test.cpp",
+        "tests/integration/version_test.cpp",
+        "src/persistence/state_codec.cpp",
+        "-o",
+        "build/m3-state/bin/bessel_state_tests"
+      ],
+      "cwd": "/Users/fc/Documents/bessel audio/bessel-main",
+      "startedAt": "2026-11-07T19:33:24.374866+08:00",
+      "durationSeconds": 3.022654,
+      "exitCode": 0,
+      "expectedExitCode": 0,
+      "matchedExpectedExit": true,
+      "log": "identity-build-20261107T193324374866.log",
+      "logSha256": "38d7b114df841c9ae0ab9925df55066e00c83ae7da59281eafee4cbd535d066c"
+    },
+    {
+      "label": "identity-state",
+      "command": [
+        "build/m3-state/bin/bessel_state_tests",
+        "--case",
+        "state_copy_reserves_orphan_identities_and_generates_distinct_ids"
+      ],
+      "cwd": "/Users/fc/Documents/bessel audio/bessel-main",
+      "startedAt": "2026-11-07T19:33:38.278147+08:00",
+      "durationSeconds": 0.39663,
+      "exitCode": 1,
+      "expectedExitCode": 1,
+      "matchedExpectedExit": true,
+      "log": "identity-state-20261107T193338278147.log",
+      "logSha256": "6db2f1db3bc4f28bd8a78c3d8c0c7981c16e9b8c074d4a36f02a2c18625b1363"
+    }
+  ]
+}

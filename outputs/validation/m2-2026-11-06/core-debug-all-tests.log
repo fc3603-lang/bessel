@@ -1,0 +1,294 @@
+Start testing: Nov 07 07:58 CST
+----------------------------------------------------------
+1/12 Testing: core_smoke
+1/12 Test: core_smoke
+Command: "/Users/fc/Documents/bessel audio/bessel-main/build/core-debug/bin/bessel_core_tests" "--group" "smoke"
+Directory: /Users/fc/Documents/bessel audio/bessel-main/build/core-debug
+"core_smoke" start time: Nov 07 07:58 CST
+Output:
+----------------------------------------------------------
+PASS identity_preserves_real_samples
+PASS unconnected_outputs_are_silent
+PASS nonfinite_input_is_sanitized_and_counted
+PASS unprepared_engine_silences_without_crashing
+4 cases, 0 failures
+<end of output>
+Test time =   0.40 sec
+----------------------------------------------------------
+Test Passed.
+"core_smoke" end time: Nov 07 07:58 CST
+"core_smoke" time elapsed: 00:00:00
+----------------------------------------------------------
+
+2/12 Testing: core_graph
+2/12 Test: core_graph
+Command: "/Users/fc/Documents/bessel audio/bessel-main/build/core-debug/bin/bessel_core_tests" "--group" "graph"
+Directory: /Users/fc/Documents/bessel audio/bessel-main/build/core-debug
+"core_graph" start time: Nov 07 07:58 CST
+Output:
+----------------------------------------------------------
+PASS graph_noncommuting_order_and_layout
+PASS graph_split_merge_polarity_and_unconnected
+PASS graph_explicit_channel_conversion
+PASS graph_four_interface_routes_and_output_conflicts
+PASS graph_structured_rejections
+PASS graph_audio_and_sidechain_cycles
+PASS graph_audio_source_can_feed_explicit_sidechain_input
+PASS graph_exact_sample_budget_and_preflight_factory_guard
+PASS graph_shared_input_endpoints_are_allowed
+9 cases, 0 failures
+<end of output>
+Test time =   0.01 sec
+----------------------------------------------------------
+Test Passed.
+"core_graph" end time: Nov 07 07:58 CST
+"core_graph" time elapsed: 00:00:00
+----------------------------------------------------------
+
+3/12 Testing: core_blocks
+3/12 Test: core_blocks
+Command: "/Users/fc/Documents/bessel audio/bessel-main/build/core-debug/bin/bessel_core_tests" "--group" "blocks"
+Directory: /Users/fc/Documents/bessel audio/bessel-main/build/core-debug
+"core_blocks" start time: Nov 07 07:58 CST
+Output:
+----------------------------------------------------------
+PASS block_full_rate_size_matrix_and_variable
+PASS block_nonfinite_input_and_internal_output
+PASS block_prepare_reset_and_invalid_spec_preserve
+3 cases, 0 failures
+<end of output>
+Test time =   0.01 sec
+----------------------------------------------------------
+Test Passed.
+"core_blocks" end time: Nov 07 07:58 CST
+"core_blocks" time elapsed: 00:00:00
+----------------------------------------------------------
+
+4/12 Testing: core_latency
+4/12 Test: core_latency
+Command: "/Users/fc/Documents/bessel audio/bessel-main/build/core-debug/bin/bessel_core_tests" "--group" "latency"
+Directory: /Users/fc/Documents/bessel audio/bessel-main/build/core-debug
+"core_latency" start time: Nov 07 07:58 CST
+Output:
+----------------------------------------------------------
+PASS latency_parallel_17_samples_compensated
+PASS latency_intentional_delay_retains_240_samples
+PASS latency_multiple_outputs_align_algorithm_only
+PASS latency_independent_instances_failed_load_history_and_zero
+4 cases, 0 failures
+<end of output>
+Test time =   0.01 sec
+----------------------------------------------------------
+Test Passed.
+"core_latency" end time: Nov 07 07:58 CST
+"core_latency" time elapsed: 00:00:00
+----------------------------------------------------------
+
+5/12 Testing: core_parameters
+5/12 Test: core_parameters
+Command: "/Users/fc/Documents/bessel audio/bessel-main/build/core-debug/bin/bessel_core_tests" "--group" "parameters"
+Directory: /Users/fc/Documents/bessel audio/bessel-main/build/core-debug
+"core_parameters" start time: Nov 07 07:58 CST
+Output:
+----------------------------------------------------------
+PASS parameter_events_exact_across_segments
+PASS parameter_invalid_event_policy_and_zero_frames
+2 cases, 0 failures
+<end of output>
+Test time =   0.01 sec
+----------------------------------------------------------
+Test Passed.
+"core_parameters" end time: Nov 07 07:58 CST
+"core_parameters" time elapsed: 00:00:00
+----------------------------------------------------------
+
+6/12 Testing: core_process
+6/12 Test: core_process
+Command: "/Users/fc/Documents/bessel audio/bessel-main/build/core-debug/bin/bessel_core_tests" "--group" "process"
+Directory: /Users/fc/Documents/bessel audio/bessel-main/build/core-debug
+"core_process" start time: Nov 07 07:58 CST
+Output:
+----------------------------------------------------------
+PASS process_does_not_allocate_or_deallocate_across_chunks_and_events
+PASS in_place_cross_channel_mapping_preloads_all_inputs
+PASS null_or_absent_inputs_and_unmapped_outputs_are_silent
+3 cases, 0 failures
+<end of output>
+Test time =   0.01 sec
+----------------------------------------------------------
+Test Passed.
+"core_process" end time: Nov 07 07:58 CST
+"core_process" time elapsed: 00:00:00
+----------------------------------------------------------
+
+7/12 Testing: core_queue
+7/12 Test: core_queue
+Command: "/Users/fc/Documents/bessel audio/bessel-main/build/core-debug/bin/bessel_core_tests" "--group" "queue"
+Directory: /Users/fc/Documents/bessel audio/bessel-main/build/core-debug
+"core_queue" start time: Nov 07 07:58 CST
+Output:
+----------------------------------------------------------
+PASS queue_single_slot_full_and_wraparound
+PASS queue_fifo_and_invalid_capacity
+PASS queue_real_concurrent_fifo
+3 cases, 0 failures
+<end of output>
+Test time =   0.01 sec
+----------------------------------------------------------
+Test Passed.
+"core_queue" end time: Nov 07 07:58 CST
+"core_queue" time elapsed: 00:00:00
+----------------------------------------------------------
+
+8/12 Testing: core_guard
+8/12 Test: core_guard
+Command: "/Users/fc/Documents/bessel audio/bessel-main/build/core-debug/bin/bessel_core_tests" "--group" "guard"
+Directory: /Users/fc/Documents/bessel audio/bessel-main/build/core-debug
+"core_guard" start time: Nov 07 07:58 CST
+Output:
+----------------------------------------------------------
+PASS guard_scope_is_thread_local_and_nested
+PASS guard_blocks_controlled_lock_and_file_entries
+PASS guard_observes_actual_cpp_array_and_aligned_allocations
+3 cases, 0 failures
+<end of output>
+Test time =   0.01 sec
+----------------------------------------------------------
+Test Passed.
+"core_guard" end time: Nov 07 07:58 CST
+"core_guard" time elapsed: 00:00:00
+----------------------------------------------------------
+
+9/12 Testing: core_transaction
+9/12 Test: core_transaction
+Command: "/Users/fc/Documents/bessel audio/bessel-main/build/core-debug/bin/bessel_core_tests" "--group" "transaction"
+Directory: /Users/fc/Documents/bessel audio/bessel-main/build/core-debug
+"core_transaction" start time: Nov 07 07:58 CST
+Output:
+----------------------------------------------------------
+PASS transaction_accepted_is_not_applied_and_zero_invalid_blocks_do_not_commit
+PASS transaction_slow_late_and_already_queued_old_intentions_cannot_apply
+PASS transaction_retirement_reports_applied_and_retired_once_without_collection_gap
+PASS transaction_queue_repository_capacity_duplicate_cancel_and_ticket_aba
+PASS transaction_revisions_generation_preconditions_rejection_preserve_running_audio
+PASS transaction_parameters_own_addresses_coalesce_sequence_and_do_not_migrate
+PASS transaction_shutdown_without_callback_reclaims_and_control_outlives_engine
+PASS transaction_rt_process_is_guarded_and_bounded_events_are_reported
+PASS transaction_cancelled_inflight_preparation_keeps_repository_lease_until_completion
+PASS transaction_aggregate_metadata_budget_rejects_before_large_allocation
+PASS transaction_moved_from_plan_is_rejected_and_running_audio_survives
+PASS transaction_collection_oom_does_not_consume_unreturned_receipts
+12 cases, 0 failures
+<end of output>
+Test time =   0.01 sec
+----------------------------------------------------------
+Test Passed.
+"core_transaction" end time: Nov 07 07:58 CST
+"core_transaction" time elapsed: 00:00:00
+----------------------------------------------------------
+
+10/12 Testing: core_service
+10/12 Test: core_service
+Command: "/Users/fc/Documents/bessel audio/bessel-main/build/core-debug/bin/bessel_core_tests" "--group" "service"
+Directory: /Users/fc/Documents/bessel audio/bessel-main/build/core-debug
+"core_service" start time: Nov 07 07:58 CST
+Output:
+----------------------------------------------------------
+PASS service_deterministic_slow_a_fast_b_and_payload_is_owned
+PASS service_close_cancel_queued_jobs_remain_safe_and_active_audio_survives
+PASS service_engine_destroyed_before_external_jobs_and_stop_before_completion
+PASS service_compile_failure_and_budget_failure_preserve_active_audio
+PASS service_in_progress_compile_cannot_publish_after_close
+PASS service_default_worker_joins_on_destruction
+PASS service_cancelled_queued_jobs_do_not_exhaust_worker_queue
+PASS service_diagnostic_allocation_failure_releases_compiler_lease
+PASS service_executor_exception_does_not_leak_reserved_slot_under_oom
+PASS service_discarded_executor_task_cancels_without_service_close
+10 cases, 0 failures
+<end of output>
+Test time =   0.01 sec
+----------------------------------------------------------
+Test Passed.
+"core_service" end time: Nov 07 07:58 CST
+"core_service" time elapsed: 00:00:00
+----------------------------------------------------------
+
+11/12 Testing: core_stress
+11/12 Test: core_stress
+Command: "/Users/fc/Documents/bessel audio/bessel-main/build/core-debug/bin/bessel_core_tests" "--group" "stress"
+Directory: /Users/fc/Documents/bessel audio/bessel-main/build/core-debug
+"core_stress" start time: Nov 07 07:58 CST
+Output:
+----------------------------------------------------------
+PASS lifecycle_10000_prepared_commits_cancel_and_retire
+PASS lifecycle_10000_background_worker_and_service_close
+2 cases, 0 failures
+<end of output>
+Test time =   0.47 sec
+----------------------------------------------------------
+Test Passed.
+"core_stress" end time: Nov 07 07:58 CST
+"core_stress" time elapsed: 00:00:00
+----------------------------------------------------------
+
+12/12 Testing: offline_tools
+12/12 Test: offline_tools
+Command: "/opt/homebrew/Frameworks/Python.framework/Versions/3.14/bin/python3.14" "/Users/fc/Documents/bessel audio/bessel-main/tests/integration/test_render.py" "/Users/fc/Documents/bessel audio/bessel-main/build/core-debug/bin/bessel_render" "/Users/fc/Documents/bessel audio/bessel-main"
+Directory: /Users/fc/Documents/bessel audio/bessel-main/build/core-debug
+"offline_tools" start time: Nov 07 07:58 CST
+Output:
+----------------------------------------------------------
+test_compare (__main__.Tools.test_compare) ... ok
+test_generators (__main__.Tools.test_generators) ... ok
+test_help_and_usage (__main__.Tools.test_help_and_usage) ... ok
+test_identity_float_pcm_and_metadata (__main__.Tools.test_identity_float_pcm_and_metadata) ... ok
+test_immutable_report_preserves_both_old_files (__main__.Tools.test_immutable_report_preserves_both_old_files) ... ok
+test_invalid_utf8_rig_preserves_old_files (__main__.Tools.test_invalid_utf8_rig_preserves_old_files) ... ok
+test_json_paths_and_zero_frames (__main__.Tools.test_json_paths_and_zero_frames) ... ok
+test_nonfinite_output_preserves_files (__main__.Tools.test_nonfinite_output_preserves_files) ... ok
+test_numeric_limits_and_duplicate_options (__main__.Tools.test_numeric_limits_and_duplicate_options) ... ok
+test_rejections_preserve_outputs (__main__.Tools.test_rejections_preserve_outputs) ... ok
+test_report_write_failure_preserves_output (__main__.Tools.test_report_write_failure_preserves_output) ... ok
+test_routing_order_parallel_and_delay (__main__.Tools.test_routing_order_parallel_and_delay) ... ok
+test_sanitize_and_test_module_gate (__main__.Tools.test_sanitize_and_test_module_gate) ... ok
+test_unicode_text_and_invalid_utf8_path (__main__.Tools.test_unicode_text_and_invalid_utf8_path) ... ok
+test_wav_validation_without_core (__main__.Tools.test_wav_validation_without_core) ... ok
+
+----------------------------------------------------------------------
+Ran 15 tests in 0.693s
+
+OK
+<end of output>
+Test time =   0.75 sec
+----------------------------------------------------------
+Test Passed.
+"offline_tools" end time: Nov 07 07:58 CST
+"offline_tools" time elapsed: 00:00:00
+----------------------------------------------------------
+
+End testing: Nov 07 07:58 CST
+
+blocks =   0.01 sec*proc
+
+graph =   0.01 sec*proc
+
+guard =   0.01 sec*proc
+
+latency =   0.01 sec*proc
+
+parameters =   0.01 sec*proc
+
+process =   0.01 sec*proc
+
+queue =   0.01 sec*proc
+
+service =   0.01 sec*proc
+
+smoke =   1.15 sec*proc
+
+stress =   0.47 sec*proc
+
+tools =   0.75 sec*proc
+
+transaction =   0.01 sec*proc
+

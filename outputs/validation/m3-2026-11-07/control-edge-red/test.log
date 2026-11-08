@@ -1,0 +1,92 @@
+PASS control_linear_units_endpoints_inverse_discrete_schema
+PASS control_scene_pickup_crossing_anchor_manual_release_offline
+PASS control_hold_requires_movement_immediate_uses_last_position
+PASS control_scene_target_change_and_invalid_commands_are_atomic
+PASS control_macro_expansion_conflicts_and_atomic_fanout
+PASS control_host_priority_stable_slot_manual_reject_and_scene_preserves
+PASS control_stomp_temporary_reset_scene_and_legacy_event_smoothing
+PASS control_limits_unknown_ids_bad_range_curve_and_versions
+PASS control_same_rig_migrates_latest_values_scene_sources_and_stomp
+PASS control_replacement_defaults_preserves_latest_host_or_explicit_adoption
+PASS control_restore_targets_and_physical_reconnect_policy
+PASS control_audio_work_is_allocation_free_and_snapshots_are_atomic
+FAIL control_replacement_does_not_apply_discarded_preset_host_map: tests/unit/control_test.cpp:163: expected 2, actual 16, tolerance 0
+FAIL control_new_parameter_uses_active_scene_binding_on_migration: tests/unit/control_test.cpp:170: expected 3, actual 7, tolerance 1e-06
+=================================================================
+==44806==ERROR: AddressSanitizer: heap-use-after-free on address 0x61a00000c228 at pc 0x000104eaeb84 bp 0x00016b0a4950 sp 0x00016b0a4948
+READ of size 8 at 0x61a00000c228 thread T0
+==44806==WARNING: external symbolizer didn't start up correctly!
+==44806==WARNING: Can't write to symbolizer at fd 4
+==44806==WARNING: external symbolizer didn't start up correctly!
+==44806==WARNING: Can't write to symbolizer at fd 5
+==44806==WARNING: external symbolizer didn't start up correctly!
+==44806==WARNING: Can't write to symbolizer at fd 6
+==44806==WARNING: external symbolizer didn't start up correctly!
+==44806==WARNING: Can't write to symbolizer at fd 7
+==44806==WARNING: external symbolizer didn't start up correctly!
+==44806==WARNING: Failed to use and restart external symbolizer!
+    #0 0x000104eaeb80 in std::__1::vector<bessel::(anonymous namespace)::Macro, std::__1::allocator<bessel::(anonymous namespace)::Macro>>::size[abi:ne200100]() const+0x84 (/Users/fc/Documents/bessel audio/bessel-main/build/m3-control/control-tests-asan:arm64+0x100156b80)
+    #1 0x000104e29590 in unsigned long bessel::PreparedControl::Impl::named<bessel::(anonymous namespace)::Macro>(std::__1::vector<bessel::(anonymous namespace)::Macro, std::__1::allocator<bessel::(anonymous namespace)::Macro>> const&, std::__1::basic_string_view<char, std::__1::char_traits<char>>)+0x54 (/Users/fc/Documents/bessel audio/bessel-main/build/m3-control/control-tests-asan:arm64+0x1000d1590)
+    #2 0x000104e49570 in bessel::PreparedControl::acceptsPreviousGeneration(bessel::ControlCommand const&, unsigned long long) const+0xc2c (/Users/fc/Documents/bessel audio/bessel-main/build/m3-control/control-tests-asan:arm64+0x1000f1570)
+    #3 0x000104d78334 in control_same_rig_binding_change_requires_reprepare_and_macro_redirect_survives_retire()+0xf50 (/Users/fc/Documents/bessel audio/bessel-main/build/m3-control/control-tests-asan:arm64+0x100020334)
+    #4 0x000104d59a68 in main+0x1098 (/Users/fc/Documents/bessel audio/bessel-main/build/m3-control/control-tests-asan:arm64+0x100001a68)
+    #5 0x000187421d50  (<unknown module>)
+
+0x61a00000c228 is located 424 bytes inside of 1384-byte region [0x61a00000c080,0x61a00000c5e8)
+freed by thread T0 here:
+    #0 0x0001059df850 in _ZdlPv+0x74 (/Applications/Xcode.app/Contents/Developer/Toolchains/XcodeDefault.xctoolchain/usr/lib/clang/17/lib/darwin/libclang_rt.asan_osx_dynamic.dylib:arm64e+0x4b850)
+    #1 0x000104f153cc in std::__1::default_delete<bessel::PreparedControl::Impl>::operator()[abi:ne200100](bessel::PreparedControl::Impl*) const+0x88 (/Users/fc/Documents/bessel audio/bessel-main/build/m3-control/control-tests-asan:arm64+0x1001bd3cc)
+    #2 0x000104f15330 in std::__1::unique_ptr<bessel::PreparedControl::Impl, std::__1::default_delete<bessel::PreparedControl::Impl>>::reset[abi:ne200100](bessel::PreparedControl::Impl*)+0x17c (/Users/fc/Documents/bessel audio/bessel-main/build/m3-control/control-tests-asan:arm64+0x1001bd330)
+    #3 0x000104f151a0 in std::__1::unique_ptr<bessel::PreparedControl::Impl, std::__1::default_delete<bessel::PreparedControl::Impl>>::~unique_ptr[abi:ne200100]()+0x54 (/Users/fc/Documents/bessel audio/bessel-main/build/m3-control/control-tests-asan:arm64+0x1001bd1a0)
+    #4 0x000104e2704c in std::__1::unique_ptr<bessel::PreparedControl::Impl, std::__1::default_delete<bessel::PreparedControl::Impl>>::~unique_ptr[abi:ne200100]()+0x50 (/Users/fc/Documents/bessel audio/bessel-main/build/m3-control/control-tests-asan:arm64+0x1000cf04c)
+    #5 0x000104e26fe8 in bessel::PreparedControl::~PreparedControl()+0x50 (/Users/fc/Documents/bessel audio/bessel-main/build/m3-control/control-tests-asan:arm64+0x1000cefe8)
+    #6 0x000104e270b0 in bessel::PreparedControl::~PreparedControl()+0x50 (/Users/fc/Documents/bessel audio/bessel-main/build/m3-control/control-tests-asan:arm64+0x1000cf0b0)
+    #7 0x000104db5050 in std::__1::default_delete<bessel::PreparedControl>::operator()[abi:ne200100](bessel::PreparedControl*) const+0x80 (/Users/fc/Documents/bessel audio/bessel-main/build/m3-control/control-tests-asan:arm64+0x10005d050)
+    #8 0x000104db4fbc in std::__1::unique_ptr<bessel::PreparedControl, std::__1::default_delete<bessel::PreparedControl>>::reset[abi:ne200100](bessel::PreparedControl*)+0x17c (/Users/fc/Documents/bessel audio/bessel-main/build/m3-control/control-tests-asan:arm64+0x10005cfbc)
+    #9 0x000104d782a4 in control_same_rig_binding_change_requires_reprepare_and_macro_redirect_survives_retire()+0xec0 (/Users/fc/Documents/bessel audio/bessel-main/build/m3-control/control-tests-asan:arm64+0x1000202a4)
+    #10 0x000104d59a68 in main+0x1098 (/Users/fc/Documents/bessel audio/bessel-main/build/m3-control/control-tests-asan:arm64+0x100001a68)
+    #11 0x000187421d50  (<unknown module>)
+
+previously allocated by thread T0 here:
+    #0 0x0001059df428 in _Znwm+0x74 (/Applications/Xcode.app/Contents/Developer/Toolchains/XcodeDefault.xctoolchain/usr/lib/clang/17/lib/darwin/libclang_rt.asan_osx_dynamic.dylib:arm64e+0x4b428)
+    #1 0x000104e5a90c in std::__1::unique_ptr<bessel::PreparedControl::Impl, std::__1::default_delete<bessel::PreparedControl::Impl>> std::__1::make_unique[abi:ne200100]<bessel::PreparedControl::Impl, 0>()+0x18 (/Users/fc/Documents/bessel audio/bessel-main/build/m3-control/control-tests-asan:arm64+0x10010290c)
+    #2 0x000104e4ce90 in bessel::compileControl(bessel::RigPreset const&, std::__1::vector<bessel::ParameterSpec, std::__1::allocator<bessel::ParameterSpec>> const&, bessel::ControlLimits, bessel::RigLoadMode, std::__1::optional<bessel::ControlFrame>, bool)+0x299c (/Users/fc/Documents/bessel audio/bessel-main/build/m3-control/control-tests-asan:arm64+0x1000f4e90)
+    #3 0x000104dc5cd0 in (anonymous namespace)::prep(bessel::RigPreset, bessel::RigLoadMode, std::__1::optional<bessel::ControlFrame>, bool)+0x31c (/Users/fc/Documents/bessel audio/bessel-main/build/m3-control/control-tests-asan:arm64+0x10006dcd0)
+    #4 0x000104d77bd0 in control_same_rig_binding_change_requires_reprepare_and_macro_redirect_survives_retire()+0x7ec (/Users/fc/Documents/bessel audio/bessel-main/build/m3-control/control-tests-asan:arm64+0x10001fbd0)
+    #5 0x000104d59a68 in main+0x1098 (/Users/fc/Documents/bessel audio/bessel-main/build/m3-control/control-tests-asan:arm64+0x100001a68)
+    #6 0x000187421d50  (<unknown module>)
+
+SUMMARY: AddressSanitizer: heap-use-after-free (/Users/fc/Documents/bessel audio/bessel-main/build/m3-control/control-tests-asan:arm64+0x100156b80) in std::__1::vector<bessel::(anonymous namespace)::Macro, std::__1::allocator<bessel::(anonymous namespace)::Macro>>::size[abi:ne200100]() const+0x84
+Shadow bytes around the buggy address:
+  0x61a00000bf80: fd fd fd fd fd fd fd fd fd fd fd fd fd fa fa fa
+  0x61a00000c000: fa fa fa fa fa fa fa fa fa fa fa fa fa fa fa fa
+  0x61a00000c080: fd fd fd fd fd fd fd fd fd fd fd fd fd fd fd fd
+  0x61a00000c100: fd fd fd fd fd fd fd fd fd fd fd fd fd fd fd fd
+  0x61a00000c180: fd fd fd fd fd fd fd fd fd fd fd fd fd fd fd fd
+=>0x61a00000c200: fd fd fd fd fd[fd]fd fd fd fd fd fd fd fd fd fd
+  0x61a00000c280: fd fd fd fd fd fd fd fd fd fd fd fd fd fd fd fd
+  0x61a00000c300: fd fd fd fd fd fd fd fd fd fd fd fd fd fd fd fd
+  0x61a00000c380: fd fd fd fd fd fd fd fd fd fd fd fd fd fd fd fd
+  0x61a00000c400: fd fd fd fd fd fd fd fd fd fd fd fd fd fd fd fd
+  0x61a00000c480: fd fd fd fd fd fd fd fd fd fd fd fd fd fd fd fd
+Shadow byte legend (one shadow byte represents 8 application bytes):
+  Addressable:           00
+  Partially addressable: 01 02 03 04 05 06 07 
+  Heap left redzone:       fa
+  Freed heap region:       fd
+  Stack left redzone:      f1
+  Stack mid redzone:       f2
+  Stack right redzone:     f3
+  Stack after return:      f5
+  Stack use after scope:   f8
+  Global redzone:          f9
+  Global init order:       f6
+  Poisoned by user:        f7
+  Container overflow:      fc
+  Array cookie:            ac
+  Intra object redzone:    bb
+  ASan internal:           fe
+  Left alloca redzone:     ca
+  Right alloca redzone:    cb
+==44806==ABORTING
+PASS control_deleted_host_target_keeps_invalid_address_and_stale_manual_rejects

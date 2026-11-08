@@ -1,0 +1,8 @@
+STDOUT
+PASS parameter_events_exact_across_segments
+PASS parameter_invalid_event_policy_and_zero_frames
+PASS parameter_descriptors_and_sample_offset_gain_ramp
+PASS parameter_bypass_and_range_rejection_use_declared_targets
+4 cases, 0 failures
+
+STDERR

@@ -1,0 +1,14 @@
+STDOUT
+-- Configuring done (0.3s)
+-- Generating done (0.0s)
+-- Build files have been written to: /Users/fc/Documents/bessel audio/bessel-main/build/m3-controller
+[ 26%] Built target bessel_core
+[ 40%] Built target bessel_render
+[ 43%] Building CXX object CMakeFiles/bessel_core_tests.dir/tests/stress/control_lifecycle_test.cpp.o
+[ 46%] Linking CXX executable bin/bessel_core_tests
+[100%] Built target bessel_core_tests
+
+STDERR
+-- GLOB mismatch!
+The following files were added:
+  +/Users/fc/Documents/bessel audio/bessel-main/tests/stress/control_lifecycle_test.cpp

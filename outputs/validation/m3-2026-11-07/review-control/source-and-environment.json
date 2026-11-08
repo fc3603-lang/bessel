@@ -1,0 +1,24 @@
+{
+  "sources_sha256": {
+    "include/bessel/control/control_runtime.hpp": "8b43c0192ce0b53154b0d8cdc6095db71437e062454c722ce44c9eadc42ece92",
+    "src/control/control_runtime.cpp": "a9e9eedce95041bf44025b0f6bd02ec1a82e2b6d22ef39dc1599cab3faa81e49",
+    "tests/unit/control_test.cpp": "07358f8a8061090f5cd6d1f58e466cfd9c86c716de017f1ee6ae06c8f430c926",
+    ".superpowers/m3/control-review.patch": "a5b3bca34021c99fc0a752379ab29244813f20a4fde02af72c6e250884003dac",
+    "include/bessel/domain/control_document.hpp": "61c54a3ccdc61a06514db8639596d729d92fd6f9ca7e1048a99e088f85e7266d",
+    "include/bessel/domain/parameter.hpp": "4df130a6969152223b97f1f00f60efb570165e26775ad44286482c1377841754"
+  },
+  "new_file_patch_matches": {
+    "include/bessel/control/control_runtime.hpp": true,
+    "src/control/control_runtime.cpp": true,
+    "tests/unit/control_test.cpp": true
+  },
+  "platform": "Darwin-25.2.0-arm64-arm-64bit-Mach-O",
+  "compiler": "Apple clang version 17.0.0 (clang-1700.6.3.2)\nTarget: arm64-apple-darwin25.2.0\nThread model: posix\nInstalledDir: /Applications/Xcode.app/Contents/Developer/Toolchains/XcodeDefault.xctoolchain/usr/bin\n",
+  "build_command": "c++ -std=c++20 -Wall -Wextra -Wpedantic -pthread -Iinclude outputs/validation/m3-2026-11-07/review-control/repros.cpp src/control/control_runtime.cpp src/engine/realtime_guard.cpp -o build/m3-control-review/repros",
+  "build_exit_code": 0,
+  "git_operations": "none, as instructed",
+  "review_artifacts_sha256": {
+    "outputs/validation/m3-2026-11-07/review-control/repros.cpp": "717894bf3824505d4e9fe1c98c2df3dfe0641427abd4b73c019bc46e8546f9f0",
+    "outputs/validation/m3-2026-11-07/review-control/commands-results.json": "a6323151ed53032de3582e1f6c480f38d3c4ac6ac85b5690f7d9e9da584b72ac"
+  }
+}

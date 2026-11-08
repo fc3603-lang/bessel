@@ -1,0 +1,8 @@
+PASS host_contract_rejects_bad_spans_without_output_writes
+7 cases, 6 failures
+FAIL host_contract_layout_matrix: tests/desktop/host_contract_test.cpp:16: isSupported({in, out, aux}) == expected
+FAIL host_contract_maps_values_and_missing_inputs: tests/desktop/host_contract_test.cpp:39: mapped.valid
+FAIL host_contract_snapshots_inplace_permuted_pointers: tests/desktop/host_contract_test.cpp:94: mapped.valid
+FAIL host_contract_external_clock_retains_valid_metadata: tests/desktop/host_contract_test.cpp:107: context.tempo == 150 && context.samplePosition == 100 && context.playing
+FAIL host_contract_internal_clock_tap_zero_and_saturation: tests/desktop/host_contract_test.cpp:129: clock.tap(88)
+FAIL host_contract_operations_allocate_and_free_nothing: tests/desktop/host_contract_test.cpp:179: valid

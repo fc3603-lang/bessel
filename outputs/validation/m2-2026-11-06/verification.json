@@ -1,0 +1,17 @@
+{
+  "exitCode": 0,
+  "presets": [
+    "core-debug",
+    "core-release",
+    "core-asan",
+    "core-tsan"
+  ],
+  "sourceDrift": [],
+  "stressReports": {
+    "core-debug": "stress/core-debug",
+    "core-release": "stress/core-release",
+    "core-asan": "stress/core-asan",
+    "core-tsan": "stress/core-tsan"
+  },
+  "scope": "M0-M2 core and synthetic concurrent lifecycle; no device/host deadline claim"
+}

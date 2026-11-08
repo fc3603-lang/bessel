@@ -1,0 +1,12 @@
+{
+  "observed_at": "2026-11-08T07:19:32.887941+08:00",
+  "cwd": "/Users/fc/Documents/bessel audio/bessel-main",
+  "app_roots": [
+    "/Applications",
+    "/Users/fc/Applications"
+  ],
+  "matching_top_level_apps": [
+    "/Applications/Logic Pro.app"
+  ],
+  "scope": "read-only toolchain and local prerequisite inspection; no app launch or build; does not establish M4 implementation or host validation"
+}

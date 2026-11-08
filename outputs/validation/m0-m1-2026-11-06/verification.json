@@ -1,0 +1,11 @@
+{
+  "exitCode": 0,
+  "presets": [
+    "core-debug",
+    "core-release",
+    "core-asan",
+    "core-tsan"
+  ],
+  "sourceDrift": [],
+  "scope": "M0/M1 offline only; no device, host or realtime concurrency claim"
+}

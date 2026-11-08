@@ -4,13 +4,15 @@
 
 ## 项目方向
 
-软件综合效果器：VST3 与 Standalone，后续硬件。路线为独立音频核心＋JUCE 桌面适配。先读 `docs/design/2026-11-04-bessel-platform-design.md`。设计默认提案尚未逐项确认；当前只有无音频交互原型，不代表正式音频平台已实现。
+软件综合效果器：AU（Logic Pro）、VST3（Cubase）与 Standalone，后续硬件。路线为独立音频核心＋JUCE 桌面适配。先读 `docs/design/2026-11-04-bessel-platform-design.md`。当前已有 M0／M1 独立离线核心、M2 并发准备／提交／退役及 M3 参数／Scene／控制所有权／状态持久化，以及无音频交互原型；真实 Amp／Cab、桌面适配和正式 UI 仍未实现，设计默认提案不视为逐项获批。
 
 ## 开始工作
 
 - 查看工作目录、Git 状态、任务范围及实际构建／测试入口，保护已有未提交改动。
 - 做功能开发或验收时加载 `.agents/skills/bessel-development/SKILL.md`，使用 `docs/validation/acceptance-matrix.md` 选择相关验收。
-- 设计文档见 `docs/design/`；当前可运行原型和 Node 检查见 `docs/prototypes/README.md`。新音频实现必须明确自己的源码、构建目标和测试入口。
+- 设计文档见 `docs/design/`；原型和 Node 检查见 `docs/prototypes/README.md`；当前音频源码在 `include/`、`src/`，构建／渲染／验收入口见 `docs/validation/audio-entrypoints.md`。技能中的“无音频入口”描述属于此前基线，以当前实际入口及验收记录为准。
+- M2 API、线程归属、容量与停止顺序见 `docs/validation/realtime-entrypoints.md`。M1 Engine 同步加载仍不可与 process 并发；RealtimeEngine 的销毁必须在外部回调停止并 join 后，requestStop 本身不是 join。
+- M3 控制命令、迁移、快照与 Rig／DAW 区别见 `docs/validation/control-state-entrypoints.md`。受控计划的 postParameter 使用控制事务及全引擎 sequence；旧图入口保留按地址合并的 mailbox。使用一致的 readDawState，不拼接不同来源的图和控制快照。
 - 复用已有规划、调试、测试和审查技能；简单任务不叠加无意义步骤。并行仅用于独立任务并明确文件归属。
 
 ## 必须保护的边界

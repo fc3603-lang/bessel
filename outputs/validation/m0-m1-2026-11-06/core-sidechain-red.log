@@ -1,0 +1,2 @@
+FAIL graph_audio_source_can_feed_explicit_sidechain_input: tests/unit/graph_test.cpp:24: e.loadRig(r,{},testRegistry()).empty()
+1 cases, 1 failures

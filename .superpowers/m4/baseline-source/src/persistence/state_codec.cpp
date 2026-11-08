@@ -1,0 +1,768 @@
+#include "bessel/persistence/state_codec.hpp"
+#include <algorithm>
+#include <array>
+#include <atomic>
+#include <bit>
+#include <cerrno>
+#include <chrono>
+#include <cmath>
+#include <cstdio>
+#include <fstream>
+#include <limits>
+#include <map>
+#include <random>
+#include <set>
+#include <stdexcept>
+#include <system_error>
+#include <tuple>
+#include <type_traits>
+namespace bessel {
+namespace {
+struct Invalid : std::runtime_error {
+    using runtime_error::runtime_error;
+};
+void require(bool ok, const char *why) {
+    if (!ok)
+        throw Invalid(why);
+}
+Diagnostic diagnostic(std::string code, std::string msg, std::string node = {}) {
+    return {std::move(code), std::move(node), {}, std::move(msg)};
+}
+bool utf8(std::string_view s) {
+    for (std::size_t i = 0; i < s.size();) {
+        unsigned char c = s[i++];
+        if (c < 128)
+            continue;
+        unsigned n;
+        std::uint32_t v, min;
+        if (c >= 0xc2 && c <= 0xdf) {
+            n = 1;
+            v = c & 31;
+            min = 128;
+        } else if (c >= 0xe0 && c <= 0xef) {
+            n = 2;
+            v = c & 15;
+            min = 2048;
+        } else if (c >= 0xf0 && c <= 0xf4) {
+            n = 3;
+            v = c & 7;
+            min = 65536;
+        } else
+            return false;
+        if (n > s.size() - i)
+            return false;
+        while (n--) {
+            auto b = static_cast<unsigned char>(s[i++]);
+            if ((b & 192) != 128)
+                return false;
+            v = (v << 6) | (b & 63);
+        }
+        if (v < min || v > 0x10ffff || (v >= 0xd800 && v <= 0xdfff))
+            return false;
+    }
+    return true;
+}
+// SHA-256 (FIPS 180-4), unsigned arithmetic and big-endian message words.
+class Sha {
+    std::array<std::uint32_t, 8> h{0x6a09e667, 0xbb67ae85, 0x3c6ef372, 0xa54ff53a,
+                                   0x510e527f, 0x9b05688c, 0x1f83d9ab, 0x5be0cd19};
+    std::array<unsigned char, 64> buf{};
+    std::size_t used{};
+    std::uint64_t bytes{};
+    void block() {
+        static constexpr std::uint32_t k[] = {
+            0x428a2f98, 0x71374491, 0xb5c0fbcf, 0xe9b5dba5, 0x3956c25b, 0x59f111f1, 0x923f82a4,
+            0xab1c5ed5, 0xd807aa98, 0x12835b01, 0x243185be, 0x550c7dc3, 0x72be5d74, 0x80deb1fe,
+            0x9bdc06a7, 0xc19bf174, 0xe49b69c1, 0xefbe4786, 0x0fc19dc6, 0x240ca1cc, 0x2de92c6f,
+            0x4a7484aa, 0x5cb0a9dc, 0x76f988da, 0x983e5152, 0xa831c66d, 0xb00327c8, 0xbf597fc7,
+            0xc6e00bf3, 0xd5a79147, 0x06ca6351, 0x14292967, 0x27b70a85, 0x2e1b2138, 0x4d2c6dfc,
+            0x53380d13, 0x650a7354, 0x766a0abb, 0x81c2c92e, 0x92722c85, 0xa2bfe8a1, 0xa81a664b,
+            0xc24b8b70, 0xc76c51a3, 0xd192e819, 0xd6990624, 0xf40e3585, 0x106aa070, 0x19a4c116,
+            0x1e376c08, 0x2748774c, 0x34b0bcb5, 0x391c0cb3, 0x4ed8aa4a, 0x5b9cca4f, 0x682e6ff3,
+            0x748f82ee, 0x78a5636f, 0x84c87814, 0x8cc70208, 0x90befffa, 0xa4506ceb, 0xbef9a3f7,
+            0xc67178f2};
+        std::array<std::uint32_t, 64> w{};
+        for (unsigned i = 0; i < 16; ++i)
+            for (unsigned j = 0; j < 4; ++j)
+                w[i] = (w[i] << 8) | buf[i * 4 + j];
+        for (unsigned i = 16; i < 64; ++i) {
+            auto a = w[i - 15], b = w[i - 2];
+            w[i] = w[i - 16] + (std::rotr(a, 7) ^ std::rotr(a, 18) ^ (a >> 3)) + w[i - 7] +
+                   (std::rotr(b, 17) ^ std::rotr(b, 19) ^ (b >> 10));
+        }
+        auto a = h[0], b = h[1], c = h[2], d = h[3], e = h[4], f = h[5], g = h[6], z = h[7];
+        for (unsigned i = 0; i < 64; ++i) {
+            auto t = z + (std::rotr(e, 6) ^ std::rotr(e, 11) ^ std::rotr(e, 25)) +
+                     ((e & f) ^ (~e & g)) + k[i] + w[i];
+            auto u = (std::rotr(a, 2) ^ std::rotr(a, 13) ^ std::rotr(a, 22)) +
+                     ((a & b) ^ (a & c) ^ (b & c));
+            z = g;
+            g = f;
+            f = e;
+            e = d + t;
+            d = c;
+            c = b;
+            b = a;
+            a = t + u;
+        }
+        h[0] += a;
+        h[1] += b;
+        h[2] += c;
+        h[3] += d;
+        h[4] += e;
+        h[5] += f;
+        h[6] += g;
+        h[7] += z;
+    }
+
+  public:
+    void add(std::string_view s) {
+        bytes += s.size();
+        for (unsigned char c : s) {
+            buf[used++] = c;
+            if (used == 64) {
+                block();
+                used = 0;
+            }
+        }
+    }
+    std::string finish() {
+        auto bits = bytes * 8;
+        buf[used++] = 128;
+        if (used > 56) {
+            while (used < 64)
+                buf[used++] = 0;
+            block();
+            used = 0;
+        }
+        while (used < 56)
+            buf[used++] = 0;
+        for (int i = 7; i >= 0; --i)
+            buf[used++] = static_cast<unsigned char>(bits >> (i * 8));
+        block();
+        std::string out;
+        for (auto x : h)
+            for (int j = 7; j >= 0; --j)
+                out += "0123456789abcdef"[(x >> (j * 4)) & 15];
+        return out;
+    }
+};
+#define FIELDS(T, ...)                                                                             \
+    template <class A, class V>                                                                    \
+        requires std::is_same_v<std::remove_const_t<V>, T>                                         \
+    void fields(A &a, V &x) {                                                                      \
+        a(__VA_ARGS__);                                                                            \
+    }
+FIELDS(ParameterAddress, x.instanceId, x.parameterId)
+FIELDS(ParameterValue, x.address, x.value)
+FIELDS(BindingTarget, x.address, x.minimum, x.maximum, x.curveExponent)
+FIELDS(MacroDefinition, x.id, x.targets)
+FIELDS(ControlBinding, x.id, x.sourceId, x.target, x.macroId, x.takeover)
+FIELDS(SceneDefinition, x.id, x.values, x.bindings)
+FIELDS(HostSlot, x.slot, x.address, x.normalizedValue, x.occupied, x.targetValid)
+FIELDS(StompDefinition, x.id, x.onValues, x.momentary)
+FIELDS(ControlDocument, x.baseValues, x.scenes, x.defaultScene, x.macros, x.hostSlots, x.stomps)
+FIELDS(ModuleIdentity, x.instanceId, x.typeId, x.algorithmVersion, x.parameterSchemaVersion,
+       x.qualityProfile)
+FIELDS(AssetReference, x.nodeId, x.path, x.sha256)
+FIELDS(NodeSpec, x.instanceId, x.typeId, x.channels, x.interfaceChannel, x.gain, x.mixGains,
+       x.delayFrames, x.algorithmLatencyFrames, x.layoutSlot)
+FIELDS(Connection, x.sourceId, x.sourcePort, x.destinationId, x.destinationPort, x.kind)
+FIELDS(RigDocument, x.rigId, x.nodes, x.connections)
+FIELDS(RigPreset, x.schemaVersion, x.graph, x.modules, x.controls, x.assets)
+FIELDS(ParameterReadback, x.address, x.baseValue, x.effectiveValue, x.sceneValue, x.source)
+FIELDS(BindingReadback, x.bindingId, x.address, x.state, x.anchor, x.lastPosition)
+FIELDS(SourceReadback, x.id, x.position, x.connected)
+FIELDS(StompReadback, x.id, x.active)
+FIELDS(MacroReadback, x.id, x.position, x.hasValue)
+FIELDS(ControlState, x.sceneId, x.parameters, x.bindings, x.sources, x.stomps, x.macros)
+FIELDS(ControlFrame, x.generation, x.controlRevision, x.lastSequence, x.document, x.state)
+FIELDS(DawState, x.schemaVersion, x.committed, x.applied, x.recoveryDraft)
+#undef FIELDS
+template <class T> constexpr unsigned enumMax() {
+    if constexpr (std::is_same_v<T, PortKind>)
+        return 1;
+    if constexpr (std::is_same_v<T, TakeoverPolicy>)
+        return 2;
+    if constexpr (std::is_same_v<T, ControlSource>)
+        return 4;
+    return 4;
+}
+struct Writer {
+    std::string bytes;
+    std::size_t items{}, strings{};
+    template <class... T> void operator()(const T &...v) { (put(v), ...); }
+    void reserve(std::size_t n) {
+        require(n <= maxStateBytes - bytes.size(), "byte budget exceeded");
+    }
+    template <class T>
+        requires std::is_integral_v<T>
+    void put(T v) {
+        reserve(sizeof(T));
+        using U = std::make_unsigned_t<T>;
+        auto x = static_cast<std::uint64_t>(static_cast<U>(v));
+        for (std::size_t i = 0; i < sizeof(T); ++i) {
+            bytes += static_cast<char>(x & 255);
+            x >>= 8;
+        }
+    }
+    void put(bool v) { put<std::uint8_t>(v ? 1 : 0); }
+    void put(float v) {
+        require(std::isfinite(v), "nonfinite number");
+        put(std::bit_cast<std::uint32_t>(v));
+    }
+    void put(const std::string &s) {
+        require(s.size() <= maxStateStringBytes && utf8(s), "invalid or oversized UTF8 string");
+        require(s.size() <= maxStateBytes - strings, "string budget exceeded");
+        strings += s.size();
+        put(static_cast<std::uint32_t>(s.size()));
+        reserve(s.size());
+        bytes += s;
+    }
+    template <class T>
+        requires std::is_enum_v<T>
+    void put(T v) {
+        require(static_cast<unsigned>(v) <= enumMax<T>(), "invalid enum");
+        put(static_cast<std::uint32_t>(v));
+    }
+    template <class T> void put(const std::vector<T> &v) {
+        require(v.size() <= maxStateItems - items, "item budget exceeded");
+        items += v.size();
+        put(static_cast<std::uint32_t>(v.size()));
+        for (const auto &x : v)
+            put(x);
+    }
+    template <class T, std::size_t N> void put(const std::array<T, N> &v) {
+        for (const auto &x : v)
+            put(x);
+    }
+    template <class T> void put(const std::optional<T> &v) {
+        put(v.has_value());
+        if (v)
+            put(*v);
+    }
+    template <class T>
+        requires(!std::is_arithmetic_v<T> && !std::is_enum_v<T>)
+    void put(const T &v) {
+        fields(*this, v);
+    }
+};
+struct Reader {
+    std::string_view bytes;
+    std::size_t pos{}, items{}, strings{};
+    void need(std::size_t n) { require(n <= bytes.size() - pos, "truncated data"); }
+    template <class... T> void operator()(T &...v) { (get(v), ...); }
+    template <class T>
+        requires std::is_integral_v<T>
+    void get(T &v) {
+        need(sizeof(T));
+        using U = std::make_unsigned_t<T>;
+        U x = 0;
+        for (std::size_t i = 0; i < sizeof(T); ++i)
+            x |= U(static_cast<unsigned char>(bytes[pos++])) << (i * 8);
+        v = static_cast<T>(x);
+    }
+    void get(bool &v) {
+        std::uint8_t x;
+        get(x);
+        require(x <= 1, "invalid bool");
+        v = x;
+    }
+    void get(float &v) {
+        std::uint32_t x;
+        get(x);
+        v = std::bit_cast<float>(x);
+        require(std::isfinite(v), "nonfinite number");
+    }
+    void get(std::string &v) {
+        std::uint32_t n;
+        get(n);
+        require(n <= maxStateStringBytes && n <= maxStateBytes - strings, "string budget exceeded");
+        need(n);
+        auto s = bytes.substr(pos, n);
+        require(utf8(s), "invalid UTF8");
+        v.assign(s);
+        pos += n;
+        strings += n;
+    }
+    template <class T>
+        requires std::is_enum_v<T>
+    void get(T &v) {
+        std::uint32_t x;
+        get(x);
+        require(x <= enumMax<T>(), "invalid enum");
+        v = static_cast<T>(x);
+    }
+    template <class T> void get(std::vector<T> &v) {
+        std::uint32_t n;
+        get(n);
+        require(n <= maxStateItems - items, "item budget exceeded");
+        need(n);
+        items += n;
+        v.resize(n);
+        for (auto &x : v)
+            get(x);
+    }
+    template <class T, std::size_t N> void get(std::array<T, N> &v) {
+        for (auto &x : v)
+            get(x);
+    }
+    template <class T> void get(std::optional<T> &v) {
+        bool b;
+        get(b);
+        if (b) {
+            v.emplace();
+            get(*v);
+        } else
+            v.reset();
+    }
+    template <class T>
+        requires(!std::is_arithmetic_v<T> && !std::is_enum_v<T>)
+    void get(T &v) {
+        fields(*this, v);
+    }
+};
+const std::set<std::string> builtin = {
+    "utility.input",          "utility.output", "utility.gain",
+    "utility.split",          "utility.merge",  "utility.mono_to_stereo",
+    "utility.stereo_to_mono", "utility.delay",  "utility.latency"};
+void id(std::set<std::string> &ids, const std::string &s) {
+    require(!s.empty() && s.find('\0') == std::string::npos && ids.insert(s).second,
+            "empty, null or duplicate ID");
+}
+void values(const std::vector<ParameterValue> &v) {
+    std::set<std::pair<std::string, std::string>> ids;
+    for (auto &x : v)
+        require(!x.address.instanceId.empty() && !x.address.parameterId.empty() &&
+                    ids.emplace(x.address.instanceId, x.address.parameterId).second,
+                "invalid or duplicate parameter address");
+}
+void control(const ControlDocument &c) {
+    values(c.baseValues);
+    std::set<std::string> scenes, macros, stomps, bindingIds;
+    auto binding = [&](const ControlBinding &b) {
+        id(bindingIds, b.id);
+        require(!b.sourceId.empty(), "empty control source");
+    };
+    for (auto &s : c.scenes) {
+        id(scenes, s.id);
+        values(s.values);
+        for (auto &b : s.bindings)
+            binding(b);
+        bindingIds.clear();
+    }
+    require(c.defaultScene.empty() || scenes.contains(c.defaultScene), "missing default scene");
+    for (auto &m : c.macros)
+        id(macros, m.id);
+    for (auto &s : c.stomps) {
+        id(stomps, s.id);
+        values(s.onValues);
+    }
+    std::set<std::uint32_t> slots;
+    for (auto &s : c.hostSlots) {
+        require(slots.insert(s.slot).second && s.normalizedValue >= 0 && s.normalizedValue <= 1,
+                "invalid or duplicate host slot");
+        if (s.occupied)
+            require(!s.address.instanceId.empty() && !s.address.parameterId.empty(),
+                    "empty occupied slot address");
+    }
+    auto target = [](const BindingTarget &t) {
+        // Endpoints are directional: reverse pedal/macro mappings are valid.
+        // Native parameter limits remain the control compiler's responsibility.
+        require(!t.address.instanceId.empty() && !t.address.parameterId.empty() &&
+                    std::isfinite(t.minimum) && std::isfinite(t.maximum) &&
+                    std::isfinite(t.curveExponent) && t.curveExponent > 0,
+                "invalid binding target");
+    };
+    for (auto &m : c.macros)
+        for (auto &t : m.targets)
+            target(t);
+    std::map<std::string, std::size_t> fanout;
+    for (const auto &m : c.macros)
+        fanout.emplace(m.id, m.targets.size());
+    std::size_t expanded = 0;
+    for (auto &s : c.scenes)
+        for (auto &b : s.bindings) {
+            auto count = b.macroId.empty() ? 1 : fanout[b.macroId];
+            require(count <= maxStateItems - expanded, "expanded binding budget exceeded");
+            expanded += count;
+            if (b.macroId.empty())
+                target(b.target);
+            else
+                require(macros.contains(b.macroId), "missing macro");
+        }
+}
+void semantic(RigPreset &p) {
+    require(p.schemaVersion == 1, "unsupported preset schema (only 1; no implicit migration)");
+    std::set<std::string> nodes;
+    std::map<std::string, std::string_view> nodeTypes;
+    for (auto &n : p.graph.nodes) {
+        id(nodes, n.instanceId);
+        nodeTypes.emplace(n.instanceId, n.typeId);
+        require(builtin.contains(n.typeId), "unsupported module type");
+        require(n.channels == 1 || n.channels == 2, "invalid channels");
+    }
+    if (p.modules.empty())
+        for (auto &n : p.graph.nodes)
+            p.modules.push_back({n.instanceId, n.typeId, 1, 1, "standard"});
+    require(p.modules.size() == p.graph.nodes.size(), "incomplete version manifest");
+    std::set<std::string> mods;
+    for (auto &m : p.modules) {
+        id(mods, m.instanceId);
+        auto n = nodeTypes.find(m.instanceId);
+        require(n != nodeTypes.end() && m.typeId == n->second, "manifest identity mismatch");
+        require(m.algorithmVersion == 1 && m.parameterSchemaVersion == 1 &&
+                    m.qualityProfile == "standard",
+                "unsupported sound/parameter/quality version");
+    }
+    for (auto &e : p.graph.connections)
+        require(nodes.contains(e.sourceId) && nodes.contains(e.destinationId) &&
+                    !e.sourcePort.empty() && !e.destinationPort.empty(),
+                "invalid connection address");
+    control(p.controls);
+    std::set<std::pair<std::string, std::string>> assets;
+    for (auto &a : p.assets) {
+        require(nodes.contains(a.nodeId) && !a.path.empty() &&
+                    a.path.find('\0') == std::string::npos && a.sha256.size() == 64 &&
+                    std::all_of(
+                        a.sha256.begin(), a.sha256.end(),
+                        [](char c) { return (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f'); }) &&
+                    assets.emplace(a.nodeId, a.path).second,
+                "invalid asset manifest");
+    }
+}
+void semantic(DawState &d) {
+    require(d.schemaVersion == 1, "unsupported DAW schema");
+    semantic(d.committed);
+    control(d.applied.document);
+    if (d.recoveryDraft)
+        semantic(*d.recoveryDraft);
+    Writer a, b;
+    a(d.committed.controls);
+    b(d.applied.document);
+    require(a.bytes == b.bytes, "DAW committed/applied controls mismatch");
+    std::set<std::pair<std::string, std::string>> ids;
+    for (auto &p : d.applied.state.parameters)
+        require(!p.address.instanceId.empty() && !p.address.parameterId.empty() &&
+                    ids.emplace(p.address.instanceId, p.address.parameterId).second,
+                "invalid or duplicate applied parameter");
+    std::set<std::string> sources, stomps, macros;
+    std::set<std::tuple<std::string, std::string, std::string>> bindings;
+    for (auto &s : d.applied.state.sources)
+        id(sources, s.id);
+    for (auto &s : d.applied.state.stomps)
+        id(stomps, s.id);
+    for (const auto &m : d.applied.state.macros) {
+        id(macros, m.id);
+        require(std::isfinite(m.position) && m.position >= 0 && m.position <= 1,
+                "invalid applied macro position");
+    }
+    for (auto &b : d.applied.state.bindings) {
+        for (const auto *component : {&b.bindingId, &b.address.instanceId, &b.address.parameterId})
+            require(!component->empty() && component->find('\0') == std::string::npos,
+                    "invalid applied binding identity");
+        require(bindings.emplace(b.bindingId, b.address.instanceId, b.address.parameterId).second,
+                "duplicate applied binding identity");
+    }
+}
+template <class T> CodecResult<T> failure(const std::exception &e) {
+    return {{}, {diagnostic("state.invalid", e.what())}};
+}
+template <class T> CodecResult<std::string> encode(const T &input, char kind) {
+    try {
+        Writer pre;
+        pre(input);
+        T p = input;
+        semantic(p);
+        Writer w;
+        w(p);
+        std::string out = "BESSELST";
+        out += kind;
+        out += '\1';
+        out += sha256(w.bytes);
+        out += w.bytes;
+        require(out.size() <= maxStateBytes, "byte budget exceeded");
+        return {std::move(out), {}};
+    } catch (const std::exception &e) {
+        return failure<std::string>(e);
+    }
+}
+template <class T> CodecResult<T> decode(std::string_view bytes, char kind) {
+    try {
+        require(bytes.size() <= maxStateBytes && bytes.size() >= 74, "invalid state size");
+        require(bytes.substr(0, 8) == "BESSELST" && bytes[8] == kind && bytes[9] == 1,
+                "unsupported codec version or kind");
+        auto payload = bytes.substr(74);
+        require(bytes.substr(10, 64) == sha256(payload), "checksum mismatch");
+        Reader r{payload};
+        T out;
+        r(out);
+        require(r.pos == payload.size(), "trailing payload");
+        semantic(out);
+        Writer bounded;
+        bounded(out);
+        require(bounded.bytes.size() <= maxStateBytes - 74, "byte budget exceeded");
+        return {std::move(out), {}};
+    } catch (const std::exception &e) {
+        return failure<T>(e);
+    }
+}
+void applyGraph(RigPreset &p, const std::vector<ParameterValue> &values) {
+    for (auto &v : values)
+        for (auto &n : p.graph.nodes)
+            if (n.instanceId == v.address.instanceId && v.address.parameterId == "gain")
+                n.gain = v.value;
+}
+} // namespace
+std::string sha256(std::string_view v) {
+    Sha h;
+    h.add(v);
+    return h.finish();
+}
+CodecResult<std::string> encodePreset(const RigPreset &p) { return encode(p, 'P'); }
+CodecResult<RigPreset> decodePreset(std::string_view s) { return decode<RigPreset>(s, 'P'); }
+CodecResult<std::string> encodeDawState(const DawState &d) { return encode(d, 'D'); }
+CodecResult<DawState> decodeDawState(std::string_view s) { return decode<DawState>(s, 'D'); }
+CodecResult<RigPreset> validatePreset(const RigPreset &p) {
+    try {
+        Writer w;
+        w(p);
+        auto copy = p;
+        semantic(copy);
+        Writer bounded;
+        bounded(copy);
+        require(bounded.bytes.size() <= maxStateBytes - 74, "byte budget exceeded");
+        return {std::move(copy), {}};
+    } catch (const std::exception &e) {
+        return failure<RigPreset>(e);
+    }
+}
+RigPreset makePresetForSave(const RigPreset &p, const ControlFrame &f) {
+    auto out = p;
+    out.controls = f.document;
+    applyGraph(out, out.controls.baseValues);
+    return out;
+}
+RigPreset captureCurrentSound(const RigPreset &p, const ControlFrame &f) {
+    auto out = makePresetForSave(p, f);
+    for (auto &r : f.state.parameters) {
+        auto it = std::find_if(out.controls.baseValues.begin(), out.controls.baseValues.end(),
+                               [&](auto &v) { return v.address == r.address; });
+        if (it == out.controls.baseValues.end())
+            out.controls.baseValues.push_back({r.address, r.effectiveValue});
+        else
+            it->value = r.effectiveValue;
+        for (auto &scene : out.controls.scenes)
+            if (scene.id == f.state.sceneId) {
+                auto sv = std::find_if(scene.values.begin(), scene.values.end(),
+                                       [&](auto &v) { return v.address == r.address; });
+                if (sv == scene.values.end())
+                    scene.values.push_back({r.address, r.effectiveValue});
+                else
+                    sv->value = r.effectiveValue;
+            }
+    }
+    applyGraph(out, out.controls.baseValues);
+    return out;
+}
+DawState makeDawState(const RigPreset &p, const ControlFrame &f, std::optional<RigPreset> d) {
+    return {1, makePresetForSave(p, f), f, std::move(d)};
+}
+std::vector<Diagnostic> validateAssets(const RigPreset &p) {
+    std::vector<Diagnostic> out;
+    for (auto &a : p.assets) {
+        std::ifstream f(a.path, std::ios::binary);
+        if (!f) {
+            out.push_back(diagnostic("asset.missing", "asset is not readable", a.nodeId));
+            continue;
+        }
+        Sha h;
+        std::array<char, 16384> buf{};
+        while (f) {
+            f.read(buf.data(), buf.size());
+            h.add({buf.data(), static_cast<std::size_t>(f.gcount())});
+        }
+        if (!f.eof() || h.finish() != a.sha256)
+            out.push_back(
+                diagnostic("asset.hash", "asset hash mismatch or read failure", a.nodeId));
+    }
+    return out;
+}
+std::vector<Diagnostic> atomicSave(const std::filesystem::path &path, std::string_view bytes,
+                                   AtomicSaveOptions options) {
+    std::filesystem::path temp;
+    std::FILE *file = nullptr;
+    try {
+        require(bytes.size() <= maxStateBytes, "save byte budget exceeded");
+        require(!path.empty() && path.native().find('\0') == std::string::npos,
+                "invalid save path");
+        // C11 exclusive creation owns exactly this temporary file. Failed
+        // collisions are never removed.
+        static std::atomic<std::uint64_t> serial{0};
+        for (unsigned n = 0; n < 128; ++n) {
+            auto tick = std::chrono::steady_clock::now().time_since_epoch().count();
+            auto candidate = path;
+            if (options.temporaryNonce)
+                candidate += ".bessel-tmp-" + std::to_string(*options.temporaryNonce) + "-" +
+                             std::to_string(n);
+            else
+                candidate += ".bessel-tmp-" + std::to_string(tick) + "-" +
+                             std::to_string(serial.fetch_add(1));
+            file = std::fopen(candidate.c_str(), "wbx");
+            if (file) {
+                temp = std::move(candidate);
+                break;
+            }
+            if (errno != EEXIST)
+                throw Invalid("temporary create failed");
+        }
+        require(file != nullptr, "temporary name collision budget exhausted");
+        auto count =
+            options.failure == AtomicSaveFailure::duringWrite ? bytes.size() / 2 : bytes.size();
+        require(std::fwrite(bytes.data(), 1, count, file) == count, "temporary write failed");
+        require(options.failure != AtomicSaveFailure::duringWrite, "injected write failure");
+        auto flush = std::fflush(file);
+        auto close = std::fclose(file);
+        file = nullptr;
+        require(flush == 0 && close == 0, "temporary flush/close failed");
+        require(options.failure != AtomicSaveFailure::beforeRename, "injected pre-rename failure");
+        if (options.failure == AtomicSaveFailure::rename) {
+            std::error_code ec;
+            std::filesystem::rename(temp, temp / "invalid-child", ec);
+            require(!ec, "injected actual rename failure");
+        } else
+            std::filesystem::rename(temp, path);
+        return {};
+    } catch (const std::exception &e) {
+        if (file)
+            std::fclose(file);
+        if (!temp.empty()) {
+            std::error_code ignored;
+            std::filesystem::remove(temp, ignored);
+        }
+        return {diagnostic("save.failed", e.what())};
+    }
+}
+CodecResult<RigPreset> moveNode(const RigPreset &p, std::string_view id, std::int32_t slot) {
+    try {
+        auto out = p;
+        auto n = std::find_if(out.graph.nodes.begin(), out.graph.nodes.end(),
+                              [&](auto &x) { return x.instanceId == id; });
+        require(n != out.graph.nodes.end(), "missing node");
+        n->layoutSlot = slot;
+        return validatePreset(out);
+    } catch (const std::exception &e) {
+        return failure<RigPreset>(e);
+    }
+}
+CodecResult<RigPreset> copyNode(const RigPreset &p, std::string_view id, std::string newId) {
+    try {
+        std::set<std::string> reserved;
+        for (const auto &n : p.graph.nodes)
+            reserved.insert(n.instanceId);
+        for (const auto &m : p.modules)
+            reserved.insert(m.instanceId);
+        for (const auto &a : p.assets)
+            reserved.insert(a.nodeId);
+        auto addresses = [&](const auto &values) {
+            for (const auto &v : values)
+                reserved.insert(v.address.instanceId);
+        };
+        addresses(p.controls.baseValues);
+        addresses(p.controls.hostSlots);
+        for (const auto &m : p.controls.macros)
+            addresses(m.targets);
+        for (const auto &s : p.controls.stomps)
+            addresses(s.onValues);
+        for (const auto &s : p.controls.scenes) {
+            addresses(s.values);
+            for (const auto &b : s.bindings)
+                reserved.insert(b.target.address.instanceId);
+        }
+        if (newId.empty()) {
+            static std::atomic<std::uint64_t> identitySerial{0};
+            std::random_device entropy;
+            do {
+                newId = "node-";
+                for (unsigned i = 0; i < 4; ++i)
+                    newId += std::to_string(entropy()) + "-";
+                newId += std::to_string(identitySerial.fetch_add(1));
+            } while (reserved.contains(newId));
+        }
+        require(!reserved.contains(newId),
+                "copy ID collision (including retained orphan references)");
+        auto out = p;
+        auto n = std::find_if(p.graph.nodes.begin(), p.graph.nodes.end(),
+                              [&](auto &x) { return x.instanceId == id; });
+        require(n != p.graph.nodes.end(), "missing node");
+        auto copy = *n;
+        copy.instanceId = newId;
+        out.graph.nodes.push_back(copy);
+        if (!p.modules.empty()) {
+            auto m = std::find_if(p.modules.begin(), p.modules.end(),
+                                  [&](auto &x) { return x.instanceId == id; });
+            require(m != p.modules.end(), "missing module identity");
+            auto mc = *m;
+            mc.instanceId = newId;
+            out.modules.push_back(mc);
+        }
+        auto duplicate = [&](auto &dest, const auto &source) {
+            for (auto &v : source)
+                if (v.address.instanceId == id) {
+                    auto v2 = v;
+                    v2.address.instanceId = newId;
+                    dest.push_back(v2);
+                }
+        };
+        duplicate(out.controls.baseValues, p.controls.baseValues);
+        for (std::size_t i = 0; i < p.controls.scenes.size(); ++i)
+            duplicate(out.controls.scenes[i].values, p.controls.scenes[i].values);
+        for (std::size_t i = 0; i < p.controls.stomps.size(); ++i)
+            duplicate(out.controls.stomps[i].onValues, p.controls.stomps[i].onValues);
+        for (auto &a : p.assets)
+            if (a.nodeId == id) {
+                auto a2 = a;
+                a2.nodeId = newId;
+                out.assets.push_back(a2);
+            }
+        return validatePreset(out);
+    } catch (const std::exception &e) {
+        return failure<RigPreset>(e);
+    }
+}
+CodecResult<RigPreset> deleteNode(const RigPreset &p, std::string_view id) {
+    try {
+        auto out = p;
+        auto old = out.graph.nodes.size();
+        std::erase_if(out.graph.nodes, [&](auto &x) { return x.instanceId == id; });
+        require(old != out.graph.nodes.size(), "missing node");
+        std::erase_if(out.modules, [&](auto &x) { return x.instanceId == id; });
+        std::erase_if(out.graph.connections,
+                      [&](auto &x) { return x.sourceId == id || x.destinationId == id; });
+        std::erase_if(out.assets, [&](auto &x) { return x.nodeId == id; });
+        auto erase = [&](auto &v) {
+            std::erase_if(v, [&](auto &x) { return x.address.instanceId == id; });
+        };
+        erase(out.controls.baseValues);
+        for (auto &s : out.controls.scenes) {
+            erase(s.values);
+            std::erase_if(s.bindings, [&](auto &b) {
+                return b.macroId.empty() && b.target.address.instanceId == id;
+            });
+        }
+        for (auto &m : out.controls.macros)
+            erase(m.targets);
+        for (auto &s : out.controls.stomps)
+            erase(s.onValues);
+        return validatePreset(out);
+    } catch (const std::exception &e) {
+        return failure<RigPreset>(e);
+    }
+}
+RigPreset importPreset(const RigPreset &incoming, const RigPreset &current, bool adopt) {
+    auto out = incoming;
+    if (!adopt)
+        out.controls.hostSlots = current.controls.hostSlots;
+    return out;
+}
+} // namespace bessel

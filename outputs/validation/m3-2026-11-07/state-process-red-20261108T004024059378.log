@@ -1,0 +1,44 @@
+STDOUT
+
+STDERR
+FFFF
+======================================================================
+FAIL: test_bad_or_newer_state_does_not_overwrite_existing_output (__main__.StateProcesses.test_bad_or_newer_state_does_not_overwrite_existing_output)
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "/Users/fc/Documents/bessel audio/bessel-main/tests/integration/test_state_process.py", line 20, in setUp
+    self.assertEqual(result.returncode, 0, result.stderr)
+    ~~~~~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+AssertionError: 1 != 0 : 
+
+======================================================================
+FAIL: test_daw_restore_in_separate_process_reproduces_actual_samples (__main__.StateProcesses.test_daw_restore_in_separate_process_reproduces_actual_samples)
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "/Users/fc/Documents/bessel audio/bessel-main/tests/integration/test_state_process.py", line 20, in setUp
+    self.assertEqual(result.returncode, 0, result.stderr)
+    ~~~~~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+AssertionError: 1 != 0 : 
+
+======================================================================
+FAIL: test_native_restore_accepts_unicode_paths_without_ui (__main__.StateProcesses.test_native_restore_accepts_unicode_paths_without_ui)
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "/Users/fc/Documents/bessel audio/bessel-main/tests/integration/test_state_process.py", line 20, in setUp
+    self.assertEqual(result.returncode, 0, result.stderr)
+    ~~~~~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+AssertionError: 1 != 0 : 
+
+======================================================================
+FAIL: test_preset_save_excludes_temporary_stomp_and_restores_default_scene (__main__.StateProcesses.test_preset_save_excludes_temporary_stomp_and_restores_default_scene)
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "/Users/fc/Documents/bessel audio/bessel-main/tests/integration/test_state_process.py", line 20, in setUp
+    self.assertEqual(result.returncode, 0, result.stderr)
+    ~~~~~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+AssertionError: 1 != 0 : 
+
+----------------------------------------------------------------------
+Ran 4 tests in 0.803s
+
+FAILED (failures=4)

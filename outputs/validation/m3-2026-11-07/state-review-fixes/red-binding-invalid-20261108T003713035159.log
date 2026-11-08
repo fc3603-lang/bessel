@@ -1,0 +1,5 @@
+STDOUT
+1 cases, 1 failures
+
+STDERR
+FAIL state_binding_identity_exact_duplicates_and_invalid_components_reject: /Users/fc/Documents/bessel audio/bessel-main/tests/integration/state_control_roundtrip_test.cpp:150: result.diagnostics[0].message == "duplicate applied binding identity"

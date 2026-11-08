@@ -1,0 +1,9 @@
+STDOUT
+new slot bind applied=1
+slot=1 occupied=1 targetValid=0 address=g/gain
+slot=2 occupied=1 targetValid=1 address=g/gain
+DAW encode=1
+restoration compile=0
+control.invalid: duplicate Host Slot or occupied target
+
+STDERR

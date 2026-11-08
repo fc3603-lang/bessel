@@ -1,0 +1,89 @@
+{
+  "cwd": "/Users/fc/Documents/bessel audio/bessel-main",
+  "source_sha256": {
+    "src/engine/core.cpp": "243a86787794594f415a59f263958cb50c38b90443d33496dca55f4f7fdfdae8",
+    "src/engine/realtime_engine.cpp": "bfeac36d0d209e78b64fd9de4988cdac98ca6f292edb46673214c4eee5e3bc1f",
+    "src/engine/realtime_guard.cpp": "2e99af9cbb7dbc5bc9861eabcbaa5bb030ea544f83991057198c0ac35f8540d5",
+    "src/application/rig_service.cpp": "b84b83661569eb2b765e191bea7a879d6de0184d3421313279e0a6325422be09",
+    "src/modules/utility/modules.cpp": "638aca85b556f7ae0ae8934cf540352757947a656946e8dbeaa8a48518d0e184",
+    "include/bessel/engine/engine.hpp": "4cb5c6f0e0339982d2afc9d5763ea6189b0c5998c13555438d852105bb7b8453",
+    "include/bessel/engine/realtime_engine.hpp": "bccc0ab831f4d80a1598cbd4c509ded8bc8e8b3e8f73ec1b033cc959f2844e5b",
+    "include/bessel/application/rig_service.hpp": "b654a25963d213260839ff57913594a92be6c8056b543e426bc5e3e1ebee90aa",
+    "tests/unit/transaction_test.cpp": "4dfcece471bc5f521f175ac00e746ec0be66b3c8b7e513d41176565f3a7ab855",
+    "tests/unit/rig_service_test.cpp": "72bb472fbb747ab85e4d792601e33ac2dfab5fbb0a2925f9e53afc488bfb7e02"
+  },
+  "results": [
+    {
+      "name": "discarded-task",
+      "compile_command": [
+        "c++",
+        "-std=c++20",
+        "-pthread",
+        "-I",
+        "include",
+        "build/m2-review/discarded-task.cpp",
+        "src/engine/core.cpp",
+        "src/engine/realtime_engine.cpp",
+        "src/engine/realtime_guard.cpp",
+        "src/application/rig_service.cpp",
+        "src/modules/utility/modules.cpp",
+        "-o",
+        "build/m2-review/discarded-task"
+      ],
+      "compile_exit": 0,
+      "compile_stdout": "",
+      "compile_stderr": "",
+      "run_exit": 0,
+      "run_stdout": "first accepted=1 remains preparing=0 collected=1 next busy=0\n",
+      "run_stderr": ""
+    },
+    {
+      "name": "moved-plan",
+      "compile_command": [
+        "c++",
+        "-std=c++20",
+        "-pthread",
+        "-I",
+        "include",
+        "build/m2-review/moved-plan.cpp",
+        "src/engine/core.cpp",
+        "src/engine/realtime_engine.cpp",
+        "src/engine/realtime_guard.cpp",
+        "src/application/rig_service.cpp",
+        "src/modules/utility/modules.cpp",
+        "-o",
+        "build/m2-review/moved-plan"
+      ],
+      "compile_exit": 0,
+      "compile_stdout": "",
+      "compile_stderr": "",
+      "run_exit": 0,
+      "run_stdout": "moved-from submission accepted=0\n",
+      "run_stderr": ""
+    },
+    {
+      "name": "receipt-oom",
+      "compile_command": [
+        "c++",
+        "-std=c++20",
+        "-pthread",
+        "-I",
+        "include",
+        "build/m2-review/receipt-oom.cpp",
+        "src/engine/core.cpp",
+        "src/engine/realtime_engine.cpp",
+        "src/engine/realtime_guard.cpp",
+        "src/application/rig_service.cpp",
+        "src/modules/utility/modules.cpp",
+        "-o",
+        "build/m2-review/receipt-oom"
+      ],
+      "compile_exit": 0,
+      "compile_stdout": "",
+      "compile_stderr": "",
+      "run_exit": 0,
+      "run_stdout": "collection threw=1 retry first applied=1 first retired=1\n",
+      "run_stderr": ""
+    }
+  ]
+}

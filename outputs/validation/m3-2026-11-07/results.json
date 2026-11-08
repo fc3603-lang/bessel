@@ -1,0 +1,973 @@
+{
+  "commands": 58,
+  "allExpected": false,
+  "records": [
+    {
+      "label": "m3-baseline-debug",
+      "command": [
+        "ctest",
+        "--preset",
+        "core-debug",
+        "--no-tests=error",
+        "--output-on-failure"
+      ],
+      "cwd": "/Users/fc/Documents/bessel audio/bessel-main",
+      "startedAt": "2026-11-07T19:18:16.228696+08:00",
+      "durationSeconds": 1.230693,
+      "exitCode": 0,
+      "expectedExitCode": 0,
+      "matchedExpectedExit": true,
+      "log": "m3-baseline-debug-20261107T191816228696.log",
+      "logSha256": "5c48594a30a3b3ec9efdcb348446d8efc67685c465ca6bc6c1c339d0376c8334"
+    },
+    {
+      "label": "dsp-parameter-red",
+      "command": [
+        "build/m3-controller/bin/bessel_core_tests",
+        "--case",
+        "parameter_descriptors_and_sample_offset_gain_ramp"
+      ],
+      "cwd": "/Users/fc/Documents/bessel audio/bessel-main",
+      "startedAt": "2026-11-07T19:25:25.420442+08:00",
+      "durationSeconds": 0.47888,
+      "exitCode": 1,
+      "expectedExitCode": 1,
+      "matchedExpectedExit": true,
+      "log": "dsp-parameter-red-20261107T192525420442.log",
+      "logSha256": "d13ffe1708fc48a8c669d9e18bdd5e63bc55fec634e578d2ee7c7523e6683930"
+    },
+    {
+      "label": "dsp-bypass-red",
+      "command": [
+        "build/m3-controller/bin/bessel_core_tests",
+        "--case",
+        "parameter_bypass_and_range_rejection_use_declared_targets"
+      ],
+      "cwd": "/Users/fc/Documents/bessel audio/bessel-main",
+      "startedAt": "2026-11-07T19:25:26.012127+08:00",
+      "durationSeconds": 0.007662,
+      "exitCode": 1,
+      "expectedExitCode": 1,
+      "matchedExpectedExit": true,
+      "log": "dsp-bypass-red-20261107T192526012127.log",
+      "logSha256": "ac97be4dce9e2dbb2bc75611a4a6c4e887b69a36faab3abe0d6a6b4d7a99a056"
+    },
+    {
+      "label": "dsp-parameters-green",
+      "command": [
+        "build/m3-controller/bin/bessel_core_tests",
+        "--group",
+        "parameters"
+      ],
+      "cwd": "/Users/fc/Documents/bessel audio/bessel-main",
+      "startedAt": "2026-11-07T19:29:43.640570+08:00",
+      "durationSeconds": 0.428513,
+      "exitCode": 0,
+      "expectedExitCode": 0,
+      "matchedExpectedExit": true,
+      "log": "dsp-parameters-green-20261107T192943640570.log",
+      "logSha256": "dab620618ec61dee57144c5176b8fa8202aa3a0eb2fd9d8bbda61aaa8107fd6a"
+    },
+    {
+      "label": "controlled-service-red",
+      "command": [
+        "build/m3-controller/bin/bessel_core_tests",
+        "--group",
+        "control_integration"
+      ],
+      "cwd": "/Users/fc/Documents/bessel audio/bessel-main",
+      "startedAt": "2026-11-07T19:32:36.632896+08:00",
+      "durationSeconds": 0.410761,
+      "exitCode": 1,
+      "expectedExitCode": 1,
+      "matchedExpectedExit": true,
+      "log": "controlled-service-red-20261107T193236632896.log",
+      "logSha256": "483fe136d229d88c91852bea54046c2d82905de8b43e9f879a2bc61a9bc6d8d2"
+    },
+    {
+      "label": "m3-engine-integration-build",
+      "command": [
+        "cmake",
+        "--build",
+        "build/m3-controller",
+        "-j4"
+      ],
+      "cwd": "/Users/fc/Documents/bessel audio/bessel-main",
+      "startedAt": "2026-11-07T19:38:45.824091+08:00",
+      "durationSeconds": 3.787565,
+      "exitCode": 2,
+      "expectedExitCode": 0,
+      "matchedExpectedExit": false,
+      "log": "m3-engine-integration-build-20261107T193845824091.log",
+      "logSha256": "080bac998433ccd2fb8d137b5b7c4534ff0844a8dc14082759bba41dd222f9ac"
+    },
+    {
+      "label": "m3-integration-first-green",
+      "command": [
+        "build/m3-controller/bin/bessel_core_tests",
+        "--group",
+        "control_integration"
+      ],
+      "cwd": "/Users/fc/Documents/bessel audio/bessel-main",
+      "startedAt": "2026-11-07T19:39:09.304680+08:00",
+      "durationSeconds": 0.001548,
+      "exitCode": 127,
+      "expectedExitCode": 0,
+      "matchedExpectedExit": false,
+      "log": "m3-integration-first-green-20261107T193909304680.log",
+      "logSha256": "091da27a70c6f59552e214e808d6f85833dee3d8bd94cba6badf9ede3eda0218"
+    },
+    {
+      "label": "m3-engine-integration-clean-build",
+      "command": [
+        "cmake",
+        "--build",
+        "build/m3-controller",
+        "--clean-first",
+        "-j4"
+      ],
+      "cwd": "/Users/fc/Documents/bessel audio/bessel-main",
+      "startedAt": "2026-11-07T19:39:56.019420+08:00",
+      "durationSeconds": 6.98982,
+      "exitCode": 0,
+      "expectedExitCode": 0,
+      "matchedExpectedExit": true,
+      "log": "m3-engine-integration-clean-build-20261107T193956019420.log",
+      "logSha256": "aacaea5812bdbcd424af5c54c84f9de4584259cfbd5f3561766a875a0587b1f1"
+    },
+    {
+      "label": "m3-integration-run",
+      "command": [
+        "build/m3-controller/bin/bessel_core_tests",
+        "--group",
+        "control_integration"
+      ],
+      "cwd": "/Users/fc/Documents/bessel audio/bessel-main",
+      "startedAt": "2026-11-07T19:40:22.989524+08:00",
+      "durationSeconds": 0.419145,
+      "exitCode": 0,
+      "expectedExitCode": 0,
+      "matchedExpectedExit": true,
+      "log": "m3-integration-run-20261107T194022989524.log",
+      "logSha256": "e19c8bf8bc6a92281016585bf839ada7b7a0480a5e8dc33d5a0366f946616bee"
+    },
+    {
+      "label": "m3-integration-expanded-build",
+      "command": [
+        "cmake",
+        "--build",
+        "build/m3-controller",
+        "-j4"
+      ],
+      "cwd": "/Users/fc/Documents/bessel audio/bessel-main",
+      "startedAt": "2026-11-08T00:32:32.633851+08:00",
+      "durationSeconds": 2.988164,
+      "exitCode": 0,
+      "expectedExitCode": 0,
+      "matchedExpectedExit": true,
+      "log": "m3-integration-expanded-build-20261108T003232633851.log",
+      "logSha256": "acd0073881f6746595d88effd91a82f43047007e0a85613ce954284eb9ad9ca7"
+    },
+    {
+      "label": "m3-integration-expanded-test",
+      "command": [
+        "build/m3-controller/bin/bessel_core_tests",
+        "--group",
+        "control_integration"
+      ],
+      "cwd": "/Users/fc/Documents/bessel audio/bessel-main",
+      "startedAt": "2026-11-08T00:32:48.247124+08:00",
+      "durationSeconds": 0.468828,
+      "exitCode": 1,
+      "expectedExitCode": 0,
+      "matchedExpectedExit": false,
+      "log": "m3-integration-expanded-test-20261108T003248247124.log",
+      "logSha256": "956033c9d1241eed4b2673e647413194c90fa4f4821f219c0ed428fee6a7c8b3"
+    },
+    {
+      "label": "m3-integration-expanded-green",
+      "command": [
+        "build/m3-controller/bin/bessel_core_tests",
+        "--group",
+        "control_integration"
+      ],
+      "cwd": "/Users/fc/Documents/bessel audio/bessel-main",
+      "startedAt": "2026-11-08T00:33:16.018715+08:00",
+      "durationSeconds": 0.428274,
+      "exitCode": 0,
+      "expectedExitCode": 0,
+      "matchedExpectedExit": true,
+      "log": "m3-integration-expanded-green-20261108T003316018715.log",
+      "logSha256": "5969cbd4986ab7b651a0910f82e42d9c1e827d58ce11d402d502f93e3346c168"
+    },
+    {
+      "label": "m3-control-stress-build",
+      "command": [
+        "cmake",
+        "--build",
+        "build/m3-controller",
+        "-j4"
+      ],
+      "cwd": "/Users/fc/Documents/bessel audio/bessel-main",
+      "startedAt": "2026-11-08T00:36:20.244347+08:00",
+      "durationSeconds": 1.716324,
+      "exitCode": 0,
+      "expectedExitCode": 0,
+      "matchedExpectedExit": true,
+      "log": "m3-control-stress-build-20261108T003620244347.log",
+      "logSha256": "b3f299d7f9b15690c07812d006af82061e7b511848fffc86a71e3b5b16d0ba65"
+    },
+    {
+      "label": "m3-control-stress",
+      "command": [
+        "build/m3-controller/bin/bessel_core_tests",
+        "--case",
+        "control_10000_commands_concurrent_prepare_snapshot_save_and_retire"
+      ],
+      "cwd": "/Users/fc/Documents/bessel audio/bessel-main",
+      "startedAt": "2026-11-08T00:38:13.434153+08:00",
+      "durationSeconds": 0.466145,
+      "exitCode": 0,
+      "expectedExitCode": 0,
+      "matchedExpectedExit": true,
+      "log": "m3-control-stress-20261108T003813434153.log",
+      "logSha256": "2a7e0d48c4b7295580b2659fdc7c86029b075b7b81cd85f3b56c2baaecfdb8b9"
+    },
+    {
+      "label": "state-process-red",
+      "command": [
+        "python3",
+        "tests/integration/test_state_process.py",
+        "build/m3-controller/bin/bessel_state_probe"
+      ],
+      "cwd": "/Users/fc/Documents/bessel audio/bessel-main",
+      "startedAt": "2026-11-08T00:40:24.059378+08:00",
+      "durationSeconds": 0.875456,
+      "exitCode": 1,
+      "expectedExitCode": 1,
+      "matchedExpectedExit": true,
+      "log": "state-process-red-20261108T004024059378.log",
+      "logSha256": "bc08fd5cbe78c7f165c0ee86e3927d2e00aafcb47088c10147e5d9b492ec2e28"
+    },
+    {
+      "label": "state-probe-build",
+      "command": [
+        "cmake",
+        "--build",
+        "build/m3-controller",
+        "-j4"
+      ],
+      "cwd": "/Users/fc/Documents/bessel audio/bessel-main",
+      "startedAt": "2026-11-08T00:41:44.072190+08:00",
+      "durationSeconds": 6.019618,
+      "exitCode": 0,
+      "expectedExitCode": 0,
+      "matchedExpectedExit": true,
+      "log": "state-probe-build-20261108T004144072190.log",
+      "logSha256": "6008c0481f15771dc8598f625eb8a749bbe3be306f27fb5a183254acba1e0428"
+    },
+    {
+      "label": "state-process-first-green",
+      "command": [
+        "python3",
+        "tests/integration/test_state_process.py",
+        "build/m3-controller/bin/bessel_state_probe"
+      ],
+      "cwd": "/Users/fc/Documents/bessel audio/bessel-main",
+      "startedAt": "2026-11-08T00:42:47.325089+08:00",
+      "durationSeconds": 0.551316,
+      "exitCode": 0,
+      "expectedExitCode": 0,
+      "matchedExpectedExit": true,
+      "log": "state-process-first-green-20261108T004247325089.log",
+      "logSha256": "c8904b534b98612b9370474ba352e0f0ab64faa83dbb01d1780b100f76e42783"
+    },
+    {
+      "label": "m3-integration-identity-build",
+      "command": [
+        "cmake",
+        "--build",
+        "build/m3-controller",
+        "-j4"
+      ],
+      "cwd": "/Users/fc/Documents/bessel audio/bessel-main",
+      "startedAt": "2026-11-08T00:44:39.573731+08:00",
+      "durationSeconds": 2.917364,
+      "exitCode": 0,
+      "expectedExitCode": 0,
+      "matchedExpectedExit": true,
+      "log": "m3-integration-identity-build-20261108T004439573731.log",
+      "logSha256": "8548bd65e14c6d17aa7d9b90ee0890ce19f53cee67ea03b6c8cf8a038476654e"
+    },
+    {
+      "label": "m3-integration-identity-test",
+      "command": [
+        "build/m3-controller/bin/bessel_core_tests",
+        "--group",
+        "control_integration"
+      ],
+      "cwd": "/Users/fc/Documents/bessel audio/bessel-main",
+      "startedAt": "2026-11-08T00:47:26.452678+08:00",
+      "durationSeconds": 0.50249,
+      "exitCode": 0,
+      "expectedExitCode": 0,
+      "matchedExpectedExit": true,
+      "log": "m3-integration-identity-test-20261108T004726452678.log",
+      "logSha256": "14e6b1f27aa16c73f3abd1cdec97570f18fd52e64e60467873b620e80e9ec820"
+    },
+    {
+      "label": "state-process-macro-red",
+      "command": [
+        "python3",
+        "tests/integration/test_state_process.py",
+        "build/core-debug/bin/bessel_state_probe"
+      ],
+      "cwd": "/Users/fc/Documents/bessel audio/bessel-main",
+      "startedAt": "2026-11-08T00:57:32.003292+08:00",
+      "durationSeconds": 0.077238,
+      "exitCode": 1,
+      "expectedExitCode": 1,
+      "matchedExpectedExit": true,
+      "log": "state-process-macro-red-20261108T005732003292.log",
+      "logSha256": "7d154824455016ed604f0505d5f7100eaaac74070378866b49fe95a33228f08a"
+    },
+    {
+      "label": "state-process-macro-real-red",
+      "command": [
+        "python3",
+        "tests/integration/test_state_process.py",
+        "build/m3-controller/bin/bessel_state_probe"
+      ],
+      "cwd": "/Users/fc/Documents/bessel audio/bessel-main",
+      "startedAt": "2026-11-08T00:58:05.908249+08:00",
+      "durationSeconds": 0.560764,
+      "exitCode": 1,
+      "expectedExitCode": 1,
+      "matchedExpectedExit": true,
+      "log": "state-process-macro-real-red-20261108T005805908249.log",
+      "logSha256": "08d6187e64b0c0331fa11ed3626191e6a37b105ed06bbce846921fd74dea4c6d"
+    },
+    {
+      "label": "m3-final-integration-build",
+      "command": [
+        "cmake",
+        "--build",
+        "build/m3-controller",
+        "-j4"
+      ],
+      "cwd": "/Users/fc/Documents/bessel audio/bessel-main",
+      "startedAt": "2026-11-08T01:00:17.176092+08:00",
+      "durationSeconds": 7.214579,
+      "exitCode": 0,
+      "expectedExitCode": 0,
+      "matchedExpectedExit": true,
+      "log": "m3-final-integration-build-20261108T010017176092.log",
+      "logSha256": "969682057db094ebde323840233ac3427d7f3f58d6ea8e4bbbc50edc84608524"
+    },
+    {
+      "label": "m3-integrated-ctest",
+      "command": [
+        "ctest",
+        "--test-dir",
+        "build/m3-controller",
+        "--no-tests=error",
+        "--output-on-failure"
+      ],
+      "cwd": "/Users/fc/Documents/bessel audio/bessel-main",
+      "startedAt": "2026-11-08T01:00:48.465541+08:00",
+      "durationSeconds": 2.894288,
+      "exitCode": 0,
+      "expectedExitCode": 0,
+      "matchedExpectedExit": true,
+      "log": "m3-integrated-ctest-20261108T010048465541.log",
+      "logSha256": "a7790c8bc065f19ccb443369aee4487cc24b2ee3451ddc05226f4e11376656d3"
+    },
+    {
+      "label": "core-debug-configure",
+      "command": [
+        "cmake",
+        "--preset",
+        "core-debug"
+      ],
+      "cwd": "/Users/fc/Documents/bessel audio/bessel-main",
+      "startedAt": "2026-11-08T01:01:34.509005+08:00",
+      "durationSeconds": 0.315357,
+      "exitCode": 0,
+      "expectedExitCode": 0,
+      "matchedExpectedExit": true,
+      "log": "core-debug-configure-20261108T010134509005.log",
+      "logSha256": "fd7ee533a0515aa0c32372a27ddf03ac6c87beb92944ad3988cf013de66e556a"
+    },
+    {
+      "label": "core-debug-build",
+      "command": [
+        "cmake",
+        "--build",
+        "--preset",
+        "core-debug"
+      ],
+      "cwd": "/Users/fc/Documents/bessel audio/bessel-main",
+      "startedAt": "2026-11-08T01:01:34.882297+08:00",
+      "durationSeconds": 7.082772,
+      "exitCode": 0,
+      "expectedExitCode": 0,
+      "matchedExpectedExit": true,
+      "log": "core-debug-build-20261108T010134882297.log",
+      "logSha256": "f699a7ed1fe34ef4c78e7dd5d941c506e17dbd60ea0c41929f877ac878128c97"
+    },
+    {
+      "label": "core-debug-test",
+      "command": [
+        "ctest",
+        "--preset",
+        "core-debug",
+        "--no-tests=error",
+        "--output-on-failure"
+      ],
+      "cwd": "/Users/fc/Documents/bessel audio/bessel-main",
+      "startedAt": "2026-11-08T01:01:42.022118+08:00",
+      "durationSeconds": 2.840249,
+      "exitCode": 0,
+      "expectedExitCode": 0,
+      "matchedExpectedExit": true,
+      "log": "core-debug-test-20261108T010142022118.log",
+      "logSha256": "3c6bc229a61740e11cec92ff0883e28fc977e3f6910b95aaa0422e93bb6f51bf"
+    },
+    {
+      "label": "core-release-configure",
+      "command": [
+        "cmake",
+        "--preset",
+        "core-release"
+      ],
+      "cwd": "/Users/fc/Documents/bessel audio/bessel-main",
+      "startedAt": "2026-11-08T01:01:44.921533+08:00",
+      "durationSeconds": 0.318124,
+      "exitCode": 0,
+      "expectedExitCode": 0,
+      "matchedExpectedExit": true,
+      "log": "core-release-configure-20261108T010144921533.log",
+      "logSha256": "61916583ccb60a00b761ff44506559ed07218705a4dfc7356df504e9db6bdb8b"
+    },
+    {
+      "label": "core-release-build",
+      "command": [
+        "cmake",
+        "--build",
+        "--preset",
+        "core-release"
+      ],
+      "cwd": "/Users/fc/Documents/bessel audio/bessel-main",
+      "startedAt": "2026-11-08T01:01:45.295798+08:00",
+      "durationSeconds": 10.454665,
+      "exitCode": 0,
+      "expectedExitCode": 0,
+      "matchedExpectedExit": true,
+      "log": "core-release-build-20261108T010145295798.log",
+      "logSha256": "db949a25d57b94dc1aa90533c24089c35dde04decf8502e71bbf74df71c51911"
+    },
+    {
+      "label": "core-release-test",
+      "command": [
+        "ctest",
+        "--preset",
+        "core-release",
+        "--no-tests=error",
+        "--output-on-failure"
+      ],
+      "cwd": "/Users/fc/Documents/bessel audio/bessel-main",
+      "startedAt": "2026-11-08T01:01:55.811576+08:00",
+      "durationSeconds": 1.965917,
+      "exitCode": 0,
+      "expectedExitCode": 0,
+      "matchedExpectedExit": true,
+      "log": "core-release-test-20261108T010155811576.log",
+      "logSha256": "58e6a581e5ecc696746f72dd641d59b8f6d2de36a3b39837f1df64fbb82d3c06"
+    },
+    {
+      "label": "core-asan-configure",
+      "command": [
+        "cmake",
+        "--preset",
+        "core-asan"
+      ],
+      "cwd": "/Users/fc/Documents/bessel audio/bessel-main",
+      "startedAt": "2026-11-08T01:01:57.840337+08:00",
+      "durationSeconds": 0.314645,
+      "exitCode": 0,
+      "expectedExitCode": 0,
+      "matchedExpectedExit": true,
+      "log": "core-asan-configure-20261108T010157840337.log",
+      "logSha256": "a4f7edddbdb90864fc0dc7d50db545813d1543cd30ebe054bb2746444131b2cb"
+    },
+    {
+      "label": "core-asan-build",
+      "command": [
+        "cmake",
+        "--build",
+        "--preset",
+        "core-asan"
+      ],
+      "cwd": "/Users/fc/Documents/bessel audio/bessel-main",
+      "startedAt": "2026-11-08T01:01:58.211920+08:00",
+      "durationSeconds": 9.7415,
+      "exitCode": 0,
+      "expectedExitCode": 0,
+      "matchedExpectedExit": true,
+      "log": "core-asan-build-20261108T010158211920.log",
+      "logSha256": "59ddeaa7551ab081adebc0e8580d8d3f967afafd2ffe89b7420dd15264ea4b65"
+    },
+    {
+      "label": "core-asan-test",
+      "command": [
+        "ctest",
+        "--preset",
+        "core-asan",
+        "--no-tests=error",
+        "--output-on-failure"
+      ],
+      "cwd": "/Users/fc/Documents/bessel audio/bessel-main",
+      "startedAt": "2026-11-08T01:02:08.016774+08:00",
+      "durationSeconds": 9.123474,
+      "exitCode": 0,
+      "expectedExitCode": 0,
+      "matchedExpectedExit": true,
+      "log": "core-asan-test-20261108T010208016774.log",
+      "logSha256": "8c052452b8edeb972025c80c1c8f8b719d0d48ea8aacbebaf75f7b25830b5146"
+    },
+    {
+      "label": "core-tsan-configure",
+      "command": [
+        "cmake",
+        "--preset",
+        "core-tsan"
+      ],
+      "cwd": "/Users/fc/Documents/bessel audio/bessel-main",
+      "startedAt": "2026-11-08T01:02:17.198216+08:00",
+      "durationSeconds": 0.319036,
+      "exitCode": 0,
+      "expectedExitCode": 0,
+      "matchedExpectedExit": true,
+      "log": "core-tsan-configure-20261108T010217198216.log",
+      "logSha256": "f9cd51fdeee5b0982d061fc1dc38f5c109205d628dc31ff7058d5ca4e1d0a87b"
+    },
+    {
+      "label": "core-tsan-build",
+      "command": [
+        "cmake",
+        "--build",
+        "--preset",
+        "core-tsan"
+      ],
+      "cwd": "/Users/fc/Documents/bessel audio/bessel-main",
+      "startedAt": "2026-11-08T01:02:17.576905+08:00",
+      "durationSeconds": 7.585664,
+      "exitCode": 0,
+      "expectedExitCode": 0,
+      "matchedExpectedExit": true,
+      "log": "core-tsan-build-20261108T010217576905.log",
+      "logSha256": "91dd00566c74474a2c85efb26f98b3be8a9fceaa7ecfc3ac0d9cc4001b45e35c"
+    },
+    {
+      "label": "core-tsan-test",
+      "command": [
+        "ctest",
+        "--preset",
+        "core-tsan",
+        "--no-tests=error",
+        "--output-on-failure"
+      ],
+      "cwd": "/Users/fc/Documents/bessel audio/bessel-main",
+      "startedAt": "2026-11-08T01:02:25.222129+08:00",
+      "durationSeconds": 27.655211,
+      "exitCode": 0,
+      "expectedExitCode": 0,
+      "matchedExpectedExit": true,
+      "log": "core-tsan-test-20261108T010225222129.log",
+      "logSha256": "277e4d0d13b688be01241672b0918d9d9a0d6f3bc0f295691514f76fd3fb5a28"
+    },
+    {
+      "label": "prototype-routing",
+      "command": [
+        "node",
+        "docs/prototypes/verify-routing.cjs"
+      ],
+      "cwd": "/Users/fc/Documents/bessel audio/bessel-main",
+      "startedAt": "2026-11-08T01:02:52.937568+08:00",
+      "durationSeconds": 0.047097,
+      "exitCode": 0,
+      "expectedExitCode": 0,
+      "matchedExpectedExit": true,
+      "log": "prototype-routing-20261108T010252937568.log",
+      "logSha256": "d832d5c4b84c0be5229e70fe7ec8deb092dde1b0eee9d63b55d0dfdcee0734d8"
+    },
+    {
+      "label": "prototype-tempo",
+      "command": [
+        "node",
+        "docs/prototypes/verify-tempo.cjs"
+      ],
+      "cwd": "/Users/fc/Documents/bessel audio/bessel-main",
+      "startedAt": "2026-11-08T01:02:53.041497+08:00",
+      "durationSeconds": 0.02859,
+      "exitCode": 0,
+      "expectedExitCode": 0,
+      "matchedExpectedExit": true,
+      "log": "prototype-tempo-20261108T010253041497.log",
+      "logSha256": "bb86a9cc71984031c6caa43223750448a583459ea8d3ac0f7264983b018aa005"
+    },
+    {
+      "label": "reference-fixture",
+      "command": [
+        "build/core-release/bin/bessel_state_probe",
+        "--fixture",
+        "outputs/validation/m3-2026-11-07/reference"
+      ],
+      "cwd": "/Users/fc/Documents/bessel audio/bessel-main",
+      "startedAt": "2026-11-08T01:03:12.872191+08:00",
+      "durationSeconds": 0.004565,
+      "exitCode": 0,
+      "expectedExitCode": 0,
+      "matchedExpectedExit": true,
+      "log": "reference-fixture-20261108T010312872191.log",
+      "logSha256": "5bfdd7a3943fd889737db02afec4d63797ee60c1173fd2a33523dea49792d926"
+    },
+    {
+      "label": "reference-daw-restore",
+      "command": [
+        "build/core-release/bin/bessel_state_probe",
+        "--restore",
+        "outputs/validation/m3-2026-11-07/reference/committed.daw",
+        "outputs/validation/m3-2026-11-07/reference/daw.f32"
+      ],
+      "cwd": "/Users/fc/Documents/bessel audio/bessel-main",
+      "startedAt": "2026-11-08T01:03:12.997895+08:00",
+      "durationSeconds": 0.004581,
+      "exitCode": 0,
+      "expectedExitCode": 0,
+      "matchedExpectedExit": true,
+      "log": "reference-daw-restore-20261108T010312997895.log",
+      "logSha256": "5bfdd7a3943fd889737db02afec4d63797ee60c1173fd2a33523dea49792d926"
+    },
+    {
+      "label": "reference-preset-restore",
+      "command": [
+        "build/core-release/bin/bessel_state_probe",
+        "--restore",
+        "outputs/validation/m3-2026-11-07/reference/saved.preset",
+        "outputs/validation/m3-2026-11-07/reference/preset.f32"
+      ],
+      "cwd": "/Users/fc/Documents/bessel audio/bessel-main",
+      "startedAt": "2026-11-08T01:03:13.120846+08:00",
+      "durationSeconds": 0.003599,
+      "exitCode": 0,
+      "expectedExitCode": 0,
+      "matchedExpectedExit": true,
+      "log": "reference-preset-restore-20261108T010313120846.log",
+      "logSha256": "2013532b4092985638c1df0e7ffd107d926793f1ddf63a13e90b7a040d8d2e8e"
+    },
+    {
+      "label": "core-debug-configure",
+      "command": [
+        "cmake",
+        "--preset",
+        "core-debug"
+      ],
+      "cwd": "/Users/fc/Documents/bessel audio/bessel-main",
+      "startedAt": "2026-11-08T07:16:29.979742+08:00",
+      "durationSeconds": 0.331321,
+      "exitCode": 0,
+      "expectedExitCode": 0,
+      "matchedExpectedExit": true,
+      "log": "core-debug-configure-20261108T071629979742.log",
+      "logSha256": "fd7ee533a0515aa0c32372a27ddf03ac6c87beb92944ad3988cf013de66e556a"
+    },
+    {
+      "label": "core-debug-build",
+      "command": [
+        "cmake",
+        "--build",
+        "--preset",
+        "core-debug"
+      ],
+      "cwd": "/Users/fc/Documents/bessel audio/bessel-main",
+      "startedAt": "2026-11-08T07:16:30.372762+08:00",
+      "durationSeconds": 2.903782,
+      "exitCode": 0,
+      "expectedExitCode": 0,
+      "matchedExpectedExit": true,
+      "log": "core-debug-build-20261108T071630372762.log",
+      "logSha256": "84a7995b02fc83feffd052b47f4ed1034a0ac8ba08ca9ce02f3582c1df4d4900"
+    },
+    {
+      "label": "core-debug-test",
+      "command": [
+        "ctest",
+        "--preset",
+        "core-debug",
+        "--no-tests=error",
+        "--output-on-failure"
+      ],
+      "cwd": "/Users/fc/Documents/bessel audio/bessel-main",
+      "startedAt": "2026-11-08T07:16:33.334503+08:00",
+      "durationSeconds": 2.920603,
+      "exitCode": 0,
+      "expectedExitCode": 0,
+      "matchedExpectedExit": true,
+      "log": "core-debug-test-20261108T071633334503.log",
+      "logSha256": "25a62fb53d2c9795cbbe3051a85ddb2aef51c0a7fe69c6133795aba17e5d4fa8"
+    },
+    {
+      "label": "core-release-configure",
+      "command": [
+        "cmake",
+        "--preset",
+        "core-release"
+      ],
+      "cwd": "/Users/fc/Documents/bessel audio/bessel-main",
+      "startedAt": "2026-11-08T07:16:36.312236+08:00",
+      "durationSeconds": 0.332597,
+      "exitCode": 0,
+      "expectedExitCode": 0,
+      "matchedExpectedExit": true,
+      "log": "core-release-configure-20261108T071636312236.log",
+      "logSha256": "1ce2a67cf90af6998bbda28575eebdbcd00160804af7591b4161a468b9181349"
+    },
+    {
+      "label": "core-release-build",
+      "command": [
+        "cmake",
+        "--build",
+        "--preset",
+        "core-release"
+      ],
+      "cwd": "/Users/fc/Documents/bessel audio/bessel-main",
+      "startedAt": "2026-11-08T07:16:36.700613+08:00",
+      "durationSeconds": 4.447347,
+      "exitCode": 0,
+      "expectedExitCode": 0,
+      "matchedExpectedExit": true,
+      "log": "core-release-build-20261108T071636700613.log",
+      "logSha256": "84a1dade6220a7729177259b9c9c45e7b239b115e076a151d9e35b5acaefe4d1"
+    },
+    {
+      "label": "core-release-test",
+      "command": [
+        "ctest",
+        "--preset",
+        "core-release",
+        "--no-tests=error",
+        "--output-on-failure"
+      ],
+      "cwd": "/Users/fc/Documents/bessel audio/bessel-main",
+      "startedAt": "2026-11-08T07:16:41.207153+08:00",
+      "durationSeconds": 2.331609,
+      "exitCode": 0,
+      "expectedExitCode": 0,
+      "matchedExpectedExit": true,
+      "log": "core-release-test-20261108T071641207153.log",
+      "logSha256": "cdc4793af6dcc978f7fd1e8ad77160ccce40859ba4528189070b0792b47f926f"
+    },
+    {
+      "label": "core-asan-configure",
+      "command": [
+        "cmake",
+        "--preset",
+        "core-asan"
+      ],
+      "cwd": "/Users/fc/Documents/bessel audio/bessel-main",
+      "startedAt": "2026-11-08T07:16:43.598479+08:00",
+      "durationSeconds": 0.310113,
+      "exitCode": 0,
+      "expectedExitCode": 0,
+      "matchedExpectedExit": true,
+      "log": "core-asan-configure-20261108T071643598479.log",
+      "logSha256": "a4f7edddbdb90864fc0dc7d50db545813d1543cd30ebe054bb2746444131b2cb"
+    },
+    {
+      "label": "core-asan-build",
+      "command": [
+        "cmake",
+        "--build",
+        "--preset",
+        "core-asan"
+      ],
+      "cwd": "/Users/fc/Documents/bessel audio/bessel-main",
+      "startedAt": "2026-11-08T07:16:43.966489+08:00",
+      "durationSeconds": 4.365453,
+      "exitCode": 0,
+      "expectedExitCode": 0,
+      "matchedExpectedExit": true,
+      "log": "core-asan-build-20261108T071643966489.log",
+      "logSha256": "892043fde7b05cad6c7f757d3611ef3c0e2684ce9520518b5147da68d3b96c21"
+    },
+    {
+      "label": "core-asan-test",
+      "command": [
+        "ctest",
+        "--preset",
+        "core-asan",
+        "--no-tests=error",
+        "--output-on-failure"
+      ],
+      "cwd": "/Users/fc/Documents/bessel audio/bessel-main",
+      "startedAt": "2026-11-08T07:16:48.389088+08:00",
+      "durationSeconds": 9.002733,
+      "exitCode": 0,
+      "expectedExitCode": 0,
+      "matchedExpectedExit": true,
+      "log": "core-asan-test-20261108T071648389088.log",
+      "logSha256": "1e1b8a1ec820b9e45728783be2c235899c4eec19ed8419f4479ced9faf16d3f8"
+    },
+    {
+      "label": "core-tsan-configure",
+      "command": [
+        "cmake",
+        "--preset",
+        "core-tsan"
+      ],
+      "cwd": "/Users/fc/Documents/bessel audio/bessel-main",
+      "startedAt": "2026-11-08T07:16:57.451147+08:00",
+      "durationSeconds": 0.31967,
+      "exitCode": 0,
+      "expectedExitCode": 0,
+      "matchedExpectedExit": true,
+      "log": "core-tsan-configure-20261108T071657451147.log",
+      "logSha256": "0be988947523dc11357cc948b3d39aae331cce934bd60c4ef2dffb872bb3e151"
+    },
+    {
+      "label": "core-tsan-build",
+      "command": [
+        "cmake",
+        "--build",
+        "--preset",
+        "core-tsan"
+      ],
+      "cwd": "/Users/fc/Documents/bessel audio/bessel-main",
+      "startedAt": "2026-11-08T07:16:57.829216+08:00",
+      "durationSeconds": 3.251152,
+      "exitCode": 0,
+      "expectedExitCode": 0,
+      "matchedExpectedExit": true,
+      "log": "core-tsan-build-20261108T071657829216.log",
+      "logSha256": "5192670ea7853ade23f6d9ba4abe19b55b4a97543f35619ec0e95cb9e6be7448"
+    },
+    {
+      "label": "core-tsan-test",
+      "command": [
+        "ctest",
+        "--preset",
+        "core-tsan",
+        "--no-tests=error",
+        "--output-on-failure"
+      ],
+      "cwd": "/Users/fc/Documents/bessel audio/bessel-main",
+      "startedAt": "2026-11-08T07:17:01.138148+08:00",
+      "durationSeconds": 27.387404,
+      "exitCode": 0,
+      "expectedExitCode": 0,
+      "matchedExpectedExit": true,
+      "log": "core-tsan-test-20261108T071701138148.log",
+      "logSha256": "13c4a18e654368bdab55912b25b30fd9279d659e38c877288af7a1b853b647c0"
+    },
+    {
+      "label": "prototype-routing",
+      "command": [
+        "node",
+        "docs/prototypes/verify-routing.cjs"
+      ],
+      "cwd": "/Users/fc/Documents/bessel audio/bessel-main",
+      "startedAt": "2026-11-08T07:17:28.582480+08:00",
+      "durationSeconds": 0.049224,
+      "exitCode": 0,
+      "expectedExitCode": 0,
+      "matchedExpectedExit": true,
+      "log": "prototype-routing-20261108T071728582480.log",
+      "logSha256": "d832d5c4b84c0be5229e70fe7ec8deb092dde1b0eee9d63b55d0dfdcee0734d8"
+    },
+    {
+      "label": "prototype-tempo",
+      "command": [
+        "node",
+        "docs/prototypes/verify-tempo.cjs"
+      ],
+      "cwd": "/Users/fc/Documents/bessel audio/bessel-main",
+      "startedAt": "2026-11-08T07:17:28.686836+08:00",
+      "durationSeconds": 0.028174,
+      "exitCode": 0,
+      "expectedExitCode": 0,
+      "matchedExpectedExit": true,
+      "log": "prototype-tempo-20261108T071728686836.log",
+      "logSha256": "bb86a9cc71984031c6caa43223750448a583459ea8d3ac0f7264983b018aa005"
+    },
+    {
+      "label": "reference-fixture",
+      "command": [
+        "build/core-release/bin/bessel_state_probe",
+        "--fixture",
+        "outputs/validation/m3-2026-11-07/reference"
+      ],
+      "cwd": "/Users/fc/Documents/bessel audio/bessel-main",
+      "startedAt": "2026-11-08T07:17:45.851337+08:00",
+      "durationSeconds": 0.004732,
+      "exitCode": 0,
+      "expectedExitCode": 0,
+      "matchedExpectedExit": true,
+      "log": "reference-fixture-20261108T071745851337.log",
+      "logSha256": "5bfdd7a3943fd889737db02afec4d63797ee60c1173fd2a33523dea49792d926"
+    },
+    {
+      "label": "reference-daw-restore",
+      "command": [
+        "build/core-release/bin/bessel_state_probe",
+        "--restore",
+        "outputs/validation/m3-2026-11-07/reference/committed.daw",
+        "outputs/validation/m3-2026-11-07/reference/daw.f32"
+      ],
+      "cwd": "/Users/fc/Documents/bessel audio/bessel-main",
+      "startedAt": "2026-11-08T07:17:46.037844+08:00",
+      "durationSeconds": 0.004941,
+      "exitCode": 0,
+      "expectedExitCode": 0,
+      "matchedExpectedExit": true,
+      "log": "reference-daw-restore-20261108T071746037844.log",
+      "logSha256": "5bfdd7a3943fd889737db02afec4d63797ee60c1173fd2a33523dea49792d926"
+    },
+    {
+      "label": "reference-preset-restore",
+      "command": [
+        "build/core-release/bin/bessel_state_probe",
+        "--restore",
+        "outputs/validation/m3-2026-11-07/reference/saved.preset",
+        "outputs/validation/m3-2026-11-07/reference/preset.f32"
+      ],
+      "cwd": "/Users/fc/Documents/bessel audio/bessel-main",
+      "startedAt": "2026-11-08T07:17:46.154867+08:00",
+      "durationSeconds": 0.003806,
+      "exitCode": 0,
+      "expectedExitCode": 0,
+      "matchedExpectedExit": true,
+      "log": "reference-preset-restore-20261108T071746154867.log",
+      "logSha256": "2013532b4092985638c1df0e7ffd107d926793f1ddf63a13e90b7a040d8d2e8e"
+    },
+    {
+      "label": "final-evidence-audit",
+      "command": [
+        "python3",
+        "outputs/validation/m3-2026-11-07/audit-evidence.py",
+        "--cpp-cases",
+        "125",
+        "--cli-cases",
+        "19"
+      ],
+      "cwd": "/Users/fc/Documents/bessel audio/bessel-main",
+      "startedAt": "2026-11-08T07:20:11.498903+08:00",
+      "durationSeconds": 0.067297,
+      "exitCode": 0,
+      "expectedExitCode": 0,
+      "matchedExpectedExit": true,
+      "log": "final-evidence-audit-20261108T072011498903.log",
+      "logSha256": "5bbbfe123975d10ab70837f2171d0e52a72aa795da704804e07ec90333914ffe"
+    }
+  ]
+}

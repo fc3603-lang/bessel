@@ -1,0 +1,37 @@
+STDOUT
+Test project /Users/fc/Documents/bessel audio/bessel-main/build/m2-controller
+    Start 1: core_smoke
+1/9 Test #1: core_smoke .......................   Passed    0.41 sec
+    Start 2: core_graph
+2/9 Test #2: core_graph .......................   Passed    0.01 sec
+    Start 3: core_blocks
+3/9 Test #3: core_blocks ......................   Passed    0.01 sec
+    Start 4: core_latency
+4/9 Test #4: core_latency .....................   Passed    0.01 sec
+    Start 5: core_parameters
+5/9 Test #5: core_parameters ..................   Passed    0.01 sec
+    Start 6: core_process
+6/9 Test #6: core_process .....................   Passed    0.01 sec
+    Start 7: core_queue
+7/9 Test #7: core_queue .......................   Passed    0.02 sec
+    Start 8: core_guard
+8/9 Test #8: core_guard .......................   Passed    0.01 sec
+    Start 9: offline_tools
+9/9 Test #9: offline_tools ....................   Passed    0.95 sec
+
+100% tests passed, 0 tests failed out of 9
+
+Label Time Summary:
+blocks        =   0.01 sec*proc (1 test)
+graph         =   0.01 sec*proc (1 test)
+guard         =   0.01 sec*proc (1 test)
+latency       =   0.01 sec*proc (1 test)
+parameters    =   0.01 sec*proc (1 test)
+process       =   0.01 sec*proc (1 test)
+queue         =   0.02 sec*proc (1 test)
+smoke         =   1.37 sec*proc (2 tests)
+tools         =   0.95 sec*proc (1 test)
+
+Total Test time (real) =   1.43 sec
+
+STDERR

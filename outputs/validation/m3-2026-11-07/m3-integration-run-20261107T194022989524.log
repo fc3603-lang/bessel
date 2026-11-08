@@ -1,0 +1,6 @@
+STDOUT
+PASS controlled_service_acceptance_is_pending_and_owns_unresolved_document
+PASS controlled_scene_atomicity_bounded_receipts_and_actual_audio
+2 cases, 0 failures
+
+STDERR

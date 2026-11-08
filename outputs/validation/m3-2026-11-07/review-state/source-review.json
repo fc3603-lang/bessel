@@ -1,0 +1,20 @@
+{
+  "patchMatchesProduction": {
+    "include/bessel/persistence/state_codec.hpp": true,
+    "src/persistence/state_codec.cpp": true,
+    "tests/integration/state_codec_test.cpp": true,
+    "tests/integration/version_test.cpp": true
+  },
+  "sha256": {
+    "include/bessel/persistence/state_codec.hpp": "44ed593e77e07d785a800ab699a1ecbb7a358c2f58ccdaed19f834bcb34f2588",
+    "src/persistence/state_codec.cpp": "78177ba39ce7aa64578589223b5e8196e8dacd397ffcf6cb3924079e767a0743",
+    "tests/integration/state_codec_test.cpp": "f2949eb7b6d229bd9780b17eed30513f2c8e548efb8da1f8852566fbcb296641",
+    "tests/integration/version_test.cpp": "22be15ab2e9115dd480cc2286cb205a53352c38d79d02e6a4ab5fc66d25dbf69",
+    "src/control/control_runtime.cpp": "a9e9eedce95041bf44025b0f6bd02ec1a82e2b6d22ef39dc1599cab3faa81e49",
+    "src/engine/realtime_guard.cpp": "2e99af9cbb7dbc5bc9861eabcbaa5bb030ea544f83991057198c0ac35f8540d5",
+    "include/bessel/domain/control_document.hpp": "61c54a3ccdc61a06514db8639596d729d92fd6f9ca7e1048a99e088f85e7266d",
+    "include/bessel/domain/parameter.hpp": "4df130a6969152223b97f1f00f60efb570165e26775ad44286482c1377841754",
+    ".superpowers/m3/persistence-review.patch": "fc3642e029e2a9cb34a207be6354255f744827d1f1562c63c5bd06fc64641458"
+  },
+  "note": "No Git command run; root owns baseline and worktree binding. Review inputs match supplied patch."
+}

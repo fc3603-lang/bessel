@@ -1,0 +1,8 @@
+STDOUT
+production control compile=1
+physical applied=1
+reverse mapped gain=1.5 expected=1.5
+preset encode=0 DAW encode=0
+state.invalid: invalid binding target
+
+STDERR

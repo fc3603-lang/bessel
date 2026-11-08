@@ -1,0 +1,5 @@
+STDOUT
+PASS state_binding_identity_exact_duplicates_and_invalid_components_reject
+1 cases, 0 failures
+
+STDERR

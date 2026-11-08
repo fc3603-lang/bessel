@@ -1,0 +1,20 @@
+FAIL identity_preserves_real_samples: tests/unit/smoke_test.cpp:21: engine.loadRig(identity(), {}).empty()
+FAIL unconnected_outputs_are_silent: tests/unit/smoke_test.cpp:34: engine.loadRig(rig, {}).empty()
+FAIL nonfinite_input_is_sanitized_and_counted: tests/unit/smoke_test.cpp:44: engine.loadRig(identity(), {}).empty()
+FAIL unprepared_engine_silences_without_crashing: tests/unit/smoke_test.cpp:60: engine.stats().invalidBlocks == 1
+FAIL graph_noncommuting_order_and_layout: tests/unit/graph_test.cpp:4: e.loadRig(r,{},reg).empty()
+FAIL graph_split_merge_polarity_and_unconnected: tests/unit/graph_test.cpp:9: e.loadRig(r,{}).empty()
+FAIL graph_explicit_channel_conversion: tests/unit/graph_test.cpp:12: e.loadRig(r,{}).empty()
+FAIL graph_four_interface_routes_and_output_conflicts: tests/unit/graph_test.cpp:15: e.loadRig(r,{}).empty()
+PASS graph_structured_rejections
+FAIL graph_audio_and_sidechain_cycles: tests/unit/graph_test.cpp:21: e.loadRig(r,{},reg).empty()
+FAIL block_full_rate_size_matrix_and_variable: tests/unit/block_test.cpp:5: e.loadRig(identity(2),{}).empty()
+FAIL block_nonfinite_input_and_internal_output: tests/unit/block_test.cpp:8: e.loadRig(identity(),{}).empty()
+FAIL block_prepare_reset_and_invalid_spec_preserve: tests/unit/block_test.cpp:11: e.loadRig(r,{}).empty()
+FAIL latency_parallel_17_samples_compensated: tests/unit/latency_test.cpp:4: e.loadRig(r,{}).empty()
+FAIL latency_intentional_delay_retains_240_samples: tests/unit/latency_test.cpp:7: e.loadRig(r,{}).empty()
+FAIL latency_multiple_outputs_align_algorithm_only: tests/unit/latency_test.cpp:10: e.loadRig(r,{}).empty()
+FAIL latency_independent_instances_failed_load_history_and_zero: tests/unit/latency_test.cpp:13: e.loadRig(r,{}).empty()
+FAIL parameter_events_exact_across_segments: tests/unit/parameter_test.cpp:6: e.loadRig(gainRig(),{}).empty()
+FAIL parameter_invalid_event_policy_and_zero_frames: tests/unit/parameter_test.cpp:9: e.loadRig(gainRig(),{}).empty()
+19 cases, 18 failures

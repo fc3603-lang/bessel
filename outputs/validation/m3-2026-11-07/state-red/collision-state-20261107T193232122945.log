@@ -1,0 +1,5 @@
+STDOUT
+1 cases, 1 failures
+
+STDERR
+FAIL state_atomic_preserves_foreign_colliding_temporary_file: tests/integration/state_codec_test.cpp:230: !atomicSave(dest,"changed",{AtomicSaveFailure::none,42}).empty()

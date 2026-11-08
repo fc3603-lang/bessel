@@ -1,0 +1,5 @@
+STDOUT
+PASS control_10000_commands_concurrent_prepare_snapshot_save_and_retire
+1 cases, 0 failures
+
+STDERR

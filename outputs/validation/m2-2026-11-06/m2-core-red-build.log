@@ -1,0 +1,5 @@
+[ 27%] Built target bessel_core
+[ 45%] Built target bessel_render
+[ 50%] Building CXX object CMakeFiles/bessel_core_tests.dir/tests/unit/rig_service_test.cpp.o
+[ 54%] Linking CXX executable bin/bessel_core_tests
+[100%] Built target bessel_core_tests

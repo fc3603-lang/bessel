@@ -1,0 +1,9 @@
+{
+  "include/bessel/desktop/device_session.hpp": "610f794aa12bd5346f339b23c368acd777704b0f6e66152f81383558f6795f14",
+  "src/desktop/device_session.cpp": "b55ba8493321b6c1da012985d74b1ba8ff5a9bee38e966845ba2cf3586731a4d",
+  "tests/desktop/device_session_test.cpp": "d517890dd9fde8ed78980f753a3e0cb0d1c511a7a80d39f04575e7ee33b2b914",
+  "tests/test_main.cpp": "d346871422117424325502eaa71101a2a2bb857ba19665e8b26f506b08779c46",
+  "tests/support/test_harness.hpp": "c63d2ac8e8fe53294c8f1a834c2649ddd06c032f4eea3f77fa74acd7b74bd07c",
+  "build/m4-device/device_session_tests": "d130de86d207626667a69dd9c658155630a6b8e332c9b7624224422f346738ad",
+  "build/m4-device/device_session_tests_asan": "789179a961927cd03b1ae178285b6f7d8f921b295a3d60b827a846a78588b281"
+}

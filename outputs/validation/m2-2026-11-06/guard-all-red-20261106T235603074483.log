@@ -1,0 +1,7 @@
+STDOUT
+3 cases, 3 failures
+
+STDERR
+FAIL guard_scope_is_thread_local_and_nested: /Users/fc/Documents/bessel audio/bessel-main/tests/unit/guard_test.cpp:12: isAudioThread()
+FAIL guard_blocks_controlled_lock_and_file_entries: /Users/fc/Documents/bessel audio/bessel-main/tests/unit/guard_test.cpp:33: !locked
+FAIL guard_observes_actual_cpp_array_and_aligned_allocations: /Users/fc/Documents/bessel audio/bessel-main/tests/unit/guard_test.cpp:50: counts.allocations == 3

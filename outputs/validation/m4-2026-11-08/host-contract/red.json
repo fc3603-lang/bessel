@@ -1,0 +1,39 @@
+{
+  "commands": [
+    {
+      "argv": [
+        "clang++",
+        "-std=c++20",
+        "-Wall",
+        "-Wextra",
+        "-Wpedantic",
+        "-Ibuild/m4-host-contract/frozen-include",
+        "-Iinclude",
+        "-Itests",
+        "tests/test_main.cpp",
+        "tests/support/allocation_probe.cpp",
+        "src/engine/realtime_guard.cpp",
+        "src/desktop/host_contract.cpp",
+        "tests/desktop/host_contract_test.cpp",
+        "-o",
+        "build/m4-host-contract/host_contract_tests"
+      ],
+      "exit": 0,
+      "log": "outputs/validation/m4-2026-11-08/host-contract/red-0.log"
+    },
+    {
+      "argv": [
+        "build/m4-host-contract/host_contract_tests",
+        "--group",
+        "host_contract"
+      ],
+      "exit": 1,
+      "log": "outputs/validation/m4-2026-11-08/host-contract/red-1.log"
+    }
+  ],
+  "sha256": {
+    "include/bessel/desktop/host_contract.hpp": "8aeda3f4e01d0af906b66a6a525ef1105c2deb901422994f7deb459f21cc9971",
+    "src/desktop/host_contract.cpp": "7471a8093fae4b966ecc14bf3aafa758c25b5aae904af55bf2caf090cf858e16",
+    "tests/desktop/host_contract_test.cpp": "5b3638f0052cbc15b8ba0c1542b54427e2831bdabfab0caf43d079257faf2198"
+  }
+}

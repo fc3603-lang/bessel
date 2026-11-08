@@ -1,0 +1,7 @@
+[  3%] Building CXX object CMakeFiles/bessel_core.dir/src/control/control_runtime.cpp.o
+[  6%] Linking CXX static library libbessel_core.a
+[ 27%] Built target bessel_core
+[ 31%] Linking CXX executable bin/bessel_render
+[ 41%] Built target bessel_render
+[ 44%] Linking CXX executable bin/bessel_core_tests
+[100%] Built target bessel_core_tests

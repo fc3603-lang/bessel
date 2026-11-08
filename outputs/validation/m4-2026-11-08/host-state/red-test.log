@@ -1,0 +1,13 @@
+FAIL host_state_identity_defaults_and_capacity: tests/desktop/host_state_test.cpp:79: value == .5f
+FAIL host_state_configured_roundtrip_exact_native_and_canonical_values: tests/desktop/host_state_test.cpp:42: result
+FAIL host_state_applied_roundtrip_preserves_generation_and_recovery: tests/desktop/host_state_test.cpp:42: result
+FAIL host_state_sticky_invalid_aliases_remain_independent: tests/desktop/host_state_test.cpp:42: result
+FAIL host_state_invalid_host_floats_reject_even_bound_and_preserve_input: tests/desktop/host_state_test.cpp:156: !result.diagnostics.empty()
+FAIL host_state_adapter_capacity_rejects_occupied_and_unoccupied_core_slots: tests/desktop/host_state_test.cpp:71: !result.diagnostics.empty()
+FAIL host_state_rechecksummed_bound_value_contradictions_reject: tests/desktop/host_state_test.cpp:42: result
+FAIL host_state_envelope_header_integrity_truncation_and_trailing_reject: tests/desktop/host_state_test.cpp:42: result
+FAIL host_state_core_length_and_envelope_size_bounds_reject: tests/desktop/host_state_test.cpp:42: result
+PASS host_state_native_schema_utf8_duplicates_and_daw_coherence_reject
+FAIL host_state_rechecksummed_native_version_schema_and_count_reject: tests/desktop/host_state_test.cpp:71: !result.diagnostics.empty()
+FAIL host_state_invalid_checksum_and_length_do_not_allocate_core_payload: tests/desktop/host_state_test.cpp:42: result
+12 cases, 11 failures

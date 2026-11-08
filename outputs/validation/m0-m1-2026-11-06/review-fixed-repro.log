@@ -1,0 +1,12 @@
+repro_dir: /tmp/bessel-review-p57f95nu
+command: generate --signal impulse --sample-rate 48000 --channels 1 --frames 4 --output /tmp/bessel-review-p57f95nu/in.wav
+exit: 0 stderr: 
+command: render --rig /tmp/bessel-review-p57f95nu/bad.rig --input /tmp/bessel-review-p57f95nu/in.wav --output /tmp/bessel-review-p57f95nu/out.wav --report /tmp/bessel-review-p57f95nu/out.json
+exit: 1 stderr: bessel_render: rig line 2 must contain valid UTF-8
+
+JSON parse error: FileNotFoundError(2, 'No such file or directory')
+command: render --rig /Users/fc/Documents/bessel audio/bessel-main/tests/fixtures/rigs/identity.rig --input /tmp/bessel-review-p57f95nu/in.wav --output /tmp/bessel-review-p57f95nu/out.wav --report /tmp/bessel-review-p57f95nu/out.json
+exit: 1 stderr: bessel_render: output publication failed: filesystem error: in rename: Operation not permitted ["/tmp/bessel-review-p57f95nu/out.json.bessel-tmp-2421460810821958-1"] ["/tmp/bessel-review-p57f95nu/out.json"]
+
+audio_preserved: True
+report_preserved: True

@@ -1,0 +1,7 @@
+STDOUT
+PASS process_does_not_allocate_or_deallocate_across_chunks_and_events
+PASS in_place_cross_channel_mapping_preloads_all_inputs
+PASS null_or_absent_inputs_and_unmapped_outputs_are_silent
+3 cases, 0 failures
+
+STDERR

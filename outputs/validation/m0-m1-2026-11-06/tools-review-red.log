@@ -1,0 +1,195 @@
+# Review regression RED evidence
+# 1) python3 tests/integration/test_render.py build/tools-worker/bin/bessel_render . Tools.test_immutable_report_preserves_both_old_files
+#    exitCode=1; runner selects the complete suite; 13 cases, immutable-report regression fails.
+# 2) python3 tests/integration/test_render.py build/tools-worker/bin/bessel_render .
+#    exitCode=1; 15 cases, 7 malformed UTF-8 subtests accepted plus invalid path diagnostic decoding error.
+
+test_compare (__main__.Tools.test_compare) ... ok
+test_generators (__main__.Tools.test_generators) ... ok
+test_help_and_usage (__main__.Tools.test_help_and_usage) ... ok
+test_identity_float_pcm_and_metadata (__main__.Tools.test_identity_float_pcm_and_metadata) ... ok
+test_immutable_report_preserves_both_old_files (__main__.Tools.test_immutable_report_preserves_both_old_files) ... FAIL
+test_json_paths_and_zero_frames (__main__.Tools.test_json_paths_and_zero_frames) ... ok
+test_nonfinite_output_preserves_files (__main__.Tools.test_nonfinite_output_preserves_files) ... ok
+test_numeric_limits_and_duplicate_options (__main__.Tools.test_numeric_limits_and_duplicate_options) ... ok
+test_rejections_preserve_outputs (__main__.Tools.test_rejections_preserve_outputs) ... ok
+test_report_write_failure_preserves_output (__main__.Tools.test_report_write_failure_preserves_output) ... ok
+test_routing_order_parallel_and_delay (__main__.Tools.test_routing_order_parallel_and_delay) ... ok
+test_sanitize_and_test_module_gate (__main__.Tools.test_sanitize_and_test_module_gate) ... ok
+test_wav_validation_without_core (__main__.Tools.test_wav_validation_without_core) ... ok
+
+======================================================================
+FAIL: test_immutable_report_preserves_both_old_files (__main__.Tools.test_immutable_report_preserves_both_old_files)
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "/Users/fc/Documents/bessel audio/bessel-main/tests/integration/test_render.py", line 363, in test_immutable_report_preserves_both_old_files
+    self.assertEqual(out.read_bytes(), b'previous output')
+    ~~~~~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+AssertionError: b'RIFF(\x00\x00\x00WAVEfmt \x10\x00\x00\x00[90 chars]x80?' != b'previous output'
+
+----------------------------------------------------------------------
+Ran 13 tests in 0.465s
+
+FAILED (failures=1)
+test_compare (__main__.Tools.test_compare) ... ok
+test_generators (__main__.Tools.test_generators) ... ok
+test_help_and_usage (__main__.Tools.test_help_and_usage) ... ok
+test_identity_float_pcm_and_metadata (__main__.Tools.test_identity_float_pcm_and_metadata) ... ok
+test_immutable_report_preserves_both_old_files (__main__.Tools.test_immutable_report_preserves_both_old_files) ... ok
+test_invalid_utf8_rig_preserves_old_files (__main__.Tools.test_invalid_utf8_rig_preserves_old_files) ... 
+  test_invalid_utf8_rig_preserves_old_files (__main__.Tools.test_invalid_utf8_rig_preserves_old_files) (utf8=b'\xff') ... FAIL
+  test_invalid_utf8_rig_preserves_old_files (__main__.Tools.test_invalid_utf8_rig_preserves_old_files) (utf8=b'\x80') ... FAIL
+  test_invalid_utf8_rig_preserves_old_files (__main__.Tools.test_invalid_utf8_rig_preserves_old_files) (utf8=b'\xc0\x80') ... FAIL
+  test_invalid_utf8_rig_preserves_old_files (__main__.Tools.test_invalid_utf8_rig_preserves_old_files) (utf8=b'\xed\xa0\x80') ... FAIL
+  test_invalid_utf8_rig_preserves_old_files (__main__.Tools.test_invalid_utf8_rig_preserves_old_files) (utf8=b'\xf4\x90\x80\x80') ... FAIL
+  test_invalid_utf8_rig_preserves_old_files (__main__.Tools.test_invalid_utf8_rig_preserves_old_files) (utf8=b'\xe4\xb8') ... FAIL
+  test_invalid_utf8_rig_preserves_old_files (__main__.Tools.test_invalid_utf8_rig_preserves_old_files) (utf8=b'\xe4(\xa1') ... FAIL
+test_json_paths_and_zero_frames (__main__.Tools.test_json_paths_and_zero_frames) ... ok
+test_nonfinite_output_preserves_files (__main__.Tools.test_nonfinite_output_preserves_files) ... ok
+test_numeric_limits_and_duplicate_options (__main__.Tools.test_numeric_limits_and_duplicate_options) ... ok
+test_rejections_preserve_outputs (__main__.Tools.test_rejections_preserve_outputs) ... ok
+test_report_write_failure_preserves_output (__main__.Tools.test_report_write_failure_preserves_output) ... ok
+test_routing_order_parallel_and_delay (__main__.Tools.test_routing_order_parallel_and_delay) ... ok
+test_sanitize_and_test_module_gate (__main__.Tools.test_sanitize_and_test_module_gate) ... ok
+test_unicode_text_and_invalid_utf8_path (__main__.Tools.test_unicode_text_and_invalid_utf8_path) ... ERROR
+test_wav_validation_without_core (__main__.Tools.test_wav_validation_without_core) ... ok
+
+======================================================================
+ERROR: test_unicode_text_and_invalid_utf8_path (__main__.Tools.test_unicode_text_and_invalid_utf8_path)
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "/Users/fc/Documents/bessel audio/bessel-main/tests/integration/test_render.py", line 407, in test_unicode_text_and_invalid_utf8_path
+    self.assertIn('UTF-8', result.stderr.decode('utf-8'))
+                           ~~~~~~~~~~~~~~~~~~~~^^^^^^^^^
+UnicodeDecodeError: 'utf-8' codec can't decode byte 0xff in position 98: invalid start byte
+
+======================================================================
+FAIL: test_invalid_utf8_rig_preserves_old_files (__main__.Tools.test_invalid_utf8_rig_preserves_old_files) (utf8=b'\xff')
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "/Users/fc/Documents/bessel audio/bessel-main/tests/integration/test_render.py", line 381, in test_invalid_utf8_rig_preserves_old_files
+    self.runcli(
+    ~~~~~~~~~~~^
+        'render', '--rig', rig, '--input', inp,
+        ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+        '--output', out, '--report', report, ok=False,
+        ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+    )
+    ^
+  File "/Users/fc/Documents/bessel audio/bessel-main/tests/integration/test_render.py", line 19, in runcli
+    self.assertEqual(r.returncode == 0, ok, (r.returncode, r.stdout, r.stderr, args))
+    ~~~~~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+AssertionError: True != False : (0, '', '', ('render', '--rig', PosixPath('/var/folders/5n/pyt44xr55q33mrpqygcscc7c0000gn/T/tmpynywp0xd/bad-text.rig'), '--input', PosixPath('/var/folders/5n/pyt44xr55q33mrpqygcscc7c0000gn/T/tmpynywp0xd/in.wav'), '--output', PosixPath('/var/folders/5n/pyt44xr55q33mrpqygcscc7c0000gn/T/tmpynywp0xd/out.wav'), '--report', PosixPath('/var/folders/5n/pyt44xr55q33mrpqygcscc7c0000gn/T/tmpynywp0xd/report.json')))
+
+======================================================================
+FAIL: test_invalid_utf8_rig_preserves_old_files (__main__.Tools.test_invalid_utf8_rig_preserves_old_files) (utf8=b'\x80')
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "/Users/fc/Documents/bessel audio/bessel-main/tests/integration/test_render.py", line 381, in test_invalid_utf8_rig_preserves_old_files
+    self.runcli(
+    ~~~~~~~~~~~^
+        'render', '--rig', rig, '--input', inp,
+        ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+        '--output', out, '--report', report, ok=False,
+        ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+    )
+    ^
+  File "/Users/fc/Documents/bessel audio/bessel-main/tests/integration/test_render.py", line 19, in runcli
+    self.assertEqual(r.returncode == 0, ok, (r.returncode, r.stdout, r.stderr, args))
+    ~~~~~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+AssertionError: True != False : (0, '', '', ('render', '--rig', PosixPath('/var/folders/5n/pyt44xr55q33mrpqygcscc7c0000gn/T/tmpynywp0xd/bad-text.rig'), '--input', PosixPath('/var/folders/5n/pyt44xr55q33mrpqygcscc7c0000gn/T/tmpynywp0xd/in.wav'), '--output', PosixPath('/var/folders/5n/pyt44xr55q33mrpqygcscc7c0000gn/T/tmpynywp0xd/out.wav'), '--report', PosixPath('/var/folders/5n/pyt44xr55q33mrpqygcscc7c0000gn/T/tmpynywp0xd/report.json')))
+
+======================================================================
+FAIL: test_invalid_utf8_rig_preserves_old_files (__main__.Tools.test_invalid_utf8_rig_preserves_old_files) (utf8=b'\xc0\x80')
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "/Users/fc/Documents/bessel audio/bessel-main/tests/integration/test_render.py", line 381, in test_invalid_utf8_rig_preserves_old_files
+    self.runcli(
+    ~~~~~~~~~~~^
+        'render', '--rig', rig, '--input', inp,
+        ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+        '--output', out, '--report', report, ok=False,
+        ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+    )
+    ^
+  File "/Users/fc/Documents/bessel audio/bessel-main/tests/integration/test_render.py", line 19, in runcli
+    self.assertEqual(r.returncode == 0, ok, (r.returncode, r.stdout, r.stderr, args))
+    ~~~~~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+AssertionError: True != False : (0, '', '', ('render', '--rig', PosixPath('/var/folders/5n/pyt44xr55q33mrpqygcscc7c0000gn/T/tmpynywp0xd/bad-text.rig'), '--input', PosixPath('/var/folders/5n/pyt44xr55q33mrpqygcscc7c0000gn/T/tmpynywp0xd/in.wav'), '--output', PosixPath('/var/folders/5n/pyt44xr55q33mrpqygcscc7c0000gn/T/tmpynywp0xd/out.wav'), '--report', PosixPath('/var/folders/5n/pyt44xr55q33mrpqygcscc7c0000gn/T/tmpynywp0xd/report.json')))
+
+======================================================================
+FAIL: test_invalid_utf8_rig_preserves_old_files (__main__.Tools.test_invalid_utf8_rig_preserves_old_files) (utf8=b'\xed\xa0\x80')
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "/Users/fc/Documents/bessel audio/bessel-main/tests/integration/test_render.py", line 381, in test_invalid_utf8_rig_preserves_old_files
+    self.runcli(
+    ~~~~~~~~~~~^
+        'render', '--rig', rig, '--input', inp,
+        ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+        '--output', out, '--report', report, ok=False,
+        ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+    )
+    ^
+  File "/Users/fc/Documents/bessel audio/bessel-main/tests/integration/test_render.py", line 19, in runcli
+    self.assertEqual(r.returncode == 0, ok, (r.returncode, r.stdout, r.stderr, args))
+    ~~~~~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+AssertionError: True != False : (0, '', '', ('render', '--rig', PosixPath('/var/folders/5n/pyt44xr55q33mrpqygcscc7c0000gn/T/tmpynywp0xd/bad-text.rig'), '--input', PosixPath('/var/folders/5n/pyt44xr55q33mrpqygcscc7c0000gn/T/tmpynywp0xd/in.wav'), '--output', PosixPath('/var/folders/5n/pyt44xr55q33mrpqygcscc7c0000gn/T/tmpynywp0xd/out.wav'), '--report', PosixPath('/var/folders/5n/pyt44xr55q33mrpqygcscc7c0000gn/T/tmpynywp0xd/report.json')))
+
+======================================================================
+FAIL: test_invalid_utf8_rig_preserves_old_files (__main__.Tools.test_invalid_utf8_rig_preserves_old_files) (utf8=b'\xf4\x90\x80\x80')
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "/Users/fc/Documents/bessel audio/bessel-main/tests/integration/test_render.py", line 381, in test_invalid_utf8_rig_preserves_old_files
+    self.runcli(
+    ~~~~~~~~~~~^
+        'render', '--rig', rig, '--input', inp,
+        ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+        '--output', out, '--report', report, ok=False,
+        ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+    )
+    ^
+  File "/Users/fc/Documents/bessel audio/bessel-main/tests/integration/test_render.py", line 19, in runcli
+    self.assertEqual(r.returncode == 0, ok, (r.returncode, r.stdout, r.stderr, args))
+    ~~~~~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+AssertionError: True != False : (0, '', '', ('render', '--rig', PosixPath('/var/folders/5n/pyt44xr55q33mrpqygcscc7c0000gn/T/tmpynywp0xd/bad-text.rig'), '--input', PosixPath('/var/folders/5n/pyt44xr55q33mrpqygcscc7c0000gn/T/tmpynywp0xd/in.wav'), '--output', PosixPath('/var/folders/5n/pyt44xr55q33mrpqygcscc7c0000gn/T/tmpynywp0xd/out.wav'), '--report', PosixPath('/var/folders/5n/pyt44xr55q33mrpqygcscc7c0000gn/T/tmpynywp0xd/report.json')))
+
+======================================================================
+FAIL: test_invalid_utf8_rig_preserves_old_files (__main__.Tools.test_invalid_utf8_rig_preserves_old_files) (utf8=b'\xe4\xb8')
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "/Users/fc/Documents/bessel audio/bessel-main/tests/integration/test_render.py", line 381, in test_invalid_utf8_rig_preserves_old_files
+    self.runcli(
+    ~~~~~~~~~~~^
+        'render', '--rig', rig, '--input', inp,
+        ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+        '--output', out, '--report', report, ok=False,
+        ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+    )
+    ^
+  File "/Users/fc/Documents/bessel audio/bessel-main/tests/integration/test_render.py", line 19, in runcli
+    self.assertEqual(r.returncode == 0, ok, (r.returncode, r.stdout, r.stderr, args))
+    ~~~~~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+AssertionError: True != False : (0, '', '', ('render', '--rig', PosixPath('/var/folders/5n/pyt44xr55q33mrpqygcscc7c0000gn/T/tmpynywp0xd/bad-text.rig'), '--input', PosixPath('/var/folders/5n/pyt44xr55q33mrpqygcscc7c0000gn/T/tmpynywp0xd/in.wav'), '--output', PosixPath('/var/folders/5n/pyt44xr55q33mrpqygcscc7c0000gn/T/tmpynywp0xd/out.wav'), '--report', PosixPath('/var/folders/5n/pyt44xr55q33mrpqygcscc7c0000gn/T/tmpynywp0xd/report.json')))
+
+======================================================================
+FAIL: test_invalid_utf8_rig_preserves_old_files (__main__.Tools.test_invalid_utf8_rig_preserves_old_files) (utf8=b'\xe4(\xa1')
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "/Users/fc/Documents/bessel audio/bessel-main/tests/integration/test_render.py", line 381, in test_invalid_utf8_rig_preserves_old_files
+    self.runcli(
+    ~~~~~~~~~~~^
+        'render', '--rig', rig, '--input', inp,
+        ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+        '--output', out, '--report', report, ok=False,
+        ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+    )
+    ^
+  File "/Users/fc/Documents/bessel audio/bessel-main/tests/integration/test_render.py", line 19, in runcli
+    self.assertEqual(r.returncode == 0, ok, (r.returncode, r.stdout, r.stderr, args))
+    ~~~~~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+AssertionError: True != False : (0, '', '', ('render', '--rig', PosixPath('/var/folders/5n/pyt44xr55q33mrpqygcscc7c0000gn/T/tmpynywp0xd/bad-text.rig'), '--input', PosixPath('/var/folders/5n/pyt44xr55q33mrpqygcscc7c0000gn/T/tmpynywp0xd/in.wav'), '--output', PosixPath('/var/folders/5n/pyt44xr55q33mrpqygcscc7c0000gn/T/tmpynywp0xd/out.wav'), '--report', PosixPath('/var/folders/5n/pyt44xr55q33mrpqygcscc7c0000gn/T/tmpynywp0xd/report.json')))
+
+----------------------------------------------------------------------
+Ran 15 tests in 0.502s
+
+FAILED (failures=7, errors=1)

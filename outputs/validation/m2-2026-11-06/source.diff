@@ -1,0 +1,2564 @@
+--- baseline/AGENTS.md
++++ current/AGENTS.md
+@@ -4,13 +4,14 @@
+ 
+ ## 项目方向
+ 
+-软件综合效果器：AU（Logic Pro）、VST3（Cubase）与 Standalone，后续硬件。路线为独立音频核心＋JUCE 桌面适配。先读 `docs/design/2026-11-04-bessel-platform-design.md`。当前已建立 M0／M1 独立离线核心与无音频交互原型；真实 Amp／Cab、桌面适配和后续控制平台仍未实现，设计默认提案不视为逐项获批。
++软件综合效果器：AU（Logic Pro）、VST3（Cubase）与 Standalone，后续硬件。路线为独立音频核心＋JUCE 桌面适配。先读 `docs/design/2026-11-04-bessel-platform-design.md`。当前已建立 M0／M1 独立离线核心及 M2 并发准备／提交／退役，以及无音频交互原型；真实 Amp／Cab、桌面适配和后续控制平台仍未实现，设计默认提案不视为逐项获批。
+ 
+ ## 开始工作
+ 
+ - 查看工作目录、Git 状态、任务范围及实际构建／测试入口，保护已有未提交改动。
+ - 做功能开发或验收时加载 `.agents/skills/bessel-development/SKILL.md`，使用 `docs/validation/acceptance-matrix.md` 选择相关验收。
+ - 设计文档见 `docs/design/`；原型和 Node 检查见 `docs/prototypes/README.md`；当前音频源码在 `include/`、`src/`，构建／渲染／验收入口见 `docs/validation/audio-entrypoints.md`。技能中的“无音频入口”描述属于此前基线，以当前实际入口及验收记录为准。
++- M2 API、线程归属、容量与停止顺序见 `docs/validation/realtime-entrypoints.md`。M1 Engine 同步加载仍不可与 process 并发；RealtimeEngine 的销毁必须在外部回调停止并 join 后，requestStop 本身不是 join。
+ - 复用已有规划、调试、测试和审查技能；简单任务不叠加无意义步骤。并行仅用于独立任务并明确文件归属。
+ 
+ ## 必须保护的边界
+--- baseline/CMakeLists.txt
++++ current/CMakeLists.txt
+@@ -26,8 +26,11 @@
+     add_compile_options(-Wall -Wextra -Wpedantic)
+ endif()
+ 
+-add_library(bessel_core STATIC src/engine/core.cpp src/modules/utility/modules.cpp)
++find_package(Threads REQUIRED)
++file(GLOB _bessel_engine_sources CONFIGURE_DEPENDS src/engine/*.cpp src/application/*.cpp)
++add_library(bessel_core STATIC ${_bessel_engine_sources} src/modules/utility/modules.cpp)
+ target_include_directories(bessel_core PUBLIC include)
++target_link_libraries(bessel_core PUBLIC Threads::Threads)
+ 
+ file(GLOB _bessel_tool_sources CONFIGURE_DEPENDS tools/render/*.cpp)
+ add_executable(bessel_render ${_bessel_tool_sources})
+@@ -35,14 +38,15 @@
+ 
+ include(CTest)
+ if(BUILD_TESTING)
+-    file(GLOB _bessel_test_sources CONFIGURE_DEPENDS tests/unit/*.cpp)
++    file(GLOB _bessel_test_sources CONFIGURE_DEPENDS tests/unit/*.cpp tests/stress/*.cpp)
+     add_executable(bessel_core_tests tests/test_main.cpp ${_bessel_test_sources})
+     target_link_libraries(bessel_core_tests PRIVATE bessel_core)
+     target_include_directories(bessel_core_tests PRIVATE tests)
+-    foreach(_bessel_group smoke graph blocks latency parameters process)
++    foreach(_bessel_group smoke graph blocks latency parameters process queue guard transaction service stress)
+         add_test(NAME "core_${_bessel_group}" COMMAND bessel_core_tests --group "${_bessel_group}")
+         set_tests_properties("core_${_bessel_group}" PROPERTIES LABELS "${_bessel_group}" TIMEOUT 60)
+     endforeach()
++    set_tests_properties(core_stress PROPERTIES TIMEOUT 300)
+     find_package(Python3 3.9 REQUIRED COMPONENTS Interpreter)
+     add_test(NAME offline_tools COMMAND "${Python3_EXECUTABLE}"
+         "${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/test_render.py"
+--- baseline/README.md
++++ current/README.md
+@@ -10,7 +10,9 @@
+ 
+ 已建立 M0／M1 的独立 C++20 离线核心：图验证与执行、Gain／Split／Merge、显式声道转换、人工延迟与补偿、可变块处理，以及 WAV 生成／渲染／比较工具。基础参考测试与实际命令见 [音频入口](docs/validation/audio-entrypoints.md) 和 [本轮验收记录](docs/validation/2026-11-06-m0-m1-results.md)。
+ 
+-当前没有真实 Amp／Cab、AU、VST3 或 Standalone 构建产物；浏览器中的调音、电平及模块参数仍为交互演示。异步提交／退役、Scene 与正式预设是后续阶段。
++M2 新增独立的 RealtimeEngine／RigService：后台准备、块边界提交、取消及旧计划退役，使用有界仓库和按 generation 投递的参数 mailbox。接口和停止顺序见 [并发入口](docs/validation/realtime-entrypoints.md)，实际验证见 [M2 验收记录](docs/validation/2026-11-07-m2-results.md)。
++
++当前没有真实 Amp／Cab、AU、VST3 或 Standalone 构建产物；浏览器中的调音、电平及模块参数仍为交互演示。Scene、控制所有权与正式预设是下一阶段；M2 不代表无缝切换或设备实时性能通过。
+ 
+ ![BESSEL 界面原型](docs/prototypes/images/bessel-main.png)
+ 
+@@ -25,6 +27,7 @@
+ - [原型及验证说明](docs/prototypes/README.md)
+ - [验收矩阵](docs/validation/acceptance-matrix.md)
+ - [离线音频构建与渲染入口](docs/validation/audio-entrypoints.md)
++- [并发准备、参数投递与停止顺序](docs/validation/realtime-entrypoints.md)
+ 
+ ## 运行与检查
+ 
+--- baseline/docs/superpowers/plans/2026-11-06-bessel-audio-development-plan.md
++++ current/docs/superpowers/plans/2026-11-06-bessel-audio-development-plan.md
+@@ -1,6 +1,6 @@
+ # BESSEL 音频核心与产品交付开发计划
+ 
+-> **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking. 后续用户已授权实施 M0＋M1；其余阶段保持规划，不启动设备、安装或后台任务。
++> **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking. 后续用户已授权实施 M0＋M1，并继续至 M2；M3 及以后保持规划，不启动设备、安装或后台任务。
+ 
+ **Goal:** 从现有无音频原型推进到独立音频核心，以及能在 Logic Pro、Cubase 中使用的 AU／VST3 和 Standalone，按阶段证明声音、状态、实时安全及交互一致性。
+ 
+@@ -10,7 +10,7 @@
+ 
+ **Spec:** [顶层设计](../../design/2026-11-04-bessel-platform-design.md)、[核心契约](../../design/2026-11-04-bessel-core-contracts-design.md)、[工作流](../../design/2026-11-04-bessel-workflows-design.md)、[控制栏与参数区](../../design/2026-11-06-bessel-performance-shell-design.md)、[验收矩阵](../../validation/acceptance-matrix.md)。拖放采用 2026-11-06 最新修订，覆盖旧文档中“插入并顺延”的早期描述。
+ 
+-日期：2026-11-06（Asia/Shanghai）。状态：M0／M1 已按后续授权实现并完成基础离线验收；M2 之后仍为开发建议。用户明确主要宿主为 **Logic Pro、Cubase**。AU 因此进入首轮桌面范围，取代顶层草案中“AU 可后置”的优先级。
++计划日期：2026-11-06；执行状态更新：2026-11-07（Asia/Shanghai）。M0／M1 基础离线核心及 M2 并发生命周期已验证，M3 及以后仍为开发建议。用户明确主要宿主为 **Logic Pro、Cubase**。AU 因此进入首轮桌面范围，取代顶层草案中“AU 可后置”的优先级。
+ 
+ ## Global Constraints
+ 
+@@ -37,7 +37,7 @@
+ 
+ ## 1. 结论和规划基线（实施前）
+ 
+-以下为制定计划时的基线；当前交付见 [M0／M1 验收记录](../../validation/2026-11-06-m0-m1-results.md)。
++以下为制定计划时的基线；当前交付见 [M0／M1 验收记录](../../validation/2026-11-06-m0-m1-results.md) 和 [M2 验收记录](../../validation/2026-11-07-m2-results.md)。
+ 
+ **下一步是音频核心开发。第一项应交付“可重复运行的离线音频工程”，随后建立图执行与安全切换；不是立刻堆 Amp 型号，也不是继续把模拟旋钮做得更完整。**
+ 
+@@ -151,16 +151,18 @@
+ 
+ ### M2：实时边界、事务提交与异步生命周期
+ 
+-**产物／文件：** engine/engine.cpp、plan_repository.cpp、event_queue.cpp；application/rig_service.cpp；tests/integration/transaction_test.cpp；tests/stress/lifecycle_test.cpp；tools/validation/realtime_guard.cpp。
++**实际产物／文件：** include/bessel/engine/realtime_engine.hpp、detail/spsc_queue.hpp、realtime_guard.hpp；src/engine/realtime_engine.cpp、realtime_guard.cpp；src/application/rig_service.cpp；tests/unit/transaction_test.cpp、rig_service_test.cpp、queue_test.cpp、guard_test.cpp；tests/stress/lifecycle_test.cpp。仓库与状态机封装在 RealtimeEngine::Impl，保留 M1 Engine。
+ 
+ **接口：** submitPrepared、readApplied、collectRetired；命令携带 requestId／editRevision／generation。回执至少区分 accepted、applied、rejected、superseded、busy；状态机与核心契约一致。
+ 
+-- [ ] 先建立可控任务调度器和真实执行器测试：慢 A／快 B，B 取代 A 后 A 不得迟到覆盖；提交进队列后再次核验令牌。测试控制时间，不靠随意 sleep 碰运气。
+-- [ ] 实现 Draft→Validating→Preparing→Ready→CommitQueued→Applied→Retired；新计划只在块边界提交，非实时仓库在音频确认退役后释放。
+-- [ ] 测试准备失败、取消、队列满、重复回执、已 applied 后撤销、关闭 UI、实例销毁；错误时旧 generation 继续运行且渲染仍正确。
+-- [ ] 控制侧多来源先串行化，再送预分配有界队列；连续值合并、离散事务 busy／重试分开。用最小队列容量强制溢出，不能靠大容量掩盖问题。
+-- [ ] 检测音频线程 new/delete（含对齐与数组形式）、受控锁、文件入口及计划析构；第三方库调用在 M5 重新检查。静态依赖检查和运行期守卫一起使用，声明检测覆盖范围。
+-- [ ] Debug 下跑 ASan+UBSan，另跑 TSan；Release 跑独立回调压力。测试依次触发队列边界、提交边界和退役边界，不以无并发离线循环代替所有实时验证。
++- [x] 先建立可控任务调度器和真实执行器测试：慢 A／快 B，B 取代 A 后 A 不得迟到覆盖；提交进队列后再次核验令牌。测试控制时间，不靠随意 sleep 碰运气。
++- [x] 实现 Preparing→Ready→CommitQueued→Applied→Retired 及失败终态；Draft 属于调用者文档，校验在非实时 compileRig 内进行，不伪造持久的 Draft／Validating 状态。新计划只在块边界提交，非实时仓库在音频确认退役后释放。
++- [x] 测试准备失败、取消、队列满、重复回执、已 applied 后撤销、processor 级 service 关闭与引擎销毁；错误时旧 generation 继续运行且渲染仍正确。真实 UI／插件关闭留待 M4／M7。
++- [x] 控制侧多来源先串行化，再送预分配有界队列；连续值合并、离散事务 busy／重试分开。用最小队列容量强制溢出，不能靠大容量掩盖问题。
++- [x] 检测音频线程 new/delete（含对齐与数组形式）、受控锁、文件入口 hook 及计划析构；完成静态代码／依赖人工审阅与运行期守卫，明确不拦截任意系统调用／私有分配器，第三方库在 M5 重查。
++- [x] Debug 下跑 ASan+UBSan，另跑 TSan；Release 跑真实独立音频／观察线程压力。两种场景各 10000 次请求，均触发提交／取消／退役，最终回执完整、资源全部回收；四配置各 12/12 CTest。
++
++完整 Rig 替换从目标文档值开始。Preparing 期间兼容控制迁移、Scene 与所有权在 M3 实现；交叉淡化与尾音在 M6，不以本阶段切换宣称无缝。
+ 
+ **放行：** 故障注入全部得到规定回执和旧声音；无 sanitizer 报告，守卫覆盖的禁用操作计数为 0；循环至少 10,000 次提交／取消／退役且仓库回到稳定容量。这个次数是本计划的工程起点，不是充分安全证明。映射 V07／V09。
+ 
+@@ -415,3 +417,7 @@
+ ## 10. M0／M1 执行记录
+ 
+ 用户后续授权“先做 M0＋M1”。实际完成独立核心、同步离线图执行和工具；四配置各 7/7 CTest（25 核心＋15 CLI 用例）通过，五组独立参考渲染误差均为 0。两项工具边界缺陷已补回归并经独立复审关闭。Git 仍不可用，以源码哈希绑定结果。详见 [验收记录](../../validation/2026-11-06-m0-m1-results.md)；M2 及后续任务未自动启动。
++
++## 11. M2 执行记录
++
++用户随后要求继续，推进至 M2。2026-11-07 最终四配置各 12/12 CTest，通过 55 个 C++ 用例＋15 个 CLI 用例；每配置包含两种各 10000 次请求的真实并发压力。独立复审的四项发现已修正，三项独立反例重放通过，取消回执窄竞态分支经静态复核。源码无构建输入漂移，以哈希、基线差异及完整日志绑定。详见 [M2 记录](../../validation/2026-11-07-m2-results.md) 和 [API／停止约定](../../validation/realtime-entrypoints.md)。M3 及后续仍未启动。
+--- baseline/docs/validation/2026-11-07-m2-results.md
++++ current/docs/validation/2026-11-07-m2-results.md
+@@ -0,0 +1,76 @@
++# BESSEL M2 验收记录
++
++日期：2026-11-07（Asia/Shanghai）。范围：M0／M1 后用户要求继续的 **M2 并发准备、块边界提交与资源退役**，核心子集已验证。任务从 11 月 6 日开始，证据目录保留开始日期 `m2-2026-11-06`。
++
++## 交付与行为
++
++- 新增 `RealtimeEngine`／processor 级 `RigService`，保留 M1 `Engine` 和离线渲染器。默认后台 worker 准备图，音频线程只在有效非零块边界认领最新请求；accepted 不代表 applied。
++- 固定槽仓库持有 unique_ptr 计划，提交队列只传带 serial／requestId 的 token。取消、迟到结果、generation 前置条件、队列满和仓库满均有明确结果；排队和正在编译的请求保留租约，不能过早复用槽。
++- 旧计划在音频确认退役后由非实时侧回收。Applied／Retired 确认持久保存在槽内，收集间隔不会导致确认队列溢出；回执构造失败可重试，不吞已确认事件。
++- 参数地址由引擎持有，以 generation、地址和递增 sequence 限定，连续值可合并，块起点应用；音频线程事件保留 sampleOffset，并有固定数量上限。
++- 元数据数组及最坏 mailbox 地址存储组合在分配前受 64 MiB 预算检查；DSP 内存另受 DeviceProfile 约束。这不是任意文档、诊断、自定义工厂或整个进程的堆上限。
++- 默认 worker 在关闭时 join；被外部执行器丢弃的任务自动取消预约，编译／派发／诊断分配异常均清理租约。关闭 service 后外部拥有的活动引擎仍可运行。
++
++调用、线程归属、busy 重试和停止责任见 [M2 入口](realtime-entrypoints.md)。状态为 Preparing／Ready／CommitQueued／Applied／Retired 及失败终态；Draft 是调用者文档，Validating 是非实时编译过程，不伪造可查询的持久状态。
++
++## 最终实际检查
++
++最终命令退出 **0**，于 07:58:15–07:58:54 完成；包含最后一项取消回执映射修正，未沿用修正前结果：
++
++```sh
++python3 tools/validation/verify-core.py --output outputs/validation/m2-2026-11-06
++```
++
++| 配置／检查 | 实际结果 |
++| --- | --- |
++| core-debug | configure／build／test 均 0，12/12 CTest |
++| core-release | configure／build／test 均 0，12/12 CTest，含独立音频线程压力 |
++| core-asan | configure／build／test 均 0，12/12 CTest，无 ASan／UBSan 报告 |
++| core-tsan | configure／build／test 均 0，12/12 CTest，含真实并发，无 TSan 报告 |
++| 用例 | 每配置 55 个 C++ 用例＋15 个 Python CLI 用例，零跳过；归属 11 个核心分组＋offline_tools |
++| 编译诊断 | 最终四配置构建日志无 compiler warning |
++| 原型回归 | 两项 Node 检查均退出 0；HTML 哈希与 M0／M1 相同，原有测试局限仍有效 |
++| 来源一致性 | verification.json：exitCode=0、sourceDrift=[]；独立复审最终源码哈希与受测构建输入一致 |
++
++核心测试保留 M1 的信号、声道、延迟和块矩阵，并新增：最小容量、10 万项真实并发 FIFO、受检禁用操作、确定性 A 慢／B 快、已入队旧请求、取消与认领、双回执、ABA、失败保留旧音频、参数地址寿命／合并／旧 generation、零块不提交、无后续回调的 shutdown、service 先关闭与迟到任务等。
++
++压力测试真实并行执行音频／控制／快照观察；异步场景另有默认编译 worker。两种场景每配置各 10000 个新请求＋一个初始计划，混合应用、取消、替代与退役；不是每个请求都应用。每块输入全 1，验证整块为相同有限增益值，并检查回执唯一和完整、最终资源清零。
++
++最终 Release 实际计数（调度影响各次计数，不作为性能基准）：
++
++| 场景 | 接收／最终终态回执 | Applied 回执 | 回调次数 | 跟踪 Gain 创建／销毁 | Gain 峰值／仓库容量 |
++| --- | --- | --- | --- | --- | --- |
++| 直接准备提交 | 10001／10001 | 4404 | 59975 | 10001／10001 | 6／6 |
++| 默认后台 worker | 10001／10001 | 333 | 57305 | 3347／3347 | 4／6 |
++
++四配置八份压力报告的受检音频分配、释放、锁、文件入口 hook、计划析构计数均为 0。另用独立线程局部标记跟踪音频线程析构，避免仅靠引擎自报；整次 process 外包 C++ 分配／释放探针。
++
++## 缺陷复现与独立审查
++
++保留可链接 stub 下的队列／守卫／事务／service 红测，以及取消编译租约、默认 worker 陈旧任务、组合预算、编译诊断 OOM、执行器 OOM 的失败日志；最终回归覆盖这些场景。实现 worker 在最终报告前额度耗尽，协调者接手完成剩余代码、故障注入和验证，未将子任务自报视为完成。
++
++独立复审发现并关闭四项问题：
++
++1. 执行器丢弃未执行任务曾使槽永久 Preparing；共享预约在最后一份未启动任务销毁时取消。
++2. 非空但已移出内容的 RuntimePlan 曾被接受，独立进程复现 SIGSEGV；现在以 `valid()` 显式拒绝，旧声音继续。
++3. 收集回执的后续分配失败曾吞掉先前已标记回执；现在先构造完整结果，再消费其明确记录的确认。独立 OOM 反例重放通过。
++4. 取消 CAS 竞争失败时，已拒绝请求曾误报 cancelled；补全 rejected 映射。此窄竞态经静态审阅修正，没有确定性调度复现，不冒充已覆盖的运行期分支。
++
++三项独立小程序在修正后重新编译、运行，均退出 0；复审无未解决的重要发现。构建目标／依赖和 process 调用路径另经人工静态审阅，未接入 JUCE、文件工具或设备；这不是自动调用图证明。
++
++## 证据和边界
++
++证据目录：`outputs/validation/m2-2026-11-06/`。
++
++- [最终验证](../../outputs/validation/m2-2026-11-06/verification.json)、[命令／退出码](../../outputs/validation/m2-2026-11-06/commands.jsonl)、[审计汇总](../../outputs/validation/m2-2026-11-06/evidence-summary.json)、[环境](../../outputs/validation/m2-2026-11-06/environment.json)。红测的非零结果使用单独预期码记录，不混作最终失败。
++- [源码哈希](../../outputs/validation/m2-2026-11-06/source-manifest.json)、[基线变更表](../../outputs/validation/m2-2026-11-06/change-summary.json)、[基线文本差异](../../outputs/validation/m2-2026-11-06/source.diff)。当前无 Git 元数据，未创建仓库或虚构提交。构建输入或依赖变化后重新判断证据适用性。
++- 每配置 `stress/core-*/prepared.json` 与 `async-worker.json`；`core-*-all-tests.log` 保留 CTest 的完整用例输出。前一轮矩阵在 `before-cancel-mapping/`，最终结果以本页和 verification.json 为准。
++- [独立审查](../../outputs/validation/m2-2026-11-06/review/report.md)、[独立重放](../../outputs/validation/m2-2026-11-06/review/final-replay.json)、[最终复审源码标识](../../outputs/validation/m2-2026-11-06/review/final-reviewed-source.json)。
++
++环境：arm64／macOS 26.2，Apple Clang 17.0.0、CMake 4.3.3、Python 3.14.6。CPU 型号查询被沙箱拒绝，已原样记录；没有据此作性能判断。
++
++**仍未实现／验证：** M3 控制所有权、Scene、平滑、同 Rig Preparing 期间的兼容控制迁移、正式预设／DAW 恢复；M6 淡化／尾音与无缝资格；真实 Amp／Cab；AU／VST3／Standalone、Logic／Cubase、正式 UI、设备 deadline／dropout／峰值内存、往返延迟和本人听音。M2 完整 Rig 替换从目标文档值开始，不迁移同名控制。
++
++new/delete 探针只覆盖测试程序可截获的 C++ 分配；锁／文件 hook 只覆盖显式受控入口，不拦截任意 malloc、私有分配器、mutex 或系统调用。音频每块有界工作量及零违规计数不等于设备实时性能证明。
++
++`requestStop()` 可与 process 并发，但不负责 join；调用者须先阻止并 join 所有未来回调，再调用 finishShutdownAfterAudioStopped 或析构。同一 C++ 对象的析构不得与其方法并发。未启动声卡、扬声器、DAW、插件安装、网络、发布或后台自动化。下一阶段是 M3，本轮未自动扩展实施。
+--- baseline/docs/validation/acceptance-matrix.md
++++ current/docs/validation/acceptance-matrix.md
+@@ -1,6 +1,6 @@
+ # BESSEL 新平台验收矩阵
+ 
+-状态：2026-11-06 已建立 M0／M1 离线核心与真实音频验证入口，覆盖以下基础子集；其余范围继续待实现。构建目标为 bessel_core／bessel_core_tests／bessel_render，命令见 [音频入口](audio-entrypoints.md)，实际证据与限制见 [本轮验收记录](2026-11-06-m0-m1-results.md)。顶层设计的其他默认参数不因此自动获批。
++状态：2026-11-07 已建立 M0／M1 离线核心和 M2 并发准备／提交／退役，覆盖以下基础子集；其余范围继续待实现。构建目标为 bessel_core／bessel_core_tests／bessel_render，命令见 [音频入口](audio-entrypoints.md)及 [M2 入口](realtime-entrypoints.md)，实际证据与限制分别见 [M0／M1 记录](2026-11-06-m0-m1-results.md)、[M2 记录](2026-11-07-m2-results.md)。顶层设计的其他默认参数不因此自动获批。
+ 
+ ## 验证层次
+ 
+@@ -14,9 +14,9 @@
+ | V04 | 移动、复制、删除模块与宿主自动化 | instanceId/parameterId 及槽映射读回；DAW 回放控制正确目标 | 待实现 |
+ | V05 | Scene、旁路、尾音、模型替换 | 输出波形、峰值及尾音；无图重建的 Scene 行为；加载失败保留旧音色 | 待实现 |
+ | V06 | 预设、DAW 保存/重开与缺失资源 | 从公开操作路径保存；重启后读回图/控制快照；缺失或不支持资源的明确状态 | 待实现 |
+-| V07 | 快速连续加载、取消、关闭编辑器、实例销毁 | 旧异步结果不覆盖新请求；Sanitizer/压力日志；音频线程不释放资源 | 待实现 |
++| V07 | 快速连续加载、取消、关闭编辑器、实例销毁 | 旧异步结果不覆盖新请求；Sanitizer/压力日志；音频线程不释放资源 | M2 核心确定性乱序、取消、最小容量、服务关闭、任务迟到、停止／回收及真实并发压力已测；真实编辑器／插件销毁待 M4／M7 |
+ | V08 | 44.1/48/96 kHz，常用块 32–1024，零/可变/超大块 | 处理完成、有限值、无越界；零块时间不推进；采样率约束显式处理 | M1 基础模块矩阵与 4097 帧分段／事件已测；真实后端和设备待实现 |
+-| V09 | 实时约束及性能 | 分配/锁/析构检测；回调分布、最大值、dropout、峰值内存；真实 deadline 对照 | M1 分配／释放探针与基础 sanitizer 已测；并发、锁／IO 压力、deadline／dropout 未测 |
++| V09 | 实时约束及性能 | 分配/锁/析构检测；回调分布、最大值、dropout、峰值内存；真实 deadline 对照 | M2 受检 C++ 分配／释放、控制锁、文件入口 hook、计划析构与每场景 10000 请求并发压力已测；不拦截任意系统调用／私有分配器，设备 deadline／dropout／峰值内存未测 |
+ | V10 | AU、VST3 与 Standalone 启动、加载、声道及无编辑器运行 | 实际产物身份、目标宿主、启动与操作记录、渲染结果；分别验证三种适配 | 待实现 |
+ | V11 | Grid 操作与引擎状态一致、撤销重做 | 完整 UI 操作路径及引擎读回；界面成功动画不足以放行 | 待实现 |
+ | V12 | 非线性算法和硬件候选 | 获授权参考 DI、频谱/混叠及本人听音；桌面/硬件输出按约定误差比较 | 待实现 |
+--- baseline/docs/validation/realtime-entrypoints.md
++++ current/docs/validation/realtime-entrypoints.md
+@@ -0,0 +1,114 @@
++# M2 并发准备与块边界提交入口
++
++M2 在独立核心上新增 [`RealtimeEngine`](../../include/bessel/engine/realtime_engine.hpp) 与 [`RigService`](../../include/bessel/application/rig_service.hpp)。M1 的 `Engine`、同步 `loadRig` 和[离线渲染入口](audio-entrypoints.md)继续保留；`Engine::loadRig` 仍须在停止处理时调用，不可与 `Engine::process` 并发。
++
++## 构建与检查
++
++在项目根目录执行，需要 C++20 编译器、CMake ≥3.25、Python ≥3.9；核心使用标准库与线程库。
++
++```sh
++cmake --preset core-debug
++cmake --build --preset core-debug
++ctest --preset core-debug --no-tests=error --output-on-failure
++build/core-debug/bin/bessel_core_tests --list
++```
++
++当前 CMake 注册 12 个 CTest 项：`core_smoke`、`core_graph`、`core_blocks`、`core_latency`、`core_parameters`、`core_process`、`core_queue`、`core_guard`、`core_transaction`、`core_service`、`core_stress` 和 `offline_tools`。前 11 项去掉 `core_` 前缀对应测试二进制的分组；`offline_tools` 是 Python 离线工具集成检查。
++
++只复核 M2 相关分组可执行：
++
++```sh
++ctest --preset core-debug -R '^core_(queue|guard|transaction|service|stress)$' --no-tests=error --output-on-failure
++```
++
++完整配置使用 `core-debug`、`core-release`、`core-asan`（ASan＋UBSan）、`core-tsan`；每个配置需独立 configure／build／test。保存命令、退出码、日志、环境和源码哈希的入口是：
++
++```sh
++python3 tools/validation/verify-core.py
++```
++
++脚本还运行两项原型检查；可用 `--presets core-debug core-release` 缩小配置集合，报告须注明未运行配置。以上是可运行命令，不代表本页已执行或通过；本轮实际结果见 [M2 验收记录](2026-11-07-m2-results.md)。
++
++## 推荐调用方式
++
++处理器拥有 engine 和 service，UI 只发起请求、读取状态。下列片段共享同一生命周期；`document`、`profile`、递增的 `revision`、音频 `block` 由适配层提供。
++
++```cpp
++#include "bessel/application/rig_service.hpp"
++
++// 非实时侧：构造一次。spec 与 options 在生命周期内不可改变。
++bessel::RealtimeEngine engine{{48'000.0, 128, 2}};
++bessel::RigService service{engine}; // 默认自有一个编译 worker。
++std::uint64_t gainSequence = 0; // 非实时侧持有，只用于 g / gain。
++
++auto request = service.beginRequest(std::move(document), profile, ++revision);
++// 只有 outcome == accepted 时 ticket 才代表已保留的请求。
++// accepted 仅表示接收；UI 不能据此显示“已应用”。
++```
++
++```cpp
++// 单一音频线程，回调之间不可重入；block 及其缓冲在调用期间有效。
++engine.process(block);
++```
++
++```cpp
++// 非实时侧定期执行；即使 UI 关闭也须继续收集。
++auto active = engine.readApplied();
++auto status = service.readRequest(request.ticket);
++auto receipts = engine.collectRetired();
++
++// 对当前 generation 的同一地址使用严格递增且非零的 sequence。
++// 此例要求当前 Rig 确有 g / gain；检查返回值后再更新 UI。
++if (active.ticket) {
++    auto posted = engine.postParameter(active.generation, "g", "gain", 0.5f,
++                                       ++gainSequence);
++}
++// 持久保存本次读到的 receipts；收集并释放后的旧 ticket 会变为 invalidTicket。
++```
++
++`readApplied()` 是当前计划元数据快照，初始无活动计划时 generation 为 0；它不是等待请求完成的操作。使用 ticket 对照请求，使用 generation 绑定参数目标。`stats()` 返回独立原子计数的值快照，各字段读取不构成同一瞬间的事务快照；不要跨线程读取 M1 `Engine::stats()` 的引用。
++
++## 请求、取消与回收
++
++- `beginRequest` 先保留固定仓库槽，再允许编译；成功接受的 full-Rig `editRevision` 必须严格递增。可省略 `expectedGeneration`；传入时既在接收时检查，也在音频提交边界复核。仓库满返回 `busy`，不扩容。
++- 新请求的接收会替代旧请求意图，包括旧的已排队计划。音频线程在有效、非零帧块边界原子认领请求：B 在 A 认领前被接收，A 不得应用；B 在 A 认领后接收，则 A 可以先应用。只有应用成功才递增 generation。零帧、非法块不提交；无活动计划时输出静音。
++- 可见状态为 `preparing` → `ready` → `commitQueued` → `applied` → `retired`，也可转为 `rejected`、`superseded`、`cancelled`。`busy` 是调用结果，不是“已应用”状态；读取状态可能尚未反映音频确认的取消或替代。
++- `cancel(ticket)` 在提交认领前成功，认领后返回 `tooLate`。排队后的取消仍保留计划，直到音频确认，或调用者已停止所有回调并完成 shutdown。正在编译的请求也保留租约直到编译完成；取消不能立即腾出这些槽。
++- `collectRetired()` 在非实时侧返回回执并销毁可回收计划。若 A 已应用又被 B 退役，期间没有收集，仍返回 A 的 `applied` 和 `retired` 两份回执。回执按仓库槽扫描，不是全局时间顺序。持续不收集最终导致 `busy`；重复收集不会重复返回已返回的回执。槽复用有 serial／requestId 校验，不能用 slot 下标代替完整 ticket。
++
++自管编译 worker 时，先调用 `engine.control()` 获取可复制的 `ControlHandle`，在派发前 `beginRequest`。任务即将编译前必须用 `startPreparation(ticket)` 固定租约；只有返回 `accepted` 才编译，并保证每条完成／异常路径最终调用 `submitPrepared` 或 `reject`，包括期间已取消的任务。编译使用 `control.processSpec()`，不得把其他规格的计划提交给 engine。
++
++`submitPrepared(ticket, std::move(plan))` 在所有返回结果下都接管传入计划。队列满返回 `busy` 时，原计划保留在 `ready`，应使用 `submitPrepared(ticket, nullptr)` 重试；不要重新编译或提交第二份计划。`collectRetired()` 也会扫描一次 Ready 槽并尝试入队。编译／预算／规格失败保留当前活动计划与其 DSP 历史；迟到的旧任务不能复活已替代请求。
++
++移出内容后的 RuntimePlan 的 `valid()` 为 false，不能提交。收集回执时先构造完整返回值，再消费确认并回收；分配／诊断复制异常不会吞掉尚未返回的回执，可在非实时侧重试。
++
++## 参数与回调责任
++
++`postParameter` 仅在非实时侧调用，复制地址字符串；原字符串只需活到调用返回。instanceId／parameterId 非空，每个最多 255 字节；value 必须有限，generation 必须匹配当前活动计划，sequence 必须非零且对该 generation／地址严格递增。相同地址合并为最新值；不同地址超过 `parameterCapacity` 返回 `busy`。已接受的 mailbox 更新在后续块边界应用，并发更新可能延至下一块；返回 `accepted` 不保证模块存在或参数已生效，非法目标由处理统计体现。
++
++`process` 的 `ParameterEvent` span 保留 sampleOffset 路径：地址和事件内存须活到调用结束，事件按 offset 升序且在当前帧范围内。每次调用最多接收 `maxAudioEvents` 个音频线程事件，超额计入 `invalidEvents`。mailbox 事件在块起点，之后才是该次调用的音频线程事件。跨 Rig 替换从新文档值开始，不按同名 ID 迁移旧控制值；同 Rig 迁移、平滑、Scene 和控制所有权留待 M3。
++
++每个 engine 只有一个音频消费者。音频线程只调用 `process`；构造、请求、编译、参数投递、状态读取和回收均在非实时侧。输入／输出是调用者持有的 planar float 缓冲；允许准确原地及通道置换，禁止部分偏移重叠。缺失／null 输入为静音，输出指针必须有效，通道数不超过 spec；`process` 不拥有缓冲。较大帧块由现有计划分段处理。
++
++`RealtimeOptions` 固定仓库、提交队列、参数地址和音频事件预算；元数据及最坏地址存储合计受 64 MiB 构造预算约束，DSP 内存另受 `compileRig` 的 `DeviceProfile` 约束。音频每块最多取 `commitQueueCapacity` 个 token、扫描 `parameterCapacity` 个 mailbox，每个 mailbox 至多两次一致性读取；这些是有界工作量，不是设备 deadline 证明。
++
++## worker 与停止顺序
++
++默认 `RigService` worker 在 `close()`／析构时停止并在非实时侧 join。请求持有文档、profile、registry 的副本；自定义模块工厂仍须自行保证捕获值的生命周期。关闭取消本 service 尚可取消的请求，之后编译完成不再向提交队列发布；音频已认领的请求仍可完成应用。单独关闭 service 不停止另行拥有的活动音频计划。
++
++注入的 `Executor` 应尽快返回，并最终执行或销毁收到的每个 `Task`；不可无限持有。丢弃最后一份未执行 task 会取消其预约；任务构造／派发异常也取消预约，已开始编译的租约仍等待完成。任务通过拥有的控制句柄与共享状态生存，不捕获裸 engine／service 指针；service 关闭或销毁后再执行排队任务是安全的空操作。外部执行器及它捕获的对象由调用者管理；不要依赖重复执行任务来重试请求。
++
++```cpp
++// 非实时侧停止：适配层负责下面标出的外部步骤。
++service.close();
++engine.requestStop(); // 可与 process 并发；后续处理输出静音。
++// 现在停止并 join 所有可能调用 engine.process 的外部回调。
++engine.finishShutdownAfterAudioStopped();
++auto finalReceipts = engine.collectRetired();
++```
++
++`finishShutdownAfterAudioStopped()` 不依赖额外回调即可排空／回收，且可重复调用。engine 析构也执行此流程，因此析构前必须完成同样的外部停止／join；`requestStop()` 本身不是 join。`ControlHandle` 可比 engine 活得更久：新工作返回 `stopped`，已有编译任务仍可释放租约、读取和收集回执。任何方法都不得与同一个 C++ 对象的析构并发。
++
++## 证据范围
++
++transaction／service 用例覆盖确定性乱序、取消、容量、generation、参数与关闭；queue／guard 和合成并发 stress 提供机制证据。分配探针与守卫只覆盖已接入的路径，sanitizer 结果也须按配置单独报告。它们不证明真实宿主／声卡兼容、回调 deadline、无 dropout、无缝切换、真实 Amp／Cab 音质或 M3 迁移能力。实际配置、失败／未运行项、源码绑定及日志统一见 [M2 验收记录](2026-11-07-m2-results.md)。
+--- baseline/include/bessel/application/rig_service.hpp
++++ current/include/bessel/application/rig_service.hpp
+@@ -0,0 +1,43 @@
++#pragma once
++
++#include "bessel/engine/realtime_engine.hpp"
++
++#include <functional>
++#include <memory>
++
++namespace bessel {
++
++// Processor-scoped compiler lifetime, independent of any UI. Default owns one
++// joining worker. An injected executor receives inert-after-close owned tasks;
++// it must return promptly and eventually run or destroy each task. No task owns
++// a raw engine/service pointer. Compiler factories must themselves capture safe
++// values: ModuleRegistry is copied into each request's immutable payload.
++// Task construction/dispatch failure cancels the reserved request without
++// allocating a diagnostic. A task already running retains its slot until done.
++class RigService {
++  public:
++    using Task = std::function<void()>;
++    using Executor = std::function<void(Task)>;
++    explicit RigService(RealtimeEngine &, Executor = {});
++    ~RigService();
++    RigService(const RigService &) = delete;
++    RigService &operator=(const RigService &) = delete;
++    BeginResult beginRequest(RigDocument, DeviceProfile, std::uint64_t editRevision,
++                             std::optional<std::uint64_t> expectedGeneration = {});
++    BeginResult beginRequest(RigDocument, DeviceProfile, ModuleRegistry, std::uint64_t editRevision,
++                             std::optional<std::uint64_t> expectedGeneration = {});
++    RequestOutcome cancel(PlanTicket);
++    RequestReceipt readRequest(PlanTicket) const;
++    // Cancels this service's outstanding requests, keeps separately owned active
++    // audio running. Serializes with completion, so no publication after return.
++    // Calls/destruction must not race calls on the same C++ RigService object.
++    void close();
++
++  private:
++    struct State;
++    struct Worker;
++    std::shared_ptr<State> state_;
++    std::unique_ptr<Worker> worker_;
++    Executor executor_;
++};
++} // namespace bessel
+--- baseline/include/bessel/engine/detail/spsc_queue.hpp
++++ current/include/bessel/engine/detail/spsc_queue.hpp
+@@ -0,0 +1,52 @@
++#pragma once
++
++#include <atomic>
++#include <cstddef>
++#include <memory>
++#include <stdexcept>
++#include <type_traits>
++
++namespace bessel::detail {
++
++// One serialized control producer and one audio consumer. Allocation happens
++// only in the constructor. Caller must stop both users before destruction.
++template <class T> class SpscQueue {
++    static_assert(std::is_trivially_copyable_v<T>);
++
++  public:
++    explicit SpscQueue(std::size_t capacity) : capacity_(capacity) {
++        if (capacity == 0 || capacity > 65536)
++            throw std::invalid_argument("queue capacity must be 1..65536");
++        storage_ = std::make_unique<T[]>(capacity + 1);
++    }
++    bool tryPush(const T &value) noexcept {
++        const auto write = write_.load(std::memory_order_relaxed);
++        const auto next = advance(write);
++        if (next == read_.load(std::memory_order_acquire))
++            return false;
++        storage_[write] = value;
++        write_.store(next, std::memory_order_release);
++        return true;
++    }
++    bool tryPop(T &value) noexcept {
++        const auto read = read_.load(std::memory_order_relaxed);
++        if (read == write_.load(std::memory_order_acquire))
++            return false;
++        value = storage_[read];
++        read_.store(advance(read), std::memory_order_release);
++        return true;
++    }
++    [[nodiscard]] std::size_t capacity() const noexcept { return capacity_; }
++
++  private:
++    std::size_t capacity_;
++    std::unique_ptr<T[]> storage_;
++    static_assert(std::atomic<std::size_t>::is_always_lock_free);
++    alignas(64) std::atomic<std::size_t> write_{0};
++    alignas(64) std::atomic<std::size_t> read_{0};
++    std::size_t advance(std::size_t value) const noexcept {
++        return value == capacity_ ? 0 : value + 1;
++    }
++};
++
++} // namespace bessel::detail
+--- baseline/include/bessel/engine/engine.hpp
++++ current/include/bessel/engine/engine.hpp
+@@ -116,12 +116,15 @@
+     RuntimePlan& operator=(RuntimePlan&&) noexcept;
+     RuntimePlan(const RuntimePlan&) = delete;
+     RuntimePlan& operator=(const RuntimePlan&) = delete;
++    [[nodiscard]] bool valid() const noexcept; // False after moving out its payload.
++    [[nodiscard]] ProcessSpec processSpec() const noexcept;
+     [[nodiscard]] std::uint32_t latencyFrames() const noexcept;
+     [[nodiscard]] std::uint32_t tailFrames() const noexcept;
+     void reset() noexcept;
+ private:
+     std::unique_ptr<Impl> impl_;
+     friend class Engine;
++    friend class RealtimeEngine;
+     void process(AudioBlockView, std::span<const ParameterEvent>, EngineStats&) noexcept;
+ };
+ 
+--- baseline/include/bessel/engine/realtime_engine.hpp
++++ current/include/bessel/engine/realtime_engine.hpp
+@@ -0,0 +1,148 @@
++#pragma once
++
++#include "bessel/engine/engine.hpp"
++
++#include <cstddef>
++#include <memory>
++#include <optional>
++
++namespace bessel {
++
++struct RealtimeOptions {
++    // Preallocated slot/event/mailbox storage plus worst-case owned mailbox
++    // addresses must fit the engine's 64 MiB metadata budget. DSP plan memory
++    // remains separately bounded by compileRig's DeviceProfile.
++    std::size_t repositoryCapacity{8};
++    std::size_t commitQueueCapacity{4};
++    std::size_t parameterCapacity{64};
++    std::size_t maxAudioEvents{256};
++};
++struct PlanTicket {
++    std::uint32_t slot{UINT32_MAX};
++    std::uint64_t serial{};
++    std::uint64_t requestId{};
++    friend bool operator==(const PlanTicket &, const PlanTicket &) = default;
++    explicit operator bool() const noexcept { return serial != 0; }
++};
++struct RequestInfo {
++    std::uint64_t editRevision{}; // Strictly increasing across accepted full-Rig requests.
++    std::optional<std::uint64_t> expectedGeneration;
++    std::string rigId;
++};
++enum class RequestState {
++    unknown,
++    preparing,
++    ready,
++    commitQueued,
++    applied,
++    retired,
++    rejected,
++    superseded,
++    cancelled
++};
++enum class RequestOutcome {
++    accepted,
++    applied,
++    rejected,
++    superseded,
++    cancelled,
++    busy,
++    tooLate,
++    stopped,
++    invalidTicket
++};
++struct BeginResult {
++    RequestOutcome outcome{RequestOutcome::rejected};
++    PlanTicket ticket;
++};
++struct RequestReceipt {
++    PlanTicket ticket;
++    RequestState state{RequestState::unknown};
++    RequestOutcome outcome{RequestOutcome::invalidTicket};
++    std::uint64_t editRevision{}, generation{};
++    std::vector<Diagnostic> diagnostics;
++};
++struct AppliedSnapshot {
++    PlanTicket ticket;
++    std::uint64_t editRevision{}, generation{};
++    std::string rigId;
++    std::uint32_t latencyFrames{}, tailFrames{};
++};
++
++// One audio thread calls process, never concurrently with itself. All other
++// methods are non-RT and share one control mutex. The constructor's spec and
++// budgets are immutable. Full Rig replacement starts from document values;
++// same-Rig control migration/Scene/ownership is deferred to M3.
++//
++// beginRequest reserves a repository slot BEFORE any compilation. A successful
++// begin supersedes every older intention, including already queued plans.
++// submitPrepared takes ownership on every outcome; accepted means queued only.
++// Queue busy retains the plan in Ready. Retry with submitPrepared(ticket,nullptr)
++// or call collectRetired, which also scans Ready slots once to retry publication.
++// Audio atomically claims the latest request at a valid nonzero block boundary.
++// A begin linearized before that claim prevents the older request from applying;
++// a later begin may follow an already claimed request. cancel succeeds only
++// before that claim; queued cancellation retains its plan until audio ack.
++//
++// Stop: requestStop may race process. The owner MUST stop/join external callbacks
++// before finishShutdownAfterAudioStopped or destruction. No method can race the
++// destruction of the same C++ object. finish drains without another callback.
++class RealtimeEngine {
++    struct Impl;
++
++  public:
++    // A non-RT control handle may outlive the engine: new work returns stopped;
++    // existing receipts can still be read/collected and preparations completed.
++    // This lets processor-scoped compiler jobs finish safely after service close.
++    class ControlHandle {
++      public:
++        BeginResult beginRequest(RequestInfo) const;
++        // Pin a reserved ticket immediately before concurrent compilation. Always
++        // finish with submitPrepared or reject, including after cancellation.
++        RequestOutcome startPreparation(PlanTicket) const;
++        RequestOutcome submitPrepared(PlanTicket, std::unique_ptr<RuntimePlan>) const;
++        RequestOutcome reject(PlanTicket, std::vector<Diagnostic>) const;
++        RequestOutcome cancel(PlanTicket) const;
++        RequestReceipt readRequest(PlanTicket) const;
++        AppliedSnapshot readApplied() const;
++        std::vector<RequestReceipt> collectRetired() const;
++        RequestOutcome postParameter(std::uint64_t generation, std::string_view instanceId,
++                                     std::string_view parameterId, float value,
++                                     std::uint64_t sequence) const;
++        ProcessSpec processSpec() const noexcept;
++        std::size_t repositoryCapacity() const noexcept;
++
++      private:
++        explicit ControlHandle(std::shared_ptr<Impl> impl) : impl_(std::move(impl)) {}
++        std::shared_ptr<Impl> impl_;
++        friend class RealtimeEngine;
++    };
++    explicit RealtimeEngine(ProcessSpec = {}, RealtimeOptions = {});
++    ~RealtimeEngine();
++    RealtimeEngine(const RealtimeEngine &) = delete;
++    RealtimeEngine &operator=(const RealtimeEngine &) = delete;
++    ControlHandle control() const { return ControlHandle{impl_}; }
++    BeginResult beginRequest(RequestInfo);
++    RequestOutcome submitPrepared(PlanTicket, std::unique_ptr<RuntimePlan>);
++    RequestOutcome reject(PlanTicket, std::vector<Diagnostic>);
++    RequestOutcome cancel(PlanTicket);
++    RequestReceipt readRequest(PlanTicket) const;
++    AppliedSnapshot readApplied() const;
++    std::vector<RequestReceipt> collectRetired();
++    // Owned mailbox addresses, per generation/target monotonic sequence. Same
++    // target coalesces to latest; distinct targets beyond capacity return busy.
++    // Values apply at block boundaries; strings need only outlive this call.
++    // Existing audio-thread events remain sample-offset precise, bounded by
++    // maxAudioEvents, and address the active plan of that process call.
++    RequestOutcome postParameter(std::uint64_t generation, std::string_view instanceId,
++                                 std::string_view parameterId, float value, std::uint64_t sequence);
++    void process(AudioBlockView, std::span<const ParameterEvent> = {},
++                 const ProcessContext & = {}) noexcept;
++    EngineStats stats() const noexcept; // Independent atomic counters, no M1 refs.
++    void requestStop() noexcept;
++    void finishShutdownAfterAudioStopped();
++
++  private:
++    std::shared_ptr<Impl> impl_;
++};
++} // namespace bessel
+--- baseline/include/bessel/engine/realtime_guard.hpp
++++ current/include/bessel/engine/realtime_guard.hpp
+@@ -0,0 +1,42 @@
++#pragma once
++
++#include <cstdint>
++#include <mutex>
++
++namespace bessel::realtime {
++
++enum class Operation { allocation, deallocation, lockWait, fileAccess, planDestruction };
++struct GuardSnapshot {
++    std::uint64_t allocations{}, deallocations{}, locks{}, files{}, planDestructions{};
++};
++
++class Scope {
++  public:
++    Scope() noexcept;
++    ~Scope();
++    Scope(const Scope &) = delete;
++    Scope &operator=(const Scope &) = delete;
++
++  private:
++    bool previous_{};
++};
++
++[[nodiscard]] bool isAudioThread() noexcept;
++void noteForbidden(Operation) noexcept;
++// Controlled non-RT entry points check before touching locks/files. This is
++// an explicit hook, not arbitrary system-call or private-allocator interposition.
++[[nodiscard]] bool permitNonRealtimeOperation(Operation) noexcept;
++[[nodiscard]] GuardSnapshot snapshot() noexcept;
++void resetCounters() noexcept; // Only after all callbacks are stopped.
++
++class CheckedMutex {
++  public:
++    void lock(); // Throws before a forbidden RT wait; RT code never calls it.
++    bool try_lock() noexcept;
++    void unlock() noexcept;
++
++  private:
++    std::mutex mutex_;
++};
++
++} // namespace bessel::realtime
+--- baseline/src/application/rig_service.cpp
++++ current/src/application/rig_service.cpp
+@@ -0,0 +1,204 @@
++#include "bessel/application/rig_service.hpp"
++#include "bessel/engine/realtime_guard.hpp"
++
++#include <atomic>
++#include <condition_variable>
++#include <deque>
++#include <mutex>
++#include <stdexcept>
++#include <thread>
++
++namespace bessel {
++namespace {
++// Copies of an injected task share this reservation. Destroying the last copy
++// without invoking it must not strand an accepted request in Preparing.
++struct PendingTask {
++    RealtimeEngine::ControlHandle control;
++    PlanTicket ticket;
++    std::atomic<bool> started{false};
++    PendingTask(RealtimeEngine::ControlHandle handle, PlanTicket value)
++        : control(std::move(handle)), ticket(value) {}
++    ~PendingTask() {
++        if (!started.load(std::memory_order_relaxed))
++            control.cancel(ticket);
++    }
++};
++// Installed immediately after pinning. Even failure to allocate a diagnostic
++// must release the compiler lease on this non-audio thread.
++struct PreparationCompletion {
++    RealtimeEngine::ControlHandle control;
++    PlanTicket ticket;
++    bool completed{};
++    ~PreparationCompletion() {
++        if (!completed)
++            control.reject(ticket, {});
++    }
++};
++} // namespace
++struct RigService::State {
++    realtime::CheckedMutex mutex;
++    bool closed{};
++    RealtimeEngine::ControlHandle control;
++    std::vector<PlanTicket> tickets; // One record per repository slot, never grows.
++    explicit State(RealtimeEngine::ControlHandle handle)
++        : control(std::move(handle)), tickets(control.repositoryCapacity()) {}
++};
++struct RigService::Worker {
++    std::mutex mutex;
++    std::condition_variable ready;
++    struct Work {
++        PlanTicket ticket;
++        Task task;
++    };
++    std::deque<Work> queue;
++    RealtimeEngine::ControlHandle control;
++    const std::size_t capacity;
++    bool stopping{};
++    std::thread thread;
++    explicit Worker(RealtimeEngine::ControlHandle handle)
++        : control(std::move(handle)), capacity(control.repositoryCapacity()),
++          thread([this] { run(); }) {}
++    ~Worker() { stop(); }
++    void post(PlanTicket ticket, Task task) {
++        {
++            std::lock_guard lock(mutex);
++            for (auto it = queue.begin(); it != queue.end();) {
++                if (control.readRequest(it->ticket).state != RequestState::preparing)
++                    it = queue.erase(it);
++                else
++                    ++it;
++            }
++            if (stopping || queue.size() >= capacity)
++                throw std::runtime_error("compiler queue is full or closed");
++            queue.push_back({ticket, std::move(task)});
++        }
++        ready.notify_one();
++    }
++    void run() noexcept {
++        for (;;) {
++            Task task;
++            {
++                std::unique_lock lock(mutex);
++                ready.wait(lock, [this] { return stopping || !queue.empty(); });
++                if (stopping)
++                    return;
++                task = std::move(queue.front().task);
++                queue.pop_front();
++            }
++            // The task's completion guard releases its lease even when reporting
++            // an exception cannot allocate. Keep serving later requests.
++            try {
++                task();
++            } catch (...) {
++            }
++        }
++    }
++    void stop() {
++        {
++            std::lock_guard lock(mutex);
++            stopping = true;
++            queue.clear();
++        }
++        ready.notify_all();
++        if (thread.joinable())
++            thread.join();
++    }
++};
++RigService::RigService(RealtimeEngine &engine, Executor executor)
++    : state_(std::make_shared<State>(engine.control())), executor_(std::move(executor)) {
++    if (!executor_) {
++        worker_ = std::make_unique<Worker>(state_->control);
++    }
++}
++RigService::~RigService() { close(); }
++BeginResult RigService::beginRequest(RigDocument document, DeviceProfile profile,
++                                     std::uint64_t revision,
++                                     std::optional<std::uint64_t> expected) {
++    return beginRequest(std::move(document), profile, makeBuiltinRegistry(), revision, expected);
++}
++BeginResult RigService::beginRequest(RigDocument document, DeviceProfile profile,
++                                     ModuleRegistry registry, std::uint64_t revision,
++                                     std::optional<std::uint64_t> expected) {
++    BeginResult result;
++    {
++        std::lock_guard lock(state_->mutex);
++        if (state_->closed)
++            return {RequestOutcome::stopped, {}};
++        result = state_->control.beginRequest({revision, expected, document.rigId});
++        if (result.outcome != RequestOutcome::accepted)
++            return result;
++        state_->tickets[result.ticket.slot] = result.ticket;
++    }
++    auto state = state_;
++    const auto ticket = result.ticket;
++    try {
++        auto reservation = std::make_shared<PendingTask>(state->control, ticket);
++        Task task = [state, ticket, reservation, document = std::move(document), profile,
++                     registry = std::move(registry)] {
++            reservation->started.store(true, std::memory_order_relaxed);
++            {
++                std::lock_guard lock(state->mutex);
++                if (state->closed || state->tickets[ticket.slot] != ticket ||
++                    state->control.readRequest(ticket).state != RequestState::preparing)
++                    return;
++                if (state->control.startPreparation(ticket) != RequestOutcome::accepted)
++                    return;
++            }
++            PreparationCompletion completion{state->control, ticket};
++            CompileResult compiled;
++            try {
++                compiled = compileRig(document, profile, state->control.processSpec(), registry);
++            } catch (const std::exception &error) {
++                compiled.diagnostics.push_back({"compiler_exception", "", "", error.what()});
++            } catch (...) {
++                compiled.diagnostics.push_back(
++                    {"compiler_exception", "", "", "unknown compiler exception"});
++            }
++            std::lock_guard lock(state->mutex);
++            if (state->closed || state->tickets[ticket.slot] != ticket) {
++                state->control.reject(ticket, {});
++                return; // Release the cancelled compiler lease.
++            }
++            if (compiled)
++                state->control.submitPrepared(ticket, std::move(compiled.plan));
++            else
++                state->control.reject(ticket, std::move(compiled.diagnostics));
++            completion.completed = true;
++        };
++        if (worker_)
++            worker_->post(ticket, std::move(task));
++        else
++            executor_(std::move(task));
++    } catch (...) {
++        std::lock_guard lock(state_->mutex);
++        // An executor may have started its task before throwing. Cancellation
++        // preserves an in-flight compiler lease; it must not be forcibly rejected
++        // and recycled here. No diagnostic allocation is required for cleanup.
++        const auto cancelled = state_->control.cancel(ticket);
++        result.outcome =
++            cancelled == RequestOutcome::tooLate ? RequestOutcome::accepted : cancelled;
++    }
++    return result;
++}
++RequestOutcome RigService::cancel(PlanTicket ticket) {
++    std::lock_guard lock(state_->mutex);
++    return state_->control.cancel(ticket);
++}
++RequestReceipt RigService::readRequest(PlanTicket ticket) const {
++    std::lock_guard lock(state_->mutex);
++    return state_->control.readRequest(ticket);
++}
++void RigService::close() {
++    {
++        std::lock_guard lock(state_->mutex);
++        if (!state_->closed) {
++            state_->closed = true;
++            for (auto ticket : state_->tickets)
++                if (ticket)
++                    state_->control.cancel(ticket);
++        }
++    }
++    if (worker_)
++        worker_->stop(); // Join outside the completion mutex.
++}
++} // namespace bessel
+--- baseline/src/engine/core.cpp
++++ current/src/engine/core.cpp
+@@ -1,4 +1,5 @@
+ #include "bessel/engine/engine.hpp"
++#include "bessel/engine/realtime_guard.hpp"
+ 
+ #include <algorithm>
+ #include <cmath>
+@@ -171,9 +172,15 @@
+ };
+ 
+ RuntimePlan::RuntimePlan(std::unique_ptr<Impl> impl) : impl_(std::move(impl)) {}
+-RuntimePlan::~RuntimePlan() = default;
++RuntimePlan::~RuntimePlan() {
++  realtime::noteForbidden(realtime::Operation::planDestruction);
++}
+ RuntimePlan::RuntimePlan(RuntimePlan &&) noexcept = default;
+ RuntimePlan &RuntimePlan::operator=(RuntimePlan &&) noexcept = default;
++bool RuntimePlan::valid() const noexcept { return impl_ != nullptr; }
++ProcessSpec RuntimePlan::processSpec() const noexcept {
++  return impl_ ? impl_->spec : ProcessSpec{};
++}
+ std::uint32_t RuntimePlan::latencyFrames() const noexcept {
+   return impl_ ? impl_->latency : 0;
+ }
+--- baseline/src/engine/realtime_engine.cpp
++++ current/src/engine/realtime_engine.cpp
+@@ -0,0 +1,587 @@
++#include "bessel/engine/realtime_engine.hpp"
++#include "bessel/engine/detail/spsc_queue.hpp"
++#include "bessel/engine/realtime_guard.hpp"
++
++#include <algorithm>
++#include <atomic>
++#include <cmath>
++#include <mutex>
++#include <stdexcept>
++#include <thread>
++
++namespace bessel {
++namespace {
++constexpr auto acquire = std::memory_order_acquire;
++constexpr auto release = std::memory_order_release;
++constexpr auto relaxed = std::memory_order_relaxed;
++constexpr auto seq = std::memory_order_seq_cst;
++constexpr std::uint32_t noSlot = UINT32_MAX;
++enum class Decision { open, attempting, committed, cancelled, superseded, rejected };
++RequestOutcome outcome(RequestState s) noexcept {
++    switch (s) {
++    case RequestState::applied:
++    case RequestState::retired:
++        return RequestOutcome::applied;
++    case RequestState::rejected:
++        return RequestOutcome::rejected;
++    case RequestState::superseded:
++        return RequestOutcome::superseded;
++    case RequestState::cancelled:
++        return RequestOutcome::cancelled;
++    case RequestState::unknown:
++        return RequestOutcome::invalidTicket;
++    default:
++        return RequestOutcome::accepted;
++    }
++}
++void silence(AudioBlockView b) noexcept {
++    for (auto *p : b.outputs)
++        if (p)
++            std::fill_n(p, b.frames, 0.0f);
++}
++bool sameSpec(ProcessSpec a, ProcessSpec b) noexcept {
++    return a.sampleRate == b.sampleRate && a.maxBlockFrames == b.maxBlockFrames &&
++           a.maxChannels == b.maxChannels;
++}
++} // namespace
++
++struct RealtimeEngine::Impl {
++    struct Mailbox {
++        std::string instance, parameter; // Written once before mailboxCount release.
++        std::atomic<std::uint64_t> version{0}, sequence{0};
++        std::atomic<float> value{0};
++        std::uint64_t lastPosted{}, lastApplied{}; // Control / audio respectively.
++    };
++    struct Slot {
++        bool occupied{}, queued{}, appliedReported{}, preparingInFlight{};
++        std::atomic<bool> appliedAck{false};
++        PlanTicket ticket;
++        RequestInfo info;
++        std::unique_ptr<RuntimePlan> plan;
++        std::vector<Diagnostic> diagnostics;
++        std::atomic<Decision> decision{Decision::open};
++        std::atomic<RequestState> state{RequestState::unknown};
++        std::atomic<RequestState> terminal{RequestState::unknown};
++        std::atomic<std::uint64_t> generation{0};
++        std::unique_ptr<Mailbox[]> mailboxes;
++        std::unique_ptr<ParameterEvent[]> events;
++        std::atomic<std::size_t> mailboxCount{0};
++    };
++    const ProcessSpec spec;
++    const RealtimeOptions options;
++    mutable realtime::CheckedMutex mutex;
++    std::unique_ptr<Slot[]> slots;
++    detail::SpscQueue<PlanTicket> commits;
++    // Intention is requestId<<1 plus a claimed bit. CAS is the commit
++    // linearization point; begin's exchange and cancel's per-slot CAS cannot
++    // let a newer intention be overwritten by a late completion.
++    std::atomic<std::uint64_t> intention{0};
++    std::atomic<std::uint32_t> active{noSlot};
++    std::atomic<bool> stopped{false};
++    bool finished{};
++    std::uint64_t nextId{}, nextSerial{}, lastRevision{};
++    std::uint32_t audioActive{noSlot}; // Audio only until external callback join.
++    std::uint64_t audioGeneration{};
++    std::atomic<std::uint64_t> processed{}, sanitized{}, nonfinite{}, invalidEvents{},
++        invalidBlocks{};
++    Impl(ProcessSpec s, RealtimeOptions o) : spec(s), options(o), commits(o.commitQueueCapacity) {
++        if (!std::isfinite(s.sampleRate) || s.sampleRate < 8000 || s.sampleRate > 384000 ||
++            !s.maxBlockFrames || s.maxBlockFrames > 1048576 || !s.maxChannels ||
++            s.maxChannels > 8 || !o.repositoryCapacity || o.repositoryCapacity > 65536 ||
++            !o.parameterCapacity || o.parameterCapacity > 65536 || o.maxAudioEvents > 65536)
++            throw std::invalid_argument("invalid immutable realtime engine spec/budget");
++        // Bound the product, not only each individual dimension. Include the
++        // worst-case owned mailbox addresses (two strings of at most 255 bytes).
++        // These dimensions are validated above, so the uint64_t sum cannot wrap.
++        constexpr std::uint64_t metadataBudget = 64 * 1024 * 1024;
++        const std::uint64_t perSlot =
++            sizeof(Slot) + std::uint64_t(o.parameterCapacity) * (sizeof(Mailbox) + 2 * 256) +
++            std::uint64_t(o.parameterCapacity + o.maxAudioEvents) * sizeof(ParameterEvent);
++        if (sizeof(Impl) + std::uint64_t(o.repositoryCapacity) * perSlot +
++                std::uint64_t(o.commitQueueCapacity + 1) * sizeof(PlanTicket) >
++            metadataBudget)
++            throw std::invalid_argument("realtime repository metadata exceeds 64 MiB budget");
++        slots = std::make_unique<Slot[]>(o.repositoryCapacity);
++        for (std::size_t i = 0; i < o.repositoryCapacity; ++i) {
++            slots[i].mailboxes = std::make_unique<Mailbox[]>(o.parameterCapacity);
++            slots[i].events =
++                std::make_unique<ParameterEvent[]>(o.parameterCapacity + o.maxAudioEvents);
++        }
++    }
++    Slot *find(PlanTicket t) noexcept {
++        if (t.slot >= options.repositoryCapacity)
++            return nullptr;
++        auto &s = slots[t.slot];
++        return s.occupied && s.ticket == t ? &s : nullptr;
++    }
++    std::uint64_t currentGeneration() const noexcept {
++        const auto index = active.load(acquire);
++        return index == noSlot ? 0 : slots[index].generation.load(acquire);
++    }
++    void acknowledge(Slot &s, RequestState state) noexcept {
++        s.state.store(state, release);
++        s.terminal.store(state, release); // Persistent until collected, no ack FIFO.
++    }
++    void rejectLocked(Slot &s, RequestState state) {
++        auto d = state == RequestState::cancelled    ? Decision::cancelled
++                 : state == RequestState::superseded ? Decision::superseded
++                                                     : Decision::rejected;
++        s.decision.store(d, release);
++        acknowledge(s, state); // Only before publication, or after callbacks stopped.
++    }
++    RequestOutcome enqueue(Slot &s) {
++        if (stopped.load(acquire)) {
++            rejectLocked(s, RequestState::cancelled);
++            return RequestOutcome::stopped;
++        }
++        if (intention.load(seq) != (s.ticket.requestId << 1)) {
++            rejectLocked(s, RequestState::superseded);
++            return RequestOutcome::superseded;
++        }
++        // A queued token publishes all immutable metadata/plan/mailbox storage.
++        s.state.store(RequestState::commitQueued, release);
++        s.queued = true;
++        if (!commits.tryPush(s.ticket)) {
++            s.queued = false;
++            s.state.store(RequestState::ready, release);
++            return RequestOutcome::busy;
++        }
++        return RequestOutcome::accepted;
++    }
++    RequestReceipt receipt(Slot &s, RequestState state) const {
++        return {
++            s.ticket,     state, outcome(state), s.info.editRevision, s.generation.load(acquire),
++            s.diagnostics};
++    }
++};
++static_assert(std::atomic<float>::is_always_lock_free);
++static_assert(std::atomic<std::uint64_t>::is_always_lock_free);
++
++RealtimeEngine::RealtimeEngine(ProcessSpec s, RealtimeOptions o)
++    : impl_(std::make_shared<Impl>(s, o)) {}
++RealtimeEngine::~RealtimeEngine() {
++    requestStop();
++    finishShutdownAfterAudioStopped();
++}
++
++BeginResult RealtimeEngine::ControlHandle::beginRequest(RequestInfo info) const {
++    std::lock_guard lock(impl_->mutex);
++    auto &p = *impl_;
++    if (p.stopped.load(acquire))
++        return {RequestOutcome::stopped, {}};
++    if (info.editRevision <= p.lastRevision || info.rigId.empty() ||
++        (info.expectedGeneration && *info.expectedGeneration != p.currentGeneration()) ||
++        p.nextId >= (UINT64_MAX >> 1) || p.nextSerial == UINT64_MAX)
++        return {RequestOutcome::rejected, {}};
++    std::uint32_t index = noSlot;
++    for (std::size_t i = 0; i < p.options.repositoryCapacity; ++i)
++        if (!p.slots[i].occupied) {
++            index = static_cast<std::uint32_t>(i);
++            break;
++        }
++    if (index == noSlot)
++        return {RequestOutcome::busy, {}};
++    auto &s = p.slots[index];
++    s.occupied = true;
++    s.preparingInFlight = false;
++    s.queued = false;
++    s.appliedReported = false;
++    s.appliedAck.store(false, relaxed);
++    s.ticket = {index, ++p.nextSerial, ++p.nextId};
++    s.info = std::move(info);
++    s.diagnostics.clear();
++    s.plan.reset();
++    s.generation.store(0, relaxed);
++    s.mailboxCount.store(0, relaxed);
++    s.decision.store(Decision::open, relaxed);
++    s.terminal.store(RequestState::unknown, relaxed);
++    s.state.store(RequestState::preparing, release);
++    p.lastRevision = s.info.editRevision;
++    p.intention.exchange(s.ticket.requestId << 1, seq);
++    return {RequestOutcome::accepted, s.ticket};
++}
++RequestOutcome RealtimeEngine::ControlHandle::startPreparation(PlanTicket ticket) const {
++    std::lock_guard lock(impl_->mutex);
++    auto &p = *impl_;
++    auto *s = p.find(ticket);
++    if (!s)
++        return RequestOutcome::invalidTicket;
++    if (p.stopped.load(acquire))
++        return RequestOutcome::stopped;
++    if (s->preparingInFlight || s->state.load(acquire) != RequestState::preparing)
++        return RequestOutcome::rejected;
++    if (p.intention.load(seq) != (ticket.requestId << 1)) {
++        p.rejectLocked(*s, RequestState::superseded);
++        return RequestOutcome::superseded;
++    }
++    s->preparingInFlight = true;
++    return RequestOutcome::accepted;
++}
++RequestOutcome
++RealtimeEngine::ControlHandle::submitPrepared(PlanTicket t,
++                                              std::unique_ptr<RuntimePlan> plan) const {
++    std::lock_guard lock(impl_->mutex);
++    auto &p = *impl_;
++    auto *s = p.find(t);
++    if (!s)
++        return RequestOutcome::invalidTicket;
++    s->preparingInFlight = false;
++    if (s->decision.load(acquire) == Decision::cancelled && !s->queued) {
++        p.acknowledge(*s, RequestState::cancelled);
++        return RequestOutcome::cancelled;
++    }
++    const auto terminal = s->terminal.load(acquire);
++    if (terminal != RequestState::unknown)
++        return outcome(terminal);
++    const auto state = s->state.load(acquire);
++    if (state == RequestState::applied || state == RequestState::commitQueued)
++        return RequestOutcome::tooLate;
++    if (p.stopped.load(acquire)) {
++        p.rejectLocked(*s, RequestState::cancelled);
++        return RequestOutcome::stopped;
++    }
++    if (p.intention.load(seq) != (t.requestId << 1)) {
++        p.rejectLocked(*s, RequestState::superseded);
++        return RequestOutcome::superseded;
++    }
++    if (state == RequestState::ready) {
++        if (plan)
++            return RequestOutcome::rejected; // Existing Ready plan retained.
++        return p.enqueue(*s);
++    }
++    if (!plan || !plan->valid() || !sameSpec(plan->processSpec(), p.spec)) {
++        s->diagnostics = {
++            {"prepared_spec_mismatch", "", "", "prepared plan must match immutable engine spec"}};
++        p.rejectLocked(*s, RequestState::rejected);
++        return RequestOutcome::rejected;
++    }
++    s->plan = std::move(plan);
++    s->state.store(RequestState::ready, release);
++    return p.enqueue(*s);
++}
++RequestOutcome RealtimeEngine::ControlHandle::reject(PlanTicket t,
++                                                     std::vector<Diagnostic> diagnostics) const {
++    std::lock_guard lock(impl_->mutex);
++    auto *s = impl_->find(t);
++    if (!s)
++        return RequestOutcome::invalidTicket;
++    s->preparingInFlight = false;
++    if (s->decision.load(acquire) == Decision::cancelled && !s->queued) {
++        impl_->acknowledge(*s, RequestState::cancelled);
++        return RequestOutcome::cancelled;
++    }
++    if (s->state.load(acquire) != RequestState::preparing)
++        return outcome(s->state.load(acquire));
++    s->diagnostics = std::move(diagnostics);
++    const auto state = impl_->intention.load(seq) == (t.requestId << 1) ? RequestState::rejected
++                                                                        : RequestState::superseded;
++    impl_->rejectLocked(*s, state);
++    return outcome(state);
++}
++RequestOutcome RealtimeEngine::ControlHandle::cancel(PlanTicket t) const {
++    std::lock_guard lock(impl_->mutex);
++    auto &p = *impl_;
++    auto *s = p.find(t);
++    if (!s)
++        return RequestOutcome::invalidTicket;
++    auto decision = s->decision.load(acquire);
++    // A non-RT caller may wait for a short audio claim already in flight. Audio
++    // never waits on control and never retries this operation.
++    while (decision == Decision::attempting) {
++        std::this_thread::yield();
++        decision = s->decision.load(acquire);
++    }
++    if (decision == Decision::committed || s->generation.load(acquire) != 0)
++        return RequestOutcome::tooLate;
++    if (decision == Decision::cancelled)
++        return RequestOutcome::cancelled;
++    if (decision == Decision::superseded)
++        return RequestOutcome::superseded;
++    if (decision == Decision::rejected)
++        return RequestOutcome::rejected;
++    if (!s->decision.compare_exchange_strong(decision, Decision::cancelled,
++                                             std::memory_order_acq_rel)) {
++        while (decision == Decision::attempting) {
++            std::this_thread::yield();
++            decision = s->decision.load(acquire);
++        }
++        return decision == Decision::committed    ? RequestOutcome::tooLate
++               : decision == Decision::superseded ? RequestOutcome::superseded
++               : decision == Decision::rejected   ? RequestOutcome::rejected
++                                                  : RequestOutcome::cancelled;
++    }
++    auto expected = t.requestId << 1;
++    p.intention.compare_exchange_strong(expected, 0, seq);
++    if (!s->queued) {
++        s->state.store(RequestState::cancelled, release);
++        if (!s->preparingInFlight)
++            p.acknowledge(*s, RequestState::cancelled);
++    }
++    // Queued tokens retain ownership until consumer's acknowledgement.
++    return RequestOutcome::cancelled;
++}
++RequestReceipt RealtimeEngine::ControlHandle::readRequest(PlanTicket t) const {
++    std::lock_guard lock(impl_->mutex);
++    auto *s = impl_->find(t);
++    if (!s)
++        return {t, RequestState::unknown, RequestOutcome::invalidTicket, 0, 0, {}};
++    return impl_->receipt(*s, s->state.load(acquire));
++}
++AppliedSnapshot RealtimeEngine::ControlHandle::readApplied() const {
++    std::lock_guard lock(impl_->mutex);
++    const auto index = impl_->active.load(acquire);
++    if (index == noSlot)
++        return {};
++    const auto &s = impl_->slots[index];
++    return {s.ticket,     s.info.editRevision,     s.generation.load(acquire),
++            s.info.rigId, s.plan->latencyFrames(), s.plan->tailFrames()};
++}
++std::vector<RequestReceipt> RealtimeEngine::ControlHandle::collectRetired() const {
++    std::lock_guard lock(impl_->mutex);
++    auto &p = *impl_;
++    std::vector<RequestReceipt> receipts;
++    for (std::size_t i = 0; i < p.options.repositoryCapacity; ++i) {
++        auto &s = p.slots[i];
++        if (!s.occupied)
++            continue;
++        bool reported = s.appliedReported;
++        if (s.appliedAck.load(acquire) && !reported) {
++            receipts.push_back(p.receipt(s, RequestState::applied));
++            reported = true;
++        }
++        const auto terminal = s.terminal.load(acquire);
++        if (terminal != RequestState::unknown) {
++            // terminal acquire also makes any earlier applied generation visible.
++            if (s.appliedAck.load(acquire) && !reported) {
++                receipts.push_back(p.receipt(s, RequestState::applied));
++            }
++            receipts.push_back(p.receipt(s, terminal));
++        }
++    }
++    // Receipt construction/copying can throw. Consume no acknowledgement until
++    // the complete return value exists. Commit exactly these captured events:
++    // audio may publish another terminal acknowledgement between the passes.
++    for (const auto &receipt : receipts) {
++        auto &s = p.slots[receipt.ticket.slot];
++        if (receipt.state == RequestState::applied) {
++            s.appliedReported = true;
++        } else {
++            s.plan.reset();
++            s.occupied = false;
++        }
++    }
++    // Progress Ready plans without requiring an extra callback worker or ticker.
++    for (std::size_t i = 0; i < p.options.repositoryCapacity; ++i) {
++        auto &s = p.slots[i];
++        if (s.occupied && s.state.load(acquire) == RequestState::ready)
++            p.enqueue(s);
++    }
++    return receipts;
++}
++RequestOutcome RealtimeEngine::ControlHandle::postParameter(std::uint64_t generation,
++                                                            std::string_view instance,
++                                                            std::string_view parameter, float value,
++                                                            std::uint64_t sequence) const {
++    std::lock_guard lock(impl_->mutex);
++    auto &p = *impl_;
++    if (p.stopped.load(acquire))
++        return RequestOutcome::stopped;
++    if (!std::isfinite(value) || !sequence || instance.empty() || parameter.empty() ||
++        instance.size() > 255 || parameter.size() > 255)
++        return RequestOutcome::rejected;
++    const auto index = p.active.load(acquire);
++    if (index == noSlot)
++        return RequestOutcome::rejected;
++    auto &s = p.slots[index];
++    if (s.generation.load(acquire) != generation)
++        return RequestOutcome::rejected;
++    const auto count = s.mailboxCount.load(relaxed);
++    Impl::Mailbox *mailbox = nullptr;
++    for (std::size_t i = 0; i < count; ++i)
++        if (s.mailboxes[i].instance == instance && s.mailboxes[i].parameter == parameter) {
++            mailbox = &s.mailboxes[i];
++            break;
++        }
++    if (!mailbox) {
++        if (count == p.options.parameterCapacity)
++            return RequestOutcome::busy;
++        mailbox = &s.mailboxes[count];
++        mailbox->instance = instance;
++        mailbox->parameter = parameter;
++        mailbox->version.store(0, seq);
++        mailbox->sequence.store(0, seq);
++        mailbox->value.store(0, seq);
++        mailbox->lastPosted = 0;
++        mailbox->lastApplied = 0;
++    }
++    if (sequence <= mailbox->lastPosted || mailbox->version.load(seq) > UINT64_MAX - 2)
++        return RequestOutcome::rejected;
++    mailbox->version.fetch_add(1, seq);
++    mailbox->value.store(value, seq);
++    mailbox->sequence.store(sequence, seq);
++    mailbox->version.fetch_add(1, seq);
++    mailbox->lastPosted = sequence;
++    if (count < p.options.parameterCapacity && mailbox == &s.mailboxes[count])
++        s.mailboxCount.store(count + 1, release);
++    return RequestOutcome::accepted;
++}
++ProcessSpec RealtimeEngine::ControlHandle::processSpec() const noexcept { return impl_->spec; }
++std::size_t RealtimeEngine::ControlHandle::repositoryCapacity() const noexcept {
++    return impl_->options.repositoryCapacity;
++}
++
++BeginResult RealtimeEngine::beginRequest(RequestInfo i) {
++    return control().beginRequest(std::move(i));
++}
++RequestOutcome RealtimeEngine::submitPrepared(PlanTicket t, std::unique_ptr<RuntimePlan> p) {
++    return control().submitPrepared(t, std::move(p));
++}
++RequestOutcome RealtimeEngine::reject(PlanTicket t, std::vector<Diagnostic> d) {
++    return control().reject(t, std::move(d));
++}
++RequestOutcome RealtimeEngine::cancel(PlanTicket t) { return control().cancel(t); }
++RequestReceipt RealtimeEngine::readRequest(PlanTicket t) const { return control().readRequest(t); }
++AppliedSnapshot RealtimeEngine::readApplied() const { return control().readApplied(); }
++std::vector<RequestReceipt> RealtimeEngine::collectRetired() { return control().collectRetired(); }
++RequestOutcome RealtimeEngine::postParameter(std::uint64_t g, std::string_view i,
++                                             std::string_view p, float v, std::uint64_t s) {
++    return control().postParameter(g, i, p, v, s);
++}
++
++void RealtimeEngine::process(AudioBlockView block, std::span<const ParameterEvent> events,
++                             const ProcessContext &) noexcept {
++    realtime::Scope scope;
++    auto &p = *impl_;
++    if (!block.frames)
++        return;
++    bool valid =
++        block.inputs.size() <= p.spec.maxChannels && block.outputs.size() <= p.spec.maxChannels;
++    for (auto *output : block.outputs)
++        valid = valid && output;
++    if (!valid) {
++        silence(block);
++        p.invalidBlocks.fetch_add(1, relaxed);
++        return;
++    }
++    if (p.stopped.load(acquire)) {
++        silence(block);
++        return;
++    }
++    PlanTicket token;
++    for (std::size_t drained = 0;
++         drained < p.options.commitQueueCapacity && p.commits.tryPop(token); ++drained) {
++        auto &s = p.slots[token.slot]; // Token's repository lease survives until ack.
++        auto decision = Decision::open;
++        if (!s.decision.compare_exchange_strong(decision, Decision::attempting,
++                                                std::memory_order_acq_rel)) {
++            p.acknowledge(s, decision == Decision::cancelled ? RequestState::cancelled
++                                                             : RequestState::superseded);
++            continue;
++        }
++        auto expected = token.requestId << 1;
++        if (!p.intention.compare_exchange_strong(expected, expected | 1, seq)) {
++            s.decision.store(Decision::superseded, release);
++            p.acknowledge(s, RequestState::superseded);
++            continue;
++        }
++        if (p.stopped.load(acquire)) {
++            s.decision.store(Decision::cancelled, release);
++            p.acknowledge(s, RequestState::cancelled);
++            continue;
++        }
++        if (s.info.expectedGeneration && *s.info.expectedGeneration != p.audioGeneration) {
++            s.decision.store(Decision::rejected, release);
++            p.acknowledge(s, RequestState::rejected);
++            continue;
++        }
++        // Claim succeeded. Non-RT cancel must now return tooLate, even before
++        // publication. No subsequent intention load can undo this linearization.
++        s.decision.store(Decision::committed, release);
++        s.generation.store(++p.audioGeneration, release);
++        const auto old = p.audioActive;
++        p.audioActive = token.slot;
++        p.active.store(token.slot, release);
++        s.state.store(RequestState::applied, release);
++        s.appliedAck.store(true, release);
++        if (old != noSlot)
++            p.acknowledge(p.slots[old], RequestState::retired);
++    }
++    EngineStats delta{};
++    if (p.audioActive == noSlot) {
++        silence(block);
++        delta.processedFrames = block.frames;
++        delta.invalidEvents = events.size();
++    } else {
++        auto &s = p.slots[p.audioActive];
++        std::size_t count = 0;
++        const auto boxes = s.mailboxCount.load(acquire);
++        for (std::size_t i = 0; i < boxes; ++i) {
++            auto &m = s.mailboxes[i];
++            // All atomic seqlock fields are seq_cst. At most two reads per key;
++            // a concurrent update can be deferred to the next block, never torn.
++            for (unsigned attempt = 0; attempt < 2; ++attempt) {
++                const auto before = m.version.load(seq);
++                if (before & 1)
++                    continue;
++                const auto sequence = m.sequence.load(seq);
++                const auto value = m.value.load(seq);
++                if (before != m.version.load(seq))
++                    continue;
++                if (sequence > m.lastApplied) {
++                    s.events[count++] = {m.instance, m.parameter, value, 0};
++                    m.lastApplied = sequence;
++                }
++                break;
++            }
++        }
++        const auto audioEvents = std::min(events.size(), p.options.maxAudioEvents);
++        for (std::size_t i = 0; i < audioEvents; ++i)
++            s.events[count++] = events[i];
++        delta.invalidEvents = events.size() - audioEvents;
++        s.plan->process(block, {s.events.get(), count}, delta);
++    }
++    p.processed.fetch_add(delta.processedFrames, relaxed);
++    p.sanitized.fetch_add(delta.sanitizedInputSamples, relaxed);
++    p.nonfinite.fetch_add(delta.nonFiniteOutputSamples, relaxed);
++    p.invalidEvents.fetch_add(delta.invalidEvents, relaxed);
++}
++EngineStats RealtimeEngine::stats() const noexcept {
++    return {impl_->processed.load(relaxed), impl_->sanitized.load(relaxed),
++            impl_->nonfinite.load(relaxed), impl_->invalidEvents.load(relaxed),
++            impl_->invalidBlocks.load(relaxed)};
++}
++void RealtimeEngine::requestStop() noexcept {
++    impl_->stopped.store(true, release);
++    impl_->intention.exchange(0, seq);
++}
++void RealtimeEngine::finishShutdownAfterAudioStopped() {
++    requestStop();
++    std::lock_guard lock(impl_->mutex);
++    auto &p = *impl_;
++    if (p.finished)
++        return;
++    // Caller has stopped/joined the consumer. Control may now drain its queue.
++    PlanTicket token;
++    while (p.commits.tryPop(token)) {
++        auto &s = p.slots[token.slot];
++        s.decision.store(Decision::cancelled, release);
++        p.acknowledge(s, RequestState::cancelled);
++    }
++    p.active.store(noSlot, release);
++    if (p.audioActive != noSlot) {
++        p.acknowledge(p.slots[p.audioActive], RequestState::retired);
++        p.audioActive = noSlot;
++    }
++    for (std::size_t i = 0; i < p.options.repositoryCapacity; ++i) {
++        auto &s = p.slots[i];
++        if (!s.occupied)
++            continue;
++        if (s.terminal.load(acquire) == RequestState::unknown)
++            p.rejectLocked(s, RequestState::cancelled);
++        // It is now safe to reclaim every plan without another audio callback;
++        // immutable receipt metadata remains until collectRetired.
++        s.plan.reset();
++    }
++    p.finished = true;
++}
++} // namespace bessel
+--- baseline/src/engine/realtime_guard.cpp
++++ current/src/engine/realtime_guard.cpp
+@@ -0,0 +1,47 @@
++#include "bessel/engine/realtime_guard.hpp"
++
++#include <array>
++#include <atomic>
++#include <stdexcept>
++
++namespace bessel::realtime {
++namespace {
++thread_local bool audioThread = false;
++static_assert(std::atomic<std::uint64_t>::is_always_lock_free);
++std::array<std::atomic<std::uint64_t>, 5> counts{};
++} // namespace
++Scope::Scope() noexcept : previous_(audioThread) { audioThread = true; }
++Scope::~Scope() { audioThread = previous_; }
++bool isAudioThread() noexcept { return audioThread; }
++void noteForbidden(Operation operation) noexcept {
++    if (audioThread)
++        counts[static_cast<unsigned>(operation)].fetch_add(1, std::memory_order_relaxed);
++}
++bool permitNonRealtimeOperation(Operation operation) noexcept {
++    if (!audioThread)
++        return true;
++    noteForbidden(operation);
++    return false;
++}
++GuardSnapshot snapshot() noexcept {
++    return {counts[0].load(std::memory_order_relaxed), counts[1].load(std::memory_order_relaxed),
++            counts[2].load(std::memory_order_relaxed), counts[3].load(std::memory_order_relaxed),
++            counts[4].load(std::memory_order_relaxed)};
++}
++void resetCounters() noexcept {
++    for (auto &count : counts)
++        count.store(0, std::memory_order_relaxed);
++}
++void CheckedMutex::lock() {
++    if (!permitNonRealtimeOperation(Operation::lockWait))
++        throw std::logic_error("control lock requested from audio context");
++    mutex_.lock();
++}
++bool CheckedMutex::try_lock() noexcept {
++    return permitNonRealtimeOperation(Operation::lockWait) && mutex_.try_lock();
++}
++void CheckedMutex::unlock() noexcept {
++    noteForbidden(Operation::lockWait);
++    mutex_.unlock();
++}
++} // namespace bessel::realtime
+--- baseline/tests/stress/lifecycle_test.cpp
++++ current/tests/stress/lifecycle_test.cpp
+@@ -0,0 +1,281 @@
++#include "bessel/application/rig_service.hpp"
++#include "bessel/engine/realtime_guard.hpp"
++#include "support/allocation_probe.hpp"
++#include "support/test_harness.hpp"
++
++#include <array>
++#include <atomic>
++#include <chrono>
++#include <cstdlib>
++#include <filesystem>
++#include <fstream>
++#include <thread>
++#include <unordered_set>
++
++namespace {
++using namespace bessel;
++thread_local bool testAudioThread = false;
++
++struct Tracking {
++    std::atomic<std::uint64_t> created{0}, destroyed{0}, peakLive{0};
++    std::atomic<bool> destroyedOnAudio{false}, missingGuard{false};
++};
++
++class TrackedGain final : public Processor {
++  public:
++    TrackedGain(std::unique_ptr<Processor> inner, Tracking &tracking)
++        : inner_(std::move(inner)), tracking_(tracking) {
++        const auto created = ++tracking_.created;
++        const auto live = created - tracking_.destroyed.load();
++        auto peak = tracking_.peakLive.load();
++        while (peak < live && !tracking_.peakLive.compare_exchange_weak(peak, live)) {
++        }
++    }
++    ~TrackedGain() override {
++        if (testAudioThread)
++            tracking_.destroyedOnAudio = true;
++        ++tracking_.destroyed;
++    }
++    void process(std::span<const ConstAudioPort> inputs, std::span<const AudioPort> outputs,
++                 std::uint32_t frames) noexcept override {
++        if (!realtime::isAudioThread())
++            tracking_.missingGuard = true;
++        inner_->process(inputs, outputs, frames);
++    }
++    void reset() noexcept override { inner_->reset(); }
++    bool setParameter(std::string_view id, float value) noexcept override {
++        return inner_->setParameter(id, value);
++    }
++
++  private:
++    std::unique_ptr<Processor> inner_;
++    Tracking &tracking_;
++};
++
++ModuleRegistry trackedRegistry(Tracking &tracking) {
++    auto builtins = makeBuiltinRegistry();
++    ModuleRegistry registry;
++    for (const std::string type : {"utility.input", "utility.output", "utility.gain"}) {
++        registry.add(
++            type, [builtins, type, &tracking](const NodeSpec &node, const ProcessSpec &spec) {
++                auto definition = builtins.create(node, spec);
++                if (type == "utility.gain")
++                    definition.processor =
++                        std::make_unique<TrackedGain>(std::move(definition.processor), tracking);
++                return definition;
++            });
++    }
++    return registry;
++}
++
++RigDocument gainRig(float gain) {
++    RigDocument rig{};
++    rig.rigId = "lifecycle-rig";
++    rig.nodes = {{"i", "utility.input"}, {"g", "utility.gain"}, {"o", "utility.output"}};
++    rig.nodes[1].gain = gain;
++    rig.connections = {{"i", "out", "g", "in"}, {"g", "out", "o", "in"}};
++    return rig;
++}
++
++void lifecycleStress(bool asynchronous) {
++    constexpr std::uint64_t iterations = 10000;
++    constexpr std::size_t capacity = 6;
++    Tracking tracking;
++    const auto registry = trackedRegistry(tracking);
++    RealtimeEngine engine({48000, 32, 8}, {capacity, 2, 4, 16});
++    std::unique_ptr<RigService> service;
++    if (asynchronous)
++        service = std::make_unique<RigService>(engine);
++
++    std::unordered_set<std::uint64_t> accepted, terminal, applied, receiptEvents;
++    std::uint64_t busy = 0, cancelAttempts = 0, parameterPosts = 0;
++    auto collect = [&] {
++        for (const auto &receipt : engine.collectRetired()) {
++            CHECK(receiptEvents
++                      .insert(receipt.ticket.requestId * 16 + static_cast<unsigned>(receipt.state))
++                      .second);
++            if (receipt.state == RequestState::applied) {
++                CHECK(applied.insert(receipt.ticket.requestId).second);
++                CHECK(receipt.generation > 0);
++            } else if (receipt.state == RequestState::retired ||
++                       receipt.state == RequestState::cancelled ||
++                       receipt.state == RequestState::superseded ||
++                       receipt.state == RequestState::rejected) {
++                CHECK(terminal.insert(receipt.ticket.requestId).second);
++            }
++        }
++    };
++
++    auto initial = engine.beginRequest({1, {}, "lifecycle-rig"});
++    CHECK(initial.outcome == RequestOutcome::accepted);
++    auto seed = compileRig(gainRig(1), {}, engine.control().processSpec(), registry);
++    CHECK(seed);
++    CHECK(engine.submitPrepared(initial.ticket, std::move(seed.plan)) == RequestOutcome::accepted);
++    accepted.insert(initial.ticket.requestId);
++    std::array<float, 32> firstInput{}, firstOutput{};
++    firstInput.fill(1);
++    const float *firstIn[] = {firstInput.data()};
++    float *firstOut[] = {firstOutput.data()};
++    realtime::resetCounters();
++    engine.process({firstIn, firstOut, 32});
++    collect();
++
++    std::atomic<bool> audioFailed{false}, snapshotFailed{false};
++    std::atomic<std::uint64_t> callbacks{0}, snapshots{0};
++    std::jthread audio([&](std::stop_token stop) {
++        testAudioThread = true;
++        std::array<float, 32> input{}, output{};
++        input.fill(1);
++        const float *in[] = {input.data()};
++        float *out[] = {output.data()};
++        while (!stop.stop_requested()) {
++            {
++                bessel::test::AllocationProbe probe;
++                engine.process({in, out, 32});
++            }
++            if (bessel::test::allocationCount || bessel::test::deallocationCount)
++                audioFailed = true;
++            const auto value = output[0];
++            if (!std::isfinite(value) || value < 0 || value > 2)
++                audioFailed = true;
++            for (auto sample : output)
++                if (sample != value)
++                    audioFailed = true;
++            ++callbacks;
++            std::this_thread::yield();
++        }
++        testAudioThread = false;
++    });
++    std::jthread observer([&](std::stop_token stop) {
++        std::uint64_t previous = 0;
++        while (!stop.stop_requested()) {
++            const auto value = engine.readApplied();
++            if (value.ticket) {
++                if (value.generation < previous || value.generation == 0 ||
++                    value.editRevision == 0 || value.rigId != "lifecycle-rig")
++                    snapshotFailed = true;
++                previous = value.generation;
++            }
++            ++snapshots;
++            std::this_thread::yield();
++        }
++    });
++
++    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(120);
++    const auto checkDeadline = [&] { CHECK(std::chrono::steady_clock::now() < deadline); };
++    for (std::uint64_t index = 0; index < iterations; ++index) {
++        const auto revision = index + 2;
++        const auto rig = gainRig(0.25f * static_cast<float>(1 + index % 8));
++        BeginResult request;
++        while (true) {
++            request = service ? service->beginRequest(rig, {}, registry, revision)
++                              : engine.beginRequest({revision, {}, rig.rigId});
++            if (request.outcome != RequestOutcome::busy)
++                break;
++            ++busy;
++            collect();
++            checkDeadline();
++            std::this_thread::yield();
++        }
++        CHECK(request.outcome == RequestOutcome::accepted);
++        CHECK(accepted.insert(request.ticket.requestId).second);
++        if (!service) {
++            auto prepared = compileRig(rig, {}, engine.control().processSpec(), registry);
++            CHECK(prepared);
++            if (index % 5 == 0) {
++                engine.cancel(request.ticket);
++                ++cancelAttempts;
++            }
++            const auto outcome = engine.submitPrepared(request.ticket, std::move(prepared.plan));
++            CHECK(outcome == RequestOutcome::accepted || outcome == RequestOutcome::busy ||
++                  outcome == RequestOutcome::cancelled || outcome == RequestOutcome::superseded);
++        }
++        if (index % 3 == 0) {
++            if (service)
++                service->cancel(request.ticket);
++            else
++                engine.cancel(request.ticket);
++            ++cancelAttempts;
++        }
++        if (index % 7 == 0) {
++            const auto current = engine.readApplied();
++            if (current.ticket) {
++                const auto result =
++                    engine.postParameter(current.generation, "g", "gain",
++                                         0.25f * static_cast<float>(1 + index % 8), revision);
++                CHECK(result == RequestOutcome::accepted || result == RequestOutcome::rejected ||
++                      result == RequestOutcome::superseded);
++                ++parameterPosts;
++            }
++        }
++        collect();
++        checkDeadline();
++    }
++    // Service teardown occurs while callbacks continue. Its worker is joined,
++    // while the independently owned active engine must keep producing blocks.
++    service.reset();
++    while (terminal.size() + 1 < accepted.size()) {
++        collect();
++        checkDeadline();
++        std::this_thread::yield();
++    }
++    const auto beforeCloseCheck = callbacks.load();
++    while (callbacks.load() < beforeCloseCheck + 8) {
++        checkDeadline();
++        std::this_thread::yield();
++    }
++    collect();
++    observer.request_stop();
++    observer.join();
++    engine.requestStop();
++    audio.request_stop();
++    audio.join();
++    engine.finishShutdownAfterAudioStopped();
++    collect();
++
++    const auto guard = realtime::snapshot();
++    CHECK(accepted.size() == iterations + 1);
++    CHECK(terminal.size() == accepted.size());
++    CHECK(!audioFailed);
++    CHECK(!snapshotFailed);
++    CHECK(callbacks > 0);
++    CHECK(snapshots > 0);
++    CHECK(tracking.created == tracking.destroyed);
++    CHECK(tracking.peakLive <= capacity);
++    CHECK(!tracking.destroyedOnAudio);
++    CHECK(!tracking.missingGuard);
++    CHECK(guard.allocations == 0);
++    CHECK(guard.deallocations == 0);
++    CHECK(guard.locks == 0);
++    CHECK(guard.files == 0);
++    CHECK(guard.planDestructions == 0);
++    CHECK(engine.stats().invalidBlocks == 0);
++
++    if (const auto *path = std::getenv("BESSEL_STRESS_REPORT_DIR")) {
++        std::filesystem::create_directories(path);
++        std::ofstream report(std::filesystem::path(path) /
++                             (asynchronous ? "async-worker.json" : "prepared.json"));
++        report << "{\"result\":\"PASS\",\"iterations\":" << iterations
++               << ",\"accepted\":" << accepted.size() << ",\"terminalReceipts\":" << terminal.size()
++               << ",\"appliedReceipts\":" << applied.size() << ",\"busyResponses\":" << busy
++               << ",\"cancelAttempts\":" << cancelAttempts
++               << ",\"parameterPosts\":" << parameterPosts << ",\"callbacks\":" << callbacks.load()
++               << ",\"snapshots\":" << snapshots.load()
++               << ",\"createdProcessors\":" << tracking.created.load()
++               << ",\"destroyedProcessors\":" << tracking.destroyed.load()
++               << ",\"peakLiveProcessors\":" << tracking.peakLive.load()
++               << ",\"repositoryCapacity\":" << capacity
++               << ",\"rtForbiddenOperations\":0,\"scope\":\"synthetic concurrent lifecycle; no "
++                  "device deadline measurement\"}\n";
++        CHECK(report.good());
++    }
++    realtime::resetCounters();
++}
++} // namespace
++
++BESSEL_TEST(lifecycle_10000_prepared_commits_cancel_and_retire, "stress") {
++    lifecycleStress(false);
++}
++BESSEL_TEST(lifecycle_10000_background_worker_and_service_close, "stress") {
++    lifecycleStress(true);
++}
+--- baseline/tests/support/allocation_probe.hpp
++++ current/tests/support/allocation_probe.hpp
+@@ -6,8 +6,18 @@
+ inline thread_local bool probeEnabled{false};
+ inline thread_local std::size_t allocationCount{0};
+ inline thread_local std::size_t deallocationCount{0};
++// Failure injection is thread local, so concurrent audio threads are unaffected.
++inline thread_local std::size_t rejectAllocationsAtOrAbove{0};
++struct AllocationFailureScope {
++    std::size_t previous{rejectAllocationsAtOrAbove};
++    ~AllocationFailureScope() { rejectAllocationsAtOrAbove = previous; }
++};
+ struct AllocationProbe {
+-    AllocationProbe() { allocationCount = 0; deallocationCount = 0; probeEnabled = true; }
++    AllocationProbe() {
++        allocationCount = 0;
++        deallocationCount = 0;
++        probeEnabled = true;
++    }
+     ~AllocationProbe() { probeEnabled = false; }
+ };
+ } // namespace bessel::test
+--- baseline/tests/unit/guard_test.cpp
++++ current/tests/unit/guard_test.cpp
+@@ -0,0 +1,64 @@
++#include "bessel/engine/realtime_guard.hpp"
++#include "support/test_harness.hpp"
++
++#include <new>
++
++using namespace bessel::realtime;
++
++BESSEL_TEST(guard_scope_is_thread_local_and_nested, "guard") {
++    resetCounters();
++    CHECK(!isAudioThread());
++    {
++        Scope outer;
++        CHECK(isAudioThread());
++        {
++            Scope inner;
++            CHECK(isAudioThread());
++        }
++        CHECK(isAudioThread());
++    }
++    CHECK(!isAudioThread());
++    CHECK(permitNonRealtimeOperation(Operation::fileAccess));
++    CHECK(snapshot().files == 0);
++    resetCounters();
++}
++
++BESSEL_TEST(guard_blocks_controlled_lock_and_file_entries, "guard") {
++    resetCounters();
++    CheckedMutex mutex;
++    bool locked = false, fileAllowed = true;
++    {
++        Scope audio;
++        locked = mutex.try_lock();
++        if (locked)
++            mutex.unlock();
++        fileAllowed = permitNonRealtimeOperation(Operation::fileAccess);
++        noteForbidden(Operation::planDestruction);
++    }
++    CHECK(!locked);
++    CHECK(!fileAllowed);
++    const auto counts = snapshot();
++    CHECK(counts.locks == 1);
++    CHECK(counts.files == 1);
++    CHECK(counts.planDestructions == 1);
++    CHECK(mutex.try_lock());
++    mutex.unlock();
++    resetCounters();
++}
++
++BESSEL_TEST(guard_observes_actual_cpp_array_and_aligned_allocations, "guard") {
++    resetCounters();
++    {
++        Scope audio;
++        auto *a = ::operator new(16);
++        ::operator delete(a);
++        auto *b = ::operator new[](32);
++        ::operator delete[](b);
++        auto *c = ::operator new[](64, std::align_val_t{64});
++        ::operator delete[](c, std::align_val_t{64});
++    }
++    const auto counts = snapshot();
++    CHECK(counts.allocations == 3);
++    CHECK(counts.deallocations == 3);
++    resetCounters();
++}
+--- baseline/tests/unit/process_test.cpp
++++ current/tests/unit/process_test.cpp
+@@ -1,4 +1,5 @@
+ #include "bessel/engine/engine.hpp"
++#include "bessel/engine/realtime_guard.hpp"
+ #include "support/allocation_probe.hpp"
+ #include "support/test_harness.hpp"
+ 
+@@ -10,17 +11,24 @@
+ // Test executable only: intercept allocation AND destruction while process runs.
+ // This does not intercept third-party private allocators or prove lock freedom.
+ void* operator new(std::size_t bytes) {
++    if (bessel::test::rejectAllocationsAtOrAbove && bytes >= bessel::test::rejectAllocationsAtOrAbove)
++        throw std::bad_alloc();
++    bessel::realtime::noteForbidden(bessel::realtime::Operation::allocation);
+     if (bessel::test::probeEnabled) ++bessel::test::allocationCount;
+     if (auto* p = std::malloc(bytes == 0 ? 1 : bytes)) return p;
+     throw std::bad_alloc();
+ }
+ void* operator new[](std::size_t bytes) { return ::operator new(bytes); }
+ void operator delete(void* p) noexcept {
++    if (p) bessel::realtime::noteForbidden(bessel::realtime::Operation::deallocation);
+     if (p && bessel::test::probeEnabled) ++bessel::test::deallocationCount;
+     std::free(p);
+ }
+ void operator delete[](void* p) noexcept { ::operator delete(p); }
+ void* operator new(std::size_t bytes, std::align_val_t alignment) {
++    if (bessel::test::rejectAllocationsAtOrAbove && bytes >= bessel::test::rejectAllocationsAtOrAbove)
++        throw std::bad_alloc();
++    bessel::realtime::noteForbidden(bessel::realtime::Operation::allocation);
+     if (bessel::test::probeEnabled) ++bessel::test::allocationCount;
+     void* p{};
+     if (posix_memalign(&p, static_cast<std::size_t>(alignment), bytes == 0 ? 1 : bytes) != 0) throw std::bad_alloc();
+--- baseline/tests/unit/queue_test.cpp
++++ current/tests/unit/queue_test.cpp
+@@ -0,0 +1,67 @@
++#include "bessel/engine/detail/spsc_queue.hpp"
++#include "support/test_harness.hpp"
++
++#include <atomic>
++#include <thread>
++
++using bessel::detail::SpscQueue;
++
++BESSEL_TEST(queue_single_slot_full_and_wraparound, "queue") {
++    SpscQueue<unsigned> queue(1);
++    unsigned value = 999;
++    CHECK(!queue.tryPop(value));
++    CHECK(value == 999);
++    for (unsigned i = 0; i < 100; ++i) {
++        CHECK(queue.tryPush(i));
++        CHECK(!queue.tryPush(i + 1));
++        CHECK(queue.tryPop(value));
++        CHECK(value == i);
++        CHECK(!queue.tryPop(value));
++    }
++}
++
++BESSEL_TEST(queue_fifo_and_invalid_capacity, "queue") {
++    SpscQueue<unsigned> queue(3);
++    CHECK(queue.capacity() == 3);
++    for (unsigned i = 0; i < 3; ++i)
++        CHECK(queue.tryPush(i));
++    CHECK(!queue.tryPush(9));
++    for (unsigned i = 0; i < 3; ++i) {
++        unsigned value{};
++        CHECK(queue.tryPop(value));
++        CHECK(value == i);
++    }
++    for (auto capacity : {0U, 65537U}) {
++        bool rejected = false;
++        try {
++            SpscQueue<unsigned> bad(capacity);
++        } catch (const std::invalid_argument &) {
++            rejected = true;
++        }
++        CHECK(rejected);
++    }
++}
++
++BESSEL_TEST(queue_real_concurrent_fifo, "queue") {
++    SpscQueue<std::uint64_t> queue(7);
++    std::atomic<bool> failed{false};
++    std::atomic<bool> abort{false};
++    constexpr std::uint64_t count = 100000;
++    std::thread producer([&] {
++        for (std::uint64_t n = 1; n <= count && !abort.load(); ++n)
++            while (!queue.tryPush(n) && !abort.load())
++                std::this_thread::yield();
++    });
++    for (std::uint64_t expected = 1; expected <= count; ++expected) {
++        std::uint64_t value{};
++        while (!queue.tryPop(value))
++            std::this_thread::yield();
++        if (value != expected) {
++            failed = true;
++            abort = true;
++            break;
++        }
++    }
++    producer.join();
++    CHECK(!failed);
++}
+--- baseline/tests/unit/rig_service_test.cpp
++++ current/tests/unit/rig_service_test.cpp
+@@ -0,0 +1,240 @@
++#include "bessel/application/rig_service.hpp"
++#include "support/test_modules.hpp"
++#include "support/allocation_probe.hpp"
++#include <array>
++#include <condition_variable>
++#include <mutex>
++#include <thread>
++#include <vector>
++using namespace bessel;
++using namespace bessel::test;
++namespace {
++float render(RealtimeEngine &e) {
++    std::array<float, 1> in{1}, out{};
++    const float *i[] = {in.data()};
++    float *o[] = {out.data()};
++    e.process({i, o, 1});
++    return out[0];
++}
++RigDocument rig(float gain) {
++    auto d = identity();
++    auto g = node("g", "gain");
++    g.gain = gain;
++    d.nodes.insert(d.nodes.begin() + 1, g);
++    d.connections = {wire("i", "g"), wire("g", "o")};
++    return d;
++}
++} // namespace
++BESSEL_TEST(service_deterministic_slow_a_fast_b_and_payload_is_owned, "service") {
++    RealtimeEngine e;
++    std::vector<RigService::Task> jobs;
++    RigService service(e, [&](auto task) { jobs.push_back(std::move(task)); });
++    auto doc = rig(.2f);
++    auto a = service.beginRequest(doc, {}, 1);
++    doc.nodes[1].gain = .9f;
++    auto b = service.beginRequest(rig(.7f), {}, 2);
++    CHECK(a.outcome == RequestOutcome::accepted);
++    CHECK(b.outcome == RequestOutcome::accepted);
++    CHECK(jobs.size() == 2);
++    jobs[1]();
++    jobs[0]();
++    CHECK_NEAR(render(e), .7f, 1e-6);
++    CHECK(e.readApplied().ticket == b.ticket);
++    CHECK(service.readRequest(a.ticket).outcome == RequestOutcome::superseded);
++}
++BESSEL_TEST(service_close_cancel_queued_jobs_remain_safe_and_active_audio_survives, "service") {
++    RealtimeEngine e;
++    std::vector<RigService::Task> jobs;
++    PlanTicket pending;
++    {
++        RigService service(e, [&](auto task) { jobs.push_back(std::move(task)); });
++        auto a = service.beginRequest(rig(.4f), {}, 1);
++        CHECK(a.outcome == RequestOutcome::accepted);
++        CHECK(!jobs.empty());
++        jobs.back()();
++        CHECK_NEAR(render(e), .4f, 1e-6);
++        auto b = service.beginRequest(rig(.8f), {}, 2);
++        pending = b.ticket;
++        CHECK(service.cancel(b.ticket) == RequestOutcome::cancelled);
++        auto c = service.beginRequest(rig(.9f), {}, 3);
++        CHECK(c.outcome == RequestOutcome::accepted);
++        service.close();
++        CHECK(service.beginRequest(rig(1), {}, 4).outcome == RequestOutcome::stopped);
++    }
++    for (auto &job : jobs)
++        job();
++    CHECK_NEAR(render(e), .4f, 1e-6);
++    CHECK(e.readRequest(pending).outcome == RequestOutcome::cancelled);
++}
++BESSEL_TEST(service_engine_destroyed_before_external_jobs_and_stop_before_completion, "service") {
++    std::vector<RigService::Task> jobs;
++    std::unique_ptr<RigService> service;
++    {
++        RealtimeEngine e;
++        service =
++            std::make_unique<RigService>(e, [&](auto task) { jobs.push_back(std::move(task)); });
++        CHECK(service->beginRequest(rig(.6f), {}, 1).outcome == RequestOutcome::accepted);
++        e.requestStop();
++        e.finishShutdownAfterAudioStopped();
++    }
++    CHECK(!jobs.empty());
++    jobs[0]();
++    CHECK(service->beginRequest(rig(1), {}, 2).outcome == RequestOutcome::stopped);
++    service.reset();
++    jobs[0]();
++}
++BESSEL_TEST(service_compile_failure_and_budget_failure_preserve_active_audio, "service") {
++    RealtimeEngine e;
++    std::vector<RigService::Task> jobs;
++    RigService s(e, [&](auto t) { jobs.push_back(std::move(t)); });
++    CHECK(s.beginRequest(rig(.3f), {}, 1).outcome == RequestOutcome::accepted);
++    jobs.back()();
++    render(e);
++    auto bad = rig(1);
++    bad.connections.push_back(wire("g", "g"));
++    auto b = s.beginRequest(bad, {}, 2);
++    jobs.back()();
++    CHECK(s.readRequest(b.ticket).state == RequestState::rejected);
++    CHECK_NEAR(render(e), .3f, 1e-6);
++    DeviceProfile tiny;
++    tiny.maxNodes = 1;
++    auto c = s.beginRequest(rig(.9f), tiny, 3);
++    jobs.back()();
++    CHECK(s.readRequest(c.ticket).state == RequestState::rejected);
++    CHECK_NEAR(render(e), .3f, 1e-6);
++}
++BESSEL_TEST(service_in_progress_compile_cannot_publish_after_close, "service") {
++    RealtimeEngine e;
++    std::vector<RigService::Task> jobs;
++    RigService service(e, [&](auto t) { jobs.push_back(std::move(t)); });
++    std::mutex m;
++    std::condition_variable cv;
++    bool entered = false, release = false;
++    auto registry = makeBuiltinRegistry();
++    registry.add("test.blocking", [&](const NodeSpec &n, const ProcessSpec &spec) {
++        {
++            std::unique_lock lock(m);
++            entered = true;
++            cv.notify_all();
++            cv.wait(lock, [&] { return release; });
++        }
++        return makeBuiltinRegistry().create(NodeSpec{n.instanceId, "utility.gain"}, spec);
++    });
++    auto d = rig(.5f);
++    d.nodes[1].typeId = "test.blocking";
++    auto a = service.beginRequest(d, {}, registry, 1);
++    CHECK(a.outcome == RequestOutcome::accepted);
++    CHECK(!jobs.empty());
++    std::thread worker([job = jobs[0]] { job(); });
++    {
++        std::unique_lock lock(m);
++        cv.wait(lock, [&] { return entered; });
++    }
++    service.close();
++    {
++        std::lock_guard lock(m);
++        release = true;
++    }
++    cv.notify_all();
++    worker.join();
++    CHECK_NEAR(render(e), 0, 1e-6);
++    CHECK(e.readApplied().generation == 0);
++    CHECK(service.readRequest(a.ticket).outcome == RequestOutcome::cancelled);
++}
++BESSEL_TEST(service_default_worker_joins_on_destruction, "service") {
++    RealtimeEngine e;
++    {
++        RigService service(e);
++        CHECK(service.beginRequest(rig(.5f), {}, 1).outcome == RequestOutcome::accepted);
++    }
++    // No sleep-based scheduling assumption: close may cancel or a worker may
++    // already have queued, but the worker is joined and cannot resurrect it.
++    render(e);
++    CHECK(e.readApplied().generation == 0);
++}
++BESSEL_TEST(service_cancelled_queued_jobs_do_not_exhaust_worker_queue, "service") {
++    RealtimeEngine e({}, {2, 1, 1, 1});
++    std::mutex m;
++    std::condition_variable cv;
++    bool entered = false, release = false;
++    auto registry = makeBuiltinRegistry();
++    registry.add("test.blocking", [&](const NodeSpec &n, const ProcessSpec &spec) {
++        {
++            std::unique_lock lock(m);
++            entered = true;
++            cv.notify_all();
++            cv.wait(lock, [&] { return release; });
++        }
++        return makeBuiltinRegistry().create(NodeSpec{n.instanceId, "utility.gain"}, spec);
++    });
++    RigService service(e);
++    auto d = rig(.5f);
++    d.nodes[1].typeId = "test.blocking";
++    const auto first = service.beginRequest(d, {}, registry, 1);
++    {
++        std::unique_lock lock(m);
++        cv.wait(lock, [&] { return entered; });
++    }
++    bool allAccepted = first.outcome == RequestOutcome::accepted;
++    for (std::uint64_t revision = 2; revision < 10; ++revision) {
++        const auto next = service.beginRequest(rig(.7f), {}, revision);
++        allAccepted = allAccepted && next.outcome == RequestOutcome::accepted;
++        service.cancel(next.ticket);
++        e.collectRetired();
++    }
++    {
++        std::lock_guard lock(m);
++        release = true;
++    }
++    cv.notify_all();
++    service.close();
++    CHECK(allAccepted);
++}
++BESSEL_TEST(service_diagnostic_allocation_failure_releases_compiler_lease, "service") {
++    RealtimeEngine e({}, {1, 1, 1, 1});
++    std::vector<RigService::Task> jobs;
++    RigService service(e, [&](auto task) { jobs.push_back(std::move(task)); });
++    auto registry = makeBuiltinRegistry();
++    registry.add("test.oom", [](const NodeSpec &, const ProcessSpec &) -> ModuleDefinition {
++        rejectAllocationsAtOrAbove = 1;
++        throw std::bad_alloc();
++    });
++    auto d = rig(.5f);
++    d.nodes[1].typeId = "test.oom";
++    const auto request = service.beginRequest(d, {}, registry, 1);
++    {
++        AllocationFailureScope failure;
++        try {
++            jobs[0]();
++        } catch (const std::bad_alloc &) {
++        }
++    }
++    CHECK(service.readRequest(request.ticket).state == RequestState::rejected);
++    CHECK(e.collectRetired().size() == 1);
++    CHECK(service.beginRequest(rig(.2f), {}, 2).outcome == RequestOutcome::accepted);
++}
++BESSEL_TEST(service_executor_exception_does_not_leak_reserved_slot_under_oom, "service") {
++    RealtimeEngine e({}, {1, 1, 1, 1});
++    RigService service(e, [](auto) {
++        rejectAllocationsAtOrAbove = 1;
++        throw std::bad_alloc();
++    });
++    {
++        AllocationFailureScope failure;
++        try {
++            service.beginRequest(rig(.5f), {}, 1);
++        } catch (const std::bad_alloc &) {
++        }
++    }
++    CHECK(e.collectRetired().size() == 1);
++    CHECK(e.beginRequest({2, {}, "replacement"}).outcome == RequestOutcome::accepted);
++}
++BESSEL_TEST(service_discarded_executor_task_cancels_without_service_close, "service") {
++    RealtimeEngine e({}, {1, 1, 1, 1});
++    RigService service(e, [](auto) {});
++    const auto request = service.beginRequest(rig(.5f), {}, 1);
++    CHECK(request.outcome == RequestOutcome::accepted);
++    CHECK(service.readRequest(request.ticket).state == RequestState::cancelled);
++    CHECK(e.collectRetired().size() == 1);
++    CHECK(e.beginRequest({2, {}, "replacement"}).outcome == RequestOutcome::accepted);
++}
+--- baseline/tests/unit/transaction_test.cpp
++++ current/tests/unit/transaction_test.cpp
+@@ -0,0 +1,264 @@
++#include "bessel/engine/realtime_engine.hpp"
++#include "support/allocation_probe.hpp"
++#include "bessel/engine/realtime_guard.hpp"
++#include "support/test_modules.hpp"
++#include <array>
++#include <limits>
++using namespace bessel;
++using namespace bessel::test;
++namespace {
++RigDocument gainRig(float value = 1) {
++    auto rig = identity();
++    rig.rigId = "gain-rig";
++    auto g = node("g", "gain");
++    g.gain = value;
++    rig.nodes.insert(rig.nodes.begin() + 1, g);
++    rig.connections = {wire("i", "g"), wire("g", "o")};
++    return rig;
++}
++std::unique_ptr<RuntimePlan> plan(float gain = 1, ProcessSpec spec = {}) {
++    auto c = compileRig(gainRig(gain), {}, spec);
++    CHECK(c);
++    return std::move(c.plan);
++}
++float block(RealtimeEngine &e, std::span<const ParameterEvent> events = {}) {
++    const std::array<float, 4> in{1, 2, 3, 4};
++    std::array<float, 4> out{};
++    const float *ins[] = {in.data()};
++    float *outs[] = {out.data()};
++    e.process({ins, outs, 4}, events);
++    return out[0];
++}
++BeginResult begin(RealtimeEngine &e, std::uint64_t revision) {
++    auto r = e.beginRequest({revision, {}, "gain-rig"});
++    CHECK(r.outcome == RequestOutcome::accepted);
++    return r;
++}
++void submit(RealtimeEngine &e, PlanTicket t, float value = 1) {
++    CHECK(e.submitPrepared(t, plan(value)) == RequestOutcome::accepted);
++}
++} // namespace
++BESSEL_TEST(transaction_accepted_is_not_applied_and_zero_invalid_blocks_do_not_commit,
++            "transaction") {
++    RealtimeEngine e;
++    auto a = begin(e, 1);
++    CHECK(e.readRequest(a.ticket).state == RequestState::preparing);
++    submit(e, a.ticket, .5f);
++    CHECK(e.readRequest(a.ticket).state == RequestState::commitQueued);
++    CHECK(e.readApplied().generation == 0);
++    e.process({{}, {}, 0});
++    CHECK(e.readApplied().generation == 0);
++    float *invalid[] = {nullptr};
++    e.process({{}, invalid, 4});
++    CHECK(e.readApplied().generation == 0);
++    CHECK(e.stats().invalidBlocks == 1);
++    CHECK_NEAR(block(e), .5f, 1e-6);
++    CHECK(e.readApplied().generation == 1);
++    CHECK(e.cancel(a.ticket) == RequestOutcome::tooLate);
++}
++BESSEL_TEST(transaction_slow_late_and_already_queued_old_intentions_cannot_apply, "transaction") {
++    RealtimeEngine e;
++    auto a = begin(e, 1);
++    submit(e, a.ticket, .1f);
++    auto b = begin(e, 2);
++    submit(e, b.ticket, .8f);
++    CHECK_NEAR(block(e), .8f, 1e-6);
++    CHECK(e.readApplied().ticket == b.ticket);
++    CHECK(e.readApplied().generation == 1);
++    CHECK(e.readRequest(a.ticket).outcome == RequestOutcome::superseded);
++    auto c = begin(e, 3);
++    auto d = begin(e, 4);
++    submit(e, d.ticket, .4f);
++    CHECK(e.submitPrepared(c.ticket, plan(.2f)) == RequestOutcome::superseded);
++    CHECK_NEAR(block(e), .4f, 1e-6);
++    CHECK(e.readApplied().generation == 2);
++}
++BESSEL_TEST(transaction_retirement_reports_applied_and_retired_once_without_collection_gap,
++            "transaction") {
++    RealtimeEngine e;
++    auto a = begin(e, 1);
++    submit(e, a.ticket, .2f);
++    CHECK_NEAR(block(e), .2f, 1e-6);
++    auto b = begin(e, 2);
++    submit(e, b.ticket, .6f);
++    block(e);
++    const auto receipts = e.collectRetired();
++    unsigned applied = 0, retired = 0;
++    for (auto &r : receipts)
++        if (r.ticket == a.ticket) {
++            applied += r.state == RequestState::applied;
++            retired += r.state == RequestState::retired;
++            CHECK(r.generation == 1);
++        }
++    CHECK(applied == 1);
++    CHECK(retired == 1);
++    CHECK(e.collectRetired().empty());
++    CHECK(e.cancel(a.ticket) == RequestOutcome::invalidTicket);
++}
++BESSEL_TEST(transaction_queue_repository_capacity_duplicate_cancel_and_ticket_aba, "transaction") {
++    RealtimeEngine e({}, {2, 1, 2, 4});
++    auto a = begin(e, 1);
++    submit(e, a.ticket);
++    auto b = begin(e, 2);
++    CHECK(e.submitPrepared(b.ticket, plan(.7f)) == RequestOutcome::busy);
++    CHECK(e.readRequest(b.ticket).state == RequestState::ready);
++    CHECK(e.submitPrepared(b.ticket, plan()) == RequestOutcome::rejected);
++    CHECK(e.beginRequest({3, {}, "x"}).outcome == RequestOutcome::busy);
++    CHECK(e.cancel(a.ticket) == RequestOutcome::cancelled);
++    CHECK(e.cancel(a.ticket) == RequestOutcome::cancelled);
++    CHECK(e.beginRequest({3, {}, "x"}).outcome == RequestOutcome::busy);
++    block(e);
++    e.collectRetired();
++    auto c = begin(e, 3);
++    CHECK(c.ticket.serial != a.ticket.serial);
++    CHECK(e.submitPrepared(a.ticket, plan()) == RequestOutcome::invalidTicket);
++    CHECK(e.cancel(b.ticket) == RequestOutcome::cancelled);
++    CHECK(e.cancel(c.ticket) == RequestOutcome::cancelled);
++    e.collectRetired();
++}
++BESSEL_TEST(transaction_revisions_generation_preconditions_rejection_preserve_running_audio,
++            "transaction") {
++    RealtimeEngine e;
++    auto a = begin(e, 1);
++    submit(e, a.ticket, .3f);
++    block(e);
++    CHECK(e.beginRequest({1, {}, "x"}).outcome == RequestOutcome::rejected);
++    CHECK(e.beginRequest({2, 0, "x"}).outcome == RequestOutcome::rejected);
++    auto b = e.beginRequest({2, 1, "gain-rig"});
++    CHECK(b.outcome == RequestOutcome::accepted);
++    CHECK(e.reject(b.ticket, {{"invalid_graph", "g", "", "cycle"}}) == RequestOutcome::rejected);
++    CHECK_NEAR(block(e), .3f, 1e-6);
++    CHECK(e.readApplied().generation == 1);
++    CHECK(e.readRequest(b.ticket).diagnostics.size() == 1);
++    auto c = begin(e, 3);
++    CHECK(e.submitPrepared(c.ticket, plan(.8f, {44100, 128, 8})) == RequestOutcome::rejected);
++    CHECK_NEAR(block(e), .3f, 1e-6);
++}
++BESSEL_TEST(transaction_parameters_own_addresses_coalesce_sequence_and_do_not_migrate,
++            "transaction") {
++    RealtimeEngine e({}, {4, 2, 1, 2});
++    auto a = begin(e, 1);
++    submit(e, a.ticket, .3f);
++    block(e);
++    {
++        std::string instance = "g", parameter = "gain";
++        CHECK(e.postParameter(1, instance, parameter, .4f, 1) == RequestOutcome::accepted);
++        instance = "destroyed";
++    }
++    CHECK(e.postParameter(1, "g", "gain", .7f, 2) == RequestOutcome::accepted);
++    CHECK(e.postParameter(1, "g", "gain", .1f, 1) == RequestOutcome::rejected);
++    CHECK(e.postParameter(1, "x", "gain", .1f, 1) == RequestOutcome::busy);
++    CHECK(e.postParameter(1, "g", "gain", std::numeric_limits<float>::infinity(), 3) ==
++          RequestOutcome::rejected);
++    CHECK_NEAR(block(e), .7f, 1e-6);
++    auto b = begin(e, 2);
++    submit(e, b.ticket, .2f);
++    CHECK_NEAR(block(e), .2f, 1e-6);
++    CHECK(e.postParameter(1, "g", "gain", .8f, 3) == RequestOutcome::rejected);
++    CHECK_NEAR(block(e), .2f, 1e-6);
++}
++BESSEL_TEST(transaction_shutdown_without_callback_reclaims_and_control_outlives_engine,
++            "transaction") {
++    std::optional<RealtimeEngine::ControlHandle> handle;
++    {
++        RealtimeEngine e;
++        handle = e.control();
++        auto a = begin(e, 1);
++        submit(e, a.ticket);
++        e.requestStop();
++        e.finishShutdownAfterAudioStopped();
++        CHECK(e.readApplied().generation == 0);
++        auto receipts = e.collectRetired();
++        CHECK(receipts.size() == 1);
++        CHECK(receipts[0].outcome == RequestOutcome::cancelled);
++        CHECK(e.beginRequest({2, {}, "x"}).outcome == RequestOutcome::stopped);
++        CHECK_NEAR(block(e), 0, 1e-6);
++    }
++    CHECK(handle->beginRequest({3, {}, "x"}).outcome == RequestOutcome::stopped);
++}
++BESSEL_TEST(transaction_rt_process_is_guarded_and_bounded_events_are_reported, "transaction") {
++    RealtimeEngine e({}, {4, 2, 2, 1});
++    auto a = begin(e, 1);
++    submit(e, a.ticket);
++    realtime::resetCounters();
++    const ParameterEvent events[] = {{"g", "gain", .5f, 0}, {"g", "gain", .2f, 1}};
++    CHECK_NEAR(block(e, events), .5f, 1e-6);
++    CHECK(e.stats().invalidEvents == 1);
++    auto counters = realtime::snapshot();
++    CHECK(counters.allocations == 0);
++    CHECK(counters.deallocations == 0);
++    CHECK(counters.planDestructions == 0);
++    CHECK(counters.locks == 0);
++}
++BESSEL_TEST(transaction_cancelled_inflight_preparation_keeps_repository_lease_until_completion,
++            "transaction") {
++    RealtimeEngine e({}, {1, 1, 1, 1});
++    auto a = begin(e, 1);
++    CHECK(e.control().startPreparation(a.ticket) == RequestOutcome::accepted);
++    CHECK(e.cancel(a.ticket) == RequestOutcome::cancelled);
++    e.collectRetired();
++    CHECK(e.beginRequest({2, {}, "gain-rig"}).outcome == RequestOutcome::busy);
++    CHECK(e.submitPrepared(a.ticket, plan(.5f)) == RequestOutcome::cancelled);
++    const auto receipts = e.collectRetired();
++    CHECK(receipts.size() == 1);
++    CHECK(receipts[0].outcome == RequestOutcome::cancelled);
++    CHECK(begin(e, 2).outcome == RequestOutcome::accepted);
++}
++BESSEL_TEST(transaction_aggregate_metadata_budget_rejects_before_large_allocation, "transaction") {
++    bool rejectedBudget = false;
++    {
++        bessel::test::AllocationFailureScope failure;
++        bessel::test::rejectAllocationsAtOrAbove = 1024 * 1024;
++        try {
++            RealtimeEngine e({}, {65536, 1, 65536, 65536});
++        } catch (const std::invalid_argument &) {
++            rejectedBudget = true;
++        } catch (const std::bad_alloc &) {
++        } // A missing budget check must fail safely.
++    }
++    CHECK(rejectedBudget);
++}
++BESSEL_TEST(transaction_moved_from_plan_is_rejected_and_running_audio_survives, "transaction") {
++    RealtimeEngine e;
++    const auto first = begin(e, 1);
++    submit(e, first.ticket, .3f);
++    block(e);
++    const auto next = begin(e, 2);
++    auto empty = plan(.9f);
++    RuntimePlan retained(std::move(*empty));
++    CHECK(e.submitPrepared(next.ticket, std::move(empty)) == RequestOutcome::rejected);
++    CHECK_NEAR(block(e), .3f, 1e-6);
++    CHECK(e.readApplied().generation == 1);
++}
++BESSEL_TEST(transaction_collection_oom_does_not_consume_unreturned_receipts, "transaction") {
++    RealtimeEngine e;
++    const auto a = begin(e, 1);
++    submit(e, a.ticket, .2f);
++    block(e);
++    const auto b = begin(e, 2);
++    submit(e, b.ticket, .6f);
++    block(e);
++    bool threw = false;
++    {
++        AllocationFailureScope failure;
++        rejectAllocationsAtOrAbove = 2 * sizeof(RequestReceipt);
++        try {
++            e.collectRetired();
++        } catch (const std::bad_alloc &) {
++            threw = true;
++        }
++    }
++    CHECK(threw);
++    const auto receipts = e.collectRetired();
++    unsigned appliedA = 0, retiredA = 0, appliedB = 0;
++    for (const auto &receipt : receipts) {
++        appliedA += receipt.ticket == a.ticket && receipt.state == RequestState::applied;
++        retiredA += receipt.ticket == a.ticket && receipt.state == RequestState::retired;
++        appliedB += receipt.ticket == b.ticket && receipt.state == RequestState::applied;
++    }
++    CHECK(appliedA == 1);
++    CHECK(retiredA == 1);
++    CHECK(appliedB == 1);
++    CHECK(e.collectRetired().empty());
++    CHECK_NEAR(block(e), .6f, 1e-6);
++}
+--- baseline/tools/validation/verify-core.py
++++ current/tools/validation/verify-core.py
+@@ -4,6 +4,7 @@
+ import argparse
+ from datetime import datetime
+ import json
++import os
+ from pathlib import Path
+ import subprocess
+ import sys
+@@ -32,13 +33,17 @@
+     status = 0
+     try:
+         for preset in args.presets:
++            # The real concurrent stress cases write counters outside process.
++            # Separate configurations so TSan does not overwrite Release data.
++            environment = dict(os.environ, BESSEL_STRESS_REPORT_DIR=str(output / "stress" / preset))
+             commands = [
+                 (f"{preset}-configure", ["cmake", "--preset", preset]),
+                 (f"{preset}-build", ["cmake", "--build", "--preset", preset]),
+                 (f"{preset}-test", ["ctest", "--preset", preset, "--no-tests=error", "--output-on-failure"]),
+             ]
+             for label, command in commands:
+-                subprocess.run(base + ["--label", label, "--"] + command, cwd=ROOT, check=True)
++                subprocess.run(base + ["--label", label, "--"] + command, cwd=ROOT, check=True,
++                               env=environment)
+         for label, script in [("prototype-routing", "verify-routing.cjs"), ("prototype-tempo", "verify-tempo.cjs")]:
+             subprocess.run(base + ["--label", label, "--", "node", f"docs/prototypes/{script}"], cwd=ROOT, check=True)
+     except subprocess.CalledProcessError:
+@@ -52,7 +57,8 @@
+         drift = sorted(name for name in start.keys() | end.keys()
+                        if is_build_input(name) and start.get(name) != end.get(name))
+         (output / "verification.json").write_text(json.dumps({"exitCode": 1 if status or drift else 0, "presets": args.presets,
+-            "sourceDrift": drift, "scope": "M0/M1 offline only; no device, host or realtime concurrency claim"}, indent=2) + "\n")
++            "sourceDrift": drift, "stressReports": {preset: f"stress/{preset}" for preset in args.presets},
++            "scope": "M0-M2 core and synthetic concurrent lifecycle; no device/host deadline claim"}, indent=2) + "\n")
+         if drift:
+             print("Build inputs changed during verification; rerun after edits settle.", file=sys.stderr)
+             status = 1

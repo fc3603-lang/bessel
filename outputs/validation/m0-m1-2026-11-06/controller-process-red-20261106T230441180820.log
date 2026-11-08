@@ -1,0 +1,7 @@
+STDOUT
+3 cases, 3 failures
+
+STDERR
+FAIL process_does_not_allocate_or_deallocate_across_chunks_and_events: /Users/fc/Documents/bessel audio/bessel-main/tests/unit/process_test.cpp:54: engine.loadRig(rig, {}).empty()
+FAIL in_place_cross_channel_mapping_preloads_all_inputs: /Users/fc/Documents/bessel audio/bessel-main/tests/unit/process_test.cpp:76: engine.loadRig(rig, {}).empty()
+FAIL null_or_absent_inputs_and_unmapped_outputs_are_silent: /Users/fc/Documents/bessel audio/bessel-main/tests/unit/process_test.cpp:90: engine.loadRig(rig, {}).empty()

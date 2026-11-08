@@ -1,0 +1,303 @@
+#include "BesselProcessor.hpp"
+#include "HostParameter.hpp"
+#include "HostState.hpp"
+#include "bessel/control/control_runtime.hpp"
+#include "bessel/desktop/host_contract.hpp"
+#include <algorithm>
+#include <array>
+#include <cmath>
+#include <mutex>
+#include <stdexcept>
+#include <thread>
+
+namespace bessel::desktop {
+namespace {
+constexpr std::uint64_t preparing = UINT64_MAX;
+RigPreset builtin(BusLayout layout) {
+    RigPreset p;
+    p.graph.rigId = "bessel.desktop.default";
+    p.graph.nodes = {{"in", "utility.input", layout.mainInputs},
+                     {"g", "utility.gain", layout.mainInputs},
+                     {"out", "utility.output", layout.mainOutputs}};
+    p.graph.connections = {{"in", "out", "g", "in"}};
+    if (layout.mainInputs != layout.mainOutputs) {
+        p.graph.nodes.push_back({"convert", "utility.mono_to_stereo"});
+        p.graph.connections.push_back({"g", "out", "convert", "in"});
+        p.graph.connections.push_back({"convert", "out", "out", "in"});
+    } else p.graph.connections.push_back({"g", "out", "out", "in"});
+    p.controls.baseValues = {{{"g", "gain"}, 1}};
+    p.controls.hostSlots = {{0, {"g", "gain"}, .53125f}};
+    return p;
+}
+BusLayout layoutOf(const juce::AudioProcessor::BusesLayout& buses) {
+    return {static_cast<std::uint32_t>(buses.getNumChannels(true, 0)),
+            static_cast<std::uint32_t>(buses.getNumChannels(false, 0)),
+            static_cast<std::uint32_t>(buses.getNumChannels(true, 1))};
+}
+const RigPreset& presetOf(const HostState& state) {
+    if (auto* p = std::get_if<RigPreset>(&state.core)) return *p;
+    return std::get<DawState>(state.core).committed;
+}
+std::optional<ControlFrame> restoreOf(const HostState& state) {
+    if (auto* d = std::get_if<DawState>(&state.core)) return d->applied;
+    return {};
+}
+std::string diagnostic(const std::vector<Diagnostic>& errors) {
+    return errors.empty() ? "preparation rejected" : errors.front().message;
+}
+void checkInterfaces(const RigPreset& preset, BusLayout layout) {
+    std::array<bool,2> outputs{};
+    bool input = false;
+    for (const auto& n : preset.graph.nodes) {
+        if (n.typeId == "utility.input") {
+            input = true;
+            for (std::uint64_t c = n.interfaceChannel; c < std::uint64_t(n.interfaceChannel) + n.channels; ++c)
+                if (!(c < layout.mainInputs || (c >= 2 && c < 2 + layout.auxInputs)))
+                    throw std::runtime_error("Rig requests unavailable main/aux input port");
+        }
+        if (n.typeId == "utility.output") {
+            for (std::uint64_t c = n.interfaceChannel; c < std::uint64_t(n.interfaceChannel) + n.channels; ++c) {
+                if (c >= layout.mainOutputs) throw std::runtime_error("Rig requests unavailable output port");
+                outputs[c] = true;
+            }
+        }
+    }
+    if (!input || !outputs[0] || (layout.mainOutputs == 2 && !outputs[1]))
+        throw std::runtime_error("Rig requires explicit available input and all main output interfaces");
+}
+}
+struct BesselProcessor::Impl {
+    mutable std::mutex mutex;
+    HostState configured{builtin({})};
+    bool custom{};
+    std::string error;
+    std::array<HostParameter*,hostSlotCount> parameters{};
+    std::array<std::uint32_t,hostSlotCount> consumed{}; // audio only
+    std::array<std::atomic<std::uint32_t>,hostSlotCount> restoreBaseline{};
+    std::array<HostValueEvent,hostSlotCount> events{};
+    std::atomic<std::uint64_t> gate{};
+    std::atomic<bool> processing{};
+    std::uint64_t settlingRequest{};
+    std::uint32_t settledFrames{};
+    std::atomic<double> tailSeconds{};
+    std::unique_ptr<RealtimeEngine> engine;
+    std::unique_ptr<RigService> service;
+    RigService::Task deferred;
+    PlanTicket latest;
+    ProcessSpec spec;
+    BusLayout layout;
+    HostClock clock;
+    std::uint64_t revision{};
+
+    DeviceProfile profile() const { DeviceProfile p; p.inputChannels = 4; p.outputChannels = layout.mainOutputs; return p; }
+    void shutdown() {
+        if (service) service->close();
+        deferred = {};
+        service.reset();
+        if (engine) { engine->requestStop(); engine->finishShutdownAfterAudioStopped(); engine.reset(); }
+        gate.store(0, std::memory_order_release);
+    }
+    HostValues values() const {
+        HostValues result;
+        for (std::size_t i=0;i<hostSlotCount;++i) result[i]=parameters[i]->getValue();
+        return result;
+    }
+    HostState saved() const {
+        HostState result=configured;
+        if (engine) {
+            if (auto applied=engine->readDawState()) {
+                if (latest && applied->committed.graph.rigId.size()) {
+                    const auto request=service->readRequest(latest);
+                    if (request.state==RequestState::preparing || request.state==RequestState::ready || request.state==RequestState::commitQueued)
+                        applied->recoveryDraft=service->readDraft(latest);
+                }
+                result.core=std::move(*applied);
+            }
+        }
+        result.hostValues=values();
+        return result;
+    }
+    void preflight(const HostState& state, RigLoadMode mode, bool adopt) {
+        const auto& p=presetOf(state);
+        checkInterfaces(p,layout);
+        auto valid=validatePreset(p);
+        if (!valid) throw std::runtime_error(diagnostic(valid.diagnostics));
+        auto assets=validateAssets(*valid.value);
+        if (!assets.empty()) throw std::runtime_error(diagnostic(assets));
+        auto compiled=compileRig(valid.value->graph,profile(),spec);
+        if (!compiled) throw std::runtime_error(diagnostic(compiled.diagnostics));
+        auto control=compileControl(*valid.value,compiled.plan->parameterCatalog(),{},mode,restoreOf(state),adopt);
+        if (!control) throw std::runtime_error(diagnostic(control.diagnostics));
+        if (engine && compiled.plan->latencyFrames()!=engine->readApplied().latencyFrames)
+            throw std::runtime_error("Latency change requires host reprepare; current sound preserved");
+    }
+    BeginResult publish(const HostState& state, RigLoadMode mode, bool adopt, bool restoring) {
+        engine->collectRetired();
+        auto result=std::holds_alternative<DawState>(state.core)
+            ? service->beginRestore(std::get<DawState>(state.core),profile(),++revision)
+            : service->beginPreset(std::get<RigPreset>(state.core),profile(),++revision,mode,{},adopt);
+        if (result.outcome!=RequestOutcome::accepted) { error="request not accepted"; return result; }
+        const auto oldGate=gate.load(std::memory_order_acquire);
+        std::array<std::uint64_t,hostSlotCount> before{};
+        if (restoring) {
+            gate.store(preparing,std::memory_order_seq_cst);
+            // Close the event-delivery epoch before publication. Only this non-RT
+            // caller waits; a callback entering later observes the closed gate.
+            while (processing.load(std::memory_order_seq_cst)) std::this_thread::yield();
+            for (std::size_t i=0;i<hostSlotCount;++i) before[i]=parameters[i]->snapshot();
+        }
+        auto work=std::move(deferred);
+        if (work) work();
+        const auto receipt=service->readRequest(result.ticket);
+        if (receipt.state!=RequestState::commitQueued && receipt.state!=RequestState::ready && receipt.state!=RequestState::applied) {
+            error=diagnostic(receipt.diagnostics);
+            if (restoring) gate.store(oldGate,std::memory_order_release);
+            return {RequestOutcome::rejected,result.ticket};
+        }
+        latest=result.ticket;
+        if (restoring) {
+            for (std::size_t i=0;i<hostSlotCount;++i) {
+                restoreBaseline[i].store(static_cast<std::uint32_t>(before[i]>>32),std::memory_order_relaxed);
+                parameters[i]->restore(state.hostValues[i],before[i]);
+            }
+            gate.store(result.ticket.requestId,std::memory_order_release);
+        }
+        error.clear();
+        return result;
+    }
+};
+BesselProcessor::BesselProcessor()
+    : AudioProcessor(BusesProperties().withInput("Input",juce::AudioChannelSet::stereo(),true)
+                     .withOutput("Output",juce::AudioChannelSet::stereo(),true)
+                     .withInput("Aux",juce::AudioChannelSet::stereo(),false)), impl_(std::make_unique<Impl>()) {
+    for (std::size_t i=0;i<hostSlotCount;++i) {
+        auto* p=new HostParameter(static_cast<std::uint32_t>(i),i==0 ? .53125f : .5f);
+        impl_->parameters[i]=p; addParameter(p);
+    }
+    impl_->configured.hostValues[0]=.53125f;
+}
+BesselProcessor::~BesselProcessor() { impl_->shutdown(); }
+const juce::String BesselProcessor::getName() const { return "BESSEL Development"; }
+bool BesselProcessor::isBusesLayoutSupported(const BusesLayout& buses) const {
+    return buses.inputBuses.size()==2 && buses.outputBuses.size()==1 && isSupported(layoutOf(buses));
+}
+void BesselProcessor::prepareToPlay(double rate,int block) {
+    auto& x=*impl_; std::lock_guard lock(x.mutex);
+    try {
+        if (x.engine) x.configured=x.saved();
+        x.shutdown();
+        if (!std::isfinite(rate) || rate<=0 || block<=0) throw std::runtime_error("Invalid host process specification");
+        x.layout=layoutOf(getBusesLayout());
+        if (!isSupported(x.layout)) throw std::runtime_error("Unsupported host bus layout");
+        x.spec={rate,static_cast<std::uint32_t>(block),4};
+        if (!x.custom && !std::holds_alternative<DawState>(x.configured.core)) x.configured.core=builtin(x.layout);
+        const auto mode=std::holds_alternative<DawState>(x.configured.core) ? RigLoadMode::restoreDaw : RigLoadMode::replaceRig;
+        x.preflight(x.configured,mode,true);
+        x.engine=std::make_unique<RealtimeEngine>(x.spec);
+        x.service=std::make_unique<RigService>(*x.engine,[&x](RigService::Task task){ x.deferred=std::move(task); });
+        auto result=x.publish(x.configured,mode,true,true);
+        if (result.outcome!=RequestOutcome::accepted) throw std::runtime_error(x.error);
+        // Sequential pre-roll before the host owns the audio consumer. Settle all utility
+        // 64-frame parameter ramps on silence without consuming host input or clock.
+        std::array<std::array<float,128>,4> samples{};
+        const float* inputs[]={samples[0].data(),samples[1].data(),samples[2].data(),samples[3].data()};
+        float* outputs[]={samples[0].data(),samples[1].data()};
+        x.engine->process({inputs,{outputs,x.layout.mainOutputs},128});
+        auto applied=x.engine->readApplied();
+        if (applied.ticket!=result.ticket) throw std::runtime_error("Initial Rig did not apply");
+        setLatencySamples(static_cast<int>(applied.latencyFrames));
+        x.tailSeconds.store(applied.tailFrames/rate,std::memory_order_release);
+        for (std::size_t i=0;i<hostSlotCount;++i) x.consumed[i]=x.restoreBaseline[i].load();
+        x.gate.store(0,std::memory_order_release); x.settlingRequest=0; x.settledFrames=0; x.clock.reset();
+        x.error.clear();
+    } catch (const std::exception& e) { x.error=e.what(); x.shutdown(); }
+}
+void BesselProcessor::releaseResources() {
+    auto& x=*impl_; std::lock_guard lock(x.mutex);
+    if (x.engine) x.configured=x.saved();
+    x.shutdown();
+}
+double BesselProcessor::getTailLengthSeconds() const { return impl_->tailSeconds.load(std::memory_order_acquire); }
+void BesselProcessor::processBlock(juce::AudioBuffer<float>& buffer,juce::MidiBuffer&) {
+    auto& x=*impl_; const auto frames=buffer.getNumSamples();
+    if (!frames) return;
+    if (!x.engine) { buffer.clear(); return; }
+    x.processing.store(true,std::memory_order_seq_cst);
+    struct Exit { std::atomic<bool>& active; ~Exit() { active.store(false,std::memory_order_seq_cst); } } exit{x.processing};
+    auto main=getBusBuffer(buffer,true,0), aux=getBusBuffer(buffer,true,1), out=getBusBuffer(buffer,false,0);
+    std::array<const float*,2> ins{}, auxiliaries{}; std::array<float*,2> outs{};
+    for (std::uint32_t c=0;c<x.layout.mainInputs;++c) ins[c]=main.getReadPointer(static_cast<int>(c));
+    for (std::uint32_t c=0;c<x.layout.auxInputs;++c) auxiliaries[c]=aux.getReadPointer(static_cast<int>(c));
+    for (std::uint32_t c=0;c<x.layout.mainOutputs;++c) outs[c]=out.getWritePointer(static_cast<int>(c));
+    const auto buses=mapBuses(x.layout,{ins.data(),x.layout.mainInputs},{auxiliaries.data(),x.layout.auxInputs},
+                             {outs.data(),x.layout.mainOutputs},static_cast<std::uint32_t>(frames));
+    if (!buses.valid) { out.clear(); return; }
+    HostClockInput time;
+    if (auto* playhead=getPlayHead()) if (auto position=playhead->getPosition()) {
+        if (auto bpm=position->getBpm()) time.tempo=*bpm;
+        if (auto samples=position->getTimeInSamples()) time.samplePosition=*samples;
+        time.playing=position->getIsPlaying(); time.externalSync=true;
+    }
+    const auto gate=x.gate.load(std::memory_order_seq_cst);
+    std::size_t count=0;
+    if (gate==0) for (std::size_t i=0;i<hostSlotCount;++i) {
+        auto word=x.parameters[i]->snapshot(); auto revision=static_cast<std::uint32_t>(word>>32);
+        if (revision!=x.consumed[i]) {
+            x.events[count++]={static_cast<std::uint32_t>(i),HostParameter::valueOf(word)};
+            x.consumed[i]=revision;
+        }
+    }
+    x.engine->process(buses.block(),{},x.clock.resolve(time,static_cast<std::uint32_t>(frames)),{x.events.data(),count});
+    const auto after=x.gate.load(std::memory_order_acquire);
+    if (gate || after) {
+        out.clear();
+        if (after && after!=preparing && x.engine->audioApplied().requestId==after) {
+            if (x.settlingRequest!=after) { x.settlingRequest=after; x.settledFrames=0; }
+            x.settledFrames+=static_cast<std::uint32_t>(std::min(frames,64));
+            if (x.settledFrames>=64) {
+                for (std::size_t i=0;i<hostSlotCount;++i) x.consumed[i]=x.restoreBaseline[i].load(std::memory_order_relaxed);
+                auto expected=after; x.gate.compare_exchange_strong(expected,0,std::memory_order_acq_rel);
+            }
+        }
+    }
+}
+void BesselProcessor::getStateInformation(juce::MemoryBlock& destination) {
+    auto& x=*impl_; std::lock_guard lock(x.mutex);
+    try {
+        auto encoded=encodeHostState(x.saved());
+        if (!encoded) { x.error=diagnostic(encoded.diagnostics); return; }
+        destination.replaceAll(encoded.value->data(),encoded.value->size());
+    } catch (const std::exception& e) { x.error=e.what(); }
+}
+void BesselProcessor::setStateInformation(const void* bytes,int size) {
+    auto& x=*impl_; std::lock_guard lock(x.mutex);
+    try {
+        if (!bytes || size<=0) throw std::runtime_error("Invalid empty host state");
+        auto decoded=decodeHostState({static_cast<const char*>(bytes),static_cast<std::size_t>(size)});
+        if (!decoded) throw std::runtime_error(diagnostic(decoded.diagnostics));
+        if (!x.engine) x.layout=layoutOf(getBusesLayout());
+        auto mode=std::holds_alternative<DawState>(decoded.value->core) ? RigLoadMode::restoreDaw : RigLoadMode::replaceRig;
+        x.preflight(*decoded.value,mode,true);
+        if (x.engine) {
+            if (x.publish(*decoded.value,mode,true,true).outcome!=RequestOutcome::accepted) return;
+        } else for (std::size_t i=0;i<hostSlotCount;++i) x.parameters[i]->restore(decoded.value->hostValues[i],x.parameters[i]->snapshot());
+        x.configured=std::move(*decoded.value); x.custom=true; x.error.clear();
+    } catch (const std::exception& e) { x.error=e.what(); }
+}
+std::optional<DawState> BesselProcessor::readAppliedState() const {
+    std::lock_guard lock(impl_->mutex); return impl_->engine ? impl_->engine->readDawState() : std::nullopt;
+}
+std::string BesselProcessor::lastError() const { std::lock_guard lock(impl_->mutex); return impl_->error; }
+BeginResult BesselProcessor::loadPreset(RigPreset preset,RigLoadMode mode,bool adopt) {
+    auto& x=*impl_; std::lock_guard lock(x.mutex);
+    try {
+        if (!x.engine) throw std::runtime_error("Preset loading requires a prepared processor");
+        HostState state{std::move(preset),x.values()};
+        x.preflight(state,mode,adopt);
+        auto result=x.publish(state,mode,adopt,false);
+        if (result.outcome==RequestOutcome::accepted) x.custom=true;
+        return result;
+    } catch (const std::exception& e) { x.error=e.what(); return {}; }
+}
+}
+juce::AudioProcessor* JUCE_CALLTYPE createPluginFilter() { return new bessel::desktop::BesselProcessor; }

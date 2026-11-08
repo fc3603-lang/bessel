@@ -1,0 +1,49 @@
+STDOUT
+[  2%] Building CXX object CMakeFiles/bessel_core.dir/src/control/control_runtime.cpp.o
+[ 11%] Building CXX object CMakeFiles/bessel_core.dir/src/engine/realtime_engine.cpp.o
+[ 11%] Building CXX object CMakeFiles/bessel_core.dir/src/application/rig_service.cpp.o
+[ 11%] Building CXX object CMakeFiles/bessel_core.dir/src/engine/core.cpp.o
+[ 14%] Building CXX object CMakeFiles/bessel_core.dir/src/engine/realtime_guard.cpp.o
+[ 17%] Building CXX object CMakeFiles/bessel_core.dir/src/persistence/state_codec.cpp.o
+[ 20%] Building CXX object CMakeFiles/bessel_core.dir/src/modules/utility/modules.cpp.o
+[ 22%] Linking CXX static library libbessel_core.a
+[ 22%] Built target bessel_core
+[ 34%] Building CXX object CMakeFiles/bessel_render.dir/tools/render/main.cpp.o
+[ 34%] Building CXX object CMakeFiles/bessel_core_tests.dir/tests/test_main.cpp.o
+[ 34%] Building CXX object CMakeFiles/bessel_render.dir/tools/render/rig_io.cpp.o
+[ 34%] Building CXX object CMakeFiles/bessel_state_probe.dir/tools/state/state_probe.cpp.o
+[ 37%] Building CXX object CMakeFiles/bessel_core_tests.dir/tests/support/allocation_probe.cpp.o
+[ 40%] Building CXX object CMakeFiles/bessel_core_tests.dir/tests/integration/control_integration_test.cpp.o
+[ 42%] Building CXX object CMakeFiles/bessel_render.dir/tools/render/wav.cpp.o
+[ 45%] Linking CXX executable bin/bessel_state_probe
+[ 45%] Built target bessel_state_probe
+[ 48%] Building CXX object CMakeFiles/bessel_core_tests.dir/tests/integration/state_codec_test.cpp.o
+[ 51%] Building CXX object CMakeFiles/bessel_core_tests.dir/tests/integration/state_control_roundtrip_test.cpp.o
+[ 54%] Linking CXX executable bin/bessel_render
+[ 54%] Built target bessel_render
+[ 57%] Building CXX object CMakeFiles/bessel_core_tests.dir/tests/integration/version_test.cpp.o
+[ 60%] Building CXX object CMakeFiles/bessel_core_tests.dir/tests/stress/control_lifecycle_test.cpp.o
+[ 62%] Building CXX object CMakeFiles/bessel_core_tests.dir/tests/stress/lifecycle_test.cpp.o
+[ 65%] Building CXX object CMakeFiles/bessel_core_tests.dir/tests/unit/block_test.cpp.o
+[ 68%] Building CXX object CMakeFiles/bessel_core_tests.dir/tests/unit/control_test.cpp.o
+[ 71%] Building CXX object CMakeFiles/bessel_core_tests.dir/tests/unit/graph_test.cpp.o
+[ 74%] Building CXX object CMakeFiles/bessel_core_tests.dir/tests/unit/guard_test.cpp.o
+[ 77%] Building CXX object CMakeFiles/bessel_core_tests.dir/tests/unit/host_control_test.cpp.o
+[ 80%] Building CXX object CMakeFiles/bessel_core_tests.dir/tests/unit/latency_test.cpp.o
+[ 82%] Building CXX object CMakeFiles/bessel_core_tests.dir/tests/unit/parameter_test.cpp.o
+[ 85%] Building CXX object CMakeFiles/bessel_core_tests.dir/tests/unit/process_test.cpp.o
+[ 88%] Building CXX object CMakeFiles/bessel_core_tests.dir/tests/unit/queue_test.cpp.o
+[ 91%] Building CXX object CMakeFiles/bessel_core_tests.dir/tests/unit/rig_service_test.cpp.o
+[ 94%] Building CXX object CMakeFiles/bessel_core_tests.dir/tests/unit/smoke_test.cpp.o
+[ 97%] Building CXX object CMakeFiles/bessel_core_tests.dir/tests/unit/transaction_test.cpp.o
+[100%] Linking CXX executable bin/bessel_core_tests
+[100%] Built target bessel_core_tests
+
+STDERR
+/Users/fc/Documents/bessel audio/bessel-main/tests/unit/host_control_test.cpp:134:5: warning: ignoring return value of function declared with 'nodiscard' attribute [-Wunused-result]
+  134 |     c->takeEvents();
+      |     ^~~~~~~~~~~~~
+/Users/fc/Documents/bessel audio/bessel-main/tests/unit/host_control_test.cpp:165:5: warning: ignoring return value of function declared with 'nodiscard' attribute [-Wunused-result]
+  165 |     c.takeEvents();
+      |     ^~~~~~~~~~~~
+2 warnings generated.

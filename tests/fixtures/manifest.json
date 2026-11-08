@@ -1,0 +1,51 @@
+{
+  "schemaVersion": 1,
+  "source": "synthetic analytic signals only; no third-party audio",
+  "rigFormat": "bessel-rig 1 (M1 exchange, not preset schema)",
+  "fixtures": [
+    {
+      "path": "rigs/delay.rig",
+      "kind": "synthetic-rig"
+    },
+    {
+      "path": "rigs/gain.rig",
+      "kind": "synthetic-rig"
+    },
+    {
+      "path": "rigs/identity.rig",
+      "kind": "synthetic-rig"
+    },
+    {
+      "path": "rigs/latency.rig",
+      "kind": "synthetic-rig"
+    },
+    {
+      "path": "rigs/order-gain-square.rig",
+      "kind": "synthetic-rig"
+    },
+    {
+      "path": "rigs/order-square-gain.rig",
+      "kind": "synthetic-rig"
+    },
+    {
+      "path": "rigs/parallel.rig",
+      "kind": "synthetic-rig"
+    }
+  ],
+  "generators": {
+    "noise": {
+      "algorithm": "uint32 LCG state=1664525*state+1013904223 mod 2^32; interleaved sample=((state>>8)/8388608-1)*0.25",
+      "defaultSeed": 1
+    },
+    "sine": {
+      "frequencyHz": 440,
+      "amplitude": 0.25
+    },
+    "sweep": {
+      "startHz": 20,
+      "endHz": "min(20000, sampleRate*0.45)",
+      "kind": "linear",
+      "amplitude": 0.25
+    }
+  }
+}

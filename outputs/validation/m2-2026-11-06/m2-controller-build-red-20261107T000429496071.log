@@ -1,0 +1,23 @@
+STDOUT
+[  4%] Building CXX object CMakeFiles/bessel_core.dir/src/application/rig_service.cpp.o
+[ 17%] Building CXX object CMakeFiles/bessel_core.dir/src/modules/utility/modules.cpp.o
+[ 17%] Building CXX object CMakeFiles/bessel_core.dir/src/engine/core.cpp.o
+[ 17%] Building CXX object CMakeFiles/bessel_core.dir/src/engine/realtime_engine.cpp.o
+[ 21%] Linking CXX static library libbessel_core.a
+[ 26%] Built target bessel_core
+[ 30%] Building CXX object CMakeFiles/bessel_render.dir/tools/render/main.cpp.o
+[ 39%] Building CXX object CMakeFiles/bessel_core_tests.dir/tests/unit/block_test.cpp.o
+[ 39%] Building CXX object CMakeFiles/bessel_core_tests.dir/tests/stress/lifecycle_test.cpp.o
+[ 43%] Building CXX object CMakeFiles/bessel_core_tests.dir/tests/unit/graph_test.cpp.o
+[ 47%] Building CXX object CMakeFiles/bessel_core_tests.dir/tests/unit/latency_test.cpp.o
+[ 52%] Building CXX object CMakeFiles/bessel_core_tests.dir/tests/unit/parameter_test.cpp.o
+[ 56%] Building CXX object CMakeFiles/bessel_core_tests.dir/tests/unit/process_test.cpp.o
+[ 60%] Linking CXX executable bin/bessel_render
+[ 69%] Built target bessel_render
+[ 73%] Building CXX object CMakeFiles/bessel_core_tests.dir/tests/unit/rig_service_test.cpp.o
+[ 78%] Building CXX object CMakeFiles/bessel_core_tests.dir/tests/unit/smoke_test.cpp.o
+[ 82%] Building CXX object CMakeFiles/bessel_core_tests.dir/tests/unit/transaction_test.cpp.o
+[ 86%] Linking CXX executable bin/bessel_core_tests
+[100%] Built target bessel_core_tests
+
+STDERR

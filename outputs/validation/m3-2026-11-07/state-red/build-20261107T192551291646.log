@@ -1,0 +1,38 @@
+STDOUT
+[  3%] Building CXX object CMakeFiles/bessel_core.dir/src/application/rig_service.cpp.o
+[  7%] Building CXX object CMakeFiles/bessel_core.dir/src/control/control_runtime.cpp.o
+[ 11%] Building CXX object CMakeFiles/bessel_core.dir/src/engine/core.cpp.o
+[ 14%] Building CXX object CMakeFiles/bessel_core.dir/src/engine/realtime_engine.cpp.o
+[ 18%] Building CXX object CMakeFiles/bessel_core.dir/src/engine/realtime_guard.cpp.o
+[ 22%] Building CXX object CMakeFiles/bessel_core.dir/src/persistence/state_codec.cpp.o
+[ 25%] Building CXX object CMakeFiles/bessel_core.dir/src/modules/utility/modules.cpp.o
+[ 29%] Linking CXX static library libbessel_core.a
+[ 29%] Built target bessel_core
+[ 37%] Building CXX object CMakeFiles/bessel_render.dir/tools/render/main.cpp.o
+[ 37%] Building CXX object CMakeFiles/bessel_core_tests.dir/tests/test_main.cpp.o
+[ 40%] Building CXX object CMakeFiles/bessel_core_tests.dir/tests/integration/state_codec_test.cpp.o
+[ 44%] Building CXX object CMakeFiles/bessel_render.dir/tools/render/rig_io.cpp.o
+[ 48%] Building CXX object CMakeFiles/bessel_core_tests.dir/tests/integration/version_test.cpp.o
+[ 51%] Building CXX object CMakeFiles/bessel_render.dir/tools/render/wav.cpp.o
+[ 55%] Building CXX object CMakeFiles/bessel_core_tests.dir/tests/stress/lifecycle_test.cpp.o
+[ 59%] Linking CXX executable bin/bessel_render
+[ 59%] Built target bessel_render
+[ 62%] Building CXX object CMakeFiles/bessel_core_tests.dir/tests/unit/block_test.cpp.o
+[ 66%] Building CXX object CMakeFiles/bessel_core_tests.dir/tests/unit/graph_test.cpp.o
+[ 70%] Building CXX object CMakeFiles/bessel_core_tests.dir/tests/unit/guard_test.cpp.o
+[ 74%] Building CXX object CMakeFiles/bessel_core_tests.dir/tests/unit/latency_test.cpp.o
+[ 77%] Building CXX object CMakeFiles/bessel_core_tests.dir/tests/unit/parameter_test.cpp.o
+[ 81%] Building CXX object CMakeFiles/bessel_core_tests.dir/tests/unit/process_test.cpp.o
+[ 85%] Building CXX object CMakeFiles/bessel_core_tests.dir/tests/unit/queue_test.cpp.o
+[ 88%] Building CXX object CMakeFiles/bessel_core_tests.dir/tests/unit/rig_service_test.cpp.o
+[ 92%] Building CXX object CMakeFiles/bessel_core_tests.dir/tests/unit/smoke_test.cpp.o
+[ 96%] Building CXX object CMakeFiles/bessel_core_tests.dir/tests/unit/transaction_test.cpp.o
+[100%] Linking CXX executable bin/bessel_core_tests
+[100%] Built target bessel_core_tests
+
+STDERR
+In file included from /Users/fc/Documents/bessel audio/bessel-main/tools/render/main.cpp:3:
+/Users/fc/Documents/bessel audio/bessel-main/tools/render/test_modules.hpp:27:47: warning: missing field 'parameters' initializer [-Wmissing-field-initializers]
+   27 |                                          false},
+      |                                               ^
+1 warning generated.

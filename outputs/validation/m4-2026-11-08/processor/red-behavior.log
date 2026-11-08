@@ -1,0 +1,5 @@
+JUCE v9.0.5
+FAIL juce_processor_identity_and_default_audio: /Users/fc/Documents/bessel audio/bessel-main/tests/desktop/juce_processor_test.cpp:20: p.getParameters().size()==128
+FAIL juce_processor_configured_and_editorless_restore: /Users/fc/Documents/bessel audio/bessel-main/tests/desktop/juce_processor_test.cpp:34: configured.getSize()>0
+FAIL juce_processor_callback_is_realtime_safe: /Users/fc/Documents/bessel audio/bessel-main/tests/desktop/juce_processor_test.cpp:49: p.getParameters().size()==128
+3 cases, 3 failures

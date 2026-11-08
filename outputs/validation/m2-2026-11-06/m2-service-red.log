@@ -1,0 +1,7 @@
+FAIL service_deterministic_slow_a_fast_b_and_payload_is_owned: /Users/fc/Documents/bessel audio/bessel-main/tests/unit/rig_service_test.cpp:17: a.outcome==RequestOutcome::accepted
+FAIL service_close_cancel_queued_jobs_remain_safe_and_active_audio_survives: /Users/fc/Documents/bessel audio/bessel-main/tests/unit/rig_service_test.cpp:23: a.outcome==RequestOutcome::accepted
+FAIL service_engine_destroyed_before_external_jobs_and_stop_before_completion: /Users/fc/Documents/bessel audio/bessel-main/tests/unit/rig_service_test.cpp:32: service->beginRequest(rig(.6f),{},1).outcome==RequestOutcome::accepted
+FAIL service_compile_failure_and_budget_failure_preserve_active_audio: /Users/fc/Documents/bessel audio/bessel-main/tests/unit/rig_service_test.cpp:37: s.beginRequest(rig(.3f),{},1).outcome==RequestOutcome::accepted
+FAIL service_in_progress_compile_cannot_publish_after_close: /Users/fc/Documents/bessel audio/bessel-main/tests/unit/rig_service_test.cpp:48: a.outcome==RequestOutcome::accepted
+FAIL service_default_worker_joins_on_destruction: /Users/fc/Documents/bessel audio/bessel-main/tests/unit/rig_service_test.cpp:55: service.beginRequest(rig(.5f),{},1).outcome==RequestOutcome::accepted
+6 cases, 6 failures

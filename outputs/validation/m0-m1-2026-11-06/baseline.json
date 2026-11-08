@@ -1,0 +1,21 @@
+{
+  "git": null,
+  "files": {
+    "README.md": "52e9a03a1b24dfad9b5ee25bc22aee340eb53eba37abba93bde0697b0b2e2bfe",
+    ".gitignore": "7dd111ecab4af98880abfd2a816b0989935b8b9d43dec379e38b527c8b3820a2",
+    "AGENTS.md": "667dd48b375bc0d6871c25a3e6ac413900ccbeb2eaa6837f6bcfdb3de0544106",
+    "docs/design/2026-11-04-bessel-platform-design.md": "f66871d41c974e1b2a5b944b4f8249c65177104991082f3121a054e892e2543c",
+    "docs/design/2026-11-04-bessel-workflows-design.md": "9d7e67153b5d76074db9fb8ddc734ad2a4eee078a501784cc37c19cac5146062",
+    "docs/design/2026-11-06-bessel-performance-shell-design.md": "90b4079332f1392f652d9c45714d49ef7465196e821d9508bc9eed4c48343209",
+    "docs/design/2026-11-04-bessel-core-contracts-design.md": "05a4b0937e29516ec4a05bd4351d644c88d907be6fce8667a12dd11633124600",
+    "docs/prototypes/verify-tempo.cjs": "48e7ec4a81fad007f52ed8a67d6800171b1fa9b7c45f2c6a40cc9f4cd78484b3",
+    "docs/prototypes/verify-routing.cjs": "b5caea6900c0b66592b2f298143655e463a0cd6445dd3554acb12ebc8f89dea9",
+    "docs/prototypes/README.md": "ad4a22e3ad5d9297871f528401d23c03f8be5a2ccd8631ec13f528bc91895b8c",
+    "docs/prototypes/bessel-playground.html": "08eb8dd1765aa7ac636d65db631ec2fdec2582a699f787ae4f2ba2590956365b",
+    "docs/validation/acceptance-matrix.md": "52b6d0a7ce30954f06bd644d91d5a2f3e47d0fbf0e44ab874177d5f96062c460",
+    "docs/validation/automation-boundaries.md": "2cecb5206bb8bae948a3b68b6fa5b8cffdc9a5dcddbfcfb10fb3b327a35b9b38",
+    "docs/superpowers/plans/2026-11-06-bessel-audio-development-plan.md": "4f21a1dc6b77875d29322967f1cf6abe4188a7ab39cbef831c584b75acb336b7",
+    "docs/prototypes/images/bessel-main.png": "9f3e4cf425e43c49a24cb023b94d34eb0bfd3e2865582842e85afe8c9cb4e258",
+    ".agents/skills/bessel-development/SKILL.md": "24a8dc1084cf87a03c53d784dfa311a8045eb2b3061d366f725b5143fda0cca1"
+  }
+}

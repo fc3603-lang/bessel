@@ -1,0 +1,167 @@
+# Review regression GREEN evidence
+# After fix 1: cmake --build build/tools-worker -j 4 exitCode=0;
+# python3 tests/integration/test_render.py build/tools-worker/bin/bessel_render . exitCode=0 (13/13).
+# After fix 2: same build and Python commands exitCode=0 (15/15).
+
+test_compare (__main__.Tools.test_compare) ... ok
+test_generators (__main__.Tools.test_generators) ... ok
+test_help_and_usage (__main__.Tools.test_help_and_usage) ... ok
+test_identity_float_pcm_and_metadata (__main__.Tools.test_identity_float_pcm_and_metadata) ... ok
+test_immutable_report_preserves_both_old_files (__main__.Tools.test_immutable_report_preserves_both_old_files) ... ok
+test_json_paths_and_zero_frames (__main__.Tools.test_json_paths_and_zero_frames) ... ok
+test_nonfinite_output_preserves_files (__main__.Tools.test_nonfinite_output_preserves_files) ... ok
+test_numeric_limits_and_duplicate_options (__main__.Tools.test_numeric_limits_and_duplicate_options) ... ok
+test_rejections_preserve_outputs (__main__.Tools.test_rejections_preserve_outputs) ... ok
+test_report_write_failure_preserves_output (__main__.Tools.test_report_write_failure_preserves_output) ... ok
+test_routing_order_parallel_and_delay (__main__.Tools.test_routing_order_parallel_and_delay) ... ok
+test_sanitize_and_test_module_gate (__main__.Tools.test_sanitize_and_test_module_gate) ... ok
+test_wav_validation_without_core (__main__.Tools.test_wav_validation_without_core) ... ok
+
+----------------------------------------------------------------------
+Ran 13 tests in 0.926s
+
+OK
+test_compare (__main__.Tools.test_compare) ... ok
+test_generators (__main__.Tools.test_generators) ... ok
+test_help_and_usage (__main__.Tools.test_help_and_usage) ... ok
+test_identity_float_pcm_and_metadata (__main__.Tools.test_identity_float_pcm_and_metadata) ... ok
+test_immutable_report_preserves_both_old_files (__main__.Tools.test_immutable_report_preserves_both_old_files) ... ok
+test_invalid_utf8_rig_preserves_old_files (__main__.Tools.test_invalid_utf8_rig_preserves_old_files) ... ok
+test_json_paths_and_zero_frames (__main__.Tools.test_json_paths_and_zero_frames) ... ok
+test_nonfinite_output_preserves_files (__main__.Tools.test_nonfinite_output_preserves_files) ... ok
+test_numeric_limits_and_duplicate_options (__main__.Tools.test_numeric_limits_and_duplicate_options) ... ok
+test_rejections_preserve_outputs (__main__.Tools.test_rejections_preserve_outputs) ... ok
+test_report_write_failure_preserves_output (__main__.Tools.test_report_write_failure_preserves_output) ... ok
+test_routing_order_parallel_and_delay (__main__.Tools.test_routing_order_parallel_and_delay) ... ok
+test_sanitize_and_test_module_gate (__main__.Tools.test_sanitize_and_test_module_gate) ... ok
+test_unicode_text_and_invalid_utf8_path (__main__.Tools.test_unicode_text_and_invalid_utf8_path) ... ok
+test_wav_validation_without_core (__main__.Tools.test_wav_validation_without_core) ... ok
+
+----------------------------------------------------------------------
+Ran 15 tests in 0.943s
+
+OK
+
+# Final verification after both fixes and additional immutable destination branches
+$ cmake --build build/tools-worker -j 4
+[ 20%] Built target bessel_core
+[ 73%] Built target bessel_core_tests
+[100%] Built target bessel_render
+
+exitCode=0
+$ python3 tests/integration/test_render.py build/tools-worker/bin/bessel_render .
+test_compare (__main__.Tools.test_compare) ... ok
+test_generators (__main__.Tools.test_generators) ... ok
+test_help_and_usage (__main__.Tools.test_help_and_usage) ... ok
+test_identity_float_pcm_and_metadata (__main__.Tools.test_identity_float_pcm_and_metadata) ... ok
+test_immutable_report_preserves_both_old_files (__main__.Tools.test_immutable_report_preserves_both_old_files) ... ok
+test_invalid_utf8_rig_preserves_old_files (__main__.Tools.test_invalid_utf8_rig_preserves_old_files) ... ok
+test_json_paths_and_zero_frames (__main__.Tools.test_json_paths_and_zero_frames) ... ok
+test_nonfinite_output_preserves_files (__main__.Tools.test_nonfinite_output_preserves_files) ... ok
+test_numeric_limits_and_duplicate_options (__main__.Tools.test_numeric_limits_and_duplicate_options) ... ok
+test_rejections_preserve_outputs (__main__.Tools.test_rejections_preserve_outputs) ... ok
+test_report_write_failure_preserves_output (__main__.Tools.test_report_write_failure_preserves_output) ... ok
+test_routing_order_parallel_and_delay (__main__.Tools.test_routing_order_parallel_and_delay) ... ok
+test_sanitize_and_test_module_gate (__main__.Tools.test_sanitize_and_test_module_gate) ... ok
+test_unicode_text_and_invalid_utf8_path (__main__.Tools.test_unicode_text_and_invalid_utf8_path) ... ok
+test_wav_validation_without_core (__main__.Tools.test_wav_validation_without_core) ... ok
+
+----------------------------------------------------------------------
+Ran 15 tests in 0.488s
+
+OK
+
+exitCode=0
+$ ctest --test-dir build/tools-worker --output-on-failure
+Test project /Users/fc/Documents/bessel audio/bessel-main/build/tools-worker
+    Start 1: core_smoke
+1/7 Test #1: core_smoke .......................   Passed    0.39 sec
+    Start 2: core_graph
+2/7 Test #2: core_graph .......................   Passed    0.01 sec
+    Start 3: core_blocks
+3/7 Test #3: core_blocks ......................   Passed    0.01 sec
+    Start 4: core_latency
+4/7 Test #4: core_latency .....................   Passed    0.01 sec
+    Start 5: core_parameters
+5/7 Test #5: core_parameters ..................   Passed    0.01 sec
+    Start 6: core_process
+6/7 Test #6: core_process .....................   Passed    0.01 sec
+    Start 7: offline_tools
+7/7 Test #7: offline_tools ....................   Passed    0.55 sec
+
+100% tests passed, 0 tests failed out of 7
+
+Label Time Summary:
+blocks        =   0.01 sec*proc (1 test)
+graph         =   0.01 sec*proc (1 test)
+latency       =   0.01 sec*proc (1 test)
+parameters    =   0.01 sec*proc (1 test)
+process       =   0.01 sec*proc (1 test)
+smoke         =   0.94 sec*proc (2 tests)
+tools         =   0.55 sec*proc (1 test)
+
+Total Test time (real) =   0.99 sec
+
+exitCode=0
+
+# Final frozen sources, including invalid input/output/report/rig path regressions
+$ cmake --build build/tools-worker -j 4
+[ 20%] Built target bessel_core
+[ 46%] Built target bessel_render
+[100%] Built target bessel_core_tests
+
+exitCode=0
+$ python3 tests/integration/test_render.py build/tools-worker/bin/bessel_render .
+test_compare (__main__.Tools.test_compare) ... ok
+test_generators (__main__.Tools.test_generators) ... ok
+test_help_and_usage (__main__.Tools.test_help_and_usage) ... ok
+test_identity_float_pcm_and_metadata (__main__.Tools.test_identity_float_pcm_and_metadata) ... ok
+test_immutable_report_preserves_both_old_files (__main__.Tools.test_immutable_report_preserves_both_old_files) ... ok
+test_invalid_utf8_rig_preserves_old_files (__main__.Tools.test_invalid_utf8_rig_preserves_old_files) ... ok
+test_json_paths_and_zero_frames (__main__.Tools.test_json_paths_and_zero_frames) ... ok
+test_nonfinite_output_preserves_files (__main__.Tools.test_nonfinite_output_preserves_files) ... ok
+test_numeric_limits_and_duplicate_options (__main__.Tools.test_numeric_limits_and_duplicate_options) ... ok
+test_rejections_preserve_outputs (__main__.Tools.test_rejections_preserve_outputs) ... ok
+test_report_write_failure_preserves_output (__main__.Tools.test_report_write_failure_preserves_output) ... ok
+test_routing_order_parallel_and_delay (__main__.Tools.test_routing_order_parallel_and_delay) ... ok
+test_sanitize_and_test_module_gate (__main__.Tools.test_sanitize_and_test_module_gate) ... ok
+test_unicode_text_and_invalid_utf8_path (__main__.Tools.test_unicode_text_and_invalid_utf8_path) ... ok
+test_wav_validation_without_core (__main__.Tools.test_wav_validation_without_core) ... ok
+
+----------------------------------------------------------------------
+Ran 15 tests in 0.517s
+
+OK
+
+exitCode=0
+$ ctest --test-dir build/tools-worker --output-on-failure
+Test project /Users/fc/Documents/bessel audio/bessel-main/build/tools-worker
+    Start 1: core_smoke
+1/7 Test #1: core_smoke .......................   Passed    0.01 sec
+    Start 2: core_graph
+2/7 Test #2: core_graph .......................   Passed    0.01 sec
+    Start 3: core_blocks
+3/7 Test #3: core_blocks ......................   Passed    0.01 sec
+    Start 4: core_latency
+4/7 Test #4: core_latency .....................   Passed    0.01 sec
+    Start 5: core_parameters
+5/7 Test #5: core_parameters ..................   Passed    0.01 sec
+    Start 6: core_process
+6/7 Test #6: core_process .....................   Passed    0.01 sec
+    Start 7: offline_tools
+7/7 Test #7: offline_tools ....................   Passed    0.57 sec
+
+100% tests passed, 0 tests failed out of 7
+
+Label Time Summary:
+blocks        =   0.01 sec*proc (1 test)
+graph         =   0.01 sec*proc (1 test)
+latency       =   0.01 sec*proc (1 test)
+parameters    =   0.01 sec*proc (1 test)
+process       =   0.01 sec*proc (1 test)
+smoke         =   0.57 sec*proc (2 tests)
+tools         =   0.57 sec*proc (1 test)
+
+Total Test time (real) =   0.61 sec
+
+exitCode=0

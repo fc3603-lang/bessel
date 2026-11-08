@@ -1,0 +1,90 @@
+[
+  {
+    "path": "/Users/fc/Documents/bessel audio/bessel-main/third_party",
+    "exists": true,
+    "children": [
+      "manifest.json"
+    ]
+  },
+  {
+    "path": "/Users/fc/Documents/bessel audio/bessel-main/cmake",
+    "exists": true,
+    "children": []
+  },
+  {
+    "path": "/Users/fc/Documents/bessel audio/bessel-main/adapters",
+    "exists": false
+  },
+  {
+    "path": "/Applications/JUCE",
+    "exists": false
+  },
+  {
+    "path": "/Applications/JUCE.app",
+    "exists": false
+  },
+  {
+    "path": "/opt/homebrew/Cellar/juce",
+    "exists": false
+  },
+  {
+    "path": "/usr/local/Cellar/juce",
+    "exists": false
+  },
+  {
+    "path": "/opt/homebrew/share/juce",
+    "exists": false
+  },
+  {
+    "path": "/usr/local/share/juce",
+    "exists": false
+  },
+  {
+    "path": "/opt/homebrew/lib/cmake/JUCE",
+    "exists": false
+  },
+  {
+    "path": "/usr/local/lib/cmake/JUCE",
+    "exists": false
+  },
+  {
+    "path": "/Library/Developer/SDKs",
+    "exists": false
+  },
+  {
+    "path": "/Library/Audio/Plug-Ins/SDKs",
+    "exists": false
+  },
+  {
+    "path": "/opt/Steinberg",
+    "exists": false
+  },
+  {
+    "path": "/usr/local/include/pluginterfaces",
+    "exists": false
+  },
+  {
+    "path": "/Users/fc/SDKs",
+    "exists": false
+  },
+  {
+    "path": "/Users/fc/Developer/SDKs",
+    "exists": false
+  },
+  {
+    "path": "/Applications/Xcode.app/Contents/Developer/Platforms/MacOSX.platform/Developer/SDKs/MacOSX26.2.sdk/System/Library/Frameworks/AudioUnit.framework/Headers/AudioUnit.h",
+    "exists": true
+  },
+  {
+    "path": "/Applications/Xcode.app/Contents/Developer/Platforms/MacOSX.platform/Developer/SDKs/MacOSX26.2.sdk/System/Library/Frameworks/AudioToolbox.framework/Headers/AudioUnit.h",
+    "exists": true
+  },
+  {
+    "path": "/Applications/Xcode.app/Contents/Developer/Platforms/MacOSX.platform/Developer/SDKs/MacOSX26.2.sdk/System/Library/Frameworks/AudioToolbox.framework/Headers/AudioUnitProperties.h",
+    "exists": true
+  },
+  {
+    "path": "/Applications/Xcode.app/Contents/Developer/Platforms/MacOSX.platform/Developer/SDKs/MacOSX26.2.sdk/System/Library/Frameworks/CoreAudio.framework/Headers/CoreAudio.h",
+    "exists": true
+  }
+]

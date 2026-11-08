@@ -1,0 +1,9 @@
+[ 20%] Built target bessel_core
+[ 26%] Building CXX object CMakeFiles/bessel_render.dir/tools/render/main.cpp.o
+[ 33%] Building CXX object CMakeFiles/bessel_core_tests.dir/tests/unit/graph_test.cpp.o
+[ 40%] Linking CXX executable bin/bessel_core_tests
+[ 80%] Built target bessel_core_tests
+[ 86%] Building CXX object CMakeFiles/bessel_render.dir/tools/render/rig_io.cpp.o
+[ 93%] Building CXX object CMakeFiles/bessel_render.dir/tools/render/wav.cpp.o
+[100%] Linking CXX executable bin/bessel_render
+[100%] Built target bessel_render

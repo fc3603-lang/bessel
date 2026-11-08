@@ -1,0 +1,11 @@
+In file included from src/desktop/device_session.cpp:1:
+include/bessel/desktop/device_session.hpp:40:20: error: private field 'backend_' is not used [-Werror,-Wunused-private-field]
+   40 |     DeviceBackend &backend_;
+      |                    ^
+include/bessel/desktop/device_session.hpp:44:10: error: private field 'configured_' is not used [-Werror,-Wunused-private-field]
+   44 |     bool configured_{false};
+      |          ^
+include/bessel/desktop/device_session.hpp:45:10: error: private field 'attempted_' is not used [-Werror,-Wunused-private-field]
+   45 |     bool attempted_{false};
+      |          ^
+3 errors generated.

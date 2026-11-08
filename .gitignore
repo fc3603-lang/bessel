@@ -4,6 +4,8 @@ outputs/
 build/
 cmake-build-*/
 node_modules/
+__pycache__/
+*.pyc
 dist/
 .DS_Store
 *.log

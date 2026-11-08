@@ -1,0 +1,6 @@
+STDOUT
+PASS lifecycle_10000_prepared_commits_cancel_and_retire
+PASS lifecycle_10000_background_worker_and_service_close
+2 cases, 0 failures
+
+STDERR

@@ -1,0 +1,93 @@
+test_compare (__main__.Tools.test_compare) ... FAIL
+test_generators (__main__.Tools.test_generators) ... FAIL
+test_help_and_usage (__main__.Tools.test_help_and_usage) ... FAIL
+test_identity_float_pcm_and_metadata (__main__.Tools.test_identity_float_pcm_and_metadata) ... FAIL
+test_rejections_preserve_outputs (__main__.Tools.test_rejections_preserve_outputs) ... ok
+test_routing_order_parallel_and_delay (__main__.Tools.test_routing_order_parallel_and_delay) ... FAIL
+test_sanitize_and_test_module_gate (__main__.Tools.test_sanitize_and_test_module_gate) ... FAIL
+
+======================================================================
+FAIL: test_compare (__main__.Tools.test_compare)
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "/Users/fc/Documents/bessel audio/bessel-main/tests/integration/test_render.py", line 75, in test_compare
+    metrics=json.loads(self.runcli('compare','--actual',a,'--reference',a).stdout); self.assertEqual(metrics['maxAbsError'],0)
+                       ~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/Users/fc/Documents/bessel audio/bessel-main/tests/integration/test_render.py", line 11, in runcli
+    self.assertEqual(r.returncode == 0, ok, (r.returncode,r.stdout,r.stderr,args))
+    ~~~~~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+AssertionError: False != True : (1, '', 'bessel_render: not implemented\n', ('compare', '--actual', PosixPath('/var/folders/5n/pyt44xr55q33mrpqygcscc7c0000gn/T/tmpazd8hy3x/a.wav'), '--reference', PosixPath('/var/folders/5n/pyt44xr55q33mrpqygcscc7c0000gn/T/tmpazd8hy3x/a.wav')))
+
+======================================================================
+FAIL: test_generators (__main__.Tools.test_generators)
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "/Users/fc/Documents/bessel audio/bessel-main/tests/integration/test_render.py", line 43, in test_generators
+    self.runcli(*args); fmt,vals=self.readwav(out); self.assertEqual((fmt[1],fmt[2],len(vals)),(2,48000,34)); self.assertTrue(all(map(math.isfinite,vals)))
+    ~~~~~~~~~~~^^^^^^^
+  File "/Users/fc/Documents/bessel audio/bessel-main/tests/integration/test_render.py", line 11, in runcli
+    self.assertEqual(r.returncode == 0, ok, (r.returncode,r.stdout,r.stderr,args))
+    ~~~~~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+AssertionError: False != True : (1, '', 'bessel_render: not implemented\n', ('generate', '--signal', 'impulse', '--output', PosixPath('/var/folders/5n/pyt44xr55q33mrpqygcscc7c0000gn/T/tmppv5_u16i/impulse.wav'), '--sample-rate', 48000, '--channels', 2, '--frames', 17, '--seed', 42))
+
+======================================================================
+FAIL: test_help_and_usage (__main__.Tools.test_help_and_usage)
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "/Users/fc/Documents/bessel audio/bessel-main/tests/integration/test_render.py", line 38, in test_help_and_usage
+    self.assertIn('generate',self.runcli('help').stdout)
+                             ~~~~~~~~~~~^^^^^^^^
+  File "/Users/fc/Documents/bessel audio/bessel-main/tests/integration/test_render.py", line 11, in runcli
+    self.assertEqual(r.returncode == 0, ok, (r.returncode,r.stdout,r.stderr,args))
+    ~~~~~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+AssertionError: False != True : (1, '', 'bessel_render: not implemented\n', ('help',))
+
+======================================================================
+FAIL: test_identity_float_pcm_and_metadata (__main__.Tools.test_identity_float_pcm_and_metadata)
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "/Users/fc/Documents/bessel audio/bessel-main/tests/integration/test_render.py", line 53, in test_identity_float_pcm_and_metadata
+    (fmt,actual),rep=self.render(rig,inp,block_size=3)
+                     ~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^
+  File "/Users/fc/Documents/bessel audio/bessel-main/tests/integration/test_render.py", line 36, in render
+    self.runcli(*args); return self.readwav(out),json.loads(report.read_text())
+    ~~~~~~~~~~~^^^^^^^
+  File "/Users/fc/Documents/bessel audio/bessel-main/tests/integration/test_render.py", line 11, in runcli
+    self.assertEqual(r.returncode == 0, ok, (r.returncode,r.stdout,r.stderr,args))
+    ~~~~~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+AssertionError: False != True : (1, '', 'bessel_render: not implemented\n', ('render', '--rig', PosixPath('tests/fixtures/rigs/identity.rig'), '--input', PosixPath('/var/folders/5n/pyt44xr55q33mrpqygcscc7c0000gn/T/tmprxsa_rj9/in.wav'), '--output', PosixPath('/var/folders/5n/pyt44xr55q33mrpqygcscc7c0000gn/T/tmprxsa_rj9/out.wav'), '--report', PosixPath('/var/folders/5n/pyt44xr55q33mrpqygcscc7c0000gn/T/tmprxsa_rj9/report.json'), '--block-size', 3))
+
+======================================================================
+FAIL: test_routing_order_parallel_and_delay (__main__.Tools.test_routing_order_parallel_and_delay)
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "/Users/fc/Documents/bessel audio/bessel-main/tests/integration/test_render.py", line 60, in test_routing_order_parallel_and_delay
+    (_,actual),_=self.render(ROOT/f'tests/fixtures/rigs/{fixture}.rig',inp,enable_test_modules=True)
+                 ~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/Users/fc/Documents/bessel audio/bessel-main/tests/integration/test_render.py", line 36, in render
+    self.runcli(*args); return self.readwav(out),json.loads(report.read_text())
+    ~~~~~~~~~~~^^^^^^^
+  File "/Users/fc/Documents/bessel audio/bessel-main/tests/integration/test_render.py", line 11, in runcli
+    self.assertEqual(r.returncode == 0, ok, (r.returncode,r.stdout,r.stderr,args))
+    ~~~~~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+AssertionError: False != True : (1, '', 'bessel_render: not implemented\n', ('render', '--rig', PosixPath('tests/fixtures/rigs/gain.rig'), '--input', PosixPath('/var/folders/5n/pyt44xr55q33mrpqygcscc7c0000gn/T/tmpamtgxtxz/in.wav'), '--output', PosixPath('/var/folders/5n/pyt44xr55q33mrpqygcscc7c0000gn/T/tmpamtgxtxz/out.wav'), '--report', PosixPath('/var/folders/5n/pyt44xr55q33mrpqygcscc7c0000gn/T/tmpamtgxtxz/report.json'), '--enable-test-modules'))
+
+======================================================================
+FAIL: test_sanitize_and_test_module_gate (__main__.Tools.test_sanitize_and_test_module_gate)
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "/Users/fc/Documents/bessel audio/bessel-main/tests/integration/test_render.py", line 70, in test_sanitize_and_test_module_gate
+    (_,actual),rep=self.render(ROOT/'tests/fixtures/rigs/identity.rig',self.wav('badfloats.wav',[float('nan'),float('inf'),-.5]))
+                   ~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/Users/fc/Documents/bessel audio/bessel-main/tests/integration/test_render.py", line 36, in render
+    self.runcli(*args); return self.readwav(out),json.loads(report.read_text())
+    ~~~~~~~~~~~^^^^^^^
+  File "/Users/fc/Documents/bessel audio/bessel-main/tests/integration/test_render.py", line 11, in runcli
+    self.assertEqual(r.returncode == 0, ok, (r.returncode,r.stdout,r.stderr,args))
+    ~~~~~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+AssertionError: False != True : (1, '', 'bessel_render: not implemented\n', ('render', '--rig', PosixPath('tests/fixtures/rigs/identity.rig'), '--input', PosixPath('/var/folders/5n/pyt44xr55q33mrpqygcscc7c0000gn/T/tmpa48rr7wu/badfloats.wav'), '--output', PosixPath('/var/folders/5n/pyt44xr55q33mrpqygcscc7c0000gn/T/tmpa48rr7wu/out.wav'), '--report', PosixPath('/var/folders/5n/pyt44xr55q33mrpqygcscc7c0000gn/T/tmpa48rr7wu/report.json')))
+
+----------------------------------------------------------------------
+Ran 7 tests in 0.503s
+
+FAILED (failures=6)

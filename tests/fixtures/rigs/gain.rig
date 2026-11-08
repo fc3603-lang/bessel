@@ -1,0 +1,8 @@
+bessel-rig 1
+rig gain
+io 1 1
+node i utility.input
+node g utility.gain gain=2
+node o utility.output
+connect i:out g:in
+connect g:out o:in

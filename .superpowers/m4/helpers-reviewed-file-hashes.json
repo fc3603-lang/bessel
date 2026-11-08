@@ -1,0 +1,14 @@
+{
+  "include/bessel/desktop/host_contract.hpp": "8aeda3f4e01d0af906b66a6a525ef1105c2deb901422994f7deb459f21cc9971",
+  "src/desktop/host_contract.cpp": "b9cf444f53000e67281f28b8aa84f1e3f09a7d4583a56cf3ca9180e79f45d1b5",
+  "tests/desktop/host_contract_test.cpp": "5b3638f0052cbc15b8ba0c1542b54427e2831bdabfab0caf43d079257faf2198",
+  "tests/desktop/host_contract_integration_test.cpp": "2c9918c8a609b61d922331ac652b4e5ed0c68fc686bef7e85c2f645bd22db035",
+  "adapters/juce/HostState.hpp": "7823d80c59da1c11ed1f18ef989df35d22f8f61affe38ff7a286f0a44b3d8a91",
+  "adapters/juce/HostState.cpp": "53ff6034d93d9f3672459b0056adafc5c4b850e1641de74abe03d7c2bfb50ad2",
+  "tests/desktop/host_state_test.cpp": "e65a9fdff4c91f3ffd23b73485b732a2ee0061e5f693e85875305e0b8477dccc",
+  "tools/dependencies/verify-juce.py": "42c9a2b96b57c866cd76d36af483842894dddee62731a7a323acd793c4a83fbe",
+  "tests/desktop/test_dependency.py": "674aabecdef3302c01376ed9ea72af8569bed004e3c99c18fa04feb2743978cd",
+  "cmake/JuceDependency.cmake": "377302d4d8ac57dddca222623622ab6e94c0e1d7b70add8f842198c33feb0175",
+  "third_party/juce.lock.json": "71480b3f7dd1d44a309b7858ac1e030889b57e3ece6f2b801365abd7c2d03ea9",
+  "third_party/manifest.json": "0c4b8667c013b49eb48dc10ef2dfc47617763abf2826751800161035091f9c98"
+}

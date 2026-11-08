@@ -1,0 +1,456 @@
+Start testing: Nov 08 07:17 CST
+----------------------------------------------------------
+1/17 Testing: core_smoke
+1/17 Test: core_smoke
+Command: "/Users/fc/Documents/bessel audio/bessel-main/build/core-tsan/bin/bessel_core_tests" "--group" "smoke"
+Directory: /Users/fc/Documents/bessel audio/bessel-main/build/core-tsan
+"core_smoke" start time: Nov 08 07:17 CST
+Output:
+----------------------------------------------------------
+PASS identity_preserves_real_samples
+PASS unconnected_outputs_are_silent
+PASS nonfinite_input_is_sanitized_and_counted
+PASS unprepared_engine_silences_without_crashing
+4 cases, 0 failures
+<end of output>
+Test time =   0.63 sec
+----------------------------------------------------------
+Test Passed.
+"core_smoke" end time: Nov 08 07:17 CST
+"core_smoke" time elapsed: 00:00:00
+----------------------------------------------------------
+
+2/17 Testing: core_graph
+2/17 Test: core_graph
+Command: "/Users/fc/Documents/bessel audio/bessel-main/build/core-tsan/bin/bessel_core_tests" "--group" "graph"
+Directory: /Users/fc/Documents/bessel audio/bessel-main/build/core-tsan
+"core_graph" start time: Nov 08 07:17 CST
+Output:
+----------------------------------------------------------
+PASS graph_noncommuting_order_and_layout
+PASS graph_split_merge_polarity_and_unconnected
+PASS graph_explicit_channel_conversion
+PASS graph_four_interface_routes_and_output_conflicts
+PASS graph_structured_rejections
+PASS graph_audio_and_sidechain_cycles
+PASS graph_audio_source_can_feed_explicit_sidechain_input
+PASS graph_exact_sample_budget_and_preflight_factory_guard
+PASS graph_shared_input_endpoints_are_allowed
+9 cases, 0 failures
+<end of output>
+Test time =   0.17 sec
+----------------------------------------------------------
+Test Passed.
+"core_graph" end time: Nov 08 07:17 CST
+"core_graph" time elapsed: 00:00:00
+----------------------------------------------------------
+
+3/17 Testing: core_blocks
+3/17 Test: core_blocks
+Command: "/Users/fc/Documents/bessel audio/bessel-main/build/core-tsan/bin/bessel_core_tests" "--group" "blocks"
+Directory: /Users/fc/Documents/bessel audio/bessel-main/build/core-tsan
+"core_blocks" start time: Nov 08 07:17 CST
+Output:
+----------------------------------------------------------
+PASS block_full_rate_size_matrix_and_variable
+PASS block_nonfinite_input_and_internal_output
+PASS block_prepare_reset_and_invalid_spec_preserve
+3 cases, 0 failures
+<end of output>
+Test time =   0.18 sec
+----------------------------------------------------------
+Test Passed.
+"core_blocks" end time: Nov 08 07:17 CST
+"core_blocks" time elapsed: 00:00:00
+----------------------------------------------------------
+
+4/17 Testing: core_latency
+4/17 Test: core_latency
+Command: "/Users/fc/Documents/bessel audio/bessel-main/build/core-tsan/bin/bessel_core_tests" "--group" "latency"
+Directory: /Users/fc/Documents/bessel audio/bessel-main/build/core-tsan
+"core_latency" start time: Nov 08 07:17 CST
+Output:
+----------------------------------------------------------
+PASS latency_parallel_17_samples_compensated
+PASS latency_intentional_delay_retains_240_samples
+PASS latency_multiple_outputs_align_algorithm_only
+PASS latency_independent_instances_failed_load_history_and_zero
+4 cases, 0 failures
+<end of output>
+Test time =   0.17 sec
+----------------------------------------------------------
+Test Passed.
+"core_latency" end time: Nov 08 07:17 CST
+"core_latency" time elapsed: 00:00:00
+----------------------------------------------------------
+
+5/17 Testing: core_parameters
+5/17 Test: core_parameters
+Command: "/Users/fc/Documents/bessel audio/bessel-main/build/core-tsan/bin/bessel_core_tests" "--group" "parameters"
+Directory: /Users/fc/Documents/bessel audio/bessel-main/build/core-tsan
+"core_parameters" start time: Nov 08 07:17 CST
+Output:
+----------------------------------------------------------
+PASS parameter_events_exact_across_segments
+PASS parameter_invalid_event_policy_and_zero_frames
+PASS parameter_descriptors_and_sample_offset_gain_ramp
+PASS parameter_bypass_and_range_rejection_use_declared_targets
+4 cases, 0 failures
+<end of output>
+Test time =   0.17 sec
+----------------------------------------------------------
+Test Passed.
+"core_parameters" end time: Nov 08 07:17 CST
+"core_parameters" time elapsed: 00:00:00
+----------------------------------------------------------
+
+6/17 Testing: core_process
+6/17 Test: core_process
+Command: "/Users/fc/Documents/bessel audio/bessel-main/build/core-tsan/bin/bessel_core_tests" "--group" "process"
+Directory: /Users/fc/Documents/bessel audio/bessel-main/build/core-tsan
+"core_process" start time: Nov 08 07:17 CST
+Output:
+----------------------------------------------------------
+PASS process_does_not_allocate_or_deallocate_across_chunks_and_events
+PASS in_place_cross_channel_mapping_preloads_all_inputs
+PASS null_or_absent_inputs_and_unmapped_outputs_are_silent
+3 cases, 0 failures
+<end of output>
+Test time =   0.17 sec
+----------------------------------------------------------
+Test Passed.
+"core_process" end time: Nov 08 07:17 CST
+"core_process" time elapsed: 00:00:00
+----------------------------------------------------------
+
+7/17 Testing: core_queue
+7/17 Test: core_queue
+Command: "/Users/fc/Documents/bessel audio/bessel-main/build/core-tsan/bin/bessel_core_tests" "--group" "queue"
+Directory: /Users/fc/Documents/bessel audio/bessel-main/build/core-tsan
+"core_queue" start time: Nov 08 07:17 CST
+Output:
+----------------------------------------------------------
+PASS queue_single_slot_full_and_wraparound
+PASS queue_fifo_and_invalid_capacity
+PASS queue_real_concurrent_fifo
+3 cases, 0 failures
+<end of output>
+Test time =   0.22 sec
+----------------------------------------------------------
+Test Passed.
+"core_queue" end time: Nov 08 07:17 CST
+"core_queue" time elapsed: 00:00:00
+----------------------------------------------------------
+
+8/17 Testing: core_guard
+8/17 Test: core_guard
+Command: "/Users/fc/Documents/bessel audio/bessel-main/build/core-tsan/bin/bessel_core_tests" "--group" "guard"
+Directory: /Users/fc/Documents/bessel audio/bessel-main/build/core-tsan
+"core_guard" start time: Nov 08 07:17 CST
+Output:
+----------------------------------------------------------
+PASS guard_scope_is_thread_local_and_nested
+PASS guard_blocks_controlled_lock_and_file_entries
+PASS guard_observes_actual_cpp_array_and_aligned_allocations
+3 cases, 0 failures
+<end of output>
+Test time =   0.16 sec
+----------------------------------------------------------
+Test Passed.
+"core_guard" end time: Nov 08 07:17 CST
+"core_guard" time elapsed: 00:00:00
+----------------------------------------------------------
+
+9/17 Testing: core_transaction
+9/17 Test: core_transaction
+Command: "/Users/fc/Documents/bessel audio/bessel-main/build/core-tsan/bin/bessel_core_tests" "--group" "transaction"
+Directory: /Users/fc/Documents/bessel audio/bessel-main/build/core-tsan
+"core_transaction" start time: Nov 08 07:17 CST
+Output:
+----------------------------------------------------------
+PASS transaction_accepted_is_not_applied_and_zero_invalid_blocks_do_not_commit
+PASS transaction_slow_late_and_already_queued_old_intentions_cannot_apply
+PASS transaction_retirement_reports_applied_and_retired_once_without_collection_gap
+PASS transaction_queue_repository_capacity_duplicate_cancel_and_ticket_aba
+PASS transaction_revisions_generation_preconditions_rejection_preserve_running_audio
+PASS transaction_parameters_own_addresses_coalesce_sequence_and_do_not_migrate
+PASS transaction_shutdown_without_callback_reclaims_and_control_outlives_engine
+PASS transaction_rt_process_is_guarded_and_bounded_events_are_reported
+PASS transaction_cancelled_inflight_preparation_keeps_repository_lease_until_completion
+PASS transaction_aggregate_metadata_budget_rejects_before_large_allocation
+PASS transaction_moved_from_plan_is_rejected_and_running_audio_survives
+PASS transaction_collection_oom_does_not_consume_unreturned_receipts
+12 cases, 0 failures
+<end of output>
+Test time =   0.18 sec
+----------------------------------------------------------
+Test Passed.
+"core_transaction" end time: Nov 08 07:17 CST
+"core_transaction" time elapsed: 00:00:00
+----------------------------------------------------------
+
+10/17 Testing: core_service
+10/17 Test: core_service
+Command: "/Users/fc/Documents/bessel audio/bessel-main/build/core-tsan/bin/bessel_core_tests" "--group" "service"
+Directory: /Users/fc/Documents/bessel audio/bessel-main/build/core-tsan
+"core_service" start time: Nov 08 07:17 CST
+Output:
+----------------------------------------------------------
+PASS service_deterministic_slow_a_fast_b_and_payload_is_owned
+PASS service_close_cancel_queued_jobs_remain_safe_and_active_audio_survives
+PASS service_engine_destroyed_before_external_jobs_and_stop_before_completion
+PASS service_compile_failure_and_budget_failure_preserve_active_audio
+PASS service_in_progress_compile_cannot_publish_after_close
+PASS service_default_worker_joins_on_destruction
+PASS service_cancelled_queued_jobs_do_not_exhaust_worker_queue
+PASS service_diagnostic_allocation_failure_releases_compiler_lease
+PASS service_executor_exception_does_not_leak_reserved_slot_under_oom
+PASS service_discarded_executor_task_cancels_without_service_close
+10 cases, 0 failures
+<end of output>
+Test time =   0.17 sec
+----------------------------------------------------------
+Test Passed.
+"core_service" end time: Nov 08 07:17 CST
+"core_service" time elapsed: 00:00:00
+----------------------------------------------------------
+
+11/17 Testing: core_stress
+11/17 Test: core_stress
+Command: "/Users/fc/Documents/bessel audio/bessel-main/build/core-tsan/bin/bessel_core_tests" "--group" "stress"
+Directory: /Users/fc/Documents/bessel audio/bessel-main/build/core-tsan
+"core_stress" start time: Nov 08 07:17 CST
+Output:
+----------------------------------------------------------
+PASS control_10000_commands_concurrent_prepare_snapshot_save_and_retire
+PASS lifecycle_10000_prepared_commits_cancel_and_retire
+PASS lifecycle_10000_background_worker_and_service_close
+3 cases, 0 failures
+<end of output>
+Test time =   4.17 sec
+----------------------------------------------------------
+Test Passed.
+"core_stress" end time: Nov 08 07:17 CST
+"core_stress" time elapsed: 00:00:04
+----------------------------------------------------------
+
+12/17 Testing: core_control
+12/17 Test: core_control
+Command: "/Users/fc/Documents/bessel audio/bessel-main/build/core-tsan/bin/bessel_core_tests" "--group" "control"
+Directory: /Users/fc/Documents/bessel audio/bessel-main/build/core-tsan
+"core_control" start time: Nov 08 07:17 CST
+Output:
+----------------------------------------------------------
+PASS control_linear_units_endpoints_inverse_discrete_schema
+PASS control_scene_pickup_crossing_anchor_manual_release_offline
+PASS control_hold_requires_movement_immediate_uses_last_position
+PASS control_scene_target_change_and_invalid_commands_are_atomic
+PASS control_macro_expansion_conflicts_and_atomic_fanout
+PASS control_host_priority_stable_slot_manual_reject_and_scene_preserves
+PASS control_stomp_temporary_reset_scene_and_legacy_event_smoothing
+PASS control_limits_unknown_ids_bad_range_curve_and_versions
+PASS control_same_rig_migrates_latest_values_scene_sources_and_stomp
+PASS control_replacement_defaults_preserves_latest_host_or_explicit_adoption
+PASS control_restore_targets_and_physical_reconnect_policy
+PASS control_audio_work_is_allocation_free_and_snapshots_are_atomic
+PASS control_replacement_does_not_apply_discarded_preset_host_map
+PASS control_new_parameter_uses_active_scene_binding_on_migration
+PASS control_deleted_host_target_keeps_invalid_address_and_stale_manual_rejects
+PASS control_same_rig_binding_change_requires_reprepare_and_macro_redirect_survives_retire
+PASS control_snapshot_allocation_failure_releases_pin_and_restore_stomp
+PASS control_pickup_initial_equality_acquires_and_offline_owner_needs_release
+PASS control_macro_host_conflict_rejects_whole_fanout_and_new_mapping_rejects_migration
+PASS control_acquired_owner_survives_disconnect_until_explicit_release
+PASS control_base_edits_preserve_all_scene_pickup_reachability
+PASS control_initial_hold_uses_saved_base_and_stale_source_wont_retarget_new_node
+PASS control_activation_migration_publish_and_raw_events_are_allocation_free
+PASS control_stomp_and_physical_bypass_overlap_rejected_before_audio
+PASS control_review_ignored_macro_target_metadata_is_bounded
+PASS control_review_same_rig_adopt_releases_old_host_and_retargets_slot
+PASS control_review_same_rig_adopt_reengages_physical_binding
+PASS control_review_semantically_invalid_host_stays_invalid_through_edit_and_restore
+PASS control_review_deleted_host_target_reappearance_does_not_revalidate
+PASS control_revision_exhaustion_rejects_commands_without_mutation
+PASS control_revision_exhaustion_rejects_raw_events_and_saturates_migration
+PASS control_macro_position_readback_restore_and_failed_fanout_are_atomic
+PASS control_macro_position_migrates_latest_compatible_id_only
+PASS control_physical_macro_position_remembers_source_and_host_suspension
+PASS control_macro_restore_rejects_invalid_readback_and_defaults_omitted
+PASS control_invalid_host_history_and_new_valid_slot_restore_together
+PASS control_host_duplicate_checks_only_resolved_valid_owners_but_always_slot_ids
+37 cases, 0 failures
+<end of output>
+Test time =   0.60 sec
+----------------------------------------------------------
+Test Passed.
+"core_control" end time: Nov 08 07:17 CST
+"core_control" time elapsed: 00:00:00
+----------------------------------------------------------
+
+13/17 Testing: core_state
+13/17 Test: core_state
+Command: "/Users/fc/Documents/bessel audio/bessel-main/build/core-tsan/bin/bessel_core_tests" "--group" "state"
+Directory: /Users/fc/Documents/bessel audio/bessel-main/build/core-tsan
+"core_state" start time: Nov 08 07:17 CST
+Output:
+----------------------------------------------------------
+PASS state_full_roundtrip_and_integrity
+PASS state_save_daw_capture_applied_only
+PASS state_identity_import_undo
+PASS state_sha_assets_atomic_real_readback
+PASS state_capture_updates_active_scene_without_mutating_original
+PASS state_rejects_duplicate_readback_and_null_identifiers
+PASS state_checked_payload_rejects_hostile_decode_before_allocation
+PASS state_canonicalization_and_macro_fanout_budget
+PASS state_macro_fanout_budget
+PASS state_atomic_preserves_foreign_colliding_temporary_file
+PASS state_sha_long_standard_vectors
+PASS state_copy_reserves_orphan_identities_and_generates_distinct_ids
+PASS state_orphan_host_target_validity_survives_persistence_and_identity
+PASS state_daw_macro_readback_roundtrip_and_rig_exclusion
+PASS state_daw_macro_readback_invalid_identity_and_position_reject
+PASS state_daw_macro_readback_decode_rejects_out_of_range_with_valid_checksum
+PASS state_owned_temporary_directory_cleans_up_after_assertion_exception
+PASS state_binding_identity_tuple_roundtrips_production_frame
+PASS state_binding_identity_exact_duplicates_and_invalid_components_reject
+PASS state_reverse_direct_binding_production_frame_roundtrip
+PASS state_reverse_macro_binding_production_frame_roundtrip
+21 cases, 0 failures
+<end of output>
+Test time =   0.92 sec
+----------------------------------------------------------
+Test Passed.
+"core_state" end time: Nov 08 07:17 CST
+"core_state" time elapsed: 00:00:00
+----------------------------------------------------------
+
+14/17 Testing: core_version
+14/17 Test: core_version
+Command: "/Users/fc/Documents/bessel audio/bessel-main/build/core-tsan/bin/bessel_core_tests" "--group" "version"
+Directory: /Users/fc/Documents/bessel audio/bessel-main/build/core-tsan
+"core_version" start time: Nov 08 07:17 CST
+Output:
+----------------------------------------------------------
+PASS version_strict_manifest_copy_and_future_rejection
+1 cases, 0 failures
+<end of output>
+Test time =   0.17 sec
+----------------------------------------------------------
+Test Passed.
+"core_version" end time: Nov 08 07:17 CST
+"core_version" time elapsed: 00:00:00
+----------------------------------------------------------
+
+15/17 Testing: core_control_integration
+15/17 Test: core_control_integration
+Command: "/Users/fc/Documents/bessel audio/bessel-main/build/core-tsan/bin/bessel_core_tests" "--group" "control_integration"
+Directory: /Users/fc/Documents/bessel audio/bessel-main/build/core-tsan
+"core_control_integration" start time: Nov 08 07:17 CST
+Output:
+----------------------------------------------------------
+PASS controlled_service_acceptance_is_pending_and_owns_unresolved_document
+PASS controlled_scene_atomicity_bounded_receipts_and_actual_audio
+PASS controlled_preparing_save_and_commit_migrate_latest_scene_host_stomp_values
+PASS controlled_replacement_host_preservation_adoption_and_raw_ownership
+PASS controlled_compile_asset_version_and_schema_failures_preserve_audio_and_draft
+PASS controlled_receipt_oom_and_shutdown_preserve_work_and_last_snapshot
+PASS controlled_deleted_target_keeps_invalid_host_identity_and_undo_adopts_valid_mapping
+PASS controlled_public_submission_rejects_mismatched_graph_and_parameter_semantics
+8 cases, 0 failures
+<end of output>
+Test time =   0.20 sec
+----------------------------------------------------------
+Test Passed.
+"core_control_integration" end time: Nov 08 07:17 CST
+"core_control_integration" time elapsed: 00:00:00
+----------------------------------------------------------
+
+16/17 Testing: offline_tools
+16/17 Test: offline_tools
+Command: "/opt/homebrew/Frameworks/Python.framework/Versions/3.14/bin/python3.14" "/Users/fc/Documents/bessel audio/bessel-main/tests/integration/test_render.py" "/Users/fc/Documents/bessel audio/bessel-main/build/core-tsan/bin/bessel_render" "/Users/fc/Documents/bessel audio/bessel-main"
+Directory: /Users/fc/Documents/bessel audio/bessel-main/build/core-tsan
+"offline_tools" start time: Nov 08 07:17 CST
+Output:
+----------------------------------------------------------
+test_compare (__main__.Tools.test_compare) ... ok
+test_generators (__main__.Tools.test_generators) ... ok
+test_help_and_usage (__main__.Tools.test_help_and_usage) ... ok
+test_identity_float_pcm_and_metadata (__main__.Tools.test_identity_float_pcm_and_metadata) ... ok
+test_immutable_report_preserves_both_old_files (__main__.Tools.test_immutable_report_preserves_both_old_files) ... ok
+test_invalid_utf8_rig_preserves_old_files (__main__.Tools.test_invalid_utf8_rig_preserves_old_files) ... ok
+test_json_paths_and_zero_frames (__main__.Tools.test_json_paths_and_zero_frames) ... ok
+test_nonfinite_output_preserves_files (__main__.Tools.test_nonfinite_output_preserves_files) ... ok
+test_numeric_limits_and_duplicate_options (__main__.Tools.test_numeric_limits_and_duplicate_options) ... ok
+test_rejections_preserve_outputs (__main__.Tools.test_rejections_preserve_outputs) ... ok
+test_report_write_failure_preserves_output (__main__.Tools.test_report_write_failure_preserves_output) ... ok
+test_routing_order_parallel_and_delay (__main__.Tools.test_routing_order_parallel_and_delay) ... ok
+test_sanitize_and_test_module_gate (__main__.Tools.test_sanitize_and_test_module_gate) ... ok
+test_unicode_text_and_invalid_utf8_path (__main__.Tools.test_unicode_text_and_invalid_utf8_path) ... ok
+test_wav_validation_without_core (__main__.Tools.test_wav_validation_without_core) ... ok
+
+----------------------------------------------------------------------
+Ran 15 tests in 16.853s
+
+OK
+<end of output>
+Test time =  16.91 sec
+----------------------------------------------------------
+Test Passed.
+"offline_tools" end time: Nov 08 07:17 CST
+"offline_tools" time elapsed: 00:00:16
+----------------------------------------------------------
+
+17/17 Testing: state_process
+17/17 Test: state_process
+Command: "/opt/homebrew/Frameworks/Python.framework/Versions/3.14/bin/python3.14" "/Users/fc/Documents/bessel audio/bessel-main/tests/integration/test_state_process.py" "/Users/fc/Documents/bessel audio/bessel-main/build/core-tsan/bin/bessel_state_probe"
+Directory: /Users/fc/Documents/bessel audio/bessel-main/build/core-tsan
+"state_process" start time: Nov 08 07:17 CST
+Output:
+----------------------------------------------------------
+....
+----------------------------------------------------------------------
+Ran 4 tests in 2.132s
+
+OK
+<end of output>
+Test time =   2.19 sec
+----------------------------------------------------------
+Test Passed.
+"state_process" end time: Nov 08 07:17 CST
+"state_process" time elapsed: 00:00:02
+----------------------------------------------------------
+
+End testing: Nov 08 07:17 CST
+
+blocks =   0.18 sec*proc
+
+control =   0.60 sec*proc
+
+control_integration =   0.20 sec*proc
+
+graph =   0.17 sec*proc
+
+guard =   0.16 sec*proc
+
+latency =   0.17 sec*proc
+
+parameters =   0.17 sec*proc
+
+process =   2.35 sec*proc
+
+queue =   0.22 sec*proc
+
+service =   0.17 sec*proc
+
+smoke =  17.54 sec*proc
+
+state =   3.10 sec*proc
+
+stress =   4.17 sec*proc
+
+tools =  16.91 sec*proc
+
+transaction =   0.18 sec*proc
+
+version =   0.17 sec*proc
+

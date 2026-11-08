@@ -1,0 +1,33 @@
+STDOUT
+[  7%] Building CXX object CMakeFiles/bessel_core.dir/src/modules/utility/modules.cpp.o
+[ 15%] Building CXX object CMakeFiles/bessel_core.dir/src/engine/core.cpp.o
+[ 23%] Linking CXX static library libbessel_core.a
+[ 23%] Built target bessel_core
+[ 30%] Building CXX object CMakeFiles/bessel_core_tests.dir/tests/unit/block_test.cpp.o
+[ 53%] Building CXX object CMakeFiles/bessel_core_tests.dir/tests/unit/graph_test.cpp.o
+[ 53%] Building CXX object CMakeFiles/bessel_render.dir/tools/render/main.cpp.o
+[ 53%] Building CXX object CMakeFiles/bessel_core_tests.dir/tests/test_main.cpp.o
+[ 61%] Linking CXX executable bin/bessel_render
+[ 69%] Building CXX object CMakeFiles/bessel_core_tests.dir/tests/unit/latency_test.cpp.o
+[ 69%] Built target bessel_render
+[ 76%] Building CXX object CMakeFiles/bessel_core_tests.dir/tests/unit/parameter_test.cpp.o
+[ 84%] Building CXX object CMakeFiles/bessel_core_tests.dir/tests/unit/process_test.cpp.o
+[ 92%] Building CXX object CMakeFiles/bessel_core_tests.dir/tests/unit/smoke_test.cpp.o
+[100%] Linking CXX executable bin/bessel_core_tests
+[100%] Built target bessel_core_tests
+
+STDERR
+/Users/fc/Documents/bessel audio/bessel-main/tests/unit/process_test.cpp:47:39: warning: missing field 'nodes' initializer [-Wmissing-field-initializers]
+   47 |     RigDocument rig{"allocation-probe"};
+      |                                       ^
+/Users/fc/Documents/bessel audio/bessel-main/tests/unit/process_test.cpp:71:36: warning: missing field 'nodes' initializer [-Wmissing-field-initializers]
+   71 |     RigDocument rig{"swap-channels"};
+      |                                    ^
+/Users/fc/Documents/bessel audio/bessel-main/tests/unit/process_test.cpp:87:33: warning: missing field 'nodes' initializer [-Wmissing-field-initializers]
+   87 |     RigDocument rig{"null-input"};
+      |                                 ^
+/Users/fc/Documents/bessel audio/bessel-main/tests/unit/smoke_test.cpp:11:37: warning: missing field 'nodes' initializer [-Wmissing-field-initializers]
+   11 |     RigDocument rig{"smoke-identity"};
+      |                                     ^
+3 warnings generated.
+1 warning generated.

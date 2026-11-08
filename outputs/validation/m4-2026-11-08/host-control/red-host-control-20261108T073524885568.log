@@ -1,0 +1,13 @@
+STDOUT
+PASS host_values_revision_exhaustion_rejects_without_mutation
+9 cases, 8 failures
+
+STDERR
+FAIL host_values_drive_real_gain_ramp_and_discrete_bypass: /Users/fc/Documents/bessel audio/bessel-main/tests/unit/host_control_test.cpp:83: expected 1.01562, actual 1, tolerance 1e-06
+FAIL host_values_preserve_host_priority_and_takeover_suspension: /Users/fc/Documents/bessel audio/bessel-main/tests/unit/host_control_test.cpp:116: expected 3, actual 1, tolerance 0
+FAIL host_values_unbound_and_invalid_identity_memory_have_distinct_outcomes: /Users/fc/Documents/bessel audio/bessel-main/tests/unit/host_control_test.cpp:136: c->applyHostValue({6, .4f}) == HostValueOutcome::unbound
+FAIL host_values_apply_after_same_rig_commit_to_new_actual_mapping: /Users/fc/Documents/bessel audio/bessel-main/tests/unit/host_control_test.cpp:189: block.applied.requestId == pending.ticket.requestId
+FAIL host_values_zero_invalid_and_stopped_blocks_never_consume: /Users/fc/Documents/bessel audio/bessel-main/tests/unit/host_control_test.cpp:205: original.requestId == pending.ticket.requestId
+FAIL host_values_bounded_excess_disabled_unbound_and_invalid_accounting: /Users/fc/Documents/bessel audio/bessel-main/tests/unit/host_control_test.cpp:227: expected 2, actual 1, tolerance 0
+FAIL host_values_legacy_and_empty_graph_reject_and_count_all: /Users/fc/Documents/bessel audio/bessel-main/tests/unit/host_control_test.cpp:253: e.stats().invalidEvents == 2
+FAIL audio_applied_tracks_actual_identity_revision_latency_and_tail: /Users/fc/Documents/bessel audio/bessel-main/tests/unit/host_control_test.cpp:284: actual.requestId == pending.ticket.requestId && actual.generation == 1

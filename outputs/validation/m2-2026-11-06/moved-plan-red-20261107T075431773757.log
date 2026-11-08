@@ -1,0 +1,5 @@
+STDOUT
+1 cases, 1 failures
+
+STDERR
+FAIL transaction_moved_from_plan_is_rejected_and_running_audio_survives: /Users/fc/Documents/bessel audio/bessel-main/tests/unit/transaction_test.cpp:229: e.submitPrepared(next.ticket, std::move(empty)) == RequestOutcome::rejected

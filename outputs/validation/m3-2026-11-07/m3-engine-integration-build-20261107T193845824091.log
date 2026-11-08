@@ -1,0 +1,31 @@
+STDOUT
+[  3%] Building CXX object CMakeFiles/bessel_core.dir/src/application/rig_service.cpp.o
+[  6%] Building CXX object CMakeFiles/bessel_core.dir/src/control/control_runtime.cpp.o
+[ 10%] Building CXX object CMakeFiles/bessel_core.dir/src/engine/realtime_engine.cpp.o
+[ 13%] Building CXX object CMakeFiles/bessel_core.dir/src/persistence/state_codec.cpp.o
+[ 17%] Linking CXX static library libbessel_core.a
+[ 27%] Built target bessel_core
+[ 31%] Linking CXX executable bin/bessel_render
+[ 41%] Built target bessel_render
+[ 48%] Building CXX object CMakeFiles/bessel_core_tests.dir/tests/integration/state_codec_test.cpp.o
+[ 48%] Building CXX object CMakeFiles/bessel_core_tests.dir/tests/integration/control_integration_test.cpp.o
+[ 51%] Building CXX object CMakeFiles/bessel_core_tests.dir/tests/integration/version_test.cpp.o
+[ 55%] Building CXX object CMakeFiles/bessel_core_tests.dir/tests/stress/lifecycle_test.cpp.o
+[ 58%] Building CXX object CMakeFiles/bessel_core_tests.dir/tests/unit/control_test.cpp.o
+[ 62%] Building CXX object CMakeFiles/bessel_core_tests.dir/tests/unit/rig_service_test.cpp.o
+[ 65%] Building CXX object CMakeFiles/bessel_core_tests.dir/tests/unit/transaction_test.cpp.o
+[ 68%] Linking CXX executable bin/bessel_core_tests
+
+STDERR
+Undefined symbols for architecture arm64:
+  "bessel::RuntimePlan::matchesDocument(bessel::RigDocument const&) const", referenced from:
+      bessel::RealtimeEngine::ControlHandle::submitControlled(bessel::PlanTicket, std::__1::unique_ptr<bessel::RuntimePlan, std::__1::default_delete<bessel::RuntimePlan>>, std::__1::unique_ptr<bessel::PreparedControl, std::__1::default_delete<bessel::PreparedControl>>) const in libbessel_core.a[5](realtime_engine.cpp.o)
+  "bessel::RuntimePlan::parameterCatalog() const", referenced from:
+      bessel::RigService::beginPreset(bessel::RigPreset, bessel::DeviceProfile, unsigned long long, bessel::RigLoadMode, std::__1::optional<bessel::ControlFrame>, bool)::$_0::operator()() const in libbessel_core.a[2](rig_service.cpp.o)
+  "bessel::RuntimePlan::matchesParameterCatalog(std::__1::span<bessel::ParameterSpec const, 18446744073709551615ul>) const", referenced from:
+      bessel::RealtimeEngine::ControlHandle::submitControlled(bessel::PlanTicket, std::__1::unique_ptr<bessel::RuntimePlan, std::__1::default_delete<bessel::RuntimePlan>>, std::__1::unique_ptr<bessel::PreparedControl, std::__1::default_delete<bessel::PreparedControl>>) const in libbessel_core.a[5](realtime_engine.cpp.o)
+ld: symbol(s) not found for architecture arm64
+clang++: error: linker command failed with exit code 1 (use -v to see invocation)
+make[2]: *** [bin/bessel_core_tests] Error 1
+make[1]: *** [CMakeFiles/bessel_core_tests.dir/all] Error 2
+make: *** [all] Error 2

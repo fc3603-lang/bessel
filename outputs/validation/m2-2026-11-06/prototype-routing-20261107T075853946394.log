@@ -1,0 +1,4 @@
+STDOUT
+PASS: eight I/O endpoints; four parallel lanes; forbidden crossing refusal; no node penetration; Cab/Amp signal swap; no push; reversible identity; structural port guard; sequence 3 accepted / 3 retained
+
+STDERR

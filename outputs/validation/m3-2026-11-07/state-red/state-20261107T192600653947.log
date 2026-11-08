@@ -1,0 +1,8 @@
+STDOUT
+4 cases, 4 failures
+
+STDERR
+FAIL state_full_roundtrip_and_integrity: /Users/fc/Documents/bessel audio/bessel-main/tests/integration/state_codec_test.cpp:12: e
+FAIL state_save_daw_capture_applied_only: /Users/fc/Documents/bessel audio/bessel-main/tests/integration/state_codec_test.cpp:18: save.graph.nodes[0].gain==.6f
+FAIL state_identity_import_undo: /Users/fc/Documents/bessel audio/bessel-main/tests/integration/state_codec_test.cpp:22: moved
+FAIL state_sha_assets_atomic_real_readback: /Users/fc/Documents/bessel audio/bessel-main/tests/integration/state_codec_test.cpp:25: sha256("")=="e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"

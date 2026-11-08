@@ -1,0 +1,18 @@
+{
+  "cwd": "/Users/fc/Documents/bessel audio/bessel-main",
+  "scope": "Final read-only review after cancellation CAS-failure outcome mapping fix. Three standalone replay logs predate only that one-line mapping change; replay behavior is unaffected. Final complete matrix belongs to controller.",
+  "sha256": {
+    "src/engine/core.cpp": "243a86787794594f415a59f263958cb50c38b90443d33496dca55f4f7fdfdae8",
+    "src/engine/realtime_engine.cpp": "4e6ba1f36a5d1d563dac36b76ad38f26c4d67dbdd8003028e34d8f7b93d36b81",
+    "src/engine/realtime_guard.cpp": "2e99af9cbb7dbc5bc9861eabcbaa5bb030ea544f83991057198c0ac35f8540d5",
+    "src/application/rig_service.cpp": "b84b83661569eb2b765e191bea7a879d6de0184d3421313279e0a6325422be09",
+    "include/bessel/engine/engine.hpp": "4cb5c6f0e0339982d2afc9d5763ea6189b0c5998c13555438d852105bb7b8453",
+    "include/bessel/engine/realtime_engine.hpp": "bccc0ab831f4d80a1598cbd4c509ded8bc8e8b3e8f73ec1b033cc959f2844e5b",
+    "include/bessel/application/rig_service.hpp": "b654a25963d213260839ff57913594a92be6c8056b543e426bc5e3e1ebee90aa",
+    "include/bessel/engine/detail/spsc_queue.hpp": "9cc8cce44b1607460fc27736f8ab682a0920bef3bd16f3127470eecd99cd6e12",
+    "include/bessel/engine/realtime_guard.hpp": "7c3fcc9864d7d88a0fda22907b44ef410d68694663a45b8b96af27653757aed3",
+    "tests/unit/transaction_test.cpp": "4dfcece471bc5f521f175ac00e746ec0be66b3c8b7e513d41176565f3a7ab855",
+    "tests/unit/rig_service_test.cpp": "72bb472fbb747ab85e4d792601e33ac2dfab5fbb0a2925f9e53afc488bfb7e02",
+    "tests/stress/lifecycle_test.cpp": "25bbf45add595f086bf649e96dfaed08a63da7f1eb867205593fc3848169064b"
+  }
+}
