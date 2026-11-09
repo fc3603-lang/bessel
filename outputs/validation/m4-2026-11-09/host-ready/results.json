@@ -1,0 +1,21 @@
+{
+  "commands": 1,
+  "allExpected": true,
+  "records": [
+    {
+      "label": "fixture-readback",
+      "command": [
+        "python3",
+        "outputs/validation/m4-2026-11-09/host-ready/validate-fixtures.py"
+      ],
+      "cwd": "/Users/fc/Documents/bessel audio/bessel-main",
+      "startedAt": "2026-11-09T03:52:53.586704+08:00",
+      "durationSeconds": 0.289909,
+      "exitCode": 0,
+      "expectedExitCode": 0,
+      "matchedExpectedExit": true,
+      "log": "fixture-readback-20261109T035253586704.log",
+      "logSha256": "b315ad75a917acbff5c56a9127e3dc10fcb2564231a3d731b406893b1e1550ca"
+    }
+  ]
+}

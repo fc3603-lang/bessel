@@ -1,0 +1,25 @@
+[
+  {
+    "argv": [
+      "/usr/bin/xattr",
+      "-d",
+      "com.apple.FinderInfo",
+      "build/m4-processor/adapters/juce/bessel_plugin_artefacts/Debug/AU/BESSEL Development.component"
+    ],
+    "exitCode": 0,
+    "stderr": ""
+  },
+  {
+    "argv": [
+      "/usr/bin/codesign",
+      "--force",
+      "--sign",
+      "-",
+      "--timestamp=none",
+      "build/m4-processor/adapters/juce/bessel_plugin_artefacts/Debug/AU/BESSEL Development.component"
+    ],
+    "exitCode": 1,
+    "stdout": "",
+    "stderr": "build/m4-processor/adapters/juce/bessel_plugin_artefacts/Debug/AU/BESSEL Development.component: replacing existing signature\nbuild/m4-processor/adapters/juce/bessel_plugin_artefacts/Debug/AU/BESSEL Development.component: resource fork, Finder information, or similar detritus not allowed\n"
+  }
+]

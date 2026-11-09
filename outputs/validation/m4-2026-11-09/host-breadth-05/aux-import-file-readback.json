@@ -1,0 +1,44 @@
+{
+  "recordedAt": "2026-11-09T13:23:32.805277+00:00",
+  "scope": "disk media copy only; does not prove timeline region uses this file or sidechain connection",
+  "files": [
+    {
+      "path": "outputs/validation/m4-2026-11-09/host-breadth-05/aux-96000-input.wav",
+      "sha256": "49bbd2d15d8bf5d3e6029a4a69d5f904f25503eb8d9879fe64233772cd50cbb6",
+      "chunks": [
+        {
+          "tag": "fmt ",
+          "bytes": 16
+        },
+        {
+          "tag": "data",
+          "bytes": 768000
+        }
+      ],
+      "dataSha256": "4628970f5bea69e4b10b12c33fb2c87fb7be0a4b6ca31511877bd9f48d1a4ca9",
+      "frames": 96000,
+      "everySampleMatches": true
+    },
+    {
+      "path": "outputs/validation/m4-2026-11-09/logic-session-01/BESSEL-Logic-Aux-96k.logicx/Media/Audio Files/aux-96000-input.wav",
+      "sha256": "21e0d4ab74ed0216a6c6b4d71a9cdd97491c5ce08f2fd473f2fdce665997670a",
+      "chunks": [
+        {
+          "tag": "fmt ",
+          "bytes": 16
+        },
+        {
+          "tag": "data",
+          "bytes": 768000
+        },
+        {
+          "tag": "LGWV",
+          "bytes": 758
+        }
+      ],
+      "dataSha256": "4628970f5bea69e4b10b12c33fb2c87fb7be0a4b6ca31511877bd9f48d1a4ca9",
+      "frames": 96000,
+      "everySampleMatches": true
+    }
+  ]
+}

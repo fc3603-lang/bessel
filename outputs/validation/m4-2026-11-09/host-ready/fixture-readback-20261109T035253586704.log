@@ -1,0 +1,4 @@
+STDOUT
+PASS 12 WAV hashes/metadata/actual samples; CLI comparison 4 positive + 4 negative cases
+
+STDERR

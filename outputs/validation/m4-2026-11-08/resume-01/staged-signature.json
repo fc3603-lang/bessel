@@ -1,0 +1,77 @@
+[
+  {
+    "argv": [
+      "/usr/bin/codesign",
+      "--force",
+      "--sign",
+      "-",
+      "--timestamp=none",
+      "/private/tmp/bessel-m4-stage-20261108-debug/BESSEL Development.component"
+    ],
+    "exitCode": 0,
+    "stdout": "",
+    "stderr": "/private/tmp/bessel-m4-stage-20261108-debug/BESSEL Development.component: replacing existing signature\n"
+  },
+  {
+    "argv": [
+      "/usr/bin/codesign",
+      "--verify",
+      "--deep",
+      "--strict",
+      "/private/tmp/bessel-m4-stage-20261108-debug/BESSEL Development.component"
+    ],
+    "exitCode": 0,
+    "stdout": "",
+    "stderr": ""
+  },
+  {
+    "argv": [
+      "/usr/bin/codesign",
+      "--force",
+      "--sign",
+      "-",
+      "--timestamp=none",
+      "/private/tmp/bessel-m4-stage-20261108-debug/BESSEL Development.vst3"
+    ],
+    "exitCode": 0,
+    "stdout": "",
+    "stderr": "/private/tmp/bessel-m4-stage-20261108-debug/BESSEL Development.vst3: replacing existing signature\n"
+  },
+  {
+    "argv": [
+      "/usr/bin/codesign",
+      "--verify",
+      "--deep",
+      "--strict",
+      "/private/tmp/bessel-m4-stage-20261108-debug/BESSEL Development.vst3"
+    ],
+    "exitCode": 0,
+    "stdout": "",
+    "stderr": ""
+  },
+  {
+    "argv": [
+      "/usr/bin/codesign",
+      "--force",
+      "--sign",
+      "-",
+      "--timestamp=none",
+      "/private/tmp/bessel-m4-stage-20261108-debug/BESSEL Development.app"
+    ],
+    "exitCode": 0,
+    "stdout": "",
+    "stderr": "/private/tmp/bessel-m4-stage-20261108-debug/BESSEL Development.app: replacing existing signature\n"
+  },
+  {
+    "argv": [
+      "/usr/bin/codesign",
+      "--verify",
+      "--deep",
+      "--strict",
+      "/private/tmp/bessel-m4-stage-20261108-debug/BESSEL Development.app"
+    ],
+    "exitCode": 0,
+    "stdout": "",
+    "stderr": ""
+  }
+]

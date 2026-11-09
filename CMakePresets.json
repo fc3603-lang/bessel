@@ -59,6 +59,22 @@
       "cacheVariables": {
         "CMAKE_BUILD_TYPE": "Release"
       }
+    },
+    {
+      "name": "desktop-macos-asan",
+      "inherits": "desktop-macos-debug",
+      "binaryDir": "${sourceDir}/build/desktop-macos-asan",
+      "cacheVariables": {
+        "BESSEL_SANITIZER": "address"
+      }
+    },
+    {
+      "name": "desktop-macos-tsan",
+      "inherits": "desktop-macos-debug",
+      "binaryDir": "${sourceDir}/build/desktop-macos-tsan",
+      "cacheVariables": {
+        "BESSEL_SANITIZER": "thread"
+      }
     }
   ],
   "buildPresets": [
@@ -90,6 +106,16 @@
     {
       "name": "desktop-macos-release",
       "configurePreset": "desktop-macos-release",
+      "jobs": 4
+    },
+    {
+      "name": "desktop-macos-asan",
+      "configurePreset": "desktop-macos-asan",
+      "jobs": 4
+    },
+    {
+      "name": "desktop-macos-tsan",
+      "configurePreset": "desktop-macos-tsan",
       "jobs": 4
     }
   ],
@@ -147,6 +173,26 @@
     {
       "name": "desktop-macos-release",
       "configurePreset": "desktop-macos-release",
+      "output": {
+        "outputOnFailure": true
+      },
+      "execution": {
+        "noTestsAction": "error"
+      }
+    },
+    {
+      "name": "desktop-macos-asan",
+      "configurePreset": "desktop-macos-asan",
+      "output": {
+        "outputOnFailure": true
+      },
+      "execution": {
+        "noTestsAction": "error"
+      }
+    },
+    {
+      "name": "desktop-macos-tsan",
+      "configurePreset": "desktop-macos-tsan",
       "output": {
         "outputOnFailure": true
       },

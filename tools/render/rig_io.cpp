@@ -1,5 +1,6 @@
 #include "rig_io.hpp"
 #include "text.hpp"
+#include "number.hpp"
 #include <charconv>
 #include <cmath>
 #include <fstream>
@@ -10,14 +11,10 @@
 namespace offline {
 namespace {
 template <class T> T number(const std::string &s) {
-    T v{};
-    auto [end, ec] = std::from_chars(s.data(), s.data() + s.size(), v);
-    if (ec != std::errc{} || end != s.data() + s.size())
+    const auto value = parseNumber<T>(s);
+    if (!value)
         throw std::runtime_error("invalid number: " + s);
-    if constexpr (std::is_floating_point_v<T>)
-        if (!std::isfinite(v))
-            throw std::runtime_error("non-finite rig value");
-    return v;
+    return *value;
 }
 std::pair<std::string, std::string> endpoint(const std::string &s) {
     auto p = s.find(':');

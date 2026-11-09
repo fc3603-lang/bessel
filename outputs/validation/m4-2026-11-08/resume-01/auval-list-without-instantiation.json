@@ -1,0 +1,10 @@
+{
+  "command": [
+    "/usr/bin/auval",
+    "-l"
+  ],
+  "exitCode": 0,
+  "timedOut": false,
+  "seconds": 0.02032095892354846,
+  "ownedProcessStopped": true
+}

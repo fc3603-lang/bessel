@@ -1,0 +1,4 @@
+STDOUT
+[{"file": "BESSEL-source-host05.zip", "bytes": 515131, "sha256": "c83cd198991b65313877ea0bb1c7c98e2cc56bfb6c90101273aac27498b01e8d", "members": 143, "scope": "current source/docs; no build outputs or JUCE dependency tree; rebuild with locked acquisition instructions"}, {"file": "BESSEL-validation-history-host05.zip", "bytes": 28970199, "sha256": "365f1aa8e7d53365747173d63a1f8519a64eeb5d1ef8fb39ac92c54dfbbd707a", "members": 1995, "scope": "all local validation and implementation/review records except older ZIP archives, caches and this archive; saved on-disk Logic projects, current aux is an unfinished preparation"}, {"file": "BESSEL-installed-AU-host05.zip", "bytes": 3843029, "sha256": "6e0c16d5ec09abb84811f35634df5baac5c3ccd80a272653e4a54ad82e54c0cb", "members": 4, "scope": "exact installed internal development AU, not a released/notarized product; no automatic install"}]
+
+STDERR

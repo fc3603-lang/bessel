@@ -1,0 +1,23 @@
+STDOUT
+
+STDERR
+test_compare (__main__.Tools.test_compare) ... ok
+test_generators (__main__.Tools.test_generators) ... ok
+test_help_and_usage (__main__.Tools.test_help_and_usage) ... ok
+test_identity_float_pcm_and_metadata (__main__.Tools.test_identity_float_pcm_and_metadata) ... ok
+test_immutable_report_preserves_both_old_files (__main__.Tools.test_immutable_report_preserves_both_old_files) ... ok
+test_invalid_utf8_rig_preserves_old_files (__main__.Tools.test_invalid_utf8_rig_preserves_old_files) ... ok
+test_json_paths_and_zero_frames (__main__.Tools.test_json_paths_and_zero_frames) ... ok
+test_nonfinite_output_preserves_files (__main__.Tools.test_nonfinite_output_preserves_files) ... ok
+test_numeric_limits_and_duplicate_options (__main__.Tools.test_numeric_limits_and_duplicate_options) ... ok
+test_rejections_preserve_outputs (__main__.Tools.test_rejections_preserve_outputs) ... ok
+test_report_write_failure_preserves_output (__main__.Tools.test_report_write_failure_preserves_output) ... ok
+test_routing_order_parallel_and_delay (__main__.Tools.test_routing_order_parallel_and_delay) ... ok
+test_sanitize_and_test_module_gate (__main__.Tools.test_sanitize_and_test_module_gate) ... ok
+test_unicode_text_and_invalid_utf8_path (__main__.Tools.test_unicode_text_and_invalid_utf8_path) ... ok
+test_wav_validation_without_core (__main__.Tools.test_wav_validation_without_core) ... ok
+
+----------------------------------------------------------------------
+Ran 15 tests in 15.285s
+
+OK

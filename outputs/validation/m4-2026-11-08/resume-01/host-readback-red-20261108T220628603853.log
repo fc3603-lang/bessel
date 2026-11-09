@@ -1,0 +1,5 @@
+STDOUT
+1 cases, 1 failures
+
+STDERR
+FAIL host_audio_readback_tracks_occupied_values_and_never_allocates: /Users/fc/Documents/bessel audio/bessel-main/tests/unit/host_control_test.cpp:83: gain && *gain==.53125f

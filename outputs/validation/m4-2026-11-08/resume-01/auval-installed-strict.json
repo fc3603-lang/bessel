@@ -1,0 +1,14 @@
+{
+  "command": [
+    "/usr/bin/auval",
+    "-v",
+    "aufx",
+    "Bssl",
+    "Hnkl",
+    "-strict"
+  ],
+  "exitCode": 0,
+  "timedOut": false,
+  "seconds": 0.29404750000685453,
+  "ownedProcessStopped": true
+}

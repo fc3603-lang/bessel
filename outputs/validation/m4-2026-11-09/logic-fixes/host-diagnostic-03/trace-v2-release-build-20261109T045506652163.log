@@ -1,0 +1,41 @@
+STDOUT
+[  0%] Building VST3 manifest helper for bessel_plugin
+[  1%] Built target bessel_device_session
+[  5%] Built target bessel_core
+[  6%] Built target bessel_device_session_tests
+-- Configuring done (0.1s)
+[  7%] Built target bessel_desktop_contract
+[  8%] Built target bessel_host_state
+-- Generating done (0.0s)
+-- Build files have been written to: /Users/fc/Documents/bessel audio/bessel-main/build/desktop-macos-release/vst3_helpers/bessel_plugin
+[ 10%] Built target bessel_render
+[ 11%] Built target bessel_state_probe
+[ 13%] Built target bessel_host_contract_tests
+[ 14%] Built target bessel_host_state_tests
+[100%] Built target vst3_helper
+[ 22%] Built target bessel_core_tests
+[ 22%] Built target bessel_plugin_vst3_helper
+[ 23%] Building CXX object adapters/juce/CMakeFiles/bessel_plugin.dir/BesselProcessor.cpp.o
+[ 23%] Linking CXX static library "bessel_plugin_artefacts/Release/libBESSEL Development_SharedCode.a"
+[ 37%] Built target bessel_plugin
+[ 38%] Linking CXX CFBundle shared module "bessel_plugin_artefacts/Release/VST3/BESSEL Development.vst3/Contents/MacOS/BESSEL Development"
+[ 39%] Linking CXX CFBundle shared module "bessel_plugin_artefacts/Release/AU/BESSEL Development.component/Contents/MacOS/BESSEL Development"
+[ 55%] Built target bessel_standalone_support
+[ 60%] Built target bessel_plugin_AU
+-- Replacing invalid signature with ad-hoc signature
+removing moduleinfo.json
+creating /Users/fc/Documents/bessel audio/bessel-main/build/desktop-macos-release/adapters/juce/bessel_plugin_artefacts/Release/VST3/BESSEL Development.vst3/Contents/Resources/moduleinfo.json
+[ 64%] Built target bessel_plugin_VST3
+[ 64%] Linking CXX executable "bessel_standalone_artefacts/Release/BESSEL Development.app/Contents/MacOS/BESSEL Development"
+[ 79%] Built target bessel_standalone
+[ 79%] Linking CXX executable ../../bin/bessel_juce_processor_tests
+[ 95%] Built target bessel_juce_processor_tests
+{"exitCode": 0, "destination": "/private/var/folders/5n/pyt44xr55q33mrpqygcscc7c0000gn/T/bessel-desktop-bba1173360e6", "bundles": 3, "error": null}
+[ 95%] Built target bessel_desktop_stage
+[ 95%] Built target bessel_au_format_probe
+[100%] Built target bessel_format_tests
+
+STDERR
+make[3]: warning: jobserver unavailable: using -j1.  Add `+' to parent make rule.
+/Users/fc/Documents/bessel audio/bessel-main/build/desktop-macos-release/adapters/juce/bessel_plugin_artefacts/Release/VST3/BESSEL Development.vst3: code has no resources but signature indicates they must be present
+/Users/fc/Documents/bessel audio/bessel-main/build/desktop-macos-release/adapters/juce/bessel_plugin_artefacts/Release/VST3/BESSEL Development.vst3: replacing existing signature

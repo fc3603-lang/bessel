@@ -1,0 +1,34 @@
+{
+  "recordedAt": "2026-11-09T02:15:15.126460+00:00",
+  "archives": [
+    {
+      "file": "BESSEL-source-2026-11-09.zip",
+      "sha256": "58c6b413777a3c0ed3ca2e082bf5a5b6aea0ef9af083eafd09a7e8f6bc387562",
+      "bytes": 526616,
+      "files": 144,
+      "allEntriesReadBack": true
+    },
+    {
+      "file": "BESSEL-AU-sandbox-safe-candidate.zip",
+      "sha256": "e626e11bb82096257215a392e765cd8deb57d280b8707d5d507a226028415201",
+      "bytes": 3842968,
+      "files": 4,
+      "allEntriesReadBack": true
+    }
+  ],
+  "sourceOnlyArchiveExcludes": [
+    "build outputs and downloaded dependencies",
+    "raw validation history and complete conversation"
+  ],
+  "candidateInstalled": false,
+  "githubUpdated": false,
+  "candidateStageIdentity": {
+    "source": "/Users/fc/Documents/bessel audio/bessel-main/build/desktop-macos-release/adapters/juce/bessel_plugin_artefacts/Release/AU/BESSEL Development.component",
+    "path": "/private/var/folders/5n/pyt44xr55q33mrpqygcscc7c0000gn/T/bessel-desktop-bba1173360e6/BESSEL Development.component",
+    "bundleId": "com.hankeldsp.bessel.development",
+    "version": "0.1.0",
+    "sourceExecutableSha256": "93d6316fd05e56e6531a8270f2e0c3893d1ef29bbd387b3520659087c63b44f0",
+    "stagedExecutableSha256": "27bfc285dadd33a0ebaca34972780e2294f311fb31b48dc8effe5490484d1bd4",
+    "signatureVerified": true
+  }
+}

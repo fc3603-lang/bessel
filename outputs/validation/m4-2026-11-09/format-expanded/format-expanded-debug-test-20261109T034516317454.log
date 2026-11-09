@@ -1,0 +1,15 @@
+STDOUT
+Test project /Users/fc/Documents/bessel audio/bessel-main/build/desktop-macos-debug
+    Start 25: desktop_vst3_offline
+1/1 Test #25: desktop_vst3_offline .............   Passed    1.37 sec
+
+100% tests passed, 0 tests failed out of 1
+
+Label Time Summary:
+desktop    =   1.37 sec*proc (1 test)
+format     =   1.37 sec*proc (1 test)
+vst3       =   1.37 sec*proc (1 test)
+
+Total Test time (real) =   1.37 sec
+
+STDERR

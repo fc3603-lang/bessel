@@ -1,0 +1,37 @@
+{
+  "bessel_plugin": {
+    "debugDefinitions": [
+      "-DDEBUG=1",
+      "-D_DEBUG=1"
+    ],
+    "flags": "-g -std=c++20 -mmacosx-version-min=14.0 -fPIC -fvisibility=hidden -fvisibility-inlines-hidden -Wall -Wextra -Wpedantic -g -O0"
+  },
+  "bessel_standalone_support": {
+    "debugDefinitions": [
+      "-DDEBUG=1",
+      "-D_DEBUG=1"
+    ],
+    "flags": "-g -std=c++20 -mmacosx-version-min=14.0 -fPIC -Wall -Wextra -Wpedantic -g -O0"
+  },
+  "bessel_standalone": {
+    "debugDefinitions": [
+      "-DDEBUG=1",
+      "-D_DEBUG=1"
+    ],
+    "flags": "-g -std=c++20 -mmacosx-version-min=14.0 -Wall -Wextra -Wpedantic -g -O0"
+  },
+  "bessel_juce_processor_tests": {
+    "debugDefinitions": [
+      "-DDEBUG=1",
+      "-D_DEBUG=1"
+    ],
+    "flags": "-g -std=c++20 -mmacosx-version-min=14.0 -Wall -Wextra -Wpedantic"
+  },
+  "bessel_format_tests": {
+    "debugDefinitions": [
+      "-DDEBUG=1",
+      "-D_DEBUG=1"
+    ],
+    "flags": "-g -std=c++20 -mmacosx-version-min=14.0 -Wall -Wextra -Wpedantic"
+  }
+}

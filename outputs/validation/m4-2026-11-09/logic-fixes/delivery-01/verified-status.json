@@ -1,0 +1,290 @@
+{
+  "recordedAt": "2026-11-08T20:31:57.441691+00:00",
+  "readback": "PASS",
+  "desktopPresets": 4,
+  "ctestGroupsPerPreset": 26,
+  "buildInputDrift": [],
+  "coreRelevantInputDrift": [],
+  "signedBundlesReadBack": 13,
+  "auProbePresetsPassed": 4,
+  "installedAuMatchesUpdatedReceipt": true,
+  "originalLogicUnity": "PASS maxAbsError0",
+  "originalLogicHalf": "FAIL retained",
+  "updatedLogicHalfAndReopen": "PENDING; Mac locked after exact text entry",
+  "fullM4": "PENDING",
+  "githubSnapshotIncludesTheseChanges": false,
+  "signatureChecks": [
+    {
+      "argv": [
+        "/usr/bin/codesign",
+        "--verify",
+        "--deep",
+        "--strict",
+        "/private/var/folders/5n/pyt44xr55q33mrpqygcscc7c0000gn/T/bessel-desktop-e4ede9a91593/BESSEL Development.component"
+      ],
+      "exitCode": 0,
+      "stdout": "",
+      "stderr": ""
+    },
+    {
+      "argv": [
+        "/usr/bin/codesign",
+        "--verify",
+        "--deep",
+        "--strict",
+        "/private/var/folders/5n/pyt44xr55q33mrpqygcscc7c0000gn/T/bessel-desktop-e4ede9a91593/BESSEL Development.vst3"
+      ],
+      "exitCode": 0,
+      "stdout": "",
+      "stderr": ""
+    },
+    {
+      "argv": [
+        "/usr/bin/codesign",
+        "--verify",
+        "--deep",
+        "--strict",
+        "/private/var/folders/5n/pyt44xr55q33mrpqygcscc7c0000gn/T/bessel-desktop-e4ede9a91593/BESSEL Development.app"
+      ],
+      "exitCode": 0,
+      "stdout": "",
+      "stderr": ""
+    },
+    {
+      "argv": [
+        "/usr/bin/codesign",
+        "--verify",
+        "--deep",
+        "--strict",
+        "/private/var/folders/5n/pyt44xr55q33mrpqygcscc7c0000gn/T/bessel-desktop-bba1173360e6/BESSEL Development.component"
+      ],
+      "exitCode": 0,
+      "stdout": "",
+      "stderr": ""
+    },
+    {
+      "argv": [
+        "/usr/bin/codesign",
+        "--verify",
+        "--deep",
+        "--strict",
+        "/private/var/folders/5n/pyt44xr55q33mrpqygcscc7c0000gn/T/bessel-desktop-bba1173360e6/BESSEL Development.vst3"
+      ],
+      "exitCode": 0,
+      "stdout": "",
+      "stderr": ""
+    },
+    {
+      "argv": [
+        "/usr/bin/codesign",
+        "--verify",
+        "--deep",
+        "--strict",
+        "/private/var/folders/5n/pyt44xr55q33mrpqygcscc7c0000gn/T/bessel-desktop-bba1173360e6/BESSEL Development.app"
+      ],
+      "exitCode": 0,
+      "stdout": "",
+      "stderr": ""
+    },
+    {
+      "argv": [
+        "/usr/bin/codesign",
+        "--verify",
+        "--deep",
+        "--strict",
+        "/private/var/folders/5n/pyt44xr55q33mrpqygcscc7c0000gn/T/bessel-desktop-3a538c64af5d/BESSEL Development.component"
+      ],
+      "exitCode": 0,
+      "stdout": "",
+      "stderr": ""
+    },
+    {
+      "argv": [
+        "/usr/bin/codesign",
+        "--verify",
+        "--deep",
+        "--strict",
+        "/private/var/folders/5n/pyt44xr55q33mrpqygcscc7c0000gn/T/bessel-desktop-3a538c64af5d/BESSEL Development.vst3"
+      ],
+      "exitCode": 0,
+      "stdout": "",
+      "stderr": ""
+    },
+    {
+      "argv": [
+        "/usr/bin/codesign",
+        "--verify",
+        "--deep",
+        "--strict",
+        "/private/var/folders/5n/pyt44xr55q33mrpqygcscc7c0000gn/T/bessel-desktop-3a538c64af5d/BESSEL Development.app"
+      ],
+      "exitCode": 0,
+      "stdout": "",
+      "stderr": ""
+    },
+    {
+      "argv": [
+        "/usr/bin/codesign",
+        "--verify",
+        "--deep",
+        "--strict",
+        "/private/var/folders/5n/pyt44xr55q33mrpqygcscc7c0000gn/T/bessel-desktop-d668fdb320bc/BESSEL Development.component"
+      ],
+      "exitCode": 0,
+      "stdout": "",
+      "stderr": ""
+    },
+    {
+      "argv": [
+        "/usr/bin/codesign",
+        "--verify",
+        "--deep",
+        "--strict",
+        "/private/var/folders/5n/pyt44xr55q33mrpqygcscc7c0000gn/T/bessel-desktop-d668fdb320bc/BESSEL Development.vst3"
+      ],
+      "exitCode": 0,
+      "stdout": "",
+      "stderr": ""
+    },
+    {
+      "argv": [
+        "/usr/bin/codesign",
+        "--verify",
+        "--deep",
+        "--strict",
+        "/private/var/folders/5n/pyt44xr55q33mrpqygcscc7c0000gn/T/bessel-desktop-d668fdb320bc/BESSEL Development.app"
+      ],
+      "exitCode": 0,
+      "stdout": "",
+      "stderr": ""
+    },
+    {
+      "argv": [
+        "/usr/bin/codesign",
+        "--verify",
+        "--deep",
+        "--strict",
+        "/Users/fc/Library/Audio/Plug-Ins/Components/BESSEL Development.component"
+      ],
+      "exitCode": 0,
+      "stdout": "",
+      "stderr": ""
+    }
+  ],
+  "evidenceHashes": {
+    "outputs/validation/m4-2026-11-09/logic-fixes/full-matrix/commands.jsonl": "a05508c488fd1b1f5c2aca1b6f15a0f3bd21007d7397880ddb362eb3bf7b7899",
+    "outputs/validation/m4-2026-11-09/logic-fixes/full-matrix/desktop-macos-asan-build-20261109T042042619332.log": "522a8e477ef29cb0024fc23e2f3e6061d25818874b6aabc1f2b84dd7b9bccbe0",
+    "outputs/validation/m4-2026-11-09/logic-fixes/full-matrix/desktop-macos-asan-configure-20261109T042040308892.log": "50d2a4c03f8c74cf7a047632dc101fa80fd1aeb834614bcccf8ac54bd79a6987",
+    "outputs/validation/m4-2026-11-09/logic-fixes/full-matrix/desktop-macos-asan-stage-report.json": "5d43b9101d3e8587e0bc6254b022c9a908d3106bed0725fd4ed16c6863348516",
+    "outputs/validation/m4-2026-11-09/logic-fixes/full-matrix/desktop-macos-asan-test-20261109T042052538655.log": "8f0e3207930b71fdde3ebe03560357950c55ec6ed9d3ee796d4190991ea143b1",
+    "outputs/validation/m4-2026-11-09/logic-fixes/full-matrix/desktop-macos-debug-build-20261109T042020787132.log": "c1f23ff199fd5b70128c714f7d4c5075bdae8645d6626a05b4120c80eecd50a3",
+    "outputs/validation/m4-2026-11-09/logic-fixes/full-matrix/desktop-macos-debug-configure-20261109T042018451970.log": "b10a234878d22c4650e9de1c3f83b1179fc61687d89921eeaeaad57947bd9aec",
+    "outputs/validation/m4-2026-11-09/logic-fixes/full-matrix/desktop-macos-debug-stage-report.json": "e442d06840c3be69af78424b967b0e8388dc48edd64b97dc6cfed2a8cf3d20a1",
+    "outputs/validation/m4-2026-11-09/logic-fixes/full-matrix/desktop-macos-debug-test-20261109T042023134948.log": "8924383d45574c969dbd6a6fa952c237613840dc28af6e9acb1139b46edfc9af",
+    "outputs/validation/m4-2026-11-09/logic-fixes/full-matrix/desktop-macos-release-build-20261109T042029875887.log": "c8f2ea28e47038c869db1b21be557449ecefd32b1bfb888f7da72e363374d996",
+    "outputs/validation/m4-2026-11-09/logic-fixes/full-matrix/desktop-macos-release-configure-20261109T042027537451.log": "c3114f4aada1c2e749063ca06657db97834f4741f5def16d0dde0e6f896b0238",
+    "outputs/validation/m4-2026-11-09/logic-fixes/full-matrix/desktop-macos-release-stage-report.json": "fd9a5e279b5b319474e7cd25c21f21432b9cfc627b4c4763eff01e943c212d52",
+    "outputs/validation/m4-2026-11-09/logic-fixes/full-matrix/desktop-macos-release-test-20261109T042037293419.log": "1f027b4eeeb90e3ea7e82be97b2f0972d2b67b903ff3f41490202bf1937063ef",
+    "outputs/validation/m4-2026-11-09/logic-fixes/full-matrix/desktop-macos-tsan-build-20261109T042109442466.log": "4307d1dccc53a89ddae224657138af392a44bff2a15f6d5525d6b847a6771b1e",
+    "outputs/validation/m4-2026-11-09/logic-fixes/full-matrix/desktop-macos-tsan-configure-20261109T042107077707.log": "3ff15c113e6840d013a5b4ef45aba9648f1d613e78b19f5ad8bcb7b4fe2ef081",
+    "outputs/validation/m4-2026-11-09/logic-fixes/full-matrix/desktop-macos-tsan-stage-report.json": "f43e4539491e05ecd69667941e9298eef4216223a47007a34fc8da57d22fa6a8",
+    "outputs/validation/m4-2026-11-09/logic-fixes/full-matrix/desktop-macos-tsan-test-20261109T042117188821.log": "76a25c53a9621d4d7fbd95264616fe47a02a1284f28272cf2376b2cf9979c2ea",
+    "outputs/validation/m4-2026-11-09/logic-fixes/full-matrix/environment.json": "60d3236574ff9e305b728da98c6cad83139bcecb56d66ab1622fcc928ba6f971",
+    "outputs/validation/m4-2026-11-09/logic-fixes/full-matrix/results.json": "86c0acd72f6f0abc9132cbdf972f9041de8bf630341e3ba973cc5edb6a834a32",
+    "outputs/validation/m4-2026-11-09/logic-fixes/full-matrix/source-manifest.json": "2b0aa5f588f35a490084141bb1e59110a945a9ce87718afdd35e41fa3d4db299",
+    "outputs/validation/m4-2026-11-09/logic-fixes/full-matrix/verification-start-manifest.json": "2b0aa5f588f35a490084141bb1e59110a945a9ce87718afdd35e41fa3d4db299",
+    "outputs/validation/m4-2026-11-09/logic-fixes/full-matrix/verification.json": "eed7c8c74bf5f122a492b91195498eb078892b52360fb64d94301dc02f5e6db7",
+    "outputs/validation/m4-2026-11-09/logic-session-01/.DS_Store": "db74ab5f3d5ac12eab473dd4cef419e2ad4789e6e4b7e021391896fe005bbfb0",
+    "outputs/validation/m4-2026-11-09/logic-session-01/BESSEL-Logic-48k.logicx/Alternatives/000/Autosave/.dummy": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+    "outputs/validation/m4-2026-11-09/logic-session-01/BESSEL-Logic-48k.logicx/Alternatives/000/Autosave/2026-11-08 20:26:02Z.displayData": "d4f2f8718c208aaa0443c9eefa154ab6e844851df4edf3ea9c9524783dac14c1",
+    "outputs/validation/m4-2026-11-09/logic-session-01/BESSEL-Logic-48k.logicx/Alternatives/000/Autosave/2026-11-08 20:26:02Z.songData": "1e170f8ed9a436386e98e48046f8c0a88951c64dface6f5b362c2c2bffd5750d",
+    "outputs/validation/m4-2026-11-09/logic-session-01/BESSEL-Logic-48k.logicx/Alternatives/000/DisplayState.plist": "c686d27dbb3549d46507e5e97bb0329e5c3f7f3f9b3019125a19e8f568cf64a6",
+    "outputs/validation/m4-2026-11-09/logic-session-01/BESSEL-Logic-48k.logicx/Alternatives/000/DisplayStateArchive": "d2efd45935200d3f21f04d4fbd45008e1c887e252b2298d72942bb2240a85b0e",
+    "outputs/validation/m4-2026-11-09/logic-session-01/BESSEL-Logic-48k.logicx/Alternatives/000/MetaData.plist": "cf9ec6943eda62e5afe9ab8751f063472688ce3ac0b02c87631859e0d45b3366",
+    "outputs/validation/m4-2026-11-09/logic-session-01/BESSEL-Logic-48k.logicx/Alternatives/000/Project File Backups/00/MetaData.plist": "0062fdbbf9b00925f6e3d0854d59eb64a5a53641c8c14afe4c168b5ed9515900",
+    "outputs/validation/m4-2026-11-09/logic-session-01/BESSEL-Logic-48k.logicx/Alternatives/000/Project File Backups/00/ProjectData": "ae605e6dffd076e5762d8ab9425edaf82666eb114a08334242bb00f782f1a554",
+    "outputs/validation/m4-2026-11-09/logic-session-01/BESSEL-Logic-48k.logicx/Alternatives/000/Project File Backups/01/MetaData.plist": "cf9ec6943eda62e5afe9ab8751f063472688ce3ac0b02c87631859e0d45b3366",
+    "outputs/validation/m4-2026-11-09/logic-session-01/BESSEL-Logic-48k.logicx/Alternatives/000/Project File Backups/01/ProjectData": "b74270d7218c5458492a91c723919ab0e4adee7e83c6a8dd3aff4611b4db3c5f",
+    "outputs/validation/m4-2026-11-09/logic-session-01/BESSEL-Logic-48k.logicx/Alternatives/000/Project File Backups/02/MetaData.plist": "cf9ec6943eda62e5afe9ab8751f063472688ce3ac0b02c87631859e0d45b3366",
+    "outputs/validation/m4-2026-11-09/logic-session-01/BESSEL-Logic-48k.logicx/Alternatives/000/Project File Backups/02/ProjectData": "aec9abfaa89aa8e84164496ea33075fb4e1ab4c4664df643f2fb70838c446279",
+    "outputs/validation/m4-2026-11-09/logic-session-01/BESSEL-Logic-48k.logicx/Alternatives/000/ProjectData": "e77c27b7850d6e9ce9f22a507da57a87043248714714e05820242d42553a204e",
+    "outputs/validation/m4-2026-11-09/logic-session-01/BESSEL-Logic-48k.logicx/Alternatives/000/WindowImage.jpg": "72942494d91f2178d6f2b4a743635f15e5a5cc05815da1df49e53e91dcd4964e",
+    "outputs/validation/m4-2026-11-09/logic-session-01/BESSEL-Logic-48k.logicx/Media/Audio Files/constant-48000-input.wav": "f89e435169683de43c2e61e3a926295970f03b6591bf85f3c96d8f0a7094571d",
+    "outputs/validation/m4-2026-11-09/logic-session-01/BESSEL-Logic-48k.logicx/Resources/ProjectInformation.plist": "0aaef049fa8e64338652fec763ec61583dddd6fd73fd91eae7a195d2099f895f",
+    "outputs/validation/m4-2026-11-09/logic-session-01/commands.jsonl": "adcb88415da09309168deb47f72fbfe6250290d4833059f67ee0fb9f28e05100",
+    "outputs/validation/m4-2026-11-09/logic-session-01/logic-half-before-fix-48k-compare-20261109T041417823420.log": "f8159d0a779222583156f61938bc665d01759e7a61373e6b02ac2e36c0beec0b",
+    "outputs/validation/m4-2026-11-09/logic-session-01/logic-half-before-fix-48k.wav": "e7db7d8c4a3901703082f06a11a38a76258488d305bc3f232e0d29944364ea63",
+    "outputs/validation/m4-2026-11-09/logic-session-01/logic-initial-observations.json": "c0f144a40c334da1102aedcca2a48339daa61b4b1a6b218fc7864214275a614f",
+    "outputs/validation/m4-2026-11-09/logic-session-01/logic-unity-48k-compare-20261109T041131889647.log": "073041e46bcf9fb0796f79143cc8294c7786dff605bbff30520420e220f26637",
+    "outputs/validation/m4-2026-11-09/logic-session-01/logic-unity-48k.wav": "db47a00f32be09e7bca53ecc1862693feb69459b7d647846bcb3f8ef88f6561b",
+    "outputs/validation/m4-2026-11-09/logic-session-01/results.json": "f4d5f0ea39451fd3157aabf25ed904887bc6614d8f57e771bdca407db1ef6689",
+    "outputs/validation/m4-2026-11-09/logic-session-01/session-start.json": "aa5ac3e55edff89b2a7ebd44f6b00f8aba6bf2921fe8853b23bfe75cb564ab83",
+    "outputs/validation/m4-2026-11-09/host-ready/INSTALL-PLAN.md": "d7a669f1fb4eea06e3416ed46c1678efa7ae0d453e1d41f1f72f3e45268ea911",
+    "outputs/validation/m4-2026-11-09/host-ready/auval-first-install.log": "5b4db76ec7d2f2662b1445975a472c576d9a8a08fa69227788f7858f7622ec73",
+    "outputs/validation/m4-2026-11-09/host-ready/auval-installed-strict-pid.json": "3ce6d3872e514fc8385c70ce1f2870badc0598af0f3e604ecb2debb84940adb6",
+    "outputs/validation/m4-2026-11-09/host-ready/auval-installed-strict.json": "8bf01096727d0ae63e9288f9d51382d84d8b1384f8d40aed646ccf74e10b21cf",
+    "outputs/validation/m4-2026-11-09/host-ready/auval-installed-strict.log": "34d4c04749edf9fa79711011458dc7c9a5c55fe5175240c9a64919fa64ae4c1f",
+    "outputs/validation/m4-2026-11-09/host-ready/auval-list-without-instantiation-pid.json": "bae222e2a284ca3b969d73c5a67013b133f79f8b5936064cac561ec9e878f331",
+    "outputs/validation/m4-2026-11-09/host-ready/auval-list-without-instantiation.json": "97f678eb7f40edd9c037df7d5e15ebf5cade2cd0f09c58d9c40c5ce32b7324a8",
+    "outputs/validation/m4-2026-11-09/host-ready/auval-list-without-instantiation.log": "da27fa9666fb85ba5bb56015eedcad868f401d5670f7bd9bfbe040cc42566414",
+    "outputs/validation/m4-2026-11-09/host-ready/commands.jsonl": "c06f8222deae6d86de78ffa09410c22ea6e913c06aca5a955730c03117bde9a3",
+    "outputs/validation/m4-2026-11-09/host-ready/constant-48000-half-reference.wav": "c51e00f5c0e8fca895417630cd6d1db19bcdd0b9f4dee7519d6d8b07ead85b04",
+    "outputs/validation/m4-2026-11-09/host-ready/constant-48000-input.wav": "7e484767edcd9f33349ed713941f8cf7f531b6f1ffe275106959d056e9b4581d",
+    "outputs/validation/m4-2026-11-09/host-ready/constant-48000-unity-reference.wav": "7e484767edcd9f33349ed713941f8cf7f531b6f1ffe275106959d056e9b4581d",
+    "outputs/validation/m4-2026-11-09/host-ready/constant-96000-half-reference.wav": "0ab81684e32f428a4534ffc5e9fd4f2130277b88c1e554e5c5e67b30368c558c",
+    "outputs/validation/m4-2026-11-09/host-ready/constant-96000-input.wav": "2f8de1297a06ec49bfa7211785799d8b38a38ccd2bf2591a468cadb1b8e78f4d",
+    "outputs/validation/m4-2026-11-09/host-ready/constant-96000-unity-reference.wav": "2f8de1297a06ec49bfa7211785799d8b38a38ccd2bf2591a468cadb1b8e78f4d",
+    "outputs/validation/m4-2026-11-09/host-ready/current-installation-status.json": "06380bad0fc99399e2e72acb9069753914808e2f90f08babdb45863f99f8148b",
+    "outputs/validation/m4-2026-11-09/host-ready/fixture-readback-20261109T035253586704.log": "b315ad75a917acbff5c56a9127e3dc10fcb2564231a3d731b406893b1e1550ca",
+    "outputs/validation/m4-2026-11-09/host-ready/fixture-readback.json": "a8c7a348c4713f401452a7e87ce7d4195bd3825ac7deeb3b0bd03251432e599d",
+    "outputs/validation/m4-2026-11-09/host-ready/impulse-48000-half-reference.wav": "92d5b7a37fd3d3bd66949fdc78569436b3c43af78c89fdc1aa7b5f493a23887c",
+    "outputs/validation/m4-2026-11-09/host-ready/impulse-48000-input.wav": "dc324c71e1917be60bf956ba26f2d8ab8d8f6b14df691224fbdfd3fc9bb2b0c3",
+    "outputs/validation/m4-2026-11-09/host-ready/impulse-48000-unity-reference.wav": "dc324c71e1917be60bf956ba26f2d8ab8d8f6b14df691224fbdfd3fc9bb2b0c3",
+    "outputs/validation/m4-2026-11-09/host-ready/impulse-96000-half-reference.wav": "7a322591116e6510ab755c1b8993334ad555352ce1a570f7c0975d5effb0012d",
+    "outputs/validation/m4-2026-11-09/host-ready/impulse-96000-input.wav": "f0a66de7124ac04f2f762219b019dcbf051a3fcfd22cd2d69530366c7d954dd3",
+    "outputs/validation/m4-2026-11-09/host-ready/impulse-96000-unity-reference.wav": "f0a66de7124ac04f2f762219b019dcbf051a3fcfd22cd2d69530366c7d954dd3",
+    "outputs/validation/m4-2026-11-09/host-ready/install-au-and-validate.py": "7384b5d2f901a5fb225ccf6a3cea339875f7db911e02404b5ce8bc7e25d6be1e",
+    "outputs/validation/m4-2026-11-09/host-ready/installation-receipt.json": "e073a25a6e1ea4841fd9c4ed81e5f6df29ec0e5c7b9187561ee795c6e107961d",
+    "outputs/validation/m4-2026-11-09/host-ready/manifest.json": "5fbc71ce284ceff58440a0ce9ea3aca6984f08113a5cb3add955c9bee3a469eb",
+    "outputs/validation/m4-2026-11-09/host-ready/results.json": "e217b66321f48e0a2d9ed56638919b9cc05175c3d3ed3bebdb51b8c109064cdb",
+    "outputs/validation/m4-2026-11-09/host-ready/validate-fixtures.py": "fac2157795c062560f2f88e2b644a2e3270148c936449dac812be1ce23da9729",
+    ".superpowers/m4/logic-host-fix-review/before/adapters/juce/BesselProcessor.cpp": "65bae21b765c1e082baf6ec32d309815ebcae9682fb73c81c91291be00a42610",
+    ".superpowers/m4/logic-host-fix-review/before/adapters/juce/HostParameter.cpp": "376114dd8ccce2a9adafbf860277a060a764c6d2b79425945b53de97b54a3aa8",
+    ".superpowers/m4/logic-host-fix-review/before/tests/desktop/au_format_probe.cpp": "663e117b6146dcf15a5cd7cb4158016af98c552973fa54d85e282e4f510e5e91",
+    ".superpowers/m4/logic-host-fix-review/before/tests/desktop/juce_processor_test.cpp": "be1f424676360526423c7fbf200fc01f7333a8b5cda6ecc38a66c56e370d56b8",
+    ".superpowers/m4/logic-host-fix-review/changes.patch": "20aaab7896905307331211af7fb31afd408c6991c985a40d3f33eea14a72b798",
+    ".superpowers/m4/logic-host-fix-review/identity.json": "30ab2d3ac98d6c946ec27171898ef477fedcbaaf149c52415cee236fed050042",
+    ".superpowers/m4/logic-host-fix-review/report.md": "70a070efff8cbc62b594852a083725ea1a60cfba209512694da3eb042474f9a9",
+    "outputs/validation/m4-2026-11-09/logic-fixes/au-fixes-desktop-macos-asan-pid.json": "fab7d68b6da7c74bfb0d9ca539d4aee5810e1e04fb1b417a4f579c43565dbbb6",
+    "outputs/validation/m4-2026-11-09/logic-fixes/au-fixes-desktop-macos-asan.json": "75a5536da1c28aeb9b34b1c89ac5304c385ec040c7b6ca218040a3affd60aef4",
+    "outputs/validation/m4-2026-11-09/logic-fixes/au-fixes-desktop-macos-asan.log": "f0ab6f97133c3ec94cf432dc3bf254a31a8cf6a10ff02ea5c7e87f151a27c955",
+    "outputs/validation/m4-2026-11-09/logic-fixes/au-fixes-desktop-macos-debug-pid.json": "33ea3f0cece69dd8e1f7f2c790791f0f2075f333a38e66a025ec5f0e4c5a2bf0",
+    "outputs/validation/m4-2026-11-09/logic-fixes/au-fixes-desktop-macos-debug.json": "1abd3d5e539c3c7ba3a6a293446bc61e7017a0bff9cb7d4b4ea61236a2f0489f",
+    "outputs/validation/m4-2026-11-09/logic-fixes/au-fixes-desktop-macos-debug.log": "f0ab6f97133c3ec94cf432dc3bf254a31a8cf6a10ff02ea5c7e87f151a27c955",
+    "outputs/validation/m4-2026-11-09/logic-fixes/au-fixes-desktop-macos-release-pid.json": "2e636ee49feec028ba738ec7e29fdc11f7ede842e6cf957e3a6c580ac7272c0e",
+    "outputs/validation/m4-2026-11-09/logic-fixes/au-fixes-desktop-macos-release.json": "dea8f38cef92b37dc90f108bb4340927c7d736acadaf4cb614c3e2aab95722bb",
+    "outputs/validation/m4-2026-11-09/logic-fixes/au-fixes-desktop-macos-release.log": "27426d33567b9171b7448c976d84d2b32eee0c4020150e991c23bdee935ed881",
+    "outputs/validation/m4-2026-11-09/logic-fixes/au-fixes-desktop-macos-tsan-pid.json": "7768713529c06feb9cabd79f2e755c56ca934b28f28e25c4ce1145785dcb366a",
+    "outputs/validation/m4-2026-11-09/logic-fixes/au-fixes-desktop-macos-tsan.json": "8f4fe857e538ff84139dfec34eae896fbeeae321e05a2ca05eb8332d14ca22c9",
+    "outputs/validation/m4-2026-11-09/logic-fixes/au-fixes-desktop-macos-tsan.log": "f0ab6f97133c3ec94cf432dc3bf254a31a8cf6a10ff02ea5c7e87f151a27c955",
+    "outputs/validation/m4-2026-11-09/logic-fixes/au-format-matrix.json": "b48256f246b360114fdd221641d13c376f445d17fa9f4e0c2bd46c7734d637f6",
+    "outputs/validation/m4-2026-11-09/logic-fixes/au-parameter-text-red-pid.json": "905372cbf14ba32c0638005e2b6a205c8dde56c6a310d76f5d299fde2bb169a5",
+    "outputs/validation/m4-2026-11-09/logic-fixes/au-parameter-text-red.json": "3e1097ecce7a4d68bace2b6020722808e974e8716872680af70aeec3caf191e7",
+    "outputs/validation/m4-2026-11-09/logic-fixes/au-parameter-text-red.log": "191540fcb6613189b2c94ccbc33ccf84581ff9c35ee0b900fb9b99033ca5c712",
+    "outputs/validation/m4-2026-11-09/logic-fixes/au-text-offline-first-block-green-pid.json": "3ece7432a1b777e1222be3d6b5f5077115c5336978668cd56ded37385da40e61",
+    "outputs/validation/m4-2026-11-09/logic-fixes/au-text-offline-first-block-green.json": "d39be842d48423cf7c52ab4e8733b52dbf9849ae53eaa3abcb95a160cfba3dee",
+    "outputs/validation/m4-2026-11-09/logic-fixes/au-text-offline-first-block-green.log": "f0ab6f97133c3ec94cf432dc3bf254a31a8cf6a10ff02ea5c7e87f151a27c955",
+    "outputs/validation/m4-2026-11-09/logic-fixes/auval-updated-strict.log": "42fd3fb90201ff04bdbaef9e0d153a9f502b1ca3c9e068815245a6e45d4dab28",
+    "outputs/validation/m4-2026-11-09/logic-fixes/commands.jsonl": "eea2f3cc6d609875c446c2ea200e18b0399291d3f7456e146518f307e0d02ab8",
+    "outputs/validation/m4-2026-11-09/logic-fixes/logic-regressions-behavior-red-20261109T041808897069.log": "48202a19911b8861dac3c9d837c46073f44e3f1962bf64fe161a9a10207214d8",
+    "outputs/validation/m4-2026-11-09/logic-fixes/logic-regressions-green-20261109T041936661762.log": "9d3328f9823305a0474865cf25ac68e194bca6c1e10514373e16d5c32b05ccd8",
+    "outputs/validation/m4-2026-11-09/logic-fixes/logic-regressions-green-build-20261109T041929951825.log": "15d6906ffe2ac1cf4a39f49b0284b519e47aa828fec92ba36be1bb1492c8ff30",
+    "outputs/validation/m4-2026-11-09/logic-fixes/logic-regressions-red-build-20261109T041802251955.log": "d038e2078faf127d575c00347de895c54c6c0602f901b07bbc6a3544e4283499",
+    "outputs/validation/m4-2026-11-09/logic-fixes/previous-installed-AU.zip": "606e209e1a69032f1b45b648f39e8ec501eff115a0ea4970ff60731f34a08276",
+    "outputs/validation/m4-2026-11-09/logic-fixes/results.json": "588969ebe6a78aea846a65c73d2cbcea35aa59daf23579e10b44c26575dfb5e6",
+    "outputs/validation/m4-2026-11-09/logic-fixes/run-au-matrix.py": "4617314e971d5043e1789e8ec31ecdbd0e4d71bdeb8d84c015356c63cf7bbe9d",
+    "outputs/validation/m4-2026-11-09/logic-fixes/run-probe.py": "38fb9070a376ff3fae444b75c771de9b8efcec736f8f53af0f0f3b3667e59c35",
+    "outputs/validation/m4-2026-11-09/logic-fixes/update-installation-receipt.json": "eed4f5efd817f73d068c0a7298f195cfe97e0efd84b94cce60eb02304c3a5416",
+    "outputs/validation/m4-2026-11-09/logic-fixes/update-owned-au.py": "a441c5f7f9496508f566c0cf02a3dc60d7080a288a24572e26e4702ad7d48e2b"
+  }
+}

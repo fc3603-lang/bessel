@@ -1,0 +1,15 @@
+{
+  "recordedAt": "2026-11-09T12:25:33.976362+00:00",
+  "source": "CUA observed UI, no shell UI automation",
+  "project": "outputs/validation/m4-2026-11-09/logic-session-01/BESSEL-Logic-Mono-96k.logicx",
+  "projectSampleRate": 96000,
+  "projectPanLaw": "0 dB",
+  "mainTrackMode": "mono",
+  "trackInput": "No Input",
+  "recordEnabled": false,
+  "inputMonitoring": false,
+  "transportPlaying": false,
+  "logicQuitInventoryRunning": false,
+  "pluginInserted": false,
+  "scope": "UI preparation and saved empty owned project only; no host audio acceptance yet"
+}

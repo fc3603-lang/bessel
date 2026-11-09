@@ -33,6 +33,8 @@ class PreparedControl {
     // Audio-owned, bounded value update; preserves command sequence and receipts.
     // An unoccupied slot is a no-op; a stale occupied identity keeps its value.
     [[nodiscard]] HostValueOutcome applyHostValue(HostValueEvent) noexcept;
+    // Audio owner only. Occupied invalid slots retain their remembered value.
+    [[nodiscard]] std::optional<float> audioHostValue(std::uint32_t slot) const noexcept;
     [[nodiscard]] bool validateCommand(const ControlCommand &) const noexcept;
     [[nodiscard]] ControlOutcome apply(const ControlCommand &) noexcept;
     [[nodiscard]] bool acceptsPreviousGeneration(const ControlCommand &,

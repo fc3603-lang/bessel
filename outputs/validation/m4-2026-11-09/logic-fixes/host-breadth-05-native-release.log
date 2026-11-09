@@ -1,0 +1,2 @@
+CHECK fresh mono 48k save / 96k pre-initialize restore first block
+PASS actual AU: process-local factory, audio, gain, stereo/mono 48k save / 96k fresh restore

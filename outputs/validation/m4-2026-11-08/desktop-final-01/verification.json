@@ -1,0 +1,21 @@
+{
+  "recordedAt": "2026-11-08T15:22:13.997500+00:00",
+  "exitCode": 1,
+  "presets": [
+    "desktop-macos-debug",
+    "desktop-macos-release",
+    "desktop-macos-asan",
+    "desktop-macos-tsan"
+  ],
+  "completedPresets": [
+    "desktop-macos-debug",
+    "desktop-macos-release",
+    "desktop-macos-asan"
+  ],
+  "sourceDrift": [
+    "tests/host/cubase-vst3.md",
+    "tests/host/logic-au.md",
+    "tests/host/standalone.md"
+  ],
+  "scope": "isolated Utility adapters and offline native format tests; no DAW/device acceptance"
+}

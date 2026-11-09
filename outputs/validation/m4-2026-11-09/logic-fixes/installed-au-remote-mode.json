@@ -1,0 +1,10 @@
+{
+  "command": [
+    "outputs/validation/m4-2026-11-09/logic-fixes/remote-host-02/au-process-mode-probe",
+    "remote"
+  ],
+  "exitCode": 1,
+  "timedOut": false,
+  "seconds": 0.4556146669201553,
+  "ownedProcessStopped": true
+}

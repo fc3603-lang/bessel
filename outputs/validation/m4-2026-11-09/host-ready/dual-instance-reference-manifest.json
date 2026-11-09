@@ -1,0 +1,18 @@
+{
+  "file": "constant-96000-quarter-reference.wav",
+  "sha256": "e6b37c175155b4d7402870827c9599c5a60181e17446a7211178bdcf90e2c075",
+  "channels": 2,
+  "sampleRate": 96000,
+  "frames": 96000,
+  "inputAmplitude": 0.25,
+  "firstGain": 0.5,
+  "secondGain": 0.5,
+  "expectedSample": 0.0625,
+  "threshold": 1e-06,
+  "origin": "independent Python IEEE float32 RIFF encoding; no DSP/output-derived reference",
+  "statesToCheck": [
+    "A: first half, second unity -> .125",
+    "B: first half, second half -> .0625",
+    "C: first unity, second half -> .125"
+  ]
+}

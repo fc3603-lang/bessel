@@ -1,0 +1,7 @@
+{
+  "pid": 88088,
+  "sampleExit": 0,
+  "sampleStdout": "",
+  "sampleStderr": "Sampling process 88088 for 1 second with 1 millisecond of run time between samples\nSampling completed, processing symbols...\nSample analysis of process 88088 written to file outputs/validation/m4-2026-11-08/resume-01/vst3-native-stack.txt\n",
+  "ownedProcessStopped": true
+}

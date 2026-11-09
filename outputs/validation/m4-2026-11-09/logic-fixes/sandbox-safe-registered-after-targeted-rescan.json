@@ -1,0 +1,9 @@
+{
+  "command": [
+    "outputs/validation/m4-2026-11-09/logic-fixes/sandbox-safe-03/registered-au-flags"
+  ],
+  "exitCode": 3,
+  "timedOut": false,
+  "seconds": 0.020930625032633543,
+  "ownedProcessStopped": true
+}

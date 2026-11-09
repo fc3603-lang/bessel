@@ -1,0 +1,8 @@
+READBACK mono variant=1 rig=bessel.validation.host-breadth-05.mono pulls=3 maxAbsError=0
+PASS mono channels=1 auxPulls=0 maxAbsError=0 reportedLatencySeconds=0
+READBACK zero variant=1 rig=bessel.validation.host-breadth-05.zero pulls=3 maxAbsError=0
+PASS zero channels=2 auxPulls=0 maxAbsError=0 reportedLatencySeconds=0
+READBACK aux variant=1 rig=bessel.validation.host-breadth-05.aux pulls=3 maxAbsError=0
+PASS aux channels=2 auxPulls=3 maxAbsError=0 reportedLatencySeconds=0
+READBACK latency variant=1 rig=bessel.validation.host-breadth-05.latency pulls=3 maxAbsError=0
+PASS latency channels=2 auxPulls=0 maxAbsError=0 reportedLatencySeconds=0.00133333

@@ -1,0 +1,36 @@
+{
+  "commands": 2,
+  "allExpected": true,
+  "records": [
+    {
+      "label": "checkpoint-readback",
+      "command": [
+        "python3",
+        "outputs/validation/m4-2026-11-09/host-breadth-05/checkpoint-05/verify-readback.py"
+      ],
+      "cwd": "/Users/fc/Documents/bessel audio/bessel-main",
+      "startedAt": "2026-11-09T21:22:12.121331+08:00",
+      "durationSeconds": 1.805381,
+      "exitCode": 0,
+      "expectedExitCode": 0,
+      "matchedExpectedExit": true,
+      "log": "checkpoint-readback-20261109T212212121331.log",
+      "logSha256": "281c96eecd945ba2c28a82b1f61d45adca16fa4d03235c216cce4e637a9f8bc0"
+    },
+    {
+      "label": "package-checkpoint",
+      "command": [
+        "python3",
+        "outputs/validation/m4-2026-11-09/host-breadth-05/checkpoint-05/package-checkpoint.py"
+      ],
+      "cwd": "/Users/fc/Documents/bessel audio/bessel-main",
+      "startedAt": "2026-11-09T21:24:03.824139+08:00",
+      "durationSeconds": 5.21635,
+      "exitCode": 0,
+      "expectedExitCode": 0,
+      "matchedExpectedExit": true,
+      "log": "package-checkpoint-20261109T212403824139.log",
+      "logSha256": "eec985806e4704c5d73efe8ba73157b3fd825d4244b6e0d15df2e7a2b24fefa5"
+    }
+  ]
+}

@@ -1,0 +1,10 @@
+prepare offline=0 count=0
+setState offline=0 count=0
+getState offline=0 count=0
+getState offline=0 count=0
+prepare offline=1 count=0
+prepare offline=0 count=0
+getState offline=0 count=0
+prepare offline=1 count=0
+prepare offline=0 count=0
+getState offline=0 count=0

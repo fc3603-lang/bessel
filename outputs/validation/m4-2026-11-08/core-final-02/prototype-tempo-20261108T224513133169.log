@@ -1,0 +1,4 @@
+STDOUT
+PASS: actual TAP handler 500ms=120 BPM, multi-tap averaging, pause reset, maximum clamp
+
+STDERR

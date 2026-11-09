@@ -1,0 +1,48 @@
+JUCE v9.0.5
+stage: runtime
+stage: discover
+stage: discovered 1
+stage: create source
+JUCE v9.0.5
+=================================================================
+==91495==ERROR: AddressSanitizer: attempting free on address which was not malloc()-ed: 0x00010215fb20 in thread T0
+==91495==WARNING: external symbolizer didn't start up correctly!
+==91495==WARNING: Can't write to symbolizer at fd 4
+==91495==WARNING: external symbolizer didn't start up correctly!
+==91495==WARNING: Can't write to symbolizer at fd 5
+==91495==WARNING: external symbolizer didn't start up correctly!
+==91495==WARNING: Can't write to symbolizer at fd 6
+==91495==WARNING: external symbolizer didn't start up correctly!
+==91495==WARNING: Can't write to symbolizer at fd 7
+==91495==WARNING: external symbolizer didn't start up correctly!
+==91495==WARNING: Failed to use and restart external symbolizer!
+    #0 0x00010307b948 in _ZdaPv+0x74 (/Applications/Xcode.app/Contents/Developer/Toolchains/XcodeDefault.xctoolchain/usr/lib/clang/17/lib/darwin/libclang_rt.asan_osx_dynamic.dylib:arm64e+0x4b948)
+    #1 0x00011b0a0590 in juce::StringHolderUtils::release(juce::StringHolder*)+0xe4 (/private/tmp/bessel-m4-asan-native-20261108/BESSEL Development.vst3/Contents/MacOS/BESSEL Development:arm64+0x3a54590)
+    #2 0x00011af5d314 in juce::StringHolderUtils::release(juce::CharPointer_UTF8)+0x28 (/private/tmp/bessel-m4-asan-native-20261108/BESSEL Development.vst3/Contents/MacOS/BESSEL Development:arm64+0x3911314)
+    #3 0x00011af5d2d8 in juce::String::~String()+0x60 (/private/tmp/bessel-m4-asan-native-20261108/BESSEL Development.vst3/Contents/MacOS/BESSEL Development:arm64+0x39112d8)
+    #4 0x00011ae92508 in juce::String::~String()+0x50 (/private/tmp/bessel-m4-asan-native-20261108/BESSEL Development.vst3/Contents/MacOS/BESSEL Development:arm64+0x3846508)
+    #5 0x00011b2d33c4 in juce::AudioProcessor::checkForDuplicateParamID(juce::AudioProcessorParameter*)+0x4c0 (/private/tmp/bessel-m4-asan-native-20261108/BESSEL Development.vst3/Contents/MacOS/BESSEL Development:arm64+0x3c873c4)
+    #6 0x00011b2d2c4c in juce::AudioProcessor::validateParameter(juce::AudioProcessorParameter*)+0x1d4 (/private/tmp/bessel-m4-asan-native-20261108/BESSEL Development.vst3/Contents/MacOS/BESSEL Development:arm64+0x3c86c4c)
+    #7 0x00011b2d5470 in juce::AudioProcessor::addParameter(juce::AudioProcessorParameter*)+0x67c (/private/tmp/bessel-m4-asan-native-20261108/BESSEL Development.vst3/Contents/MacOS/BESSEL Development:arm64+0x3c89470)
+    #8 0x000117a07c34 in bessel::desktop::BesselProcessor::BesselProcessor()+0xa50 (/private/tmp/bessel-m4-asan-native-20261108/BESSEL Development.vst3/Contents/MacOS/BESSEL Development:arm64+0x3bbc34)
+    #9 0x000117a08560 in bessel::desktop::BesselProcessor::BesselProcessor()+0x50 (/private/tmp/bessel-m4-asan-native-20261108/BESSEL Development.vst3/Contents/MacOS/BESSEL Development:arm64+0x3bc560)
+    #10 0x000117a1c72c in createPluginFilter()+0x4c (/private/tmp/bessel-m4-asan-native-20261108/BESSEL Development.vst3/Contents/MacOS/BESSEL Development:arm64+0x3d072c)
+    #11 0x00011782ae54 in juce::createPluginFilterOfType(juce::AudioProcessor::WrapperType)+0xfc (/private/tmp/bessel-m4-asan-native-20261108/BESSEL Development.vst3/Contents/MacOS/BESSEL Development:arm64+0x1dee54)
+    #12 0x00011782a104 in juce::JuceVST3Component::JuceVST3Component(juce::VSTComSmartPtr<Steinberg::Vst::IHostApplication> const&, juce::RunLoop const&)+0x580 (/private/tmp/bessel-m4-asan-native-20261108/BESSEL Development.vst3/Contents/MacOS/BESSEL Development:arm64+0x1de104)
+    #13 0x000117829afc in juce::JuceVST3Component::JuceVST3Component(juce::VSTComSmartPtr<Steinberg::Vst::IHostApplication> const&, juce::RunLoop const&)+0x60 (/private/tmp/bessel-m4-asan-native-20261108/BESSEL Development.vst3/Contents/MacOS/BESSEL Development:arm64+0x1ddafc)
+    #14 0x0001178216dc in juce::JucePluginFactory::createInstance(juce::JucePluginFactoryBase::ClassEntry const&)+0x148 (/private/tmp/bessel-m4-asan-native-20261108/BESSEL Development.vst3/Contents/MacOS/BESSEL Development:arm64+0x1d56dc)
+    #15 0x000117822134 in juce::JucePluginFactoryBase::createInstance(char const*, char const*, void**)+0x58c (/private/tmp/bessel-m4-asan-native-20261108/BESSEL Development.vst3/Contents/MacOS/BESSEL Development:arm64+0x1d6134)
+    #16 0x000117820e30 in juce::JucePluginFactory::createInstance(char const*, char const*, void**)+0x1d8 (/private/tmp/bessel-m4-asan-native-20261108/BESSEL Development.vst3/Contents/MacOS/BESSEL Development:arm64+0x1d4e30)
+    #17 0x000101120654 in juce::VSTComSmartPtr<Steinberg::Vst::IComponent>::loadFrom(Steinberg::IPluginFactory*, char const (&) [16])+0x1b4 (/Users/fc/Documents/bessel audio/bessel-main/build/desktop-macos-asan/bin/bessel_format_tests:arm64+0x100420654)
+    #18 0x0001012096e0 in juce::VST3ComponentHolder::initialise()+0x7f0 (/Users/fc/Documents/bessel audio/bessel-main/build/desktop-macos-asan/bin/bessel_format_tests:arm64+0x1005096e0)
+    #19 0x0001012076a8 in std::__1::unique_ptr<juce::AudioPluginInstance, std::__1::default_delete<juce::AudioPluginInstance>> juce::createVST3Instance<juce::VST3PluginInstanceHeadless>(juce::VST3PluginFormatHeadless&, juce::PluginDescription const&, juce::File const&, juce::VSTComSmartPtr<juce::VST3HostContextHeadless>)+0x5e8 (/Users/fc/Documents/bessel audio/bessel-main/build/desktop-macos-asan/bin/bessel_format_tests:arm64+0x1005076a8)
+    #20 0x000100ec3cfc in void juce::createVst3InstanceImpl<juce::VST3PluginInstanceHeadless>(juce::VST3PluginFormatHeadless&, juce::VSTComSmartPtr<juce::VST3HostContextHeadless>, juce::PluginDescription const&, std::__1::function<void (std::__1::unique_ptr<juce::AudioPluginInstance, std::__1::default_delete<juce::AudioPluginInstance>>, juce::String const&)>)+0x49c (/Users/fc/Documents/bessel audio/bessel-main/build/desktop-macos-asan/bin/bessel_format_tests:arm64+0x1001c3cfc)
+    #21 0x000100ec36e0 in juce::VST3PluginFormatHeadless::createPluginInstance(juce::PluginDescription const&, double, int, std::__1::function<void (std::__1::unique_ptr<juce::AudioPluginInstance, std::__1::default_delete<juce::AudioPluginInstance>>, juce::String const&)>)+0x2a4 (/Users/fc/Documents/bessel audio/bessel-main/build/desktop-macos-asan/bin/bessel_format_tests:arm64+0x1001c36e0)
+    #22 0x000100d724e8 in juce::AudioPluginFormat::createInstanceFromDescription(juce::PluginDescription const&, double, int, juce::String&)+0x87c (/Users/fc/Documents/bessel audio/bessel-main/build/desktop-macos-asan/bin/bessel_format_tests:arm64+0x1000724e8)
+    #23 0x000100d0e01c in vst3_actual_bundle_editorless_audio_and_state_roundtrip()+0x9a0 (/Users/fc/Documents/bessel audio/bessel-main/build/desktop-macos-asan/bin/bessel_format_tests:arm64+0x10000e01c)
+    #24 0x000100d06348 in main+0x1098 (/Users/fc/Documents/bessel audio/bessel-main/build/desktop-macos-asan/bin/bessel_format_tests:arm64+0x100006348)
+    #25 0x000187421d50  (<unknown module>)
+
+0x00010215fb20 is located 0 bytes inside of global variable 'juce::emptyString' defined in '/Users/fc/Documents/bessel audio/bessel-main/build/dependencies/JUCE-d60b7a78030661574a615b586d9325ba7a7fa7dd/modules/juce_core/juce_core.mm' (0x00010215fb20) of size 24
+SUMMARY: AddressSanitizer: bad-free (/private/tmp/bessel-m4-asan-native-20261108/BESSEL Development.vst3/Contents/MacOS/BESSEL Development:arm64+0x3a54590) in juce::StringHolderUtils::release(juce::StringHolder*)+0xe4
+==91495==ABORTING

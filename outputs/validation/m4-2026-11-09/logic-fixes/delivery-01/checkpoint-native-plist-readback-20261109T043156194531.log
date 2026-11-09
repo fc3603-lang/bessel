@@ -1,0 +1,4 @@
+STDOUT
+{"recordedAt": "2026-11-08T20:31:57.441691+00:00", "readback": "PASS", "desktopPresets": 4, "ctestGroupsPerPreset": 26, "buildInputDrift": [], "coreRelevantInputDrift": [], "signedBundlesReadBack": 13, "auProbePresetsPassed": 4, "installedAuMatchesUpdatedReceipt": true, "originalLogicUnity": "PASS maxAbsError0", "originalLogicHalf": "FAIL retained", "updatedLogicHalfAndReopen": "PENDING; Mac locked after exact text entry", "fullM4": "PENDING", "githubSnapshotIncludesTheseChanges": false}
+
+STDERR

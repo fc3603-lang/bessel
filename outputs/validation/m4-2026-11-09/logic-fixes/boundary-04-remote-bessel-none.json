@@ -1,0 +1,12 @@
+{
+  "command": [
+    "outputs/validation/m4-2026-11-09/logic-fixes/remote-host-04/process-boundary-control",
+    "remote",
+    "bessel",
+    "none"
+  ],
+  "exitCode": 1,
+  "timedOut": false,
+  "seconds": 0.3385875409003347,
+  "ownedProcessStopped": true
+}

@@ -1,0 +1,29 @@
+STDOUT
+[  0%] Building VST3 manifest helper for bessel_plugin
+[  1%] Built target bessel_device_session
+[  5%] Built target bessel_core
+[  6%] Built target bessel_device_session_tests
+-- Configuring done (0.0s)
+-- Generating done (0.0s)
+-- Build files have been written to: /Users/fc/Documents/bessel audio/bessel-main/build/desktop-macos-release/vst3_helpers/bessel_plugin
+[  8%] Built target bessel_desktop_contract
+[  8%] Built target bessel_host_state
+[ 10%] Built target bessel_render
+[ 11%] Built target bessel_state_probe
+[ 13%] Built target bessel_host_contract_tests
+[100%] Built target vst3_helper
+[ 14%] Built target bessel_host_state_tests
+[ 15%] Built target bessel_plugin_vst3_helper
+[ 22%] Built target bessel_core_tests
+[ 22%] Building CXX object adapters/juce/CMakeFiles/bessel_plugin.dir/HostParameter.cpp.o
+[ 23%] Building CXX object adapters/juce/CMakeFiles/bessel_plugin.dir/BesselProcessor.cpp.o
+
+STDERR
+make[3]: warning: jobserver unavailable: using -j1.  Add `+' to parent make rule.
+/Users/fc/Documents/bessel audio/bessel-main/adapters/juce/BesselProcessor.cpp:466:18: error: cannot convert 'std::optional<bool>' to 'std::uint64_t' (aka 'unsigned long long') without a conversion operator
+  466 |                 (std::uint64_t(time.playing) << 36) |
+      |                  ^~~~~~~~~~~~~~~~~~~~~~~~~~~
+1 error generated.
+make[2]: *** [adapters/juce/CMakeFiles/bessel_plugin.dir/BesselProcessor.cpp.o] Error 1
+make[1]: *** [adapters/juce/CMakeFiles/bessel_plugin.dir/all] Error 2
+make: *** [all] Error 2

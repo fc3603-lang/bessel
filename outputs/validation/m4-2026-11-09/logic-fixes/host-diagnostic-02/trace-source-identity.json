@@ -1,0 +1,6 @@
+{
+  "before": "30b2535cf13679e0934c6e09b5139ccb0486928ad67aef8be01fa7389bc3b6ab",
+  "instrumented": "b3fd376a7dd0a717443ad2b45178b02eaf7f93fcaf421ededfb6ca98d42ecc8b",
+  "scope": "temporary diagnostic only; restore byte-identical baseline before production correction/final matrix",
+  "instrumentedV2": "02cf292d0c342e38e72076465a419c9d0e717441ac183cee81d6accdeafa89d3"
+}

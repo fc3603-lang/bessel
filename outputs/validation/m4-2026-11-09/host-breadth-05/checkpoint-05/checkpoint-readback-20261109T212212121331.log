@@ -1,0 +1,4 @@
+STDOUT
+{"recordedAt": "2026-11-09T13:22:13.910427+00:00", "readback": "PASS", "buildInputDrift": [], "coreRelevantInputDrift": [], "desktopPresets": 4, "ctestGroupsPerPreset": 26, "nativeAuPresets": 4, "signedBundlesReadBack": 13, "installedAuMatchesReceipt": true, "monoLogicExportsPassed": 3, "boundedAutomationLogicExportsPassed": 5, "originalWrongAutomationReferenceFailureRetained": true, "independentFixtureFilesEverySampleReadBack": 10, "auxLogic": "PENDING user sidechain selection and actual audio", "logicNonzeroCompensation": "PENDING", "repeat48Compatibility": "FAIL retained", "fullM4": "PENDING", "githubSynced": false}
+
+STDERR

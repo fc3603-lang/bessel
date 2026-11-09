@@ -1,0 +1,28 @@
+STDOUT
+[  0%] Built target bessel_device_session
+[  0%] Building CXX object CMakeFiles/bessel_core.dir/src/control/control_runtime.cpp.o
+[  0%] Building CXX object CMakeFiles/bessel_core.dir/src/engine/realtime_engine.cpp.o
+[  1%] Linking CXX static library libbessel_core.a
+[  5%] Built target bessel_core
+[  9%] Built target bessel_host_state
+[  9%] Built target bessel_desktop_contract
+[  9%] Building CXX object adapters/juce/CMakeFiles/bessel_plugin.dir/BesselProcessor.cpp.o
+[  9%] Linking CXX static library "bessel_plugin_artefacts/Debug/libBESSEL Development_SharedCode.a"
+[ 38%] Built target bessel_plugin
+[ 69%] Built target bessel_standalone_support
+[ 71%] Building CXX object adapters/juce/CMakeFiles/bessel_juce_processor_tests.dir/__/__/tests/desktop/juce_processor_test.cpp.o
+[ 71%] Linking CXX executable ../../bin/bessel_juce_processor_tests
+[100%] Built target bessel_juce_processor_tests
+[ 25%] Built target bessel_core
+[ 25%] Building CXX object CMakeFiles/bessel_core_tests.dir/tests/unit/host_control_test.cpp.o
+[ 33%] Building CXX object CMakeFiles/bessel_core_tests.dir/tests/unit/offline_number_test.cpp.o
+[ 41%] Linking CXX executable bin/bessel_core_tests
+[100%] Built target bessel_core_tests
+[ 60%] Built target bessel_core
+[ 60%] Building CXX object CMakeFiles/bessel_render.dir/tools/render/main.cpp.o
+[ 80%] Building CXX object CMakeFiles/bessel_render.dir/tools/render/wav.cpp.o
+[ 80%] Building CXX object CMakeFiles/bessel_render.dir/tools/render/rig_io.cpp.o
+[100%] Linking CXX executable bin/bessel_render
+[100%] Built target bessel_render
+
+STDERR

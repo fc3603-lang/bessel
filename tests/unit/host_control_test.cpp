@@ -71,6 +71,36 @@ std::unique_ptr<PreparedControl> prepare(RigPreset p = hostPreset(), ControlLimi
 } // namespace
 
 // Missing host dispatch, incorrect physical conversion, ramp length or discrete mapping fail here.
+BESSEL_TEST(host_audio_readback_tracks_occupied_values_and_never_allocates, "host_control") {
+    auto preset = hostPreset();
+    preset.controls.hostSlots.push_back({5, {"missing", "gain"}, .2f, true, false});
+    RealtimeEngine e;
+    CHECK(!e.audioHostValue(3));
+    RigService service(e, [](auto task) { task(); });
+    CHECK(service.beginPreset(preset, {}, 1).outcome == RequestOutcome::accepted);
+    render(e);
+    std::optional<float> gain, orphan, unbound;
+    {
+        AllocationProbe probe;
+        gain = e.audioHostValue(3);
+        orphan = e.audioHostValue(5);
+        unbound = e.audioHostValue(UINT32_MAX);
+    }
+    CHECK(allocationCount == 0);
+    CHECK(deallocationCount == 0);
+    CHECK(gain && *gain == .53125f);
+    CHECK(orphan && *orphan == .2f);
+    CHECK(!unbound);
+    CHECK(!e.audioHostValue(0));
+    const HostValueEvent events[] = {{3, .515625f}, {5, .7f}};
+    render(e, events);
+    CHECK(e.audioHostValue(3) == .515625f);
+    CHECK(e.audioHostValue(5) == .7f);
+    e.requestStop();
+    e.finishShutdownAfterAudioStopped();
+    CHECK(!e.audioHostValue(3));
+}
+
 BESSEL_TEST(host_values_drive_real_gain_ramp_and_discrete_bypass, "host_control") {
     RealtimeEngine e;
     RigService service(e, [](auto task) { task(); });

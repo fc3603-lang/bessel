@@ -4,7 +4,7 @@
 
 ## 项目方向
 
-软件综合效果器：AU（Logic Pro）、VST3（Cubase）与 Standalone，后续硬件。路线为独立音频核心＋JUCE 桌面适配。先读 `docs/design/2026-11-04-bessel-platform-design.md`。当前已有 M0／M1 独立离线核心、M2 并发准备／提交／退役及 M3 参数／Scene／控制所有权／状态持久化，以及无音频交互原型；真实 Amp／Cab、桌面适配和正式 UI 仍未实现，设计默认提案不视为逐项获批。
+软件综合效果器：AU（Logic Pro）、VST3（Cubase）与 Standalone，后续硬件。路线为独立音频核心＋JUCE 桌面适配。先读 `docs/design/2026-11-04-bessel-platform-design.md`。当前已有 M0／M1 独立离线核心、M2 并发准备／提交／退役、M3 参数／Scene／控制所有权／状态持久化，以及 M4 内部 Utility 桌面薄适配。实际 DAW／设备验收仍待完成；真实 Amp／Cab 和正式 UI 仍未实现，设计默认提案不视为逐项获批。
 
 ## 开始工作
 
@@ -13,6 +13,7 @@
 - 设计文档见 `docs/design/`；原型和 Node 检查见 `docs/prototypes/README.md`；当前音频源码在 `include/`、`src/`，构建／渲染／验收入口见 `docs/validation/audio-entrypoints.md`。技能中的“无音频入口”描述属于此前基线，以当前实际入口及验收记录为准。
 - M2 API、线程归属、容量与停止顺序见 `docs/validation/realtime-entrypoints.md`。M1 Engine 同步加载仍不可与 process 并发；RealtimeEngine 的销毁必须在外部回调停止并 join 后，requestStop 本身不是 join。
 - M3 控制命令、迁移、快照与 Rig／DAW 区别见 `docs/validation/control-state-entrypoints.md`。受控计划的 postParameter 使用控制事务及全引擎 sequence；旧图入口保留按地址合并的 mailbox。使用一致的 readDawState，不拼接不同来源的图和控制快照。
+- M4 构建／参数／状态／生命周期与签名暂存见 `docs/validation/desktop-entrypoints.md`。默认核心不依赖 JUCE；桌面构建只消费锁定源目录、不自动安装。Objective-C++ 的 JUCE 符号须与 C++ 一样隐藏，实际格式加载回归覆盖宿主符号混用问题。prepare／release／销毁必须先停回调并 join；只允许一个音频消费者。
 - 复用已有规划、调试、测试和审查技能；简单任务不叠加无意义步骤。并行仅用于独立任务并明确文件归属。
 
 ## 必须保护的边界

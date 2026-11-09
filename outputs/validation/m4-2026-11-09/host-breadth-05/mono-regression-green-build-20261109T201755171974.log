@@ -1,0 +1,17 @@
+STDOUT
+-- BESSEL locked dependency: {"commit": "d60b7a78030661574a615b586d9325ba7a7fa7dd", "name": "JUCE", "sourceFileCount": 5194, "sourceTreeSha256": "7f405694fc46c102722c05cc1c0ea8152d5a0bfecdf7fc703b0a35dcb4ded9ae", "version": "9.0.5"}
+-- Configuring juceaide
+-- Building juceaide
+-- Exporting juceaide
+-- Testing juceaide
+-- Finished setting up juceaide
+-- Configuring incomplete, errors occurred!
+
+STDERR
+CMake Error at cmake/BesselAuCompatibility.cmake:25 (message):
+  Locked AU restore site changed; review layout compatibility patch
+Call Stack (most recent call first):
+  adapters/juce/CMakeLists.txt:21 (include)
+
+
+make: *** [cmake_check_build_system] Error 1

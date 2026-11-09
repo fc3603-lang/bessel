@@ -1,0 +1,9 @@
+STDOUT
+PASS standalone_real_backend_construction_and_configuration_leave_device_closed
+4 cases, 3 failures
+
+STDERR
+JUCE v9.0.5
+FAIL standalone_callback_actual_audio_permuted_inplace_and_oversize_without_allocation: /Users/fc/Documents/bessel audio/bessel-main/tests/desktop/standalone_test.cpp:30: bridge.prepare(48000,16,2,2)
+FAIL standalone_callback_mono_stereo_missing_input_and_zero_frame: /Users/fc/Documents/bessel audio/bessel-main/tests/desktop/standalone_test.cpp:45: bridge.prepare(96000,31,1,2)
+FAIL standalone_bridge_invalid_prepare_and_wrong_channel_callback_are_safe: /Users/fc/Documents/bessel audio/bessel-main/tests/desktop/standalone_test.cpp:63: bridge.prepare(48000,16,2,2)

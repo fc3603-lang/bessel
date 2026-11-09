@@ -1,0 +1,55 @@
+STDOUT
+[  8%] Built target bessel_core
+[ 12%] Built target bessel_host_state
+[ 12%] Built target bessel_desktop_contract
+[ 56%] Built target bessel_plugin
+[ 57%] Building CXX object adapters/juce/CMakeFiles/bessel_juce_processor_tests.dir/__/__/tests/desktop/juce_processor_test.cpp.o
+
+STDERR
+/Users/fc/Documents/bessel audio/bessel-main/tests/desktop/juce_processor_test.cpp:86:64: error: use of undeclared identifier 'output'
+   86 |         juce::AudioBuffer<float> b(sizes.second,257);tick(p,b);output(b,.25f);
+      |                                                                ^
+/Users/fc/Documents/bessel audio/bessel-main/tests/desktop/juce_processor_test.cpp:88:19: error: use of undeclared identifier 'output'
+   88 |         tick(p,b);output(b,.25f);
+      |                   ^
+/Users/fc/Documents/bessel audio/bessel-main/tests/desktop/juce_processor_test.cpp:108:69: error: use of undeclared identifier 'output'
+  108 |     juce::AudioBuffer<float> b(2,128);tick(source,b);tick(source,b);output(b,.125f);
+      |                                                                     ^
+/Users/fc/Documents/bessel audio/bessel-main/tests/desktop/juce_processor_test.cpp:110:59: error: use of undeclared identifier 'output'
+  110 |     BesselProcessor p;p.prepareToPlay(48000,16);tick(p,b);output(b,.25f);
+      |                                                           ^
+/Users/fc/Documents/bessel audio/bessel-main/tests/desktop/juce_processor_test.cpp:112:15: error: use of undeclared identifier 'output'
+  112 |     tick(p,b);output(b,0); // committing/settling block is explicitly muted
+      |               ^
+/Users/fc/Documents/bessel audio/bessel-main/tests/desktop/juce_processor_test.cpp:113:15: error: use of undeclared identifier 'output'
+  113 |     tick(p,b);output(b,.125f);
+      |               ^
+/Users/fc/Documents/bessel audio/bessel-main/tests/desktop/juce_processor_test.cpp:116:25: error: use of undeclared identifier 'output'
+  116 |     tick(p,b);tick(p,b);output(b,.0625f);
+      |                         ^
+/Users/fc/Documents/bessel audio/bessel-main/tests/desktop/juce_processor_test.cpp:126:5: error: use of undeclared identifier 'output'
+  126 |     output(b,.0625f);
+      |     ^
+/Users/fc/Documents/bessel audio/bessel-main/tests/desktop/juce_processor_test.cpp:138:31: error: use of undeclared identifier 'output'
+  138 |         tick(p,b);if(running){output(b,0);tick(p,b);}output(b,.1f);
+      |                               ^
+/Users/fc/Documents/bessel audio/bessel-main/tests/desktop/juce_processor_test.cpp:138:54: error: use of undeclared identifier 'output'
+  138 |         tick(p,b);if(running){output(b,0);tick(p,b);}output(b,.1f);
+      |                                                      ^
+/Users/fc/Documents/bessel audio/bessel-main/tests/desktop/juce_processor_test.cpp:171:59: error: use of undeclared identifier 'output'
+  171 |     juce::AudioBuffer<float> b(2,128);tick(p,b);tick(p,b);output(b,.125f);
+      |                                                           ^
+/Users/fc/Documents/bessel audio/bessel-main/tests/desktop/juce_processor_test.cpp:175:45: error: use of undeclared identifier 'output'
+  175 |     CHECK(!p.lastError().empty());tick(p,b);output(b,.125f);
+      |                                             ^
+/Users/fc/Documents/bessel audio/bessel-main/tests/desktop/juce_processor_test.cpp:178:45: error: use of undeclared identifier 'output'
+  178 |     CHECK(!p.lastError().empty());tick(p,b);output(b,.125f);
+      |                                             ^
+/Users/fc/Documents/bessel audio/bessel-main/tests/desktop/juce_processor_test.cpp:181:78: error: use of undeclared identifier 'output'
+  181 |     CHECK(p.loadPreset(unknown).outcome!=RequestOutcome::accepted);tick(p,b);output(b,.125f);
+      |                                                                              ^
+14 errors generated.
+make[3]: *** [adapters/juce/CMakeFiles/bessel_juce_processor_tests.dir/__/__/tests/desktop/juce_processor_test.cpp.o] Error 1
+make[2]: *** [adapters/juce/CMakeFiles/bessel_juce_processor_tests.dir/all] Error 2
+make[1]: *** [adapters/juce/CMakeFiles/bessel_juce_processor_tests.dir/rule] Error 2
+make: *** [bessel_juce_processor_tests] Error 2

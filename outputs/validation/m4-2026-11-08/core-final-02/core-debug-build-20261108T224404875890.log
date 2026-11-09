@@ -1,0 +1,20 @@
+STDOUT
+[  3%] Built target bessel_device_session
+[ 18%] Built target bessel_core
+[ 24%] Built target bessel_device_session_tests
+[ 27%] Built target bessel_desktop_contract
+[ 31%] Built target bessel_host_state
+[ 33%] Building CXX object CMakeFiles/bessel_state_probe.dir/tools/state/state_probe.cpp.o
+[ 35%] Building CXX object CMakeFiles/bessel_render.dir/tools/render/main.cpp.o
+[ 37%] Linking CXX executable bin/bessel_host_contract_tests
+[ 44%] Built target bessel_host_contract_tests
+[ 46%] Building CXX object CMakeFiles/bessel_render.dir/tools/render/rig_io.cpp.o
+[ 87%] Built target bessel_core_tests
+[ 88%] Linking CXX executable bin/bessel_host_state_tests
+[ 94%] Built target bessel_host_state_tests
+[ 96%] Linking CXX executable bin/bessel_state_probe
+[ 96%] Built target bessel_state_probe
+[ 98%] Linking CXX executable bin/bessel_render
+[100%] Built target bessel_render
+
+STDERR

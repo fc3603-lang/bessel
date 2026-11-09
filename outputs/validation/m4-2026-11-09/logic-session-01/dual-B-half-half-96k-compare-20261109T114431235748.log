@@ -1,0 +1,5 @@
+STDOUT
+{"schemaVersion":1,"frames":96000,"channels":2,"sampleRate":96000,"maxAbsError":0.0625,"rmsError":0.0625,"threshold":9.9999999999999995e-07,"passed":false}
+
+STDERR
+bessel_render: comparison exceeds maxAbsError

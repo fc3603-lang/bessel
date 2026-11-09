@@ -1,0 +1,53 @@
+[
+  {
+    "command": [
+      "outputs/validation/m4-2026-11-09/logic-fixes/remote-host-04/reset-time-control",
+      "local",
+      "apple",
+      "reset"
+    ],
+    "exitCode": 0,
+    "timedOut": false,
+    "seconds": 0.5289152089972049,
+    "ownedProcessStopped": true,
+    "mode": "local",
+    "component": "Apple SampleDelay",
+    "lifecycle": "reset",
+    "offlineProperty": "not used; unsupported",
+    "log": "outputs/validation/m4-2026-11-09/logic-fixes/reset-time-04-local-apple-reset.log"
+  },
+  {
+    "command": [
+      "outputs/validation/m4-2026-11-09/logic-fixes/remote-host-04/reset-time-control",
+      "remote",
+      "apple",
+      "reset"
+    ],
+    "exitCode": 1,
+    "timedOut": false,
+    "seconds": 0.30487887491472065,
+    "ownedProcessStopped": true,
+    "mode": "remote",
+    "component": "Apple SampleDelay",
+    "lifecycle": "reset",
+    "offlineProperty": "not used; unsupported",
+    "log": "outputs/validation/m4-2026-11-09/logic-fixes/reset-time-04-remote-apple-reset.log"
+  },
+  {
+    "command": [
+      "outputs/validation/m4-2026-11-09/logic-fixes/remote-host-04/reset-time-control",
+      "remote",
+      "apple",
+      "reinitialize"
+    ],
+    "exitCode": 0,
+    "timedOut": false,
+    "seconds": 0.3119667498394847,
+    "ownedProcessStopped": true,
+    "mode": "remote",
+    "component": "Apple SampleDelay",
+    "lifecycle": "reinitialize",
+    "offlineProperty": "not used; unsupported",
+    "log": "outputs/validation/m4-2026-11-09/logic-fixes/reset-time-04-remote-apple-reinitialize.log"
+  }
+]

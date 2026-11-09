@@ -1,0 +1,23 @@
+STDOUT
+PASS juce_processor_layouts_aux_and_reprepare
+PASS juce_processor_running_restore_and_post_restore_host_wins
+PASS juce_processor_preprepare_automation_after_restore_wins
+PASS juce_processor_scene_macro_stomp_and_recovery_are_exact
+PASS juce_processor_latency_and_runtime_change_rejection
+PASS juce_processor_live_tail_tracks_actual_applied_plan
+PASS juce_processor_corruption_and_bad_assets_keep_old_audio
+PASS juce_processor_zero_frame_does_not_consume_host_automation
+PASS juce_processor_identity_and_default_audio
+PASS juce_processor_pending_preset_saves_committed_sound_and_draft
+PASS juce_processor_concurrent_audio_state_and_restore_join_before_release
+PASS juce_processor_parameter_invalid_values_are_safe_and_bounded
+PASS juce_processor_configured_and_editorless_restore
+PASS juce_processor_callback_is_realtime_safe
+18 cases, 4 failures
+
+STDERR
+JUCE v9.0.5
+FAIL juce_processor_pending_explicit_restore_survives_reprepare: /Users/fc/Documents/bessel audio/bessel-main/tests/desktop/juce_processor_test.cpp:311: expected 0.125, actual 0.25, tolerance 1e-06
+FAIL juce_processor_preset_supersedes_restore_without_stranding_gate: /Users/fc/Documents/bessel audio/bessel-main/tests/desktop/juce_processor_test.cpp:311: expected 0.25, actual 0, tolerance 1e-06
+FAIL juce_processor_adopted_slot_cache_matches_core_and_new_host_wins: /Users/fc/Documents/bessel audio/bessel-main/tests/desktop/juce_processor_test.cpp:384: expected 0.515625, actual 0.53125, tolerance 1e-07
+FAIL juce_processor_default_layout_change_preserves_gain_and_explicit_rig_rejects: /Users/fc/Documents/bessel audio/bessel-main/tests/desktop/juce_processor_test.cpp:394: bridge.prepare(48000,16,1,1)

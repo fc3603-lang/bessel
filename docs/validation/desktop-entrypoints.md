@@ -1,0 +1,51 @@
+# M4 桌面适配入口
+
+本轮为内部 Utility 薄适配：真实 AUv2、VST3 与独立版调用同一个 C++ 核心。尚无真实 Amp／Cab 或正式编辑器。Logic、Cubase 和物理声卡验收分别保留；离线格式测试不代替实际宿主工程。Logic 一次精确 half 已通过，连续导出仍失败，当前候选及停止点见 [Logic 实测续记](2026-11-09-m4-logic-results.md)。
+
+## 构建
+
+默认核心构建 `BESSEL_BUILD_DESKTOP=OFF`，不需要 JUCE。桌面构建必须显式提供锁定源目录；CMake 不下载、不安装插件。版本、源树哈希和许可记录见 `third_party/juce.lock.json`、`third_party/manifest.json`。当前使用 JUCE 9.0.5 的固定提交；内部开发签名不表示具备分发许可或完成公证。
+
+```sh
+python3 tools/dependencies/verify-juce.py --help
+cmake --preset desktop-macos-debug
+cmake --build --preset desktop-macos-debug
+ctest --preset desktop-macos-debug --no-tests=error --output-on-failure
+python3 tools/validation/verify-desktop.py --output outputs/validation/my-desktop-run
+```
+
+`verify-desktop.py` 默认检查 Debug、Release；可通过 `--presets desktop-macos-asan desktop-macos-tsan` 检查桌面 sanitizer。输出包含实际命令、退出码、日志哈希、前后源文件清单与暂存产物身份。请选择新的证据目录。当前预设目标为 macOS arm64、最低部署版本 14；最低版本兼容性仍需要对应系统实测。
+
+产物名为 `BESSEL Development`，插件 bundle ID 为 `com.hankeldsp.bessel.development`，独立版加 `.standalone`；AU 类型 `aufx`、厂商 `Hnkl`、子类型 `Bssl`。标识为内部开发用途，发布前另行确认。
+
+`bessel_desktop_stage` 在原始构建目录以外创建有所有权标记的本地暂存目录，位置见对应 `CMakeCache.txt` 的 `BESSEL_DESKTOP_STAGE_DIR`。它只复制生成内容与权限、进行本地 ad-hoc 签名并严格读回校验；保留源包元数据，不移除隔离标记，不复制到系统插件目录。这样可避免 Documents 的 FileProvider 元数据破坏资源签名。`stage-report.json` 记录三个包及可执行文件哈希。签名会改变 Mach-O 的签名内容，所以源和暂存可执行文件哈希不要求相等。
+
+## 音频与状态契约
+
+- 主声道支持 1→1、1→2、2→2，辅助输入可为 0／1／2；缺失输入为静音。核心显式输入编号为主 0／1、辅助 2／3。
+- 128 个固定参数 ID 为 `bessel.host.000` 至 `bessel.host.127`，宿主显示 `Host Slot 001` 至 `128`。默认首槽控制 Utility Gain，归一化 0.53125 为 1 倍，0.515625 为 0.5 倍。Gain 使用核心的 64 帧平滑；此参数范围不是最终 Amp 界面设计。
+- 参数回调只更新锁自由原子值；实际 process 扫描固定容量事件、借用音频指针并进入核心。已占用槽的宿主读数跟随实际应用状态，更新使用 CAS，保留更新较晚的宿主写入。没有音频回调内的快照编解码或宿主通知。
+- 初次准备在音频回调接管前预滚动；运行中 DAW 恢复按实际应用 request ID 和平滑进度保护首块，输出保存音色或静音。后续预设替换接管门控，不能等待已经被覆盖的请求。显式恢复在首次回调前经历 release／reprepare 仍保留恢复意图。
+- 宿主明确标记非实时处理时，晚于 prepare 的恢复先在同一音频消费者内处理固定 128 帧零输入，使当前 Utility 恢复与 64 帧 Gain 平滑完成，再处理真实输入，避免离线文件丢失首块。预滚动不推进宿主时间轴，使用固定栈存储；实时门控仍保留。此策略尚不证明未来 Amp／Cab 的历史或尾音恢复。
+- 参数文字的长度上限为零或负数时返回完整值，正数才截断，符合 JUCE AU 的文字查询约定。通用宿主滑块的步进精度与参数实际精度不同；精确参考测试输入归一化数值文字，不能据滑块量化结果放宽音频阈值。
+- 原生 Rig 与 DAW 状态使用既有核心格式。适配层 `BESSELHS` 有版本、长度、校验和及配置／已应用两种状态。保存采用一致的已应用声音；recovery draft 不自动发声。尚未进入核心帧的宿主写入不冒充已应用状态。
+- 活跃处理期间改变计划延迟会明确拒绝；未准备状态可重新准备。默认内建 Rig 随支持的声道选择调整，自定义 Rig 的不可用端口继续拒绝。
+- prepare／release／销毁要求外部先停止并 join 回调；process 只有一个消费者。核心 stop 请求不是 join。参数原子是 lock-free，不承诺任意竞争下的 wait-free，也不承诺采样级宿主自动化。
+
+## 三层验证
+
+1. 标准库契约与实际处理器：总线、时钟、状态、设备门控；实际 processor／bridge 输出比较、零帧与分段、恢复顺序、并发快照、错误保持旧音色，以及受检 C++ 分配／释放。模拟设备测试只证明门控状态机。
+2. 隔离格式：VST3 测试真正加载暂存包、创建无编辑器实例、处理常量输入、改变参数、序列化，并在 96 kHz 的新实例恢复。独立版 `--verify-closed` 在 AppKit 初始化前检查真实后端构造未创建设备。AU 另有 `bessel_au_format_probe`，通过 Apple 的进程内 AudioComponentRegister 加载实际 AU 包，检查参数、音频和新实例恢复；一些执行沙箱会拒绝注册并返回失败，不做跳过。它需要允许进程内注册的执行环境，作为独立命令记录，不计入默认 CTest 的 26 组。
+3. 真实操作：独立版启动／Apply settings 界面与实际状态单独观察；Logic AU、Cubase VST3、真实声卡按 [Logic 清单](../../tests/host/logic-au.md)、[Cubase 清单](../../tests/host/cubase-vst3.md)、[独立版清单](../../tests/host/standalone.md) 验证。没有本人的具体授权不安装、扫描插件或开启物理音频。
+
+物理驱动锁、任意系统分配器、deadline／dropout、端到端延迟、峰值内存、Windows／Intel／通用包和其他 macOS 版本尚未据此验证。
+
+## 单独执行 AU 离线探针
+
+完整桌面构建会生成 `build/<preset>/bin/bessel_au_format_probe`。从该配置 `stage-report.json` 取得 AU 的实际暂存路径，执行：
+
+```sh
+build/desktop-macos-debug/bin/bessel_au_format_probe "<实际暂存目录>/BESSEL Development.component"
+```
+
+这只在当前进程注册工厂；不安装到 AU 搜索路径，不启动 Logic 或声卡。当前 Codex 执行沙箱返回注册失败；本轮在批准的沙箱外执行环境完成四种配置的真实验证。普通构建命令不会自行改变权限。遇到注册失败须保留非零结果，不能当作音频测试通过。

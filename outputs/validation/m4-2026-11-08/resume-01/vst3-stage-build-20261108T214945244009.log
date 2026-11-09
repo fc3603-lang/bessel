@@ -1,0 +1,18 @@
+STDOUT
+[  3%] Building VST3 manifest helper for bessel_plugin
+[ 12%] Built target bessel_core
+-- Configuring done (0.1s)
+[ 19%] Built target bessel_host_state
+[ 19%] Built target bessel_desktop_contract
+-- Generating done (0.0s)
+-- Build files have been written to: /Users/fc/Documents/bessel audio/bessel-main/build/m4-processor/vst3_helpers/bessel_plugin
+[100%] Built target vst3_helper
+[ 19%] Built target bessel_plugin_vst3_helper
+[ 67%] Built target bessel_plugin
+[ 83%] Built target bessel_plugin_VST3
+[ 83%] Building CXX object adapters/juce/CMakeFiles/bessel_format_tests.dir/__/__/tests/desktop/format_test.cpp.o
+[ 87%] Linking CXX executable ../../bin/bessel_format_tests
+[100%] Built target bessel_format_tests
+
+STDERR
+make[4]: warning: jobserver unavailable: using -j1.  Add `+' to parent make rule.

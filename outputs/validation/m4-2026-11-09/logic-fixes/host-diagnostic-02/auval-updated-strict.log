@@ -1,0 +1,1039 @@
+
+    AU Validation Tool
+    Version: 1.10.0 
+    Copyright 2003-2019, Apple Inc. All Rights Reserved.
+    Specify -h (-help) for command options
+
+--------------------------------------------------
+VALIDATING AUDIO UNIT: 'aufx' - 'Bssl' - 'Hnkl'
+--------------------------------------------------
+Manufacturer String: HANKEL DSP
+AudioUnit Name: BESSEL Development
+Component Version: 0.1.0 (0x100)
+
+* * PASS
+--------------------------------------------------
+TESTING OPEN TIMES:
+COLD:
+Time to open AudioUnit:         473.083 ms
+WARM:
+Time to open AudioUnit:         1.139  ms
+This AudioUnit is a version 2 implementation.
+FIRST TIME:
+Time for initialization:        0.121 ms
+
+* * PASS
+--------------------------------------------------
+VERIFYING DEFAULT SCOPE FORMATS:
+Input Scope Bus Configuration:
+ Default Bus Count:2
+    Bus Name: Input
+    Format Bus 0: AudioStreamBasicDescription:  2 ch,  44100 Hz, Float32, deinterleaved
+    Bus Name: Aux
+    Format Bus 1: AudioStreamBasicDescription:  2 ch,  44100 Hz, Float32, deinterleaved
+
+Output Scope Bus Configuration:
+ Default Bus Count:1
+    Bus Name: Output
+    Default Format: AudioStreamBasicDescription:  2 ch,  44100 Hz, Float32, deinterleaved
+
+* * PASS
+--------------------------------------------------
+VERIFYING REQUIRED PROPERTIES:
+
+* * PASS
+--------------------------------------------------
+VERIFYING RECOMMENDED PROPERTIES:
+  VERIFYING PROPERTY: Latency
+    PASS
+  VERIFYING PROPERTY: Tail Time
+    PASS
+  VERIFYING PROPERTY: Bypass Effect
+    PASS
+
+* * PASS
+--------------------------------------------------
+VERIFYING OPTIONAL PROPERTIES:
+
+* * PASS
+--------------------------------------------------
+VERIFYING SPECIAL PROPERTIES:
+
+VERIFYING CUSTOM UI
+Cocoa Views Available: 1
+  JUCE_AUCocoaViewClass_fba41a0a0e810b40
+    PASS
+
+HAS FACTORY PRESETS
+    ID:   0    Name: Untitled
+
+VERIFYING CLASS INFO
+    PASS
+
+TESTING HOST CALLBACKS
+    PASS
+
+* * PASS
+--------------------------------------------------
+PUBLISHED PARAMETER INFO:
+
+# # # 128 Global Scope Parameters:
+Parameter ID:2075010190
+Name: Host Slot 001
+Parameter Type: Generic
+Values: Minimum = 0, Default = 0.53125, Maximum = 1
+Flags: Values Have Strings, High Resolution, Can Ramp, Readable, Writable 
+  -parameter PASS
+
+Parameter ID:2075010191
+Name: Host Slot 002
+Parameter Type: Generic
+Values: Minimum = 0, Default = 0.5, Maximum = 1
+Flags: Values Have Strings, High Resolution, Can Ramp, Readable, Writable 
+  -parameter PASS
+
+Parameter ID:2075010192
+Name: Host Slot 003
+Parameter Type: Generic
+Values: Minimum = 0, Default = 0.5, Maximum = 1
+Flags: Values Have Strings, High Resolution, Can Ramp, Readable, Writable 
+  -parameter PASS
+
+Parameter ID:2075010193
+Name: Host Slot 004
+Parameter Type: Generic
+Values: Minimum = 0, Default = 0.5, Maximum = 1
+Flags: Values Have Strings, High Resolution, Can Ramp, Readable, Writable 
+  -parameter PASS
+
+Parameter ID:2075010194
+Name: Host Slot 005
+Parameter Type: Generic
+Values: Minimum = 0, Default = 0.5, Maximum = 1
+Flags: Values Have Strings, High Resolution, Can Ramp, Readable, Writable 
+  -parameter PASS
+
+Parameter ID:2075010195
+Name: Host Slot 006
+Parameter Type: Generic
+Values: Minimum = 0, Default = 0.5, Maximum = 1
+Flags: Values Have Strings, High Resolution, Can Ramp, Readable, Writable 
+  -parameter PASS
+
+Parameter ID:2075010196
+Name: Host Slot 007
+Parameter Type: Generic
+Values: Minimum = 0, Default = 0.5, Maximum = 1
+Flags: Values Have Strings, High Resolution, Can Ramp, Readable, Writable 
+  -parameter PASS
+
+Parameter ID:2075010197
+Name: Host Slot 008
+Parameter Type: Generic
+Values: Minimum = 0, Default = 0.5, Maximum = 1
+Flags: Values Have Strings, High Resolution, Can Ramp, Readable, Writable 
+  -parameter PASS
+
+Parameter ID:2075010198
+Name: Host Slot 009
+Parameter Type: Generic
+Values: Minimum = 0, Default = 0.5, Maximum = 1
+Flags: Values Have Strings, High Resolution, Can Ramp, Readable, Writable 
+  -parameter PASS
+
+Parameter ID:2075010199
+Name: Host Slot 010
+Parameter Type: Generic
+Values: Minimum = 0, Default = 0.5, Maximum = 1
+Flags: Values Have Strings, High Resolution, Can Ramp, Readable, Writable 
+  -parameter PASS
+
+Parameter ID:2075010221
+Name: Host Slot 011
+Parameter Type: Generic
+Values: Minimum = 0, Default = 0.5, Maximum = 1
+Flags: Values Have Strings, High Resolution, Can Ramp, Readable, Writable 
+  -parameter PASS
+
+Parameter ID:2075010222
+Name: Host Slot 012
+Parameter Type: Generic
+Values: Minimum = 0, Default = 0.5, Maximum = 1
+Flags: Values Have Strings, High Resolution, Can Ramp, Readable, Writable 
+  -parameter PASS
+
+Parameter ID:2075010223
+Name: Host Slot 013
+Parameter Type: Generic
+Values: Minimum = 0, Default = 0.5, Maximum = 1
+Flags: Values Have Strings, High Resolution, Can Ramp, Readable, Writable 
+  -parameter PASS
+
+Parameter ID:2075010224
+Name: Host Slot 014
+Parameter Type: Generic
+Values: Minimum = 0, Default = 0.5, Maximum = 1
+Flags: Values Have Strings, High Resolution, Can Ramp, Readable, Writable 
+  -parameter PASS
+
+Parameter ID:2075010225
+Name: Host Slot 015
+Parameter Type: Generic
+Values: Minimum = 0, Default = 0.5, Maximum = 1
+Flags: Values Have Strings, High Resolution, Can Ramp, Readable, Writable 
+  -parameter PASS
+
+Parameter ID:2075010226
+Name: Host Slot 016
+Parameter Type: Generic
+Values: Minimum = 0, Default = 0.5, Maximum = 1
+Flags: Values Have Strings, High Resolution, Can Ramp, Readable, Writable 
+  -parameter PASS
+
+Parameter ID:2075010227
+Name: Host Slot 017
+Parameter Type: Generic
+Values: Minimum = 0, Default = 0.5, Maximum = 1
+Flags: Values Have Strings, High Resolution, Can Ramp, Readable, Writable 
+  -parameter PASS
+
+Parameter ID:2075010228
+Name: Host Slot 018
+Parameter Type: Generic
+Values: Minimum = 0, Default = 0.5, Maximum = 1
+Flags: Values Have Strings, High Resolution, Can Ramp, Readable, Writable 
+  -parameter PASS
+
+Parameter ID:2075010229
+Name: Host Slot 019
+Parameter Type: Generic
+Values: Minimum = 0, Default = 0.5, Maximum = 1
+Flags: Values Have Strings, High Resolution, Can Ramp, Readable, Writable 
+  -parameter PASS
+
+Parameter ID:2075010230
+Name: Host Slot 020
+Parameter Type: Generic
+Values: Minimum = 0, Default = 0.5, Maximum = 1
+Flags: Values Have Strings, High Resolution, Can Ramp, Readable, Writable 
+  -parameter PASS
+
+Parameter ID:2075010252
+Name: Host Slot 021
+Parameter Type: Generic
+Values: Minimum = 0, Default = 0.5, Maximum = 1
+Flags: Values Have Strings, High Resolution, Can Ramp, Readable, Writable 
+  -parameter PASS
+
+Parameter ID:2075010253
+Name: Host Slot 022
+Parameter Type: Generic
+Values: Minimum = 0, Default = 0.5, Maximum = 1
+Flags: Values Have Strings, High Resolution, Can Ramp, Readable, Writable 
+  -parameter PASS
+
+Parameter ID:2075010254
+Name: Host Slot 023
+Parameter Type: Generic
+Values: Minimum = 0, Default = 0.5, Maximum = 1
+Flags: Values Have Strings, High Resolution, Can Ramp, Readable, Writable 
+  -parameter PASS
+
+Parameter ID:2075010255
+Name: Host Slot 024
+Parameter Type: Generic
+Values: Minimum = 0, Default = 0.5, Maximum = 1
+Flags: Values Have Strings, High Resolution, Can Ramp, Readable, Writable 
+  -parameter PASS
+
+Parameter ID:2075010256
+Name: Host Slot 025
+Parameter Type: Generic
+Values: Minimum = 0, Default = 0.5, Maximum = 1
+Flags: Values Have Strings, High Resolution, Can Ramp, Readable, Writable 
+  -parameter PASS
+
+Parameter ID:2075010257
+Name: Host Slot 026
+Parameter Type: Generic
+Values: Minimum = 0, Default = 0.5, Maximum = 1
+Flags: Values Have Strings, High Resolution, Can Ramp, Readable, Writable 
+  -parameter PASS
+
+Parameter ID:2075010258
+Name: Host Slot 027
+Parameter Type: Generic
+Values: Minimum = 0, Default = 0.5, Maximum = 1
+Flags: Values Have Strings, High Resolution, Can Ramp, Readable, Writable 
+  -parameter PASS
+
+Parameter ID:2075010259
+Name: Host Slot 028
+Parameter Type: Generic
+Values: Minimum = 0, Default = 0.5, Maximum = 1
+Flags: Values Have Strings, High Resolution, Can Ramp, Readable, Writable 
+  -parameter PASS
+
+Parameter ID:2075010260
+Name: Host Slot 029
+Parameter Type: Generic
+Values: Minimum = 0, Default = 0.5, Maximum = 1
+Flags: Values Have Strings, High Resolution, Can Ramp, Readable, Writable 
+  -parameter PASS
+
+Parameter ID:2075010261
+Name: Host Slot 030
+Parameter Type: Generic
+Values: Minimum = 0, Default = 0.5, Maximum = 1
+Flags: Values Have Strings, High Resolution, Can Ramp, Readable, Writable 
+  -parameter PASS
+
+Parameter ID:2075010283
+Name: Host Slot 031
+Parameter Type: Generic
+Values: Minimum = 0, Default = 0.5, Maximum = 1
+Flags: Values Have Strings, High Resolution, Can Ramp, Readable, Writable 
+  -parameter PASS
+
+Parameter ID:2075010284
+Name: Host Slot 032
+Parameter Type: Generic
+Values: Minimum = 0, Default = 0.5, Maximum = 1
+Flags: Values Have Strings, High Resolution, Can Ramp, Readable, Writable 
+  -parameter PASS
+
+Parameter ID:2075010285
+Name: Host Slot 033
+Parameter Type: Generic
+Values: Minimum = 0, Default = 0.5, Maximum = 1
+Flags: Values Have Strings, High Resolution, Can Ramp, Readable, Writable 
+  -parameter PASS
+
+Parameter ID:2075010286
+Name: Host Slot 034
+Parameter Type: Generic
+Values: Minimum = 0, Default = 0.5, Maximum = 1
+Flags: Values Have Strings, High Resolution, Can Ramp, Readable, Writable 
+  -parameter PASS
+
+Parameter ID:2075010287
+Name: Host Slot 035
+Parameter Type: Generic
+Values: Minimum = 0, Default = 0.5, Maximum = 1
+Flags: Values Have Strings, High Resolution, Can Ramp, Readable, Writable 
+  -parameter PASS
+
+Parameter ID:2075010288
+Name: Host Slot 036
+Parameter Type: Generic
+Values: Minimum = 0, Default = 0.5, Maximum = 1
+Flags: Values Have Strings, High Resolution, Can Ramp, Readable, Writable 
+  -parameter PASS
+
+Parameter ID:2075010289
+Name: Host Slot 037
+Parameter Type: Generic
+Values: Minimum = 0, Default = 0.5, Maximum = 1
+Flags: Values Have Strings, High Resolution, Can Ramp, Readable, Writable 
+  -parameter PASS
+
+Parameter ID:2075010290
+Name: Host Slot 038
+Parameter Type: Generic
+Values: Minimum = 0, Default = 0.5, Maximum = 1
+Flags: Values Have Strings, High Resolution, Can Ramp, Readable, Writable 
+  -parameter PASS
+
+Parameter ID:2075010291
+Name: Host Slot 039
+Parameter Type: Generic
+Values: Minimum = 0, Default = 0.5, Maximum = 1
+Flags: Values Have Strings, High Resolution, Can Ramp, Readable, Writable 
+  -parameter PASS
+
+Parameter ID:2075010292
+Name: Host Slot 040
+Parameter Type: Generic
+Values: Minimum = 0, Default = 0.5, Maximum = 1
+Flags: Values Have Strings, High Resolution, Can Ramp, Readable, Writable 
+  -parameter PASS
+
+Parameter ID:2075010314
+Name: Host Slot 041
+Parameter Type: Generic
+Values: Minimum = 0, Default = 0.5, Maximum = 1
+Flags: Values Have Strings, High Resolution, Can Ramp, Readable, Writable 
+  -parameter PASS
+
+Parameter ID:2075010315
+Name: Host Slot 042
+Parameter Type: Generic
+Values: Minimum = 0, Default = 0.5, Maximum = 1
+Flags: Values Have Strings, High Resolution, Can Ramp, Readable, Writable 
+  -parameter PASS
+
+Parameter ID:2075010316
+Name: Host Slot 043
+Parameter Type: Generic
+Values: Minimum = 0, Default = 0.5, Maximum = 1
+Flags: Values Have Strings, High Resolution, Can Ramp, Readable, Writable 
+  -parameter PASS
+
+Parameter ID:2075010317
+Name: Host Slot 044
+Parameter Type: Generic
+Values: Minimum = 0, Default = 0.5, Maximum = 1
+Flags: Values Have Strings, High Resolution, Can Ramp, Readable, Writable 
+  -parameter PASS
+
+Parameter ID:2075010318
+Name: Host Slot 045
+Parameter Type: Generic
+Values: Minimum = 0, Default = 0.5, Maximum = 1
+Flags: Values Have Strings, High Resolution, Can Ramp, Readable, Writable 
+  -parameter PASS
+
+Parameter ID:2075010319
+Name: Host Slot 046
+Parameter Type: Generic
+Values: Minimum = 0, Default = 0.5, Maximum = 1
+Flags: Values Have Strings, High Resolution, Can Ramp, Readable, Writable 
+  -parameter PASS
+
+Parameter ID:2075010320
+Name: Host Slot 047
+Parameter Type: Generic
+Values: Minimum = 0, Default = 0.5, Maximum = 1
+Flags: Values Have Strings, High Resolution, Can Ramp, Readable, Writable 
+  -parameter PASS
+
+Parameter ID:2075010321
+Name: Host Slot 048
+Parameter Type: Generic
+Values: Minimum = 0, Default = 0.5, Maximum = 1
+Flags: Values Have Strings, High Resolution, Can Ramp, Readable, Writable 
+  -parameter PASS
+
+Parameter ID:2075010322
+Name: Host Slot 049
+Parameter Type: Generic
+Values: Minimum = 0, Default = 0.5, Maximum = 1
+Flags: Values Have Strings, High Resolution, Can Ramp, Readable, Writable 
+  -parameter PASS
+
+Parameter ID:2075010323
+Name: Host Slot 050
+Parameter Type: Generic
+Values: Minimum = 0, Default = 0.5, Maximum = 1
+Flags: Values Have Strings, High Resolution, Can Ramp, Readable, Writable 
+  -parameter PASS
+
+Parameter ID:2075010345
+Name: Host Slot 051
+Parameter Type: Generic
+Values: Minimum = 0, Default = 0.5, Maximum = 1
+Flags: Values Have Strings, High Resolution, Can Ramp, Readable, Writable 
+  -parameter PASS
+
+Parameter ID:2075010346
+Name: Host Slot 052
+Parameter Type: Generic
+Values: Minimum = 0, Default = 0.5, Maximum = 1
+Flags: Values Have Strings, High Resolution, Can Ramp, Readable, Writable 
+  -parameter PASS
+
+Parameter ID:2075010347
+Name: Host Slot 053
+Parameter Type: Generic
+Values: Minimum = 0, Default = 0.5, Maximum = 1
+Flags: Values Have Strings, High Resolution, Can Ramp, Readable, Writable 
+  -parameter PASS
+
+Parameter ID:2075010348
+Name: Host Slot 054
+Parameter Type: Generic
+Values: Minimum = 0, Default = 0.5, Maximum = 1
+Flags: Values Have Strings, High Resolution, Can Ramp, Readable, Writable 
+  -parameter PASS
+
+Parameter ID:2075010349
+Name: Host Slot 055
+Parameter Type: Generic
+Values: Minimum = 0, Default = 0.5, Maximum = 1
+Flags: Values Have Strings, High Resolution, Can Ramp, Readable, Writable 
+  -parameter PASS
+
+Parameter ID:2075010350
+Name: Host Slot 056
+Parameter Type: Generic
+Values: Minimum = 0, Default = 0.5, Maximum = 1
+Flags: Values Have Strings, High Resolution, Can Ramp, Readable, Writable 
+  -parameter PASS
+
+Parameter ID:2075010351
+Name: Host Slot 057
+Parameter Type: Generic
+Values: Minimum = 0, Default = 0.5, Maximum = 1
+Flags: Values Have Strings, High Resolution, Can Ramp, Readable, Writable 
+  -parameter PASS
+
+Parameter ID:2075010352
+Name: Host Slot 058
+Parameter Type: Generic
+Values: Minimum = 0, Default = 0.5, Maximum = 1
+Flags: Values Have Strings, High Resolution, Can Ramp, Readable, Writable 
+  -parameter PASS
+
+Parameter ID:2075010353
+Name: Host Slot 059
+Parameter Type: Generic
+Values: Minimum = 0, Default = 0.5, Maximum = 1
+Flags: Values Have Strings, High Resolution, Can Ramp, Readable, Writable 
+  -parameter PASS
+
+Parameter ID:2075010354
+Name: Host Slot 060
+Parameter Type: Generic
+Values: Minimum = 0, Default = 0.5, Maximum = 1
+Flags: Values Have Strings, High Resolution, Can Ramp, Readable, Writable 
+  -parameter PASS
+
+Parameter ID:2075010376
+Name: Host Slot 061
+Parameter Type: Generic
+Values: Minimum = 0, Default = 0.5, Maximum = 1
+Flags: Values Have Strings, High Resolution, Can Ramp, Readable, Writable 
+  -parameter PASS
+
+Parameter ID:2075010377
+Name: Host Slot 062
+Parameter Type: Generic
+Values: Minimum = 0, Default = 0.5, Maximum = 1
+Flags: Values Have Strings, High Resolution, Can Ramp, Readable, Writable 
+  -parameter PASS
+
+Parameter ID:2075010378
+Name: Host Slot 063
+Parameter Type: Generic
+Values: Minimum = 0, Default = 0.5, Maximum = 1
+Flags: Values Have Strings, High Resolution, Can Ramp, Readable, Writable 
+  -parameter PASS
+
+Parameter ID:2075010379
+Name: Host Slot 064
+Parameter Type: Generic
+Values: Minimum = 0, Default = 0.5, Maximum = 1
+Flags: Values Have Strings, High Resolution, Can Ramp, Readable, Writable 
+  -parameter PASS
+
+Parameter ID:2075010380
+Name: Host Slot 065
+Parameter Type: Generic
+Values: Minimum = 0, Default = 0.5, Maximum = 1
+Flags: Values Have Strings, High Resolution, Can Ramp, Readable, Writable 
+  -parameter PASS
+
+Parameter ID:2075010381
+Name: Host Slot 066
+Parameter Type: Generic
+Values: Minimum = 0, Default = 0.5, Maximum = 1
+Flags: Values Have Strings, High Resolution, Can Ramp, Readable, Writable 
+  -parameter PASS
+
+Parameter ID:2075010382
+Name: Host Slot 067
+Parameter Type: Generic
+Values: Minimum = 0, Default = 0.5, Maximum = 1
+Flags: Values Have Strings, High Resolution, Can Ramp, Readable, Writable 
+  -parameter PASS
+
+Parameter ID:2075010383
+Name: Host Slot 068
+Parameter Type: Generic
+Values: Minimum = 0, Default = 0.5, Maximum = 1
+Flags: Values Have Strings, High Resolution, Can Ramp, Readable, Writable 
+  -parameter PASS
+
+Parameter ID:2075010384
+Name: Host Slot 069
+Parameter Type: Generic
+Values: Minimum = 0, Default = 0.5, Maximum = 1
+Flags: Values Have Strings, High Resolution, Can Ramp, Readable, Writable 
+  -parameter PASS
+
+Parameter ID:2075010385
+Name: Host Slot 070
+Parameter Type: Generic
+Values: Minimum = 0, Default = 0.5, Maximum = 1
+Flags: Values Have Strings, High Resolution, Can Ramp, Readable, Writable 
+  -parameter PASS
+
+Parameter ID:2075010407
+Name: Host Slot 071
+Parameter Type: Generic
+Values: Minimum = 0, Default = 0.5, Maximum = 1
+Flags: Values Have Strings, High Resolution, Can Ramp, Readable, Writable 
+  -parameter PASS
+
+Parameter ID:2075010408
+Name: Host Slot 072
+Parameter Type: Generic
+Values: Minimum = 0, Default = 0.5, Maximum = 1
+Flags: Values Have Strings, High Resolution, Can Ramp, Readable, Writable 
+  -parameter PASS
+
+Parameter ID:2075010409
+Name: Host Slot 073
+Parameter Type: Generic
+Values: Minimum = 0, Default = 0.5, Maximum = 1
+Flags: Values Have Strings, High Resolution, Can Ramp, Readable, Writable 
+  -parameter PASS
+
+Parameter ID:2075010410
+Name: Host Slot 074
+Parameter Type: Generic
+Values: Minimum = 0, Default = 0.5, Maximum = 1
+Flags: Values Have Strings, High Resolution, Can Ramp, Readable, Writable 
+  -parameter PASS
+
+Parameter ID:2075010411
+Name: Host Slot 075
+Parameter Type: Generic
+Values: Minimum = 0, Default = 0.5, Maximum = 1
+Flags: Values Have Strings, High Resolution, Can Ramp, Readable, Writable 
+  -parameter PASS
+
+Parameter ID:2075010412
+Name: Host Slot 076
+Parameter Type: Generic
+Values: Minimum = 0, Default = 0.5, Maximum = 1
+Flags: Values Have Strings, High Resolution, Can Ramp, Readable, Writable 
+  -parameter PASS
+
+Parameter ID:2075010413
+Name: Host Slot 077
+Parameter Type: Generic
+Values: Minimum = 0, Default = 0.5, Maximum = 1
+Flags: Values Have Strings, High Resolution, Can Ramp, Readable, Writable 
+  -parameter PASS
+
+Parameter ID:2075010414
+Name: Host Slot 078
+Parameter Type: Generic
+Values: Minimum = 0, Default = 0.5, Maximum = 1
+Flags: Values Have Strings, High Resolution, Can Ramp, Readable, Writable 
+  -parameter PASS
+
+Parameter ID:2075010415
+Name: Host Slot 079
+Parameter Type: Generic
+Values: Minimum = 0, Default = 0.5, Maximum = 1
+Flags: Values Have Strings, High Resolution, Can Ramp, Readable, Writable 
+  -parameter PASS
+
+Parameter ID:2075010416
+Name: Host Slot 080
+Parameter Type: Generic
+Values: Minimum = 0, Default = 0.5, Maximum = 1
+Flags: Values Have Strings, High Resolution, Can Ramp, Readable, Writable 
+  -parameter PASS
+
+Parameter ID:2075010438
+Name: Host Slot 081
+Parameter Type: Generic
+Values: Minimum = 0, Default = 0.5, Maximum = 1
+Flags: Values Have Strings, High Resolution, Can Ramp, Readable, Writable 
+  -parameter PASS
+
+Parameter ID:2075010439
+Name: Host Slot 082
+Parameter Type: Generic
+Values: Minimum = 0, Default = 0.5, Maximum = 1
+Flags: Values Have Strings, High Resolution, Can Ramp, Readable, Writable 
+  -parameter PASS
+
+Parameter ID:2075010440
+Name: Host Slot 083
+Parameter Type: Generic
+Values: Minimum = 0, Default = 0.5, Maximum = 1
+Flags: Values Have Strings, High Resolution, Can Ramp, Readable, Writable 
+  -parameter PASS
+
+Parameter ID:2075010441
+Name: Host Slot 084
+Parameter Type: Generic
+Values: Minimum = 0, Default = 0.5, Maximum = 1
+Flags: Values Have Strings, High Resolution, Can Ramp, Readable, Writable 
+  -parameter PASS
+
+Parameter ID:2075010442
+Name: Host Slot 085
+Parameter Type: Generic
+Values: Minimum = 0, Default = 0.5, Maximum = 1
+Flags: Values Have Strings, High Resolution, Can Ramp, Readable, Writable 
+  -parameter PASS
+
+Parameter ID:2075010443
+Name: Host Slot 086
+Parameter Type: Generic
+Values: Minimum = 0, Default = 0.5, Maximum = 1
+Flags: Values Have Strings, High Resolution, Can Ramp, Readable, Writable 
+  -parameter PASS
+
+Parameter ID:2075010444
+Name: Host Slot 087
+Parameter Type: Generic
+Values: Minimum = 0, Default = 0.5, Maximum = 1
+Flags: Values Have Strings, High Resolution, Can Ramp, Readable, Writable 
+  -parameter PASS
+
+Parameter ID:2075010445
+Name: Host Slot 088
+Parameter Type: Generic
+Values: Minimum = 0, Default = 0.5, Maximum = 1
+Flags: Values Have Strings, High Resolution, Can Ramp, Readable, Writable 
+  -parameter PASS
+
+Parameter ID:2075010446
+Name: Host Slot 089
+Parameter Type: Generic
+Values: Minimum = 0, Default = 0.5, Maximum = 1
+Flags: Values Have Strings, High Resolution, Can Ramp, Readable, Writable 
+  -parameter PASS
+
+Parameter ID:2075010447
+Name: Host Slot 090
+Parameter Type: Generic
+Values: Minimum = 0, Default = 0.5, Maximum = 1
+Flags: Values Have Strings, High Resolution, Can Ramp, Readable, Writable 
+  -parameter PASS
+
+Parameter ID:2075010469
+Name: Host Slot 091
+Parameter Type: Generic
+Values: Minimum = 0, Default = 0.5, Maximum = 1
+Flags: Values Have Strings, High Resolution, Can Ramp, Readable, Writable 
+  -parameter PASS
+
+Parameter ID:2075010470
+Name: Host Slot 092
+Parameter Type: Generic
+Values: Minimum = 0, Default = 0.5, Maximum = 1
+Flags: Values Have Strings, High Resolution, Can Ramp, Readable, Writable 
+  -parameter PASS
+
+Parameter ID:2075010471
+Name: Host Slot 093
+Parameter Type: Generic
+Values: Minimum = 0, Default = 0.5, Maximum = 1
+Flags: Values Have Strings, High Resolution, Can Ramp, Readable, Writable 
+  -parameter PASS
+
+Parameter ID:2075010472
+Name: Host Slot 094
+Parameter Type: Generic
+Values: Minimum = 0, Default = 0.5, Maximum = 1
+Flags: Values Have Strings, High Resolution, Can Ramp, Readable, Writable 
+  -parameter PASS
+
+Parameter ID:2075010473
+Name: Host Slot 095
+Parameter Type: Generic
+Values: Minimum = 0, Default = 0.5, Maximum = 1
+Flags: Values Have Strings, High Resolution, Can Ramp, Readable, Writable 
+  -parameter PASS
+
+Parameter ID:2075010474
+Name: Host Slot 096
+Parameter Type: Generic
+Values: Minimum = 0, Default = 0.5, Maximum = 1
+Flags: Values Have Strings, High Resolution, Can Ramp, Readable, Writable 
+  -parameter PASS
+
+Parameter ID:2075010475
+Name: Host Slot 097
+Parameter Type: Generic
+Values: Minimum = 0, Default = 0.5, Maximum = 1
+Flags: Values Have Strings, High Resolution, Can Ramp, Readable, Writable 
+  -parameter PASS
+
+Parameter ID:2075010476
+Name: Host Slot 098
+Parameter Type: Generic
+Values: Minimum = 0, Default = 0.5, Maximum = 1
+Flags: Values Have Strings, High Resolution, Can Ramp, Readable, Writable 
+  -parameter PASS
+
+Parameter ID:2075010477
+Name: Host Slot 099
+Parameter Type: Generic
+Values: Minimum = 0, Default = 0.5, Maximum = 1
+Flags: Values Have Strings, High Resolution, Can Ramp, Readable, Writable 
+  -parameter PASS
+
+Parameter ID:2075010478
+Name: Host Slot 100
+Parameter Type: Generic
+Values: Minimum = 0, Default = 0.5, Maximum = 1
+Flags: Values Have Strings, High Resolution, Can Ramp, Readable, Writable 
+  -parameter PASS
+
+Parameter ID:2075011151
+Name: Host Slot 101
+Parameter Type: Generic
+Values: Minimum = 0, Default = 0.5, Maximum = 1
+Flags: Values Have Strings, High Resolution, Can Ramp, Readable, Writable 
+  -parameter PASS
+
+Parameter ID:2075011152
+Name: Host Slot 102
+Parameter Type: Generic
+Values: Minimum = 0, Default = 0.5, Maximum = 1
+Flags: Values Have Strings, High Resolution, Can Ramp, Readable, Writable 
+  -parameter PASS
+
+Parameter ID:2075011153
+Name: Host Slot 103
+Parameter Type: Generic
+Values: Minimum = 0, Default = 0.5, Maximum = 1
+Flags: Values Have Strings, High Resolution, Can Ramp, Readable, Writable 
+  -parameter PASS
+
+Parameter ID:2075011154
+Name: Host Slot 104
+Parameter Type: Generic
+Values: Minimum = 0, Default = 0.5, Maximum = 1
+Flags: Values Have Strings, High Resolution, Can Ramp, Readable, Writable 
+  -parameter PASS
+
+Parameter ID:2075011155
+Name: Host Slot 105
+Parameter Type: Generic
+Values: Minimum = 0, Default = 0.5, Maximum = 1
+Flags: Values Have Strings, High Resolution, Can Ramp, Readable, Writable 
+  -parameter PASS
+
+Parameter ID:2075011156
+Name: Host Slot 106
+Parameter Type: Generic
+Values: Minimum = 0, Default = 0.5, Maximum = 1
+Flags: Values Have Strings, High Resolution, Can Ramp, Readable, Writable 
+  -parameter PASS
+
+Parameter ID:2075011157
+Name: Host Slot 107
+Parameter Type: Generic
+Values: Minimum = 0, Default = 0.5, Maximum = 1
+Flags: Values Have Strings, High Resolution, Can Ramp, Readable, Writable 
+  -parameter PASS
+
+Parameter ID:2075011158
+Name: Host Slot 108
+Parameter Type: Generic
+Values: Minimum = 0, Default = 0.5, Maximum = 1
+Flags: Values Have Strings, High Resolution, Can Ramp, Readable, Writable 
+  -parameter PASS
+
+Parameter ID:2075011159
+Name: Host Slot 109
+Parameter Type: Generic
+Values: Minimum = 0, Default = 0.5, Maximum = 1
+Flags: Values Have Strings, High Resolution, Can Ramp, Readable, Writable 
+  -parameter PASS
+
+Parameter ID:2075011160
+Name: Host Slot 110
+Parameter Type: Generic
+Values: Minimum = 0, Default = 0.5, Maximum = 1
+Flags: Values Have Strings, High Resolution, Can Ramp, Readable, Writable 
+  -parameter PASS
+
+Parameter ID:2075011182
+Name: Host Slot 111
+Parameter Type: Generic
+Values: Minimum = 0, Default = 0.5, Maximum = 1
+Flags: Values Have Strings, High Resolution, Can Ramp, Readable, Writable 
+  -parameter PASS
+
+Parameter ID:2075011183
+Name: Host Slot 112
+Parameter Type: Generic
+Values: Minimum = 0, Default = 0.5, Maximum = 1
+Flags: Values Have Strings, High Resolution, Can Ramp, Readable, Writable 
+  -parameter PASS
+
+Parameter ID:2075011184
+Name: Host Slot 113
+Parameter Type: Generic
+Values: Minimum = 0, Default = 0.5, Maximum = 1
+Flags: Values Have Strings, High Resolution, Can Ramp, Readable, Writable 
+  -parameter PASS
+
+Parameter ID:2075011185
+Name: Host Slot 114
+Parameter Type: Generic
+Values: Minimum = 0, Default = 0.5, Maximum = 1
+Flags: Values Have Strings, High Resolution, Can Ramp, Readable, Writable 
+  -parameter PASS
+
+Parameter ID:2075011186
+Name: Host Slot 115
+Parameter Type: Generic
+Values: Minimum = 0, Default = 0.5, Maximum = 1
+Flags: Values Have Strings, High Resolution, Can Ramp, Readable, Writable 
+  -parameter PASS
+
+Parameter ID:2075011187
+Name: Host Slot 116
+Parameter Type: Generic
+Values: Minimum = 0, Default = 0.5, Maximum = 1
+Flags: Values Have Strings, High Resolution, Can Ramp, Readable, Writable 
+  -parameter PASS
+
+Parameter ID:2075011188
+Name: Host Slot 117
+Parameter Type: Generic
+Values: Minimum = 0, Default = 0.5, Maximum = 1
+Flags: Values Have Strings, High Resolution, Can Ramp, Readable, Writable 
+  -parameter PASS
+
+Parameter ID:2075011189
+Name: Host Slot 118
+Parameter Type: Generic
+Values: Minimum = 0, Default = 0.5, Maximum = 1
+Flags: Values Have Strings, High Resolution, Can Ramp, Readable, Writable 
+  -parameter PASS
+
+Parameter ID:2075011190
+Name: Host Slot 119
+Parameter Type: Generic
+Values: Minimum = 0, Default = 0.5, Maximum = 1
+Flags: Values Have Strings, High Resolution, Can Ramp, Readable, Writable 
+  -parameter PASS
+
+Parameter ID:2075011191
+Name: Host Slot 120
+Parameter Type: Generic
+Values: Minimum = 0, Default = 0.5, Maximum = 1
+Flags: Values Have Strings, High Resolution, Can Ramp, Readable, Writable 
+  -parameter PASS
+
+Parameter ID:2075011213
+Name: Host Slot 121
+Parameter Type: Generic
+Values: Minimum = 0, Default = 0.5, Maximum = 1
+Flags: Values Have Strings, High Resolution, Can Ramp, Readable, Writable 
+  -parameter PASS
+
+Parameter ID:2075011214
+Name: Host Slot 122
+Parameter Type: Generic
+Values: Minimum = 0, Default = 0.5, Maximum = 1
+Flags: Values Have Strings, High Resolution, Can Ramp, Readable, Writable 
+  -parameter PASS
+
+Parameter ID:2075011215
+Name: Host Slot 123
+Parameter Type: Generic
+Values: Minimum = 0, Default = 0.5, Maximum = 1
+Flags: Values Have Strings, High Resolution, Can Ramp, Readable, Writable 
+  -parameter PASS
+
+Parameter ID:2075011216
+Name: Host Slot 124
+Parameter Type: Generic
+Values: Minimum = 0, Default = 0.5, Maximum = 1
+Flags: Values Have Strings, High Resolution, Can Ramp, Readable, Writable 
+  -parameter PASS
+
+Parameter ID:2075011217
+Name: Host Slot 125
+Parameter Type: Generic
+Values: Minimum = 0, Default = 0.5, Maximum = 1
+Flags: Values Have Strings, High Resolution, Can Ramp, Readable, Writable 
+  -parameter PASS
+
+Parameter ID:2075011218
+Name: Host Slot 126
+Parameter Type: Generic
+Values: Minimum = 0, Default = 0.5, Maximum = 1
+Flags: Values Have Strings, High Resolution, Can Ramp, Readable, Writable 
+  -parameter PASS
+
+Parameter ID:2075011219
+Name: Host Slot 127
+Parameter Type: Generic
+Values: Minimum = 0, Default = 0.5, Maximum = 1
+Flags: Values Have Strings, High Resolution, Can Ramp, Readable, Writable 
+  -parameter PASS
+
+Parameter ID:2075011220
+Name: Host Slot 128
+Parameter Type: Generic
+Values: Minimum = 0, Default = 0.5, Maximum = 1
+Flags: Values Have Strings, High Resolution, Can Ramp, Readable, Writable 
+  -parameter PASS
+
+Testing that parameters retain value across reset and initialization
+  PASS
+
+* * PASS
+--------------------------------------------------
+FORMAT TESTS:
+
+Reported Channel Capabilities (explicit):
+      [1, 1]  [1, 2]  [2, 2]  
+
+Input/Output Channel Handling:
+1-1   1-2   1-4   1-5   1-6   1-7   1-8   2-2   2-4   2-5   2-6   2-7   2-8   4-4   4-5   5-5   6-6   7-7   8-8
+X     X                                   X                                                                       
+
+* * PASS
+--------------------------------------------------
+RENDER TESTS:
+
+Input Format: AudioStreamBasicDescription:  2 ch,  44100 Hz, Float32, deinterleaved
+Output Format: AudioStreamBasicDescription:  2 ch,  44100 Hz, Float32, deinterleaved
+Render Test at 512 frames
+Slicing Render Test at 64 frames
+  PASS
+
+
+Render Test at 64 frames, sample rate: 22050 Hz
+Render Test at 137 frames, sample rate: 96000 Hz
+Render Test at 4096 frames, sample rate: 48000 Hz
+Render Test at 4096 frames, sample rate: 192000 Hz
+Render Test at 4096 frames, sample rate: 11025 Hz
+Render Test at 512 frames, sample rate: 44100 Hz
+  PASS
+
+1 Channel Test:
+Render Test at 512 frames
+  PASS
+
+1 to 2 Channel Render Test at 256 frames
+  PASS
+
+Checking connection semantics:
+Connection format:
+AudioStreamBasicDescription:  2 ch,  44100 Hz, Float32, deinterleaved
+  PASS
+
+Bad Max Frames - Render should fail
+  PASS
+
+Checking parameter setting
+Using AudioUnitSetParameter
+Using AudioUnitScheduleParameter
+  PASS
+
+Checking ramped parameter scheduling
+  PASS
+
+Test MIDI
+  PASS
+
+* * PASS
+--------------------------------------------------
+AU VALIDATION SUCCEEDED.
+--------------------------------------------------

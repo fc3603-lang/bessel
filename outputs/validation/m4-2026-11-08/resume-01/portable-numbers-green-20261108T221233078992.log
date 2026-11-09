@@ -1,0 +1,5 @@
+STDOUT
+1 cases, 1 failures
+
+STDERR
+FAIL offline_numbers_decimal_grammar_range_and_classic_locale: /Users/fc/Documents/bessel audio/bessel-main/tests/unit/offline_number_test.cpp:13: offline::parseNumber<float>("1e-45").value_or(0) > 0

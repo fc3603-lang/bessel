@@ -1,0 +1,14 @@
+{
+  "BESSEL-Unity-Exact.aupreset": {
+    "sha256": "a0ab5451aca5efbe014a437996965c97218a70a6bcbce59ca4238c9479c34c8c",
+    "pluginStateSha256": "55f6885406e1bf73e57d4ae678cca883ba05446fa2283af3a058c9082201bdc8",
+    "normalizedSlot0": 0.53125,
+    "scope": "state-only native AU ClassInfo export; fixed literal expected audio .25/.125, independent WAV reference"
+  },
+  "BESSEL-Half-Exact.aupreset": {
+    "sha256": "714e3d91403f6744ba0b933e565d367b360c7555fa74d11783e412087a6aea10",
+    "pluginStateSha256": "6bab6c3175808568b8380e80d905b4cf908156b07ee8578fbb31b5fc45d79e87",
+    "normalizedSlot0": 0.515625,
+    "scope": "state-only native AU ClassInfo export; fixed literal expected audio .25/.125, independent WAV reference"
+  }
+}

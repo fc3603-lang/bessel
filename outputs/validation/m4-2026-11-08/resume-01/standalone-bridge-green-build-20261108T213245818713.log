@@ -1,0 +1,20 @@
+STDOUT
+[  1%] Built target bessel_device_session
+[  7%] Built target bessel_core
+[ 10%] Built target bessel_host_state
+[ 10%] Built target bessel_desktop_contract
+[ 40%] Built target bessel_plugin
+[ 41%] Building CXX object adapters/juce/CMakeFiles/bessel_standalone_support.dir/StandaloneBridge.cpp.o
+[ 41%] Building CXX object adapters/juce/CMakeFiles/bessel_standalone_support.dir/JuceDeviceBackend.cpp.o
+[ 41%] Linking CXX static library libbessel_standalone_support.a
+[ 69%] Built target bessel_standalone_support
+[ 70%] Building CXX object adapters/juce/CMakeFiles/bessel_juce_processor_tests.dir/__/__/tests/desktop/standalone_test.cpp.o
+[ 70%] Linking CXX executable ../../bin/bessel_juce_processor_tests
+[100%] Built target bessel_juce_processor_tests
+[ 33%] Built target bessel_device_session
+[ 66%] Building CXX object CMakeFiles/bessel_device_session_tests.dir/tests/test_main.cpp.o
+[ 66%] Building CXX object CMakeFiles/bessel_device_session_tests.dir/tests/desktop/device_session_test.cpp.o
+[100%] Linking CXX executable bin/bessel_device_session_tests
+[100%] Built target bessel_device_session_tests
+
+STDERR

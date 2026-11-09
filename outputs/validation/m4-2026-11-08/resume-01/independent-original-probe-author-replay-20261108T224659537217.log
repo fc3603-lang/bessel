@@ -1,0 +1,13 @@
+STDOUT
+compile 0 
+link 0 
+probe 0 restore_then_reprepare releaseFirst=0 restoreError= prepareError= expected=.125 actual=0.125 cache=0.515625 pass=1
+restore_then_reprepare releaseFirst=1 restoreError= prepareError= expected=.125 actual=0.125 cache=0.515625 pass=1
+restore_then_preset accepted=1 current=review-replacement expected=.25 actual=0.25 pass=1
+default_layout_change stereo=1 mono=1 error= pass=1
+adopt_preset_parameter_cache accepted=1 output=0.125 applied=0.515625 cache=0.515625 pass=1
+failures=0
+JUCE v9.0.5
+
+
+STDERR

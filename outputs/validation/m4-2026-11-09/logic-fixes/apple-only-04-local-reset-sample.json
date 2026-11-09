@@ -1,0 +1,12 @@
+{
+  "command": [
+    "outputs/validation/m4-2026-11-09/logic-fixes/remote-host-04/apple-only-reset-repro",
+    "local",
+    "reset",
+    "sample"
+  ],
+  "exitCode": 0,
+  "timedOut": false,
+  "seconds": 0.5009399999398738,
+  "ownedProcessStopped": true
+}

@@ -1,0 +1,940 @@
+{
+  "scope": "structural diagnosis only; does not replace reference comparisons",
+  "files": [
+    {
+      "file": "logic-apple-au-first-48k.wav",
+      "sha256": "1c0f082ab7972aa9fea56c05abcc4b6f47b618ef6d73b15cbcae18b5c40615aa",
+      "sampleRate": 48000,
+      "channels": 2,
+      "frames": 48000,
+      "allFinite": true,
+      "channelDetails": [
+        {
+          "channel": 0,
+          "firstSample": 0.25,
+          "lastSample": 0.25,
+          "min": 0.25,
+          "max": 0.25,
+          "nonzeroFrames": 48000,
+          "firstNonzeroFrame": 0,
+          "lastNonzeroFrame": 47999
+        },
+        {
+          "channel": 1,
+          "firstSample": 0.25,
+          "lastSample": 0.25,
+          "min": 0.25,
+          "max": 0.25,
+          "nonzeroFrames": 48000,
+          "firstNonzeroFrame": 0,
+          "lastNonzeroFrame": 47999
+        }
+      ]
+    },
+    {
+      "file": "logic-apple-au-repeat-48k.wav",
+      "sha256": "c10e8850d07ba0da092200b1934afe3c25b9e8881a5e6fa7d4c2ad8bced12123",
+      "sampleRate": 48000,
+      "channels": 2,
+      "frames": 48000,
+      "allFinite": true,
+      "channelDetails": [
+        {
+          "channel": 0,
+          "firstSample": 0.0,
+          "lastSample": 0.25,
+          "min": 0.0,
+          "max": 0.25,
+          "nonzeroFrames": 46976,
+          "firstNonzeroFrame": 1024,
+          "lastNonzeroFrame": 47999
+        },
+        {
+          "channel": 1,
+          "firstSample": 0.0,
+          "lastSample": 0.25,
+          "min": 0.0,
+          "max": 0.25,
+          "nonzeroFrames": 46976,
+          "firstNonzeroFrame": 1024,
+          "lastNonzeroFrame": 47999
+        }
+      ]
+    },
+    {
+      "file": "logic-clean-bypass-control-48k.wav",
+      "sha256": "61e8b441d59b0e895a48940cd8a660892f79acb71a192f8041ba3fd65e7aae0a",
+      "sampleRate": 48000,
+      "channels": 2,
+      "frames": 48000,
+      "allFinite": true,
+      "channelDetails": [
+        {
+          "channel": 0,
+          "firstSample": 0.0,
+          "lastSample": 0.25,
+          "min": 0.0,
+          "max": 0.25,
+          "nonzeroFrames": 46976,
+          "firstNonzeroFrame": 1024,
+          "lastNonzeroFrame": 47999
+        },
+        {
+          "channel": 1,
+          "firstSample": 0.0,
+          "lastSample": 0.25,
+          "min": 0.0,
+          "max": 0.25,
+          "nonzeroFrames": 46976,
+          "firstNonzeroFrame": 1024,
+          "lastNonzeroFrame": 47999
+        }
+      ]
+    },
+    {
+      "file": "logic-clean-half-direct-48k.wav",
+      "sha256": "3831697e57957b74df5095af0ddba253a947532ae5dc5df665b08fc8d4b71c8c",
+      "sampleRate": 48000,
+      "channels": 2,
+      "frames": 48000,
+      "allFinite": true,
+      "channelDetails": [
+        {
+          "channel": 0,
+          "firstSample": 0.125,
+          "lastSample": 0.125,
+          "min": 0.125,
+          "max": 0.125,
+          "nonzeroFrames": 48000,
+          "firstNonzeroFrame": 0,
+          "lastNonzeroFrame": 47999
+        },
+        {
+          "channel": 1,
+          "firstSample": 0.125,
+          "lastSample": 0.125,
+          "min": 0.125,
+          "max": 0.125,
+          "nonzeroFrames": 48000,
+          "firstNonzeroFrame": 0,
+          "lastNonzeroFrame": 47999
+        }
+      ]
+    },
+    {
+      "file": "logic-clean-half-first-48k.wav",
+      "analysis": "not parsed: oversized historical range-error file",
+      "bytes": 98400744
+    },
+    {
+      "file": "logic-clean-half-repeat-48k.wav",
+      "sha256": "109870cb0fa088c7dc47525ef5b8256158627e8ae0b7b79539bc975050f06aaf",
+      "sampleRate": 48000,
+      "channels": 2,
+      "frames": 48000,
+      "allFinite": true,
+      "channelDetails": [
+        {
+          "channel": 0,
+          "firstSample": 0.0,
+          "lastSample": 0.125,
+          "min": 0.0,
+          "max": 0.125,
+          "nonzeroFrames": 46976,
+          "firstNonzeroFrame": 1024,
+          "lastNonzeroFrame": 47999
+        },
+        {
+          "channel": 1,
+          "firstSample": 0.0,
+          "lastSample": 0.125,
+          "min": 0.0,
+          "max": 0.125,
+          "nonzeroFrames": 46976,
+          "firstNonzeroFrame": 1024,
+          "lastNonzeroFrame": 47999
+        }
+      ]
+    },
+    {
+      "file": "logic-diagnostic-first-48k.wav",
+      "sha256": "2e7fe148f62b407ef23c1d490e3f7006563563c294acb11ecd99836ad6ddcce6",
+      "sampleRate": 48000,
+      "channels": 2,
+      "frames": 48000,
+      "allFinite": true,
+      "channelDetails": [
+        {
+          "channel": 0,
+          "firstSample": 0.12480020523071289,
+          "lastSample": 0.12480020523071289,
+          "min": 0.12480020523071289,
+          "max": 0.12480020523071289,
+          "nonzeroFrames": 48000,
+          "firstNonzeroFrame": 0,
+          "lastNonzeroFrame": 47999
+        },
+        {
+          "channel": 1,
+          "firstSample": 0.12480020523071289,
+          "lastSample": 0.12480020523071289,
+          "min": 0.12480020523071289,
+          "max": 0.12480020523071289,
+          "nonzeroFrames": 48000,
+          "firstNonzeroFrame": 0,
+          "lastNonzeroFrame": 47999
+        }
+      ]
+    },
+    {
+      "file": "logic-diagnostic-repeat-48k.wav",
+      "sha256": "133e2a222b1f22bea47371ccd7ccb72daa3e6d6da7dca7cd2bc8f4f813d7b774",
+      "sampleRate": 48000,
+      "channels": 2,
+      "frames": 48000,
+      "allFinite": true,
+      "channelDetails": [
+        {
+          "channel": 0,
+          "firstSample": 0.0,
+          "lastSample": 0.12480020523071289,
+          "min": 0.0,
+          "max": 0.12480020523071289,
+          "nonzeroFrames": 46976,
+          "firstNonzeroFrame": 1024,
+          "lastNonzeroFrame": 47999
+        },
+        {
+          "channel": 1,
+          "firstSample": 0.0,
+          "lastSample": 0.12480020523071289,
+          "min": 0.0,
+          "max": 0.12480020523071289,
+          "nonzeroFrames": 46976,
+          "firstNonzeroFrame": 1024,
+          "lastNonzeroFrame": 47999
+        }
+      ]
+    },
+    {
+      "file": "logic-dual-A-half-unity-96k.wav",
+      "sha256": "e2d62040f49d8d138e8eb9d1f5f2f4c84e09160b11b1ef0366c2cd4c454b5db0",
+      "sampleRate": 96000,
+      "channels": 2,
+      "frames": 96000,
+      "allFinite": true,
+      "channelDetails": [
+        {
+          "channel": 0,
+          "firstSample": 0.125,
+          "lastSample": 0.125,
+          "min": 0.125,
+          "max": 0.125,
+          "nonzeroFrames": 96000,
+          "firstNonzeroFrame": 0,
+          "lastNonzeroFrame": 95999
+        },
+        {
+          "channel": 1,
+          "firstSample": 0.125,
+          "lastSample": 0.125,
+          "min": 0.125,
+          "max": 0.125,
+          "nonzeroFrames": 96000,
+          "firstNonzeroFrame": 0,
+          "lastNonzeroFrame": 95999
+        }
+      ]
+    },
+    {
+      "file": "logic-dual-B-half-half-96k.wav",
+      "sha256": "f789c2ee647267124a24ac1b042ac40299103e99227263a91c0255c396297b1a",
+      "sampleRate": 96000,
+      "channels": 2,
+      "frames": 96000,
+      "allFinite": true,
+      "channelDetails": [
+        {
+          "channel": 0,
+          "firstSample": 0.125,
+          "lastSample": 0.125,
+          "min": 0.125,
+          "max": 0.125,
+          "nonzeroFrames": 96000,
+          "firstNonzeroFrame": 0,
+          "lastNonzeroFrame": 95999
+        },
+        {
+          "channel": 1,
+          "firstSample": 0.125,
+          "lastSample": 0.125,
+          "min": 0.125,
+          "max": 0.125,
+          "nonzeroFrames": 96000,
+          "firstNonzeroFrame": 0,
+          "lastNonzeroFrame": 95999
+        }
+      ]
+    },
+    {
+      "file": "logic-dual-B-top-half-bottom-half-96k.wav",
+      "sha256": "87d512482de9754f7f1911fcb74b32df22236fa1929292cc1d72fbd97ae9d98f",
+      "sampleRate": 96000,
+      "channels": 2,
+      "frames": 96000,
+      "allFinite": true,
+      "channelDetails": [
+        {
+          "channel": 0,
+          "firstSample": 0.0625,
+          "lastSample": 0.0625,
+          "min": 0.0625,
+          "max": 0.0625,
+          "nonzeroFrames": 96000,
+          "firstNonzeroFrame": 0,
+          "lastNonzeroFrame": 95999
+        },
+        {
+          "channel": 1,
+          "firstSample": 0.0625,
+          "lastSample": 0.0625,
+          "min": 0.0625,
+          "max": 0.0625,
+          "nonzeroFrames": 96000,
+          "firstNonzeroFrame": 0,
+          "lastNonzeroFrame": 95999
+        }
+      ]
+    },
+    {
+      "file": "logic-dual-C-reopened-96k.wav",
+      "sha256": "c8518ba6565d4baaacb674ba2dae5998d5368a5990e3a5d78bd9a0c5b8cf9a7f",
+      "sampleRate": 96000,
+      "channels": 2,
+      "frames": 96000,
+      "allFinite": true,
+      "channelDetails": [
+        {
+          "channel": 0,
+          "firstSample": 0.125,
+          "lastSample": 0.125,
+          "min": 0.125,
+          "max": 0.125,
+          "nonzeroFrames": 96000,
+          "firstNonzeroFrame": 0,
+          "lastNonzeroFrame": 95999
+        },
+        {
+          "channel": 1,
+          "firstSample": 0.125,
+          "lastSample": 0.125,
+          "min": 0.125,
+          "max": 0.125,
+          "nonzeroFrames": 96000,
+          "firstNonzeroFrame": 0,
+          "lastNonzeroFrame": 95999
+        }
+      ]
+    },
+    {
+      "file": "logic-dual-C-top-half-bottom-unity-96k.wav",
+      "sha256": "1255514a0acb5dd92b7a5942a7064c16898728612be7a010d9e36b9a4573b035",
+      "sampleRate": 96000,
+      "channels": 2,
+      "frames": 96000,
+      "allFinite": true,
+      "channelDetails": [
+        {
+          "channel": 0,
+          "firstSample": 0.125,
+          "lastSample": 0.125,
+          "min": 0.125,
+          "max": 0.125,
+          "nonzeroFrames": 96000,
+          "firstNonzeroFrame": 0,
+          "lastNonzeroFrame": 95999
+        },
+        {
+          "channel": 1,
+          "firstSample": 0.125,
+          "lastSample": 0.125,
+          "min": 0.125,
+          "max": 0.125,
+          "nonzeroFrames": 96000,
+          "firstNonzeroFrame": 0,
+          "lastNonzeroFrame": 95999
+        }
+      ]
+    },
+    {
+      "file": "logic-half-96k.wav",
+      "sha256": "9bf3decbab985d212094cd214c638d3f72cc0f4cd79fbea8749bccd38f34932d",
+      "sampleRate": 96000,
+      "channels": 2,
+      "frames": 96000,
+      "allFinite": true,
+      "channelDetails": [
+        {
+          "channel": 0,
+          "firstSample": 0.09281250089406967,
+          "lastSample": 0.0,
+          "min": 0.0,
+          "max": 0.13442611694335938,
+          "nonzeroFrames": 48000,
+          "firstNonzeroFrame": 0,
+          "lastNonzeroFrame": 47999
+        },
+        {
+          "channel": 1,
+          "firstSample": 0.09281250089406967,
+          "lastSample": 0.0,
+          "min": 0.0,
+          "max": 0.13442611694335938,
+          "nonzeroFrames": 48000,
+          "firstNonzeroFrame": 0,
+          "lastNonzeroFrame": 47999
+        }
+      ]
+    },
+    {
+      "file": "logic-half-before-fix-48k.wav",
+      "sha256": "e7db7d8c4a3901703082f06a11a38a76258488d305bc3f232e0d29944364ea63",
+      "sampleRate": 48000,
+      "channels": 2,
+      "frames": 48000,
+      "allFinite": true,
+      "channelDetails": [
+        {
+          "channel": 0,
+          "firstSample": 0.0,
+          "lastSample": 0.12480020523071289,
+          "min": 0.0,
+          "max": 0.12480020523071289,
+          "nonzeroFrames": 46976,
+          "firstNonzeroFrame": 1024,
+          "lastNonzeroFrame": 47999
+        },
+        {
+          "channel": 1,
+          "firstSample": 0.0,
+          "lastSample": 0.12480020523071289,
+          "min": 0.0,
+          "max": 0.12480020523071289,
+          "nonzeroFrames": 46976,
+          "firstNonzeroFrame": 1024,
+          "lastNonzeroFrame": 47999
+        }
+      ]
+    },
+    {
+      "file": "logic-half-final-reopened-48k.wav",
+      "sha256": "e0db90971941e2193ea4ff45666e331528696ad46544fddded1bfcda1699e478",
+      "sampleRate": 48000,
+      "channels": 2,
+      "frames": 48000,
+      "allFinite": true,
+      "channelDetails": [
+        {
+          "channel": 0,
+          "firstSample": 0.0,
+          "lastSample": 0.125,
+          "min": 0.0,
+          "max": 0.125,
+          "nonzeroFrames": 47999,
+          "firstNonzeroFrame": 1,
+          "lastNonzeroFrame": 47999
+        },
+        {
+          "channel": 1,
+          "firstSample": 0.0,
+          "lastSample": 0.125,
+          "min": 0.0,
+          "max": 0.125,
+          "nonzeroFrames": 47999,
+          "firstNonzeroFrame": 1,
+          "lastNonzeroFrame": 47999
+        }
+      ]
+    },
+    {
+      "file": "logic-half-final-repeat-48k.wav",
+      "sha256": "797c813791fabaa4340631c543506c15669496aa3215f2e58ef15c9142e15dad",
+      "sampleRate": 48000,
+      "channels": 2,
+      "frames": 48000,
+      "allFinite": true,
+      "channelDetails": [
+        {
+          "channel": 0,
+          "firstSample": 0.0,
+          "lastSample": 0.125,
+          "min": 0.0,
+          "max": 0.125,
+          "nonzeroFrames": 46976,
+          "firstNonzeroFrame": 1024,
+          "lastNonzeroFrame": 47999
+        },
+        {
+          "channel": 1,
+          "firstSample": 0.0,
+          "lastSample": 0.125,
+          "min": 0.0,
+          "max": 0.125,
+          "nonzeroFrames": 46976,
+          "firstNonzeroFrame": 1024,
+          "lastNonzeroFrame": 47999
+        }
+      ]
+    },
+    {
+      "file": "logic-half-fixed-48k.wav",
+      "sha256": "9fe4fdb6a19df9bf2f3a007fa56c03623b351fb9d5cde86971d10f6e8854df8c",
+      "sampleRate": 48000,
+      "channels": 2,
+      "frames": 48000,
+      "allFinite": true,
+      "channelDetails": [
+        {
+          "channel": 0,
+          "firstSample": 0.12480020523071289,
+          "lastSample": 0.12480020523071289,
+          "min": 0.12480020523071289,
+          "max": 0.12480020523071289,
+          "nonzeroFrames": 48000,
+          "firstNonzeroFrame": 0,
+          "lastNonzeroFrame": 47999
+        },
+        {
+          "channel": 1,
+          "firstSample": 0.12480020523071289,
+          "lastSample": 0.12480020523071289,
+          "min": 0.12480020523071289,
+          "max": 0.12480020523071289,
+          "nonzeroFrames": 48000,
+          "firstNonzeroFrame": 0,
+          "lastNonzeroFrame": 47999
+        }
+      ]
+    },
+    {
+      "file": "logic-half-native-import-reopened-96k.wav",
+      "sha256": "4764f8374d87f83e637fb4ea7e5054cacdd356c7d71417d8dabca03a89d8be62",
+      "sampleRate": 96000,
+      "channels": 2,
+      "frames": 96000,
+      "allFinite": true,
+      "channelDetails": [
+        {
+          "channel": 0,
+          "firstSample": 0.125,
+          "lastSample": 0.125,
+          "min": 0.125,
+          "max": 0.125,
+          "nonzeroFrames": 96000,
+          "firstNonzeroFrame": 0,
+          "lastNonzeroFrame": 95999
+        },
+        {
+          "channel": 1,
+          "firstSample": 0.125,
+          "lastSample": 0.125,
+          "min": 0.125,
+          "max": 0.125,
+          "nonzeroFrames": 96000,
+          "firstNonzeroFrame": 0,
+          "lastNonzeroFrame": 95999
+        }
+      ]
+    },
+    {
+      "file": "logic-half-native-preset-diagnostic-48k.wav",
+      "sha256": "2ef300256990c15d1d4c137a9e5d4bb303a5733ce20a19ccb50ea09c6c3b4f38",
+      "sampleRate": 48000,
+      "channels": 2,
+      "frames": 48000,
+      "allFinite": true,
+      "channelDetails": [
+        {
+          "channel": 0,
+          "firstSample": 0.0,
+          "lastSample": 0.125,
+          "min": 0.0,
+          "max": 0.125,
+          "nonzeroFrames": 47999,
+          "firstNonzeroFrame": 1,
+          "lastNonzeroFrame": 47999
+        },
+        {
+          "channel": 1,
+          "firstSample": 0.0,
+          "lastSample": 0.125,
+          "min": 0.0,
+          "max": 0.125,
+          "nonzeroFrames": 47999,
+          "firstNonzeroFrame": 1,
+          "lastNonzeroFrame": 47999
+        }
+      ]
+    },
+    {
+      "file": "logic-half-native-preset-repeat-diagnostic-48k.wav",
+      "sha256": "f90b2fbf5f7962e456252f52bef9c84ea87786c8dd22eb70d3dc9554fa163787",
+      "sampleRate": 48000,
+      "channels": 2,
+      "frames": 48000,
+      "allFinite": true,
+      "channelDetails": [
+        {
+          "channel": 0,
+          "firstSample": 0.0,
+          "lastSample": 0.125,
+          "min": 0.0,
+          "max": 0.125,
+          "nonzeroFrames": 46976,
+          "firstNonzeroFrame": 1024,
+          "lastNonzeroFrame": 47999
+        },
+        {
+          "channel": 1,
+          "firstSample": 0.0,
+          "lastSample": 0.125,
+          "min": 0.0,
+          "max": 0.125,
+          "nonzeroFrames": 46976,
+          "firstNonzeroFrame": 1024,
+          "lastNonzeroFrame": 47999
+        }
+      ]
+    },
+    {
+      "file": "logic-half-native-repeat-96k.wav",
+      "sha256": "59aa4b31ce7f4b0eb71723c233cee2b8b1ab7c3ab6c08e0a2ccf5d768191ac34",
+      "sampleRate": 96000,
+      "channels": 2,
+      "frames": 96000,
+      "allFinite": true,
+      "channelDetails": [
+        {
+          "channel": 0,
+          "firstSample": 0.125,
+          "lastSample": 0.125,
+          "min": 0.125,
+          "max": 0.125,
+          "nonzeroFrames": 96000,
+          "firstNonzeroFrame": 0,
+          "lastNonzeroFrame": 95999
+        },
+        {
+          "channel": 1,
+          "firstSample": 0.125,
+          "lastSample": 0.125,
+          "min": 0.125,
+          "max": 0.125,
+          "nonzeroFrames": 96000,
+          "firstNonzeroFrame": 0,
+          "lastNonzeroFrame": 95999
+        }
+      ]
+    },
+    {
+      "file": "logic-half-text-commit-48k.wav",
+      "sha256": "f9346593d75818e01e3e8a787e9b2285bb1a2e0e77dc077f1ac0bea3714a8938",
+      "sampleRate": 48000,
+      "channels": 2,
+      "frames": 48000,
+      "allFinite": true,
+      "channelDetails": [
+        {
+          "channel": 0,
+          "firstSample": 0.0,
+          "lastSample": 0.12480020523071289,
+          "min": 0.0,
+          "max": 0.12480020523071289,
+          "nonzeroFrames": 46976,
+          "firstNonzeroFrame": 1024,
+          "lastNonzeroFrame": 47999
+        },
+        {
+          "channel": 1,
+          "firstSample": 0.0,
+          "lastSample": 0.12480020523071289,
+          "min": 0.0,
+          "max": 0.12480020523071289,
+          "nonzeroFrames": 46976,
+          "firstNonzeroFrame": 1024,
+          "lastNonzeroFrame": 47999
+        }
+      ]
+    },
+    {
+      "file": "logic-impulse-half-48k.wav",
+      "sha256": "f352fa3da11bae3d8589d68949b0412580dc8e80904c9e918cd99b4eb936a7ca",
+      "sampleRate": 48000,
+      "channels": 2,
+      "frames": 48000,
+      "allFinite": true,
+      "channelDetails": [
+        {
+          "channel": 0,
+          "firstSample": 0.0,
+          "lastSample": 0.0,
+          "min": 0.0,
+          "max": 0.0,
+          "nonzeroFrames": 0,
+          "firstNonzeroFrame": null,
+          "lastNonzeroFrame": null
+        },
+        {
+          "channel": 1,
+          "firstSample": 0.0,
+          "lastSample": 0.0,
+          "min": 0.0,
+          "max": 0.0,
+          "nonzeroFrames": 0,
+          "firstNonzeroFrame": null,
+          "lastNonzeroFrame": null
+        }
+      ]
+    },
+    {
+      "file": "logic-impulse-half-reopened-48k.wav",
+      "sha256": "559739caa6c228be37cd0d6fbdf46bff0a48bf33bb4b37dd7ec0892d691a4ae9",
+      "sampleRate": 48000,
+      "channels": 2,
+      "frames": 48000,
+      "allFinite": true,
+      "channelDetails": [
+        {
+          "channel": 0,
+          "firstSample": 0.25,
+          "lastSample": 0.0,
+          "min": 0.0,
+          "max": 0.25,
+          "nonzeroFrames": 1,
+          "firstNonzeroFrame": 0,
+          "lastNonzeroFrame": 0
+        },
+        {
+          "channel": 1,
+          "firstSample": 0.0,
+          "lastSample": 0.0,
+          "min": -0.125,
+          "max": 0.0,
+          "nonzeroFrames": 1,
+          "firstNonzeroFrame": 1,
+          "lastNonzeroFrame": 1
+        }
+      ]
+    },
+    {
+      "file": "logic-impulse-half-reopened-96k.wav",
+      "sha256": "e05f1a1bcd6085c20f429ab65e450485206264b598db26f397870a6f2b6b661a",
+      "sampleRate": 96000,
+      "channels": 2,
+      "frames": 96000,
+      "allFinite": true,
+      "channelDetails": [
+        {
+          "channel": 0,
+          "firstSample": 0.25,
+          "lastSample": 0.0,
+          "min": 0.0,
+          "max": 0.25,
+          "nonzeroFrames": 1,
+          "firstNonzeroFrame": 0,
+          "lastNonzeroFrame": 0
+        },
+        {
+          "channel": 1,
+          "firstSample": 0.0,
+          "lastSample": 0.0,
+          "min": -0.125,
+          "max": 0.0,
+          "nonzeroFrames": 1,
+          "firstNonzeroFrame": 1,
+          "lastNonzeroFrame": 1
+        }
+      ]
+    },
+    {
+      "file": "logic-no-plugin-control-48k.wav",
+      "sha256": "43422ba88353a192a2a58e599abbafc914ac9fcdcd90b586ff8ce8d99a513e62",
+      "sampleRate": 48000,
+      "channels": 2,
+      "frames": 48000,
+      "allFinite": true,
+      "channelDetails": [
+        {
+          "channel": 0,
+          "firstSample": 0.25,
+          "lastSample": 0.25,
+          "min": 0.25,
+          "max": 0.25,
+          "nonzeroFrames": 48000,
+          "firstNonzeroFrame": 0,
+          "lastNonzeroFrame": 47999
+        },
+        {
+          "channel": 1,
+          "firstSample": 0.25,
+          "lastSample": 0.25,
+          "min": 0.25,
+          "max": 0.25,
+          "nonzeroFrames": 48000,
+          "firstNonzeroFrame": 0,
+          "lastNonzeroFrame": 47999
+        }
+      ]
+    },
+    {
+      "file": "logic-no-plugin-repeat-control-48k.wav",
+      "sha256": "0228fc5a0a8ef3b68ff957754db9ae6bcb127f91a65ba7488612029217481b23",
+      "sampleRate": 48000,
+      "channels": 2,
+      "frames": 48000,
+      "allFinite": true,
+      "channelDetails": [
+        {
+          "channel": 0,
+          "firstSample": 0.25,
+          "lastSample": 0.25,
+          "min": 0.25,
+          "max": 0.25,
+          "nonzeroFrames": 48000,
+          "firstNonzeroFrame": 0,
+          "lastNonzeroFrame": 47999
+        },
+        {
+          "channel": 1,
+          "firstSample": 0.25,
+          "lastSample": 0.25,
+          "min": 0.25,
+          "max": 0.25,
+          "nonzeroFrames": 48000,
+          "firstNonzeroFrame": 0,
+          "lastNonzeroFrame": 47999
+        }
+      ]
+    },
+    {
+      "file": "logic-sandbox-safe-first-48k.wav",
+      "sha256": "ea2a3f1d0dd2d34de30b5f780ad3f5c0a368f32bf607bc81675db8210f7cc420",
+      "sampleRate": 48000,
+      "channels": 2,
+      "frames": 48000,
+      "allFinite": true,
+      "channelDetails": [
+        {
+          "channel": 0,
+          "firstSample": 0.125,
+          "lastSample": 0.125,
+          "min": 0.125,
+          "max": 0.125,
+          "nonzeroFrames": 48000,
+          "firstNonzeroFrame": 0,
+          "lastNonzeroFrame": 47999
+        },
+        {
+          "channel": 1,
+          "firstSample": 0.125,
+          "lastSample": 0.125,
+          "min": 0.125,
+          "max": 0.125,
+          "nonzeroFrames": 48000,
+          "firstNonzeroFrame": 0,
+          "lastNonzeroFrame": 47999
+        }
+      ]
+    },
+    {
+      "file": "logic-sandbox-safe-reopened-48k.wav",
+      "sha256": "7ce93191d3e30242def0ef78020206af08ad7f0a292420792790664b46e1372b",
+      "sampleRate": 48000,
+      "channels": 2,
+      "frames": 48000,
+      "allFinite": true,
+      "channelDetails": [
+        {
+          "channel": 0,
+          "firstSample": 0.125,
+          "lastSample": 0.125,
+          "min": 0.125,
+          "max": 0.125,
+          "nonzeroFrames": 48000,
+          "firstNonzeroFrame": 0,
+          "lastNonzeroFrame": 47999
+        },
+        {
+          "channel": 1,
+          "firstSample": 0.125,
+          "lastSample": 0.125,
+          "min": 0.125,
+          "max": 0.125,
+          "nonzeroFrames": 48000,
+          "firstNonzeroFrame": 0,
+          "lastNonzeroFrame": 47999
+        }
+      ]
+    },
+    {
+      "file": "logic-sandbox-safe-repeat-48k.wav",
+      "sha256": "fca4ba2fa5749df0b80a1e22ede7606bb8ba6652611a0fab2adc16b8bea0f4f1",
+      "sampleRate": 48000,
+      "channels": 2,
+      "frames": 48000,
+      "allFinite": true,
+      "channelDetails": [
+        {
+          "channel": 0,
+          "firstSample": 0.0,
+          "lastSample": 0.125,
+          "min": 0.0,
+          "max": 0.125,
+          "nonzeroFrames": 46976,
+          "firstNonzeroFrame": 1024,
+          "lastNonzeroFrame": 47999
+        },
+        {
+          "channel": 1,
+          "firstSample": 0.0,
+          "lastSample": 0.125,
+          "min": 0.0,
+          "max": 0.125,
+          "nonzeroFrames": 46976,
+          "firstNonzeroFrame": 1024,
+          "lastNonzeroFrame": 47999
+        }
+      ]
+    },
+    {
+      "file": "logic-unity-48k.wav",
+      "sha256": "db47a00f32be09e7bca53ecc1862693feb69459b7d647846bcb3f8ef88f6561b",
+      "sampleRate": 48000,
+      "channels": 2,
+      "frames": 48000,
+      "allFinite": true,
+      "channelDetails": [
+        {
+          "channel": 0,
+          "firstSample": 0.25,
+          "lastSample": 0.25,
+          "min": 0.25,
+          "max": 0.25,
+          "nonzeroFrames": 48000,
+          "firstNonzeroFrame": 0,
+          "lastNonzeroFrame": 47999
+        },
+        {
+          "channel": 1,
+          "firstSample": 0.25,
+          "lastSample": 0.25,
+          "min": 0.25,
+          "max": 0.25,
+          "nonzeroFrames": 48000,
+          "firstNonzeroFrame": 0,
+          "lastNonzeroFrame": 47999
+        }
+      ]
+    }
+  ]
+}

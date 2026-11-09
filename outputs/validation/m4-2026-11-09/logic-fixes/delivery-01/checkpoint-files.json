@@ -1,0 +1,12 @@
+{
+  "outputs/validation/m4-2026-11-09/logic-fixes/delivery-01/source-manifest.json": "c997a87302f6b668707ea1ddcfbb2cfe1e21586c748600b0324d3238265e5ecb",
+  "outputs/validation/m4-2026-11-09/logic-fixes/delivery-01/verified-status.json": "c02b0b2285558fee1a8bf7ab88d1e2ca903a35528b85bb6946fe866e66a8a67d",
+  "outputs/validation/m4-2026-11-09/logic-fixes/delivery-01/results.json": "ef851b6f64d286cdef5a0ad7c0f6813e111e25a23b831674f2980d9a0ad3b673",
+  "outputs/validation/m4-2026-11-09/logic-fixes/delivery-01/commands.jsonl": "6b10d11d1714b1040734350b0fc0690b11024a64551c70c1b8979be0145d9c67",
+  "outputs/validation/m4-2026-11-09/logic-fixes/delivery-01/reviewed-fixes-identity.json": "30ab2d3ac98d6c946ec27171898ef477fedcbaaf149c52415cee236fed050042",
+  "outputs/validation/m4-2026-11-09/logic-fixes/delivery-01/checkpoint-native-plist-readback-20261109T043156194531.log": "2994cfcf1683f15e1bb7d2dcd99e1cab4878845761586f1740fff56e7074aca1",
+  "outputs/validation/m4-2026-11-09/logic-fixes/delivery-01/reviewed-fixes.patch": "20aaab7896905307331211af7fb31afd408c6991c985a40d3f33eea14a72b798",
+  "outputs/validation/m4-2026-11-09/logic-fixes/delivery-01/environment.json": "940b8b0db6811e294f36fc346220570a2bf28b69e183fa6f0d27f1effbb1f3dc",
+  "outputs/validation/m4-2026-11-09/logic-fixes/delivery-01/checkpoint-readback-20261109T043145806530.log": "4a296e3412e9808c7a3ad2c5deb9f7f80e7b7249d740998381a9ca8e7608f494",
+  "outputs/validation/m4-2026-11-09/logic-fixes/delivery-01/verify-readback.py": "480300cef0516516297920c73ff57219b8f9eac51723ce93b475abd586051ee3"
+}

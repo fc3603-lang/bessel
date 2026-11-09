@@ -1,0 +1,22 @@
+INSTANCE loadedOutOfProcess=0
+RENDER sampleTime=0 expected=0.25 actual=0.25 inputPulls=1
+RENDER sampleTime=128 expected=0.25 actual=0.25 inputPulls=2
+RENDER sampleTime=256 expected=0.25 actual=0.25 inputPulls=3
+RENDER sampleTime=384 expected=0.125 actual=0.248047 inputPulls=4
+RENDER sampleTime=512 expected=0.125 actual=0.125 inputPulls=5
+RENDER sampleTime=640 expected=0.125 actual=0.125 inputPulls=6
+INSTANCE loadedOutOfProcess=0
+RENDER sampleTime=0 expected=0.125 actual=0.125 inputPulls=7
+RENDER sampleTime=128 expected=0.125 actual=0.125 inputPulls=8
+RENDER sampleTime=256 expected=0.125 actual=0.125 inputPulls=9
+INSTANCE loadedOutOfProcess=0
+RENDER sampleTime=0 expected=0.125 actual=0.125 inputPulls=10
+RENDER sampleTime=128 expected=0.125 actual=0.125 inputPulls=11
+RENDER sampleTime=256 expected=0.125 actual=0.125 inputPulls=12
+INSTANCE loadedOutOfProcess=0
+RENDER sampleTime=0 expected=0 actual=0 inputPulls=13
+RENDER sampleTime=0 expected=0.25 actual=0.25 inputPulls=14
+RENDER sampleTime=0 expected=-0.125 actual=-0.125 inputPulls=15
+RENDER sampleTime=0 expected=0.375 actual=0.375 inputPulls=16
+RENDER sampleTime=0 expected=-0.125 actual=-0.125 inputPulls=17
+PASS actual AU: process-local factory, audio, gain, 48k save / 96k fresh restore

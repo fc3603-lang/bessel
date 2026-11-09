@@ -1,0 +1,136 @@
+{
+  "schemaVersion": 1,
+  "bundle": {
+    "source": "/Users/fc/Documents/bessel audio/bessel-main/build/desktop-macos-release/adapters/juce/bessel_plugin_artefacts/Release/AU/BESSEL Development.component",
+    "path": "/private/var/folders/5n/pyt44xr55q33mrpqygcscc7c0000gn/T/bessel-desktop-bba1173360e6/BESSEL Development.component",
+    "bundleId": "com.hankeldsp.bessel.development",
+    "version": "0.1.0",
+    "sourceExecutableSha256": "456125e8281d5665c29e0af71742213f431d8cdc4b6d95f0ee02e94d219e7c3d",
+    "stagedExecutableSha256": "8740cac061384d9897cdebedd0434cde828573e7e420e71b17ab513c5a90276a",
+    "signatureVerified": true
+  },
+  "installTarget": "/Users/fc/Library/Audio/Plug-Ins/Components/BESSEL Development.component",
+  "targetExists": false,
+  "identifiers": {
+    "type": "aufx",
+    "manufacturer": "Hnkl",
+    "subtype": "Bssl",
+    "version": "0.1.0"
+  },
+  "expectedNormalizedValues": {
+    "unity": 0.53125,
+    "half": 0.515625
+  },
+  "sampleTolerance": 1e-06,
+  "files": {
+    "constant-48000-input.wav": {
+      "sha256": "7e484767edcd9f33349ed713941f8cf7f531b6f1ffe275106959d056e9b4581d",
+      "sampleRate": 48000,
+      "channels": 2,
+      "frames": 48000,
+      "gain": 1.0,
+      "signal": "constant",
+      "origin": "independent Python struct IEEE float32 RIFF encoder; synthetic owned fixture"
+    },
+    "constant-48000-unity-reference.wav": {
+      "sha256": "7e484767edcd9f33349ed713941f8cf7f531b6f1ffe275106959d056e9b4581d",
+      "sampleRate": 48000,
+      "channels": 2,
+      "frames": 48000,
+      "gain": 1.0,
+      "signal": "constant",
+      "origin": "independent Python struct IEEE float32 RIFF encoder; synthetic owned fixture"
+    },
+    "constant-48000-half-reference.wav": {
+      "sha256": "c51e00f5c0e8fca895417630cd6d1db19bcdd0b9f4dee7519d6d8b07ead85b04",
+      "sampleRate": 48000,
+      "channels": 2,
+      "frames": 48000,
+      "gain": 0.5,
+      "signal": "constant",
+      "origin": "independent Python struct IEEE float32 RIFF encoder; synthetic owned fixture"
+    },
+    "impulse-48000-input.wav": {
+      "sha256": "dc324c71e1917be60bf956ba26f2d8ab8d8f6b14df691224fbdfd3fc9bb2b0c3",
+      "sampleRate": 48000,
+      "channels": 2,
+      "frames": 48000,
+      "gain": 1.0,
+      "signal": "impulse",
+      "origin": "independent Python struct IEEE float32 RIFF encoder; synthetic owned fixture"
+    },
+    "impulse-48000-unity-reference.wav": {
+      "sha256": "dc324c71e1917be60bf956ba26f2d8ab8d8f6b14df691224fbdfd3fc9bb2b0c3",
+      "sampleRate": 48000,
+      "channels": 2,
+      "frames": 48000,
+      "gain": 1.0,
+      "signal": "impulse",
+      "origin": "independent Python struct IEEE float32 RIFF encoder; synthetic owned fixture"
+    },
+    "impulse-48000-half-reference.wav": {
+      "sha256": "92d5b7a37fd3d3bd66949fdc78569436b3c43af78c89fdc1aa7b5f493a23887c",
+      "sampleRate": 48000,
+      "channels": 2,
+      "frames": 48000,
+      "gain": 0.5,
+      "signal": "impulse",
+      "origin": "independent Python struct IEEE float32 RIFF encoder; synthetic owned fixture"
+    },
+    "constant-96000-input.wav": {
+      "sha256": "2f8de1297a06ec49bfa7211785799d8b38a38ccd2bf2591a468cadb1b8e78f4d",
+      "sampleRate": 96000,
+      "channels": 2,
+      "frames": 96000,
+      "gain": 1.0,
+      "signal": "constant",
+      "origin": "independent Python struct IEEE float32 RIFF encoder; synthetic owned fixture"
+    },
+    "constant-96000-unity-reference.wav": {
+      "sha256": "2f8de1297a06ec49bfa7211785799d8b38a38ccd2bf2591a468cadb1b8e78f4d",
+      "sampleRate": 96000,
+      "channels": 2,
+      "frames": 96000,
+      "gain": 1.0,
+      "signal": "constant",
+      "origin": "independent Python struct IEEE float32 RIFF encoder; synthetic owned fixture"
+    },
+    "constant-96000-half-reference.wav": {
+      "sha256": "0ab81684e32f428a4534ffc5e9fd4f2130277b88c1e554e5c5e67b30368c558c",
+      "sampleRate": 96000,
+      "channels": 2,
+      "frames": 96000,
+      "gain": 0.5,
+      "signal": "constant",
+      "origin": "independent Python struct IEEE float32 RIFF encoder; synthetic owned fixture"
+    },
+    "impulse-96000-input.wav": {
+      "sha256": "f0a66de7124ac04f2f762219b019dcbf051a3fcfd22cd2d69530366c7d954dd3",
+      "sampleRate": 96000,
+      "channels": 2,
+      "frames": 96000,
+      "gain": 1.0,
+      "signal": "impulse",
+      "origin": "independent Python struct IEEE float32 RIFF encoder; synthetic owned fixture"
+    },
+    "impulse-96000-unity-reference.wav": {
+      "sha256": "f0a66de7124ac04f2f762219b019dcbf051a3fcfd22cd2d69530366c7d954dd3",
+      "sampleRate": 96000,
+      "channels": 2,
+      "frames": 96000,
+      "gain": 1.0,
+      "signal": "impulse",
+      "origin": "independent Python struct IEEE float32 RIFF encoder; synthetic owned fixture"
+    },
+    "impulse-96000-half-reference.wav": {
+      "sha256": "7a322591116e6510ab755c1b8993334ad555352ce1a570f7c0975d5effb0012d",
+      "sampleRate": 96000,
+      "channels": 2,
+      "frames": 96000,
+      "gain": 0.5,
+      "signal": "impulse",
+      "origin": "independent Python struct IEEE float32 RIFF encoder; synthetic owned fixture"
+    }
+  },
+  "externalActionsTaken": []
+}

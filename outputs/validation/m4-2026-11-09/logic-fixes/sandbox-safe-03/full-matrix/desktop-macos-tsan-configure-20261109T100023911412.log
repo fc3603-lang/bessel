@@ -1,0 +1,12 @@
+STDOUT
+-- BESSEL locked dependency: {"commit": "d60b7a78030661574a615b586d9325ba7a7fa7dd", "name": "JUCE", "sourceFileCount": 5194, "sourceTreeSha256": "7f405694fc46c102722c05cc1c0ea8152d5a0bfecdf7fc703b0a35dcb4ded9ae", "version": "9.0.5"}
+-- Configuring juceaide
+-- Building juceaide
+-- Exporting juceaide
+-- Testing juceaide
+-- Finished setting up juceaide
+-- Configuring done (2.1s)
+-- Generating done (0.1s)
+-- Build files have been written to: /Users/fc/Documents/bessel audio/bessel-main/build/desktop-macos-tsan
+
+STDERR

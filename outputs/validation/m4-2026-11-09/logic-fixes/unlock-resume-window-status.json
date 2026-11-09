@@ -1,0 +1,15 @@
+{
+  "recordedAt": "2026-11-09T04:39:16.274223+08:00",
+  "user": "已解锁",
+  "installedAuMatchesUpdatedReceipt": true,
+  "testProjectExists": true,
+  "guiConnection": {
+    "currentBindingRead": "cgWindowNotFound",
+    "bundleIdReconnect": "cgWindowNotFound",
+    "allSurfaceInventory": "30s timeout; runtime reset",
+    "freshRuntimePathReconnect": "cgWindowNotFound"
+  },
+  "guiActionsPerformed": [],
+  "state": "awaiting user to foreground Logic test project; no blind key/click sent",
+  "scope": "existing authorized offline bounce/reopen only"
+}

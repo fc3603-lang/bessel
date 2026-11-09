@@ -1,0 +1,98 @@
+{
+  "commands": 4,
+  "allExpected": true,
+  "records": [
+    {
+      "label": "installed-process-mode-probe-build",
+      "command": [
+        "clang++",
+        "-std=c++20",
+        "-fblocks",
+        "outputs/validation/m4-2026-11-09/logic-fixes/remote-host-02/au-process-mode-probe.mm",
+        "-framework",
+        "AudioToolbox",
+        "-framework",
+        "CoreFoundation",
+        "-o",
+        "outputs/validation/m4-2026-11-09/logic-fixes/remote-host-02/au-process-mode-probe"
+      ],
+      "cwd": "/Users/fc/Documents/bessel audio/bessel-main",
+      "startedAt": "2026-11-09T09:55:43.550049+08:00",
+      "durationSeconds": 0.971906,
+      "exitCode": 0,
+      "expectedExitCode": 0,
+      "matchedExpectedExit": true,
+      "log": "installed-process-mode-probe-build-20261109T095543550049.log",
+      "logSha256": "3cadabec897fd961a14ae0f164fbcc2d872da835fd7c259079ac6fab44594c72"
+    },
+    {
+      "label": "remote-reset-control-build",
+      "command": [
+        "clang++",
+        "-std=c++20",
+        "-fblocks",
+        "outputs/validation/m4-2026-11-09/logic-fixes/remote-host-02/au-remote-reset-control.mm",
+        "-framework",
+        "AudioToolbox",
+        "-framework",
+        "CoreFoundation",
+        "-o",
+        "outputs/validation/m4-2026-11-09/logic-fixes/remote-host-02/au-remote-reset-control"
+      ],
+      "cwd": "/Users/fc/Documents/bessel audio/bessel-main",
+      "startedAt": "2026-11-09T10:01:33.574945+08:00",
+      "durationSeconds": 0.908606,
+      "exitCode": 0,
+      "expectedExitCode": 0,
+      "matchedExpectedExit": true,
+      "log": "remote-reset-control-build-20261109T100133574945.log",
+      "logSha256": "3cadabec897fd961a14ae0f164fbcc2d872da835fd7c259079ac6fab44594c72"
+    },
+    {
+      "label": "process-mode-atomic-build",
+      "command": [
+        "clang++",
+        "-std=c++20",
+        "-fblocks",
+        "outputs/validation/m4-2026-11-09/logic-fixes/remote-host-02/au-process-mode-atomic-probe.mm",
+        "-framework",
+        "AudioToolbox",
+        "-framework",
+        "CoreFoundation",
+        "-o",
+        "outputs/validation/m4-2026-11-09/logic-fixes/remote-host-02/au-process-mode-atomic-probe"
+      ],
+      "cwd": "/Users/fc/Documents/bessel audio/bessel-main",
+      "startedAt": "2026-11-09T10:02:50.620367+08:00",
+      "durationSeconds": 0.743811,
+      "exitCode": 0,
+      "expectedExitCode": 0,
+      "matchedExpectedExit": true,
+      "log": "process-mode-atomic-build-20261109T100250620367.log",
+      "logSha256": "3cadabec897fd961a14ae0f164fbcc2d872da835fd7c259079ac6fab44594c72"
+    },
+    {
+      "label": "remote-reset-atomic-build",
+      "command": [
+        "clang++",
+        "-std=c++20",
+        "-fblocks",
+        "outputs/validation/m4-2026-11-09/logic-fixes/remote-host-02/au-remote-reset-atomic-control.mm",
+        "-framework",
+        "AudioToolbox",
+        "-framework",
+        "CoreFoundation",
+        "-o",
+        "outputs/validation/m4-2026-11-09/logic-fixes/remote-host-02/au-remote-reset-atomic-control"
+      ],
+      "cwd": "/Users/fc/Documents/bessel audio/bessel-main",
+      "startedAt": "2026-11-09T10:02:51.465820+08:00",
+      "durationSeconds": 0.733684,
+      "exitCode": 0,
+      "expectedExitCode": 0,
+      "matchedExpectedExit": true,
+      "log": "remote-reset-atomic-build-20261109T100251465820.log",
+      "logSha256": "3cadabec897fd961a14ae0f164fbcc2d872da835fd7c259079ac6fab44594c72"
+    }
+  ]
+}

@@ -1,0 +1,210 @@
+{
+  "commands": 12,
+  "allExpected": true,
+  "records": [
+    {
+      "label": "desktop-macos-debug-configure",
+      "command": [
+        "cmake",
+        "--preset",
+        "desktop-macos-debug"
+      ],
+      "cwd": "/Users/fc/Documents/bessel audio/bessel-main",
+      "startedAt": "2026-11-09T05:09:41.123434+08:00",
+      "durationSeconds": 2.11101,
+      "exitCode": 0,
+      "expectedExitCode": 0,
+      "matchedExpectedExit": true,
+      "log": "desktop-macos-debug-configure-20261109T050941123434.log",
+      "logSha256": "5d64c09072f154ebbb302c0c66c809ba27b45b77bbb6d6ae70888a2dca0cc23c"
+    },
+    {
+      "label": "desktop-macos-debug-build",
+      "command": [
+        "cmake",
+        "--build",
+        "--preset",
+        "desktop-macos-debug"
+      ],
+      "cwd": "/Users/fc/Documents/bessel audio/bessel-main",
+      "startedAt": "2026-11-09T05:09:43.289276+08:00",
+      "durationSeconds": 7.7326,
+      "exitCode": 0,
+      "expectedExitCode": 0,
+      "matchedExpectedExit": true,
+      "log": "desktop-macos-debug-build-20261109T050943289276.log",
+      "logSha256": "10a61bfbab87ba03d9ff8b80dad650a61c68bef983155e57248473142ae639d2"
+    },
+    {
+      "label": "desktop-macos-debug-test",
+      "command": [
+        "ctest",
+        "--preset",
+        "desktop-macos-debug",
+        "--no-tests=error",
+        "--output-on-failure"
+      ],
+      "cwd": "/Users/fc/Documents/bessel audio/bessel-main",
+      "startedAt": "2026-11-09T05:09:51.078982+08:00",
+      "durationSeconds": 4.918616,
+      "exitCode": 0,
+      "expectedExitCode": 0,
+      "matchedExpectedExit": true,
+      "log": "desktop-macos-debug-test-20261109T050951078982.log",
+      "logSha256": "e471d49d274aaf3b7f5b9b1f74c9f57822c1cd3eab4dc08914051471a90d2fb0"
+    },
+    {
+      "label": "desktop-macos-release-configure",
+      "command": [
+        "cmake",
+        "--preset",
+        "desktop-macos-release"
+      ],
+      "cwd": "/Users/fc/Documents/bessel audio/bessel-main",
+      "startedAt": "2026-11-09T05:09:56.051030+08:00",
+      "durationSeconds": 2.114459,
+      "exitCode": 0,
+      "expectedExitCode": 0,
+      "matchedExpectedExit": true,
+      "log": "desktop-macos-release-configure-20261109T050956051030.log",
+      "logSha256": "ea5fb9254feec411c4d3d8d2fdccd6650b742fdc9659b5beb75135461cf72940"
+    },
+    {
+      "label": "desktop-macos-release-build",
+      "command": [
+        "cmake",
+        "--build",
+        "--preset",
+        "desktop-macos-release"
+      ],
+      "cwd": "/Users/fc/Documents/bessel audio/bessel-main",
+      "startedAt": "2026-11-09T05:09:58.219907+08:00",
+      "durationSeconds": 2.302543,
+      "exitCode": 0,
+      "expectedExitCode": 0,
+      "matchedExpectedExit": true,
+      "log": "desktop-macos-release-build-20261109T050958219907.log",
+      "logSha256": "5bbf7e30f9f3e03d745876f55fcca8dd32d9031586546ce45c7698db43ddb1d2"
+    },
+    {
+      "label": "desktop-macos-release-test",
+      "command": [
+        "ctest",
+        "--preset",
+        "desktop-macos-release",
+        "--no-tests=error",
+        "--output-on-failure"
+      ],
+      "cwd": "/Users/fc/Documents/bessel audio/bessel-main",
+      "startedAt": "2026-11-09T05:10:00.581134+08:00",
+      "durationSeconds": 2.85377,
+      "exitCode": 0,
+      "expectedExitCode": 0,
+      "matchedExpectedExit": true,
+      "log": "desktop-macos-release-test-20261109T051000581134.log",
+      "logSha256": "4a484395af07a120870018322a2b398f78491b706a4fc7a123821d7cf88ba1e7"
+    },
+    {
+      "label": "desktop-macos-asan-configure",
+      "command": [
+        "cmake",
+        "--preset",
+        "desktop-macos-asan"
+      ],
+      "cwd": "/Users/fc/Documents/bessel audio/bessel-main",
+      "startedAt": "2026-11-09T05:10:03.491065+08:00",
+      "durationSeconds": 2.1997,
+      "exitCode": 0,
+      "expectedExitCode": 0,
+      "matchedExpectedExit": true,
+      "log": "desktop-macos-asan-configure-20261109T051003491065.log",
+      "logSha256": "95a897d01c0f55fafb678ce38d1206222d384887d8c8137b067fe3a7b6395c87"
+    },
+    {
+      "label": "desktop-macos-asan-build",
+      "command": [
+        "cmake",
+        "--build",
+        "--preset",
+        "desktop-macos-asan"
+      ],
+      "cwd": "/Users/fc/Documents/bessel audio/bessel-main",
+      "startedAt": "2026-11-09T05:10:05.742790+08:00",
+      "durationSeconds": 11.107025,
+      "exitCode": 0,
+      "expectedExitCode": 0,
+      "matchedExpectedExit": true,
+      "log": "desktop-macos-asan-build-20261109T051005742790.log",
+      "logSha256": "af776e6c14b39658de80b7398b03a4fc784c4eecc69b2b90288328788fbbaf2f"
+    },
+    {
+      "label": "desktop-macos-asan-test",
+      "command": [
+        "ctest",
+        "--preset",
+        "desktop-macos-asan",
+        "--no-tests=error",
+        "--output-on-failure"
+      ],
+      "cwd": "/Users/fc/Documents/bessel audio/bessel-main",
+      "startedAt": "2026-11-09T05:10:16.908348+08:00",
+      "durationSeconds": 13.402172,
+      "exitCode": 0,
+      "expectedExitCode": 0,
+      "matchedExpectedExit": true,
+      "log": "desktop-macos-asan-test-20261109T051016908348.log",
+      "logSha256": "daffa7d1b276dec9e5c559651194f35f8cc9c5b23a369c7cbee35fe60eabbbad"
+    },
+    {
+      "label": "desktop-macos-tsan-configure",
+      "command": [
+        "cmake",
+        "--preset",
+        "desktop-macos-tsan"
+      ],
+      "cwd": "/Users/fc/Documents/bessel audio/bessel-main",
+      "startedAt": "2026-11-09T05:10:30.367342+08:00",
+      "durationSeconds": 2.416987,
+      "exitCode": 0,
+      "expectedExitCode": 0,
+      "matchedExpectedExit": true,
+      "log": "desktop-macos-tsan-configure-20261109T051030367342.log",
+      "logSha256": "8fb55055f0ef83d7d6a38027c744b3ea245430d786469911f19e0962e6e36bfc"
+    },
+    {
+      "label": "desktop-macos-tsan-build",
+      "command": [
+        "cmake",
+        "--build",
+        "--preset",
+        "desktop-macos-tsan"
+      ],
+      "cwd": "/Users/fc/Documents/bessel audio/bessel-main",
+      "startedAt": "2026-11-09T05:10:32.847234+08:00",
+      "durationSeconds": 8.41851,
+      "exitCode": 0,
+      "expectedExitCode": 0,
+      "matchedExpectedExit": true,
+      "log": "desktop-macos-tsan-build-20261109T051032847234.log",
+      "logSha256": "a893e1fd282b99e72203fc34f1069c3551c85061c71ec7b4592c0429dcab627e"
+    },
+    {
+      "label": "desktop-macos-tsan-test",
+      "command": [
+        "ctest",
+        "--preset",
+        "desktop-macos-tsan",
+        "--no-tests=error",
+        "--output-on-failure"
+      ],
+      "cwd": "/Users/fc/Documents/bessel audio/bessel-main",
+      "startedAt": "2026-11-09T05:10:41.320021+08:00",
+      "durationSeconds": 33.481102,
+      "exitCode": 0,
+      "expectedExitCode": 0,
+      "matchedExpectedExit": true,
+      "log": "desktop-macos-tsan-test-20261109T051041320021.log",
+      "logSha256": "9b9d470bdcc3066ae1c7b81a184f23a863e2d8470215ede88d87bb108a899e47"
+    }
+  ]
+}

@@ -1,0 +1,71 @@
+{
+  "recordedAt": "2026-11-09T03:22:38.488226+00:00",
+  "sourceSha256": "c63d90773c8e151025ef80f0255e879704ad02148650aca198804658c02d0886",
+  "executableSha256": "9b30be1c5287ebd528b972910de6abf0c9cc92a3376d62e5677838905ac0bd9d",
+  "results": [
+    {
+      "command": [
+        "outputs/validation/m4-2026-11-09/logic-fixes/remote-host-04/apple-only-reset-repro",
+        "local",
+        "reset",
+        "sample"
+      ],
+      "exitCode": 0,
+      "timedOut": false,
+      "seconds": 0.5009399999398738,
+      "ownedProcessStopped": true,
+      "mode": "local",
+      "lifecycle": "reset",
+      "timestampFlags": "sample",
+      "log": "outputs/validation/m4-2026-11-09/logic-fixes/apple-only-04-local-reset-sample.log"
+    },
+    {
+      "command": [
+        "outputs/validation/m4-2026-11-09/logic-fixes/remote-host-04/apple-only-reset-repro",
+        "remote",
+        "reset",
+        "sample"
+      ],
+      "exitCode": 1,
+      "timedOut": false,
+      "seconds": 0.3418559168931097,
+      "ownedProcessStopped": true,
+      "mode": "remote",
+      "lifecycle": "reset",
+      "timestampFlags": "sample",
+      "log": "outputs/validation/m4-2026-11-09/logic-fixes/apple-only-04-remote-reset-sample.log"
+    },
+    {
+      "command": [
+        "outputs/validation/m4-2026-11-09/logic-fixes/remote-host-04/apple-only-reset-repro",
+        "remote",
+        "reinitialize",
+        "sample"
+      ],
+      "exitCode": 0,
+      "timedOut": false,
+      "seconds": 0.3463708749040961,
+      "ownedProcessStopped": true,
+      "mode": "remote",
+      "lifecycle": "reinitialize",
+      "timestampFlags": "sample",
+      "log": "outputs/validation/m4-2026-11-09/logic-fixes/apple-only-04-remote-reinitialize-sample.log"
+    },
+    {
+      "command": [
+        "outputs/validation/m4-2026-11-09/logic-fixes/remote-host-04/apple-only-reset-repro",
+        "remote",
+        "reset",
+        "host"
+      ],
+      "exitCode": 1,
+      "timedOut": false,
+      "seconds": 0.3461140838917345,
+      "ownedProcessStopped": true,
+      "mode": "remote",
+      "lifecycle": "reset",
+      "timestampFlags": "host",
+      "log": "outputs/validation/m4-2026-11-09/logic-fixes/apple-only-04-remote-reset-host.log"
+    }
+  ]
+}

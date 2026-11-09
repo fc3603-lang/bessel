@@ -1,0 +1,18 @@
+{
+  "recordedAt": "2026-11-08T20:21:53.678223+00:00",
+  "exitCode": 0,
+  "presets": [
+    "desktop-macos-debug",
+    "desktop-macos-release",
+    "desktop-macos-asan",
+    "desktop-macos-tsan"
+  ],
+  "completedPresets": [
+    "desktop-macos-debug",
+    "desktop-macos-release",
+    "desktop-macos-asan",
+    "desktop-macos-tsan"
+  ],
+  "sourceDrift": [],
+  "scope": "isolated Utility adapters and offline native format tests; no DAW/device acceptance"
+}

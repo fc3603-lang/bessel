@@ -436,6 +436,12 @@ HostValueOutcome PreparedControl::applyHostValue(HostValueEvent event) noexcept 
     ++x.state.revision;
     return HostValueOutcome::applied;
 }
+std::optional<float> PreparedControl::audioHostValue(std::uint32_t slot) const noexcept {
+    const auto &hosts = impl_->state.hosts;
+    if (slot >= hosts.size() || !hosts[slot].occupied)
+        return {};
+    return hosts[slot].normalized;
+}
 
 bool PreparedControl::validateCommand(const ControlCommand &c) const noexcept {
     const auto &x = *impl_;

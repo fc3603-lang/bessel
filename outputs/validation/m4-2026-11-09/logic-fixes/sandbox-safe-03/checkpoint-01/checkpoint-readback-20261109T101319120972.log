@@ -1,0 +1,4 @@
+STDOUT
+{"recordedAt": "2026-11-09T02:13:20.394550+00:00", "readback": "PASS", "desktopPresets": 4, "ctestGroupsPerPreset": 26, "buildInputDrift": [], "coreRelevantInputDrift": [], "signedBundlesReadBack": 13, "auProbePresetsPassed": 4, "installedAuMatchesUpdatedReceipt": true, "originalLogicUnity": "PASS maxAbsError0", "originalLogicHalf": "FAIL retained", "cleanLogicExactHalf": "PASS once maxAbsError0; repeat FAIL first1024zero", "noPluginControls": "PASS twice maxAbsError0", "forcedRemoteMode": "FAIL retained; atomic inputPulls13 unchanged at same-time mode switch", "candidateInstalled": false, "updatedLogicHalfAndReopen": "PENDING; Mac locked before candidate install", "fullM4": "PENDING", "githubSnapshotIncludesTheseChanges": false}
+
+STDERR

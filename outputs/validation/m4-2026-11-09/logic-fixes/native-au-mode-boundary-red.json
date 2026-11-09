@@ -1,0 +1,10 @@
+{
+  "command": [
+    "build/desktop-macos-release/bin/bessel_au_format_probe",
+    "/Users/fc/Library/Audio/Plug-Ins/Components/BESSEL Development.component"
+  ],
+  "exitCode": 1,
+  "timedOut": false,
+  "seconds": 0.49975112499669194,
+  "ownedProcessStopped": true
+}

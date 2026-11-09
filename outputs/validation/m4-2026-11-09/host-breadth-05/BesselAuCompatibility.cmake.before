@@ -1,0 +1,19 @@
+# Keep the locked JUCE source immutable. Compile a generated AU wrapper with a
+# narrowly scoped cache invalidation at the live/offline epoch boundary.
+set(_bessel_au_original
+    "${BESSEL_JUCE_SOURCE_DIR}/modules/juce_audio_plugin_client/juce_audio_plugin_client_AU_1.mm")
+file(READ "${_bessel_au_original}" _bessel_au_text)
+set(_bessel_au_needle "juceFilter->setNonRealtime (shouldBeOffline);")
+string(REGEX MATCHALL "juceFilter->setNonRealtime \\(shouldBeOffline\\)"
+    _bessel_au_matches "${_bessel_au_text}")
+list(LENGTH _bessel_au_matches _bessel_au_count)
+if(NOT _bessel_au_count EQUAL 1)
+    message(FATAL_ERROR "Locked AU mode-change site changed; review cache compatibility patch")
+endif()
+string(REPLACE "${_bessel_au_needle}"
+    "${_bessel_au_needle}\n                            ResetRenderTime(); // BESSEL: new render epoch, even at the same sample time."
+    _bessel_au_text "${_bessel_au_text}")
+set(_bessel_au_generated "${CMAKE_CURRENT_BINARY_DIR}/bessel_au_client.mm")
+file(GENERATE OUTPUT "${_bessel_au_generated}" CONTENT "${_bessel_au_text}")
+set_source_files_properties("${_bessel_au_original}" PROPERTIES HEADER_FILE_ONLY TRUE)
+target_sources(bessel_plugin_AU PRIVATE "${_bessel_au_generated}")

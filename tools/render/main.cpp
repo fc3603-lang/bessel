@@ -3,6 +3,7 @@
 #include "test_modules.hpp"
 #include "text.hpp"
 #include "wav.hpp"
+#include "number.hpp"
 #include <algorithm>
 #include <array>
 #include <atomic>
@@ -63,14 +64,10 @@ std::string get(const Args &a, const std::string &k, const std::string &fallback
     return p == a.end() ? fallback : p->second;
 }
 template <class T> T number(const std::string &s) {
-    T x{};
-    auto [end, ec] = std::from_chars(s.data(), s.data() + s.size(), x);
-    if (ec != std::errc{} || end != s.data() + s.size())
+    const auto value = offline::parseNumber<T>(s);
+    if (!value)
         throw std::runtime_error("invalid numeric argument: " + s);
-    if constexpr (std::is_floating_point_v<T>)
-        if (!std::isfinite(x))
-            throw std::runtime_error("non-finite numeric argument");
-    return x;
+    return *value;
 }
 std::string quote(const std::string &s) {
     offline::requireUtf8(s, "JSON string");

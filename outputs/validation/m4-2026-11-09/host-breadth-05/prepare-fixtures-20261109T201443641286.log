@@ -1,0 +1,4 @@
+STDOUT
+PASS 8 independent 96k fixtures: hashes, metadata, every sample; compare 1 positive + 3 negative controls
+
+STDERR

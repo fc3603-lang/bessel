@@ -1,0 +1,12 @@
+{
+  "command": [
+    "outputs/validation/m4-2026-11-09/logic-fixes/remote-host-04/reset-time-control",
+    "remote",
+    "apple",
+    "reinitialize"
+  ],
+  "exitCode": 0,
+  "timedOut": false,
+  "seconds": 0.3119667498394847,
+  "ownedProcessStopped": true
+}

@@ -1,0 +1,15 @@
+{
+  "result": "PASS",
+  "evidenceFilesVerified": 179,
+  "sourceFilesVerified": 138,
+  "corePresets": 4,
+  "desktopPresets": 4,
+  "auExplicitProbes": 4,
+  "desktopCurrentBuildInputDrift": [],
+  "coreCurrentRelevantInputDrift": [],
+  "notValidated": [
+    "actual Logic/Cubase",
+    "physical device",
+    "final locked-Mac GUI observation"
+  ]
+}

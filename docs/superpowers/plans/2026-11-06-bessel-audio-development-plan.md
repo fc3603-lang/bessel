@@ -6,11 +6,11 @@
 
 **Architecture:** 延续已选的独立核心＋JUCE 适配路线。领域文档、控制、资源准备、实时执行分开；所有客户端通过命令和状态快照操作同一引擎。先以解析参考信号建立可测核心，尽早验证宿主，再接真实 Amp/Cab、切换与正式界面，最后扩充算法和硬件。
 
-**Tech Stack:** 提议 C++20、CMake／CTest、Clang；JUCE 只用于桌面适配。依赖的版本、许可证和哈希在 M0／M4／M5 各自接入时锁定，不使用浮动分支。M0／M1 已采用 C++20、CMake／CTest 并建立构建工程；后续 JUCE／算法依赖尚未接入。
+**Tech Stack:** 提议 C++20、CMake／CTest、Clang；JUCE 只用于桌面适配。依赖的版本、许可证和哈希在 M0／M4／M5 各自接入时锁定，不使用浮动分支。M0／M1 已采用 C++20、CMake／CTest 并建立构建工程；M4 已接入锁定 JUCE；真实 Amp／Cab 算法依赖尚未接入。
 
 **Spec:** [顶层设计](../../design/2026-11-04-bessel-platform-design.md)、[核心契约](../../design/2026-11-04-bessel-core-contracts-design.md)、[工作流](../../design/2026-11-04-bessel-workflows-design.md)、[控制栏与参数区](../../design/2026-11-06-bessel-performance-shell-design.md)、[验收矩阵](../../validation/acceptance-matrix.md)。拖放采用 2026-11-06 最新修订，覆盖旧文档中“插入并顺延”的早期描述。
 
-计划日期：2026-11-06；执行状态更新：2026-11-08（Asia/Shanghai）。M0／M1 基础离线核心、M2 并发生命周期及 M3 控制／保存／恢复已验证；M4 及以后尚未实现。用户明确主要宿主为 **Logic Pro、Cubase**。AU 因此进入首轮桌面范围，取代顶层草案中“AU 可后置”的优先级。
+计划日期：2026-11-06；执行状态更新：2026-11-08（Asia/Shanghai）。M0／M1 基础离线核心、M2 并发生命周期及 M3 控制／保存／恢复已验证；M4 已实现内部 Utility 薄适配并在做分层验收，真实宿主／设备尚未放行；M5 及以后尚未实现。用户明确主要宿主为 **Logic Pro、Cubase**。AU 因此进入首轮桌面范围，取代顶层草案中“AU 可后置”的优先级。
 
 ## Global Constraints
 
@@ -191,9 +191,9 @@ PlanToken 由非实时计划仓库持有／回收；音频线程只处理有界�
 
 **接口：** 只适配核心 AudioBlockView／ProcessContext、参数事件和已发布状态；不复制一套 JUCE 专用 Rig／DSP。先用 Gain＋测试延迟暴露格式问题，正式菜单不提供测试算子。
 
-- [ ] 固定 JUCE／格式 SDK 版本、许可、编译器与标识；首轮 macOS 采用 JUCE 的 AU（AUv2）、VST3、Standalone。Windows VST3／Standalone 为可独立推进的候选分支。AU 的四字符 manufacturer/plugin code、Bundle ID 和宿主参数 ID 在发布前锁定；不假定原型 UI 技术栈可直接沿用。
-- [ ] 输出留在 build／隔离目录，关闭自动复制到系统插件目录。先做核心调用和格式验证；Logic 必须扫描 AU 的安装／验证操作另按明确授权执行，不能把格式验证冒充 Logic 验证。
-- [ ] 明确 mono→mono、mono→stereo、stereo→stereo 及辅助总线组合。单轨默认不虚构四组可用声卡通道；四个逻辑端点通过显式 BusMapper 连接，缺端口返回可重映射诊断。
+- [x] 固定 JUCE／格式 SDK 版本、许可、编译器与标识；首轮 macOS 采用 JUCE 的 AU（AUv2）、VST3、Standalone。Windows VST3／Standalone 为可独立推进的候选分支。AU 的四字符 manufacturer/plugin code、Bundle ID 和宿主参数 ID 在发布前锁定；不假定原型 UI 技术栈可直接沿用。
+- [x] 输出留在 build／隔离目录，关闭自动复制到系统插件目录。先做核心调用和格式验证；Logic 必须扫描 AU 的安装／验证操作另按明确授权执行，不能把格式验证冒充 Logic 验证。
+- [x] 明确 mono→mono、mono→stereo、stereo→stereo 及辅助总线组合。单轨默认不虚构四组可用声卡通道；四个逻辑端点通过显式 BusMapper 连接，缺端口返回可重映射诊断。
 - [ ] **Logic AU：** 扫描／验证、插入轨道、不打开编辑器恢复工程、播放／停止、参数手势、自动化回放、Bounce 和工程重开；脉冲与旁路参考轨比较宿主对齐。auval 成功只是前置证据。
 - [ ] **Cubase VST3：** 单独执行加载、离线导出、automation、工程重开／无编辑器首块、不同总线和宿主延迟对齐。记录实际版本；尚无宿主环境时保持“未验证”，不拿 Logic 结果代替。
 - [ ] **Standalone：** 默认设备关闭，先测选择和配置状态机及离线同核输出；获准后才测真实声卡、设备断连重连、采样率变化。错误不能触发自动出声或改变系统音量。
@@ -201,6 +201,8 @@ PlanToken 由非实时计划仓库持有／回收；音频线程只处理有界�
 - [ ] 若 Windows 分支并行启动，先建立同核心构建／单测／VST3 扫描证据；远端机器和 Cubase 不可用时记录缺口，不能宣称 Windows 已支持，也不能据此暂停 macOS 核心工作。是否纳入测试版在 M10 前明确。
 
 **放行：** 三种适配分别有产物身份与操作证据；目标宿主工程保存／重开声音与映射正确，离线输出与核心参考一致。M3 尚未合入时只允许标“薄适配 smoke 通过”。映射 V03／V04／V06／V10。
+
+续记 2026-11-09：内部版本／许可声明和开发标识已锁定，分发资格与正式标识仍待确认。按明确授权首次安装用户 AU 并通过严格 auval；独立版最终界面复查通过，未点击 Enable。实际 VST3 九种总线组合、合法可变块、48／96 kHz reprepare 与双实例状态隔离已有四配置证据。Logic 工程、Cubase 与实际设备仍未放行，详见 [宿主前置续记](../../validation/2026-11-09-m4-host-preflight.md)。
 
 ### M5：真实 Amp 后端与 Cab IR
 
@@ -426,4 +428,8 @@ outputs/validation/<run-id>/ 至少包含 environment.json、source-manifest.jso
 
 ## 12. M3 执行记录
 
-2026-11-08，M3 参数、Scene、控制所有权与状态保存／恢复已完成限定核心子集。最终 Debug／Release／ASan＋UBSan／TSan 各17/17 CTest，每配置125个C++＋19个CLI，零跳过、无构建输入漂移。包含每配置10000控制命令＋101图请求的真实并发、独立进程实际音频恢复及保存失败读回。分项审查五处、整体审查两处P2已修正并独立重放；最后两处修正后重跑完整矩阵。详见 [M3记录](../../validation/2026-11-08-m3-results.md)。用户要求继续推进；M4实际实施及宿主证据另行记录，当前不能宣称已有插件或Standalone。
+2026-11-08，M3 参数、Scene、控制所有权与状态保存／恢复已完成限定核心子集。最终 Debug／Release／ASan＋UBSan／TSan 各17/17 CTest，每配置125个C++＋19个CLI，零跳过、无构建输入漂移。包含每配置10000控制命令＋101图请求的真实并发、独立进程实际音频恢复及保存失败读回。分项审查五处、整体审查两处P2已修正并独立重放；最后两处修正后重跑完整矩阵。详见 [M3记录](../../validation/2026-11-08-m3-results.md)。用户要求继续推进；M4实际实施及宿主证据另行记录，此处为 M3 历史结论，M4 后续状态见下一节。
+
+## 13. M4 执行记录
+
+2026-11-08，已建立锁定 JUCE、标准库总线／时钟／设备门控、128 固定参数、实际处理器／状态桥和 AUv2／VST3／自定义 Standalone 开发包。隔离 AU／VST3 音频和新实例恢复已有运行证据；原型仍未连接核心，实际 Logic／Cubase 与物理设备仍待验证，不标记 M4 全部完成。验证范围、最终矩阵和限制见 [M4记录](../../validation/2026-11-08-m4-results.md)，复现命令见 [桌面入口](../../validation/desktop-entrypoints.md)。

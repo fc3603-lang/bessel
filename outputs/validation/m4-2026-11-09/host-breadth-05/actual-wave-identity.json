@@ -1,0 +1,38 @@
+{
+  "recordedAt": "2026-11-09T13:02:11.341685+00:00",
+  "files": {
+    "logic-mono-unity-96k.wav": {
+      "sha256": "19cfabcfb7db71e0989fc4a562a0cfa391c1f903abf16e09b1f03538e38144e4",
+      "bytes": 769494
+    },
+    "logic-mono-double-first-96k.wav": {
+      "sha256": "614f2d0575e8b645484932de77ed418c23a0f0893e2acb9d403d04c638b25aef",
+      "bytes": 769494
+    },
+    "logic-mono-double-reopened-96k.wav": {
+      "sha256": "dc69e854f33c1ab2ee4b0c75fc76e67b25c946e6f51fe2399e935626488f83d2",
+      "bytes": 769494
+    },
+    "logic-automation-disabled-zero-96k.wav": {
+      "sha256": "d0b56cbddc523fa0eaa0697125e99884e305c68c7b7b6fd2d07722a52d56487c",
+      "bytes": 769494
+    },
+    "logic-automation-read-double-96k.wav": {
+      "sha256": "44cea8f7703dfc61a46adaa891311dccb613ca873da3ec74f2e0aba4a5a9b9fe",
+      "bytes": 769494
+    },
+    "logic-automation-disabled-double-96k.wav": {
+      "sha256": "6f1646f182b6a8a8d6dacf4849ef25502fac09a62bad0d523dff0000dda3d22f",
+      "bytes": 769494
+    },
+    "logic-automation-read-zero-96k.wav": {
+      "sha256": "d97775ca804973d61ff9ad0c16de6b35f6edf2371698af5e7cfe84fff4587395",
+      "bytes": 769494
+    },
+    "logic-automation-zero-reopened-96k.wav": {
+      "sha256": "c6f97f3a7df178ff2da594f95389f0e2a409039696fe9b850ebac754c5a51e65",
+      "bytes": 769494
+    }
+  },
+  "scope": "actual CUA-driven Logic exports, compare records retain first incorrect constant-reference automation failure"
+}

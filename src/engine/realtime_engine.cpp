@@ -804,6 +804,13 @@ AudioAppliedSnapshot RealtimeEngine::audioApplied() const noexcept {
     return {slot.ticket.requestId, p.audioGeneration, slot.controls ? slot.controls->revision() : 0,
             slot.plan->latencyFrames(), slot.plan->tailFrames()};
 }
+std::optional<float> RealtimeEngine::audioHostValue(std::uint32_t slot) const noexcept {
+    const auto &p = *impl_;
+    if (p.audioActive == noSlot)
+        return {};
+    const auto &active = p.slots[p.audioActive];
+    return active.controls ? active.controls->audioHostValue(slot) : std::nullopt;
+}
 EngineStats RealtimeEngine::stats() const noexcept {
     return {impl_->processed.load(relaxed), impl_->sanitized.load(relaxed),
             impl_->nonfinite.load(relaxed), impl_->invalidEvents.load(relaxed),

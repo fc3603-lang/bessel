@@ -1,0 +1,11 @@
+{
+  "command": [
+    "build/m4-processor/bin/bessel_format_tests",
+    "--group",
+    "format_vst3"
+  ],
+  "exitCode": 124,
+  "timedOut": true,
+  "seconds": 20.01693075010553,
+  "ownedProcessStopped": true
+}

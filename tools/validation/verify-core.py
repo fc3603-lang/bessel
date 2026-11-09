@@ -53,12 +53,12 @@ def main():
         # Documentation may be updated while preparing the report; code and
         # build/test inputs must be identical over a verification run.
         def is_build_input(name):
-            return name.startswith(("include/", "src/", "tests/", "tools/", "cmake/", "third_party/")) or name in ("CMakeLists.txt", "CMakePresets.json")
+            return name.startswith(("include/", "src/", "adapters/", "tests/", "tools/", "cmake/", "third_party/")) or name in ("CMakeLists.txt", "CMakePresets.json")
         drift = sorted(name for name in start.keys() | end.keys()
                        if is_build_input(name) and start.get(name) != end.get(name))
         (output / "verification.json").write_text(json.dumps({"exitCode": 1 if status or drift else 0, "presets": args.presets,
             "sourceDrift": drift, "stressReports": {preset: f"stress/{preset}" for preset in args.presets},
-            "scope": "M0-M3 core/control/state and synthetic concurrent lifecycle; no device/host deadline claim"}, indent=2) + "\n")
+            "scope": "core/control/state and stdlib desktop contracts, synthetic concurrent lifecycle; no device/host deadline claim"}, indent=2) + "\n")
         if drift:
             print("Build inputs changed during verification; rerun after edits settle.", file=sys.stderr)
             status = 1

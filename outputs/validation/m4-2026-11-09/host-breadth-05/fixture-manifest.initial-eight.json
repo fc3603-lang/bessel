@@ -1,0 +1,155 @@
+{
+  "sampleRate": 96000,
+  "frames": 96000,
+  "encoding": "IEEE float32 little endian",
+  "derivation": "Python struct and fixed literals; no BESSEL DSP/renderer generates expected samples",
+  "files": {
+    "mono-96000-input.wav": {
+      "sha256": "9c33603030921ee9a22aefe5e73d5eee279e6ea1811d247fa02040ce23e9442a",
+      "bytes": 384044,
+      "channels": 1,
+      "meaning": "mono input .25"
+    },
+    "mono-centre-0dB-unity-reference.wav": {
+      "sha256": "2f8de1297a06ec49bfa7211785799d8b38a38ccd2bf2591a468cadb1b8e78f4d",
+      "bytes": 768044,
+      "channels": 2,
+      "meaning": "mono unity, explicitly 0 dB project pan law"
+    },
+    "gain-two-reference.wav": {
+      "sha256": "fee4fcdcecdf2ac5f6695abab1748264e8fac86e7397e19821e80c74266a8b58",
+      "bytes": 768044,
+      "channels": 2,
+      "meaning": ".25 * 2; restored state or settled automation"
+    },
+    "gain-zero-reference.wav": {
+      "sha256": "e35ee4984aeeb87c1bee332144c3606364fa7e04ddfc4eaf6e7d58ee660117be",
+      "bytes": 768044,
+      "channels": 2,
+      "meaning": ".25 * 0"
+    },
+    "aux-96000-input.wav": {
+      "sha256": "49bbd2d15d8bf5d3e6029a4a69d5f904f25503eb8d9879fe64233772cd50cbb6",
+      "bytes": 768044,
+      "channels": 2,
+      "meaning": "stereo aux distinguishable from main"
+    },
+    "aux-mix-reference.wav": {
+      "sha256": "c7636d10d56911bbd4c046b36086a26f85f4af6b20b1e54a6f698dc54c1e1e7c",
+      "bytes": 768044,
+      "channels": 2,
+      "meaning": "literal reference: 2 * (.25,.25) - (.0625,-.125)"
+    },
+    "latency-128-raw-reference.wav": {
+      "sha256": "cb7a9c53a2597ec9782e88d69c658cbc2ce7b3f381864382420529e0f94ef43c",
+      "bytes": 768044,
+      "channels": 2,
+      "meaning": "raw 128-frame delayed impulse, no host compensation"
+    },
+    "latency-compensated-two-track-reference.wav": {
+      "sha256": "2448ab51cdba1f721658e447f01ab1667760c3853950c767b48b454fbc425428",
+      "bytes": 768044,
+      "channels": 2,
+      "meaning": "two aligned unity copies of the original impulse"
+    }
+  },
+  "negativeControlScope": "These intentional comparison failures check fixture discrimination; actual Logic acceptance always expects exit 0.",
+  "comparisons": [
+    {
+      "command": [
+        "/Users/fc/Documents/bessel audio/bessel-main/build/desktop-macos-release/bin/bessel_render",
+        "compare",
+        "--actual",
+        "/Users/fc/Documents/bessel audio/bessel-main/outputs/validation/m4-2026-11-09/host-breadth-05/gain-two-reference.wav",
+        "--reference",
+        "/Users/fc/Documents/bessel audio/bessel-main/outputs/validation/m4-2026-11-09/host-breadth-05/gain-two-reference.wav",
+        "--max-error",
+        "0.000001"
+      ],
+      "exitCode": 0,
+      "expectedExitCode": 0,
+      "metrics": {
+        "schemaVersion": 1,
+        "frames": 96000,
+        "channels": 2,
+        "sampleRate": 96000,
+        "maxAbsError": 0,
+        "rmsError": 0,
+        "threshold": 1e-06,
+        "passed": true
+      }
+    },
+    {
+      "command": [
+        "/Users/fc/Documents/bessel audio/bessel-main/build/desktop-macos-release/bin/bessel_render",
+        "compare",
+        "--actual",
+        "/Users/fc/Documents/bessel audio/bessel-main/outputs/validation/m4-2026-11-09/host-breadth-05/gain-zero-reference.wav",
+        "--reference",
+        "/Users/fc/Documents/bessel audio/bessel-main/outputs/validation/m4-2026-11-09/host-breadth-05/gain-two-reference.wav",
+        "--max-error",
+        "0.000001"
+      ],
+      "exitCode": 1,
+      "expectedExitCode": 1,
+      "metrics": {
+        "schemaVersion": 1,
+        "frames": 96000,
+        "channels": 2,
+        "sampleRate": 96000,
+        "maxAbsError": 0.5,
+        "rmsError": 0.5,
+        "threshold": 1e-06,
+        "passed": false
+      }
+    },
+    {
+      "command": [
+        "/Users/fc/Documents/bessel audio/bessel-main/build/desktop-macos-release/bin/bessel_render",
+        "compare",
+        "--actual",
+        "/Users/fc/Documents/bessel audio/bessel-main/outputs/validation/m4-2026-11-09/host-breadth-05/aux-mix-reference.wav",
+        "--reference",
+        "/Users/fc/Documents/bessel audio/bessel-main/outputs/validation/m4-2026-11-09/host-breadth-05/mono-centre-0dB-unity-reference.wav",
+        "--max-error",
+        "0.000001"
+      ],
+      "exitCode": 1,
+      "expectedExitCode": 1,
+      "metrics": {
+        "schemaVersion": 1,
+        "frames": 96000,
+        "channels": 2,
+        "sampleRate": 96000,
+        "maxAbsError": 0.375,
+        "rmsError": 0.29646353064078557,
+        "threshold": 1e-06,
+        "passed": false
+      }
+    },
+    {
+      "command": [
+        "/Users/fc/Documents/bessel audio/bessel-main/build/desktop-macos-release/bin/bessel_render",
+        "compare",
+        "--actual",
+        "/Users/fc/Documents/bessel audio/bessel-main/outputs/validation/m4-2026-11-09/host-breadth-05/latency-128-raw-reference.wav",
+        "--reference",
+        "/Users/fc/Documents/bessel audio/bessel-main/outputs/validation/m4-2026-11-09/host-breadth-05/latency-compensated-two-track-reference.wav",
+        "--max-error",
+        "0.000001"
+      ],
+      "exitCode": 1,
+      "expectedExitCode": 1,
+      "metrics": {
+        "schemaVersion": 1,
+        "frames": 96000,
+        "channels": 2,
+        "sampleRate": 96000,
+        "maxAbsError": 1,
+        "rmsError": 0.00285272165367274,
+        "threshold": 1e-06,
+        "passed": false
+      }
+    }
+  ]
+}

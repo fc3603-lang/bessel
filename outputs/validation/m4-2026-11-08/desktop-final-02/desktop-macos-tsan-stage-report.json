@@ -1,0 +1,190 @@
+{
+  "createdAt": "2026-11-08T15:59:27.400102+00:00",
+  "buildDirectory": "/Users/fc/Documents/bessel audio/bessel-main/build/desktop-macos-tsan",
+  "destination": "/private/var/folders/5n/pyt44xr55q33mrpqygcscc7c0000gn/T/bessel-desktop-d668fdb320bc",
+  "configuration": "Debug",
+  "scope": "local generated artifacts; ad-hoc development signing only",
+  "sourceMetadataModified": false,
+  "bundles": {
+    "AU": {
+      "source": "/Users/fc/Documents/bessel audio/bessel-main/build/desktop-macos-tsan/adapters/juce/bessel_plugin_artefacts/Debug/AU/BESSEL Development.component",
+      "path": "/private/var/folders/5n/pyt44xr55q33mrpqygcscc7c0000gn/T/bessel-desktop-d668fdb320bc/BESSEL Development.component",
+      "bundleId": "com.hankeldsp.bessel.development",
+      "version": "0.1.0",
+      "sourceExecutableSha256": "e60f9ec5401b986081ba741d2ae367a909d97644c70dda59fb5eaf9bd4be0b87",
+      "stagedExecutableSha256": "3ad6109fddc4d7dcc19a8a4a20628dc45998ae44109e6ba668f1d4c6cfab4e53",
+      "signatureVerified": true
+    },
+    "VST3": {
+      "source": "/Users/fc/Documents/bessel audio/bessel-main/build/desktop-macos-tsan/adapters/juce/bessel_plugin_artefacts/Debug/VST3/BESSEL Development.vst3",
+      "path": "/private/var/folders/5n/pyt44xr55q33mrpqygcscc7c0000gn/T/bessel-desktop-d668fdb320bc/BESSEL Development.vst3",
+      "bundleId": "com.hankeldsp.bessel.development",
+      "version": "0.1.0",
+      "sourceExecutableSha256": "e329d7718e9290ff8963d1fd4298e37b2a2121c9dade935441929c67d0c93e5b",
+      "stagedExecutableSha256": "8352127637802d9de9dbd7430280cbb435f1060ca061a25e28c80ca2eeeeeb01",
+      "signatureVerified": true
+    },
+    "Standalone": {
+      "source": "/Users/fc/Documents/bessel audio/bessel-main/build/desktop-macos-tsan/adapters/juce/bessel_standalone_artefacts/Debug/BESSEL Development.app",
+      "path": "/private/var/folders/5n/pyt44xr55q33mrpqygcscc7c0000gn/T/bessel-desktop-d668fdb320bc/BESSEL Development.app",
+      "bundleId": "com.hankeldsp.bessel.development.standalone",
+      "version": "0.1.0",
+      "sourceExecutableSha256": "fa786a35de858819c11d03043183ee87149c318430beecee99084b7063110247",
+      "stagedExecutableSha256": "d279e180e73340451061de6b7e1753994005d9bfc2a3a9e086921f71f1e7cfcb",
+      "signatureVerified": true
+    }
+  },
+  "commands": [
+    {
+      "argv": [
+        "/usr/bin/codesign",
+        "--force",
+        "--sign",
+        "-",
+        "--timestamp=none",
+        "/private/var/folders/5n/pyt44xr55q33mrpqygcscc7c0000gn/T/bessel-desktop-d668fdb320bc/.bessel-prepare-ligg6jeo/BESSEL Development.component"
+      ],
+      "exitCode": 0,
+      "stdout": "",
+      "stderr": "/private/var/folders/5n/pyt44xr55q33mrpqygcscc7c0000gn/T/bessel-desktop-d668fdb320bc/.bessel-prepare-ligg6jeo/BESSEL Development.component: replacing existing signature\n"
+    },
+    {
+      "argv": [
+        "/usr/bin/codesign",
+        "--verify",
+        "--deep",
+        "--strict",
+        "/private/var/folders/5n/pyt44xr55q33mrpqygcscc7c0000gn/T/bessel-desktop-d668fdb320bc/.bessel-prepare-ligg6jeo/BESSEL Development.component"
+      ],
+      "exitCode": 0,
+      "stdout": "",
+      "stderr": ""
+    },
+    {
+      "argv": [
+        "/usr/bin/codesign",
+        "--verify",
+        "--deep",
+        "--strict",
+        "/private/var/folders/5n/pyt44xr55q33mrpqygcscc7c0000gn/T/bessel-desktop-d668fdb320bc/BESSEL Development.component"
+      ],
+      "exitCode": 0,
+      "stdout": "",
+      "stderr": ""
+    },
+    {
+      "argv": [
+        "/usr/bin/plutil",
+        "-convert",
+        "json",
+        "-o",
+        "-",
+        "/private/var/folders/5n/pyt44xr55q33mrpqygcscc7c0000gn/T/bessel-desktop-d668fdb320bc/BESSEL Development.component/Contents/Info.plist"
+      ],
+      "exitCode": 0,
+      "stdout": "{\"CFBundleName\":\"BESSEL Development\",\"CFBundleIdentifier\":\"com.hankeldsp.bessel.development\",\"CFBundleVersion\":\"0.1.0\",\"CFBundleExecutable\":\"BESSEL Development\",\"CFBundleDisplayName\":\"BESSEL Development\",\"AudioComponents\":[{\"manufacturer\":\"Hnkl\",\"resourceUsage\":{\"temporary-exception.files.all.read-write\":true,\"network.client\":true},\"subtype\":\"Bssl\",\"version\":256,\"type\":\"aufx\",\"factoryFunction\":\"BESSEL_DevelopmentAUFactory\",\"name\":\"HANKEL DSP: BESSEL Development\",\"description\":\"BESSEL development adapter\"}],\"NSHighResolutionCapable\":true,\"CFBundleSignature\":\"????\",\"CFBundleIconFile\":\"\",\"CFBundlePackageType\":\"BNDL\",\"NSHumanReadableCopyright\":\"\",\"CFBundleShortVersionString\":\"0.1.0\"}",
+      "stderr": ""
+    },
+    {
+      "argv": [
+        "/usr/bin/codesign",
+        "--force",
+        "--sign",
+        "-",
+        "--timestamp=none",
+        "/private/var/folders/5n/pyt44xr55q33mrpqygcscc7c0000gn/T/bessel-desktop-d668fdb320bc/.bessel-prepare-6grszcth/BESSEL Development.vst3"
+      ],
+      "exitCode": 0,
+      "stdout": "",
+      "stderr": "/private/var/folders/5n/pyt44xr55q33mrpqygcscc7c0000gn/T/bessel-desktop-d668fdb320bc/.bessel-prepare-6grszcth/BESSEL Development.vst3: replacing existing signature\n"
+    },
+    {
+      "argv": [
+        "/usr/bin/codesign",
+        "--verify",
+        "--deep",
+        "--strict",
+        "/private/var/folders/5n/pyt44xr55q33mrpqygcscc7c0000gn/T/bessel-desktop-d668fdb320bc/.bessel-prepare-6grszcth/BESSEL Development.vst3"
+      ],
+      "exitCode": 0,
+      "stdout": "",
+      "stderr": ""
+    },
+    {
+      "argv": [
+        "/usr/bin/codesign",
+        "--verify",
+        "--deep",
+        "--strict",
+        "/private/var/folders/5n/pyt44xr55q33mrpqygcscc7c0000gn/T/bessel-desktop-d668fdb320bc/BESSEL Development.vst3"
+      ],
+      "exitCode": 0,
+      "stdout": "",
+      "stderr": ""
+    },
+    {
+      "argv": [
+        "/usr/bin/plutil",
+        "-convert",
+        "json",
+        "-o",
+        "-",
+        "/private/var/folders/5n/pyt44xr55q33mrpqygcscc7c0000gn/T/bessel-desktop-d668fdb320bc/BESSEL Development.vst3/Contents/Info.plist"
+      ],
+      "exitCode": 0,
+      "stdout": "{\"CFBundleShortVersionString\":\"0.1.0\",\"CFBundleIdentifier\":\"com.hankeldsp.bessel.development\",\"NSHighResolutionCapable\":true,\"CFBundleSignature\":\"????\",\"CFBundleDisplayName\":\"BESSEL Development\",\"CFBundleIconFile\":\"\",\"CFBundleName\":\"BESSEL Development\",\"CFBundleExecutable\":\"BESSEL Development\",\"CFBundlePackageType\":\"BNDL\",\"CFBundleVersion\":\"0.1.0\",\"NSHumanReadableCopyright\":\"\"}",
+      "stderr": ""
+    },
+    {
+      "argv": [
+        "/usr/bin/codesign",
+        "--force",
+        "--sign",
+        "-",
+        "--timestamp=none",
+        "/private/var/folders/5n/pyt44xr55q33mrpqygcscc7c0000gn/T/bessel-desktop-d668fdb320bc/.bessel-prepare-bghjuzpo/BESSEL Development.app"
+      ],
+      "exitCode": 0,
+      "stdout": "",
+      "stderr": "/private/var/folders/5n/pyt44xr55q33mrpqygcscc7c0000gn/T/bessel-desktop-d668fdb320bc/.bessel-prepare-bghjuzpo/BESSEL Development.app: replacing existing signature\n"
+    },
+    {
+      "argv": [
+        "/usr/bin/codesign",
+        "--verify",
+        "--deep",
+        "--strict",
+        "/private/var/folders/5n/pyt44xr55q33mrpqygcscc7c0000gn/T/bessel-desktop-d668fdb320bc/.bessel-prepare-bghjuzpo/BESSEL Development.app"
+      ],
+      "exitCode": 0,
+      "stdout": "",
+      "stderr": ""
+    },
+    {
+      "argv": [
+        "/usr/bin/codesign",
+        "--verify",
+        "--deep",
+        "--strict",
+        "/private/var/folders/5n/pyt44xr55q33mrpqygcscc7c0000gn/T/bessel-desktop-d668fdb320bc/BESSEL Development.app"
+      ],
+      "exitCode": 0,
+      "stdout": "",
+      "stderr": ""
+    },
+    {
+      "argv": [
+        "/usr/bin/plutil",
+        "-convert",
+        "json",
+        "-o",
+        "-",
+        "/private/var/folders/5n/pyt44xr55q33mrpqygcscc7c0000gn/T/bessel-desktop-d668fdb320bc/BESSEL Development.app/Contents/Info.plist"
+      ],
+      "exitCode": 0,
+      "stdout": "{\"CFBundleName\":\"BESSEL Development\",\"CFBundleIdentifier\":\"com.hankeldsp.bessel.development.standalone\",\"CFBundleVersion\":\"0.1.0\",\"CFBundleExecutable\":\"BESSEL Development\",\"NSMicrophoneUsageDescription\":\"BESSEL uses the audio input device you explicitly enable.\",\"CFBundleDisplayName\":\"BESSEL Development\",\"NSHighResolutionCapable\":true,\"CFBundleSignature\":\"????\",\"CFBundleIconFile\":\"\",\"CFBundlePackageType\":\"APPL\",\"NSHumanReadableCopyright\":\"\",\"CFBundleShortVersionString\":\"0.1.0\"}",
+      "stderr": ""
+    }
+  ],
+  "exitCode": 0
+}

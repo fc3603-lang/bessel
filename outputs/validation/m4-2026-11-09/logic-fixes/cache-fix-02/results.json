@@ -1,0 +1,72 @@
+{
+  "commands": 4,
+  "allExpected": false,
+  "records": [
+    {
+      "label": "cache-fix-configure",
+      "command": [
+        "cmake",
+        "--preset",
+        "desktop-macos-release"
+      ],
+      "cwd": "/Users/fc/Documents/bessel audio/bessel-main",
+      "startedAt": "2026-11-09T05:06:19.195044+08:00",
+      "durationSeconds": 2.142067,
+      "exitCode": 1,
+      "expectedExitCode": 0,
+      "matchedExpectedExit": false,
+      "log": "cache-fix-configure-20261109T050619195044.log",
+      "logSha256": "1fb0d90bc21969ef8c28201d2157c8c9f03b5ee822669a604d685d11045726ed"
+    },
+    {
+      "label": "cache-fix-release-build",
+      "command": [
+        "cmake",
+        "--build",
+        "--preset",
+        "desktop-macos-release"
+      ],
+      "cwd": "/Users/fc/Documents/bessel audio/bessel-main",
+      "startedAt": "2026-11-09T05:06:29.008112+08:00",
+      "durationSeconds": 2.056093,
+      "exitCode": 2,
+      "expectedExitCode": 0,
+      "matchedExpectedExit": false,
+      "log": "cache-fix-release-build-20261109T050629008112.log",
+      "logSha256": "70852047ee540eaeb44513595b0a4a8366247a0ea685d19a3786f86c4e6b3ef4"
+    },
+    {
+      "label": "cache-fix-configure-corrected",
+      "command": [
+        "cmake",
+        "--preset",
+        "desktop-macos-release"
+      ],
+      "cwd": "/Users/fc/Documents/bessel audio/bessel-main",
+      "startedAt": "2026-11-09T05:07:04.327209+08:00",
+      "durationSeconds": 2.303313,
+      "exitCode": 0,
+      "expectedExitCode": 0,
+      "matchedExpectedExit": true,
+      "log": "cache-fix-configure-corrected-20261109T050704327209.log",
+      "logSha256": "804c042d73690726992e50a1d2641042fa927bc3df2872b099d2e442982e1787"
+    },
+    {
+      "label": "cache-fix-release-build-corrected",
+      "command": [
+        "cmake",
+        "--build",
+        "--preset",
+        "desktop-macos-release"
+      ],
+      "cwd": "/Users/fc/Documents/bessel audio/bessel-main",
+      "startedAt": "2026-11-09T05:07:43.572653+08:00",
+      "durationSeconds": 8.341741,
+      "exitCode": 0,
+      "expectedExitCode": 0,
+      "matchedExpectedExit": true,
+      "log": "cache-fix-release-build-corrected-20261109T050743572653.log",
+      "logSha256": "eff18a695e11e3b402e52924c94255fc1f7633f6ec590f63fe286af7abc43587"
+    }
+  ]
+}

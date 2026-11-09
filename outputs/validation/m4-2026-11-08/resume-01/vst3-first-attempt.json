@@ -1,0 +1,12 @@
+{
+  "command": [
+    "build/m4-processor/bin/bessel_format_tests",
+    "--group",
+    "format_vst3"
+  ],
+  "outcome": "interrupted_after_no_return",
+  "runnerExit": 130,
+  "nextStep": "stage logging and owned subprocess deadline before any retry",
+  "cleanup": "SIGINT via unified session; attempted exact-name pkill could not list processes in sandbox; no broad process cleanup",
+  "notPassingEvidence": true
+}

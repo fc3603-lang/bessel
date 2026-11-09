@@ -1,0 +1,102 @@
+[
+  {
+    "preset": "desktop-macos-debug",
+    "command": [
+      "/opt/homebrew/opt/python@3.14/bin/python3.14",
+      "outputs/validation/m4-2026-11-09/logic-fixes/run-probe.py",
+      "host-breadth-05-native-debug",
+      "build/desktop-macos-debug/bin/bessel_au_format_probe",
+      "/var/folders/5n/pyt44xr55q33mrpqygcscc7c0000gn/T/bessel-desktop-e4ede9a91593/BESSEL Development.component"
+    ],
+    "exitCode": 0,
+    "probe": {
+      "command": [
+        "build/desktop-macos-debug/bin/bessel_au_format_probe",
+        "/var/folders/5n/pyt44xr55q33mrpqygcscc7c0000gn/T/bessel-desktop-e4ede9a91593/BESSEL Development.component"
+      ],
+      "exitCode": 0,
+      "timedOut": false,
+      "seconds": 1.367578374920413,
+      "ownedProcessStopped": true
+    },
+    "log": "outputs/validation/m4-2026-11-09/logic-fixes/host-breadth-05-native-debug.log",
+    "logSha256": "d7bd6869d4360b0e183bad370f29ea98c4d8b308e1b8cb2249ed8103b4ac4d7e",
+    "probeSha256": "e8b5143d4b64a6e306bb08388cc5bd46193c752748dafc12409659247652caa9",
+    "executableSha256": "b4fc09db26fdf9b2a3417a781cb13a6bca3fc1611934041fc7c0f28df3ac752a"
+  },
+  {
+    "preset": "desktop-macos-release",
+    "command": [
+      "/opt/homebrew/opt/python@3.14/bin/python3.14",
+      "outputs/validation/m4-2026-11-09/logic-fixes/run-probe.py",
+      "host-breadth-05-native-release",
+      "build/desktop-macos-release/bin/bessel_au_format_probe",
+      "/var/folders/5n/pyt44xr55q33mrpqygcscc7c0000gn/T/bessel-desktop-bba1173360e6/BESSEL Development.component"
+    ],
+    "exitCode": 0,
+    "probe": {
+      "command": [
+        "build/desktop-macos-release/bin/bessel_au_format_probe",
+        "/var/folders/5n/pyt44xr55q33mrpqygcscc7c0000gn/T/bessel-desktop-bba1173360e6/BESSEL Development.component"
+      ],
+      "exitCode": 0,
+      "timedOut": false,
+      "seconds": 0.7193074580281973,
+      "ownedProcessStopped": true
+    },
+    "log": "outputs/validation/m4-2026-11-09/logic-fixes/host-breadth-05-native-release.log",
+    "logSha256": "b86fb74ee083e186e5bda774267aa3dfa85a2909c7d12c12f7ca5e7208ab093b",
+    "probeSha256": "b0bdc0ca2cf3fea9c98eaad33db5863f7dd8a70a0151433d584163b47399da45",
+    "executableSha256": "efa2b10ea1b35094a4e5ed83ffcbaa8bb26f3ced7e4f257e1773b9d535031240"
+  },
+  {
+    "preset": "desktop-macos-asan",
+    "command": [
+      "/opt/homebrew/opt/python@3.14/bin/python3.14",
+      "outputs/validation/m4-2026-11-09/logic-fixes/run-probe.py",
+      "host-breadth-05-native-asan",
+      "build/desktop-macos-asan/bin/bessel_au_format_probe",
+      "/var/folders/5n/pyt44xr55q33mrpqygcscc7c0000gn/T/bessel-desktop-3a538c64af5d/BESSEL Development.component"
+    ],
+    "exitCode": 0,
+    "probe": {
+      "command": [
+        "build/desktop-macos-asan/bin/bessel_au_format_probe",
+        "/var/folders/5n/pyt44xr55q33mrpqygcscc7c0000gn/T/bessel-desktop-3a538c64af5d/BESSEL Development.component"
+      ],
+      "exitCode": 0,
+      "timedOut": false,
+      "seconds": 2.442830374930054,
+      "ownedProcessStopped": true
+    },
+    "log": "outputs/validation/m4-2026-11-09/logic-fixes/host-breadth-05-native-asan.log",
+    "logSha256": "d7bd6869d4360b0e183bad370f29ea98c4d8b308e1b8cb2249ed8103b4ac4d7e",
+    "probeSha256": "ae7a4a72b26a56280803549f008968c3f0489c4000f39433d3b780eb8675da22",
+    "executableSha256": "151d13439a2a8c6e5727234a8adb6f43c8db5fee5c35c435682d60dc43c5c00e"
+  },
+  {
+    "preset": "desktop-macos-tsan",
+    "command": [
+      "/opt/homebrew/opt/python@3.14/bin/python3.14",
+      "outputs/validation/m4-2026-11-09/logic-fixes/run-probe.py",
+      "host-breadth-05-native-tsan",
+      "build/desktop-macos-tsan/bin/bessel_au_format_probe",
+      "/var/folders/5n/pyt44xr55q33mrpqygcscc7c0000gn/T/bessel-desktop-d668fdb320bc/BESSEL Development.component"
+    ],
+    "exitCode": 0,
+    "probe": {
+      "command": [
+        "build/desktop-macos-tsan/bin/bessel_au_format_probe",
+        "/var/folders/5n/pyt44xr55q33mrpqygcscc7c0000gn/T/bessel-desktop-d668fdb320bc/BESSEL Development.component"
+      ],
+      "exitCode": 0,
+      "timedOut": false,
+      "seconds": 4.2073699159082025,
+      "ownedProcessStopped": true
+    },
+    "log": "outputs/validation/m4-2026-11-09/logic-fixes/host-breadth-05-native-tsan.log",
+    "logSha256": "d7bd6869d4360b0e183bad370f29ea98c4d8b308e1b8cb2249ed8103b4ac4d7e",
+    "probeSha256": "2d30415531e926e8601dffb420037ec9ed247fc359e87df9624a02cebb810b78",
+    "executableSha256": "e4a350309b0d8c557d4c55abc385e90c09e613cd52d5bf858f528f1b22f427af"
+  }
+]

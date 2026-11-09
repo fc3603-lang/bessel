@@ -1,0 +1,287 @@
+STDOUT
+[  0%] Building CXX object CMakeFiles/bessel_device_session.dir/src/desktop/device_session.cpp.o
+[  0%] Building VST3 manifest helper for bessel_plugin
+[  0%] Building CXX object CMakeFiles/bessel_core.dir/src/control/control_runtime.cpp.o
+[  0%] Building CXX object CMakeFiles/bessel_core.dir/src/application/rig_service.cpp.o
+-- The CXX compiler identification is AppleClang 17.0.0.17000603
+-- Detecting CXX compiler ABI info
+-- Detecting CXX compiler ABI info - done
+[  0%] Linking CXX static library libbessel_device_session.a
+-- Check for working CXX compiler: /usr/bin/c++ - skipped
+-- Detecting CXX compile features
+-- Detecting CXX compile features - done
+-- Configuring done (0.3s)
+-- Generating done (0.0s)
+-- Build files have been written to: /Users/fc/Documents/bessel audio/bessel-main/build/desktop-macos-tsan/vst3_helpers/bessel_plugin
+[  0%] Built target bessel_device_session
+[  1%] Building CXX object CMakeFiles/bessel_core.dir/src/engine/core.cpp.o
+[ 50%] Building CXX object CMakeFiles/vst3_helper.dir/Users/fc/Documents/bessel_audio/bessel-main/build/dependencies/JUCE-d60b7a78030661574a615b586d9325ba7a7fa7dd/modules/juce_audio_plugin_client/VST3/juce_VST3ManifestHelper.cpp.o
+[100%] Linking CXX executable vst3_helper
+[  1%] Building CXX object CMakeFiles/bessel_core.dir/src/engine/realtime_engine.cpp.o
+[  2%] Building CXX object CMakeFiles/bessel_device_session_tests.dir/tests/test_main.cpp.o
+[100%] Built target vst3_helper
+[  2%] Built target bessel_plugin_vst3_helper
+[  3%] Building CXX object CMakeFiles/bessel_core.dir/src/engine/realtime_guard.cpp.o
+[  3%] Building CXX object CMakeFiles/bessel_core.dir/src/persistence/state_codec.cpp.o
+[  3%] Building CXX object CMakeFiles/bessel_device_session_tests.dir/tests/desktop/device_session_test.cpp.o
+[  3%] Building CXX object CMakeFiles/bessel_core.dir/src/modules/utility/modules.cpp.o
+[  4%] Linking CXX executable bin/bessel_device_session_tests
+[  4%] Built target bessel_device_session_tests
+[  5%] Linking CXX static library libbessel_core.a
+[  5%] Built target bessel_core
+[  5%] Building CXX object CMakeFiles/bessel_render.dir/tools/render/main.cpp.o
+[  5%] Building CXX object CMakeFiles/bessel_state_probe.dir/tools/state/state_probe.cpp.o
+[  6%] Building CXX object CMakeFiles/bessel_desktop_contract.dir/src/desktop/host_contract.cpp.o
+[  6%] Building CXX object CMakeFiles/bessel_host_state.dir/adapters/juce/HostState.cpp.o
+[  7%] Linking CXX static library libbessel_desktop_contract.a
+[  7%] Built target bessel_desktop_contract
+[  8%] Building CXX object CMakeFiles/bessel_render.dir/tools/render/rig_io.cpp.o
+[  8%] Linking CXX static library libbessel_host_state.a
+[  8%] Built target bessel_host_state
+[  8%] Building CXX object CMakeFiles/bessel_render.dir/tools/render/wav.cpp.o
+[  9%] Linking CXX executable bin/bessel_state_probe
+[  9%] Built target bessel_state_probe
+[  9%] Building CXX object CMakeFiles/bessel_core_tests.dir/tests/test_main.cpp.o
+[ 10%] Building CXX object CMakeFiles/bessel_host_contract_tests.dir/tests/test_main.cpp.o
+[ 11%] Building CXX object CMakeFiles/bessel_core_tests.dir/tests/support/allocation_probe.cpp.o
+[ 12%] Linking CXX executable bin/bessel_render
+[ 12%] Built target bessel_render
+[ 12%] Building CXX object CMakeFiles/bessel_host_state_tests.dir/tests/test_main.cpp.o
+[ 12%] Building CXX object CMakeFiles/bessel_host_contract_tests.dir/tests/support/allocation_probe.cpp.o
+[ 12%] Building CXX object CMakeFiles/bessel_core_tests.dir/tests/integration/control_integration_test.cpp.o
+[ 12%] Building CXX object adapters/juce/CMakeFiles/bessel_plugin.dir/BesselProcessor.cpp.o
+[ 12%] Building CXX object CMakeFiles/bessel_host_contract_tests.dir/tests/desktop/host_contract_test.cpp.o
+[ 13%] Building CXX object CMakeFiles/bessel_host_state_tests.dir/tests/support/allocation_probe.cpp.o
+[ 13%] Building CXX object CMakeFiles/bessel_host_state_tests.dir/tests/desktop/host_state_test.cpp.o
+[ 14%] Building CXX object CMakeFiles/bessel_host_contract_tests.dir/tests/desktop/host_contract_integration_test.cpp.o
+[ 14%] Building CXX object CMakeFiles/bessel_core_tests.dir/tests/integration/state_codec_test.cpp.o
+[ 14%] Linking CXX executable bin/bessel_host_contract_tests
+[ 14%] Built target bessel_host_contract_tests
+[ 15%] Building CXX object adapters/juce/CMakeFiles/bessel_plugin.dir/HostParameter.cpp.o
+[ 16%] Linking CXX executable bin/bessel_host_state_tests
+[ 16%] Built target bessel_host_state_tests
+[ 17%] Building CXX object CMakeFiles/bessel_core_tests.dir/tests/integration/state_control_roundtrip_test.cpp.o
+[ 17%] Building CXX object CMakeFiles/bessel_core_tests.dir/tests/integration/version_test.cpp.o
+[ 18%] Building CXX object CMakeFiles/bessel_core_tests.dir/tests/stress/control_lifecycle_test.cpp.o
+[ 18%] Building OBJCXX object adapters/juce/CMakeFiles/bessel_plugin.dir/__/__/build/dependencies/JUCE-d60b7a78030661574a615b586d9325ba7a7fa7dd/modules/juce_audio_processors/juce_audio_processors.mm.o
+[ 19%] Building OBJCXX object adapters/juce/CMakeFiles/bessel_plugin.dir/__/__/build/dependencies/JUCE-d60b7a78030661574a615b586d9325ba7a7fa7dd/modules/juce_gui_extra/juce_gui_extra.mm.o
+[ 19%] Building CXX object CMakeFiles/bessel_core_tests.dir/tests/stress/lifecycle_test.cpp.o
+[ 19%] Building CXX object adapters/juce/CMakeFiles/bessel_plugin.dir/__/__/build/dependencies/JUCE-d60b7a78030661574a615b586d9325ba7a7fa7dd/modules/juce_gui_basics/juce_gui_basics_2.cpp.o
+[ 19%] Building CXX object CMakeFiles/bessel_core_tests.dir/tests/unit/block_test.cpp.o
+[ 20%] Building CXX object CMakeFiles/bessel_core_tests.dir/tests/unit/control_test.cpp.o
+[ 20%] Building CXX object CMakeFiles/bessel_core_tests.dir/tests/unit/graph_test.cpp.o
+[ 20%] Building CXX object adapters/juce/CMakeFiles/bessel_plugin.dir/__/__/build/dependencies/JUCE-d60b7a78030661574a615b586d9325ba7a7fa7dd/modules/juce_gui_basics/juce_gui_basics_3.cpp.o
+[ 21%] Building CXX object adapters/juce/CMakeFiles/bessel_plugin.dir/__/__/build/dependencies/JUCE-d60b7a78030661574a615b586d9325ba7a7fa7dd/modules/juce_gui_basics/juce_gui_basics_4.cpp.o
+[ 21%] Building CXX object adapters/juce/CMakeFiles/bessel_plugin.dir/__/__/build/dependencies/JUCE-d60b7a78030661574a615b586d9325ba7a7fa7dd/modules/juce_gui_basics/juce_gui_basics_5.cpp.o
+[ 22%] Building CXX object CMakeFiles/bessel_core_tests.dir/tests/unit/guard_test.cpp.o
+[ 22%] Building CXX object CMakeFiles/bessel_core_tests.dir/tests/unit/host_control_test.cpp.o
+[ 22%] Building CXX object CMakeFiles/bessel_core_tests.dir/tests/unit/latency_test.cpp.o
+[ 23%] Building CXX object CMakeFiles/bessel_core_tests.dir/tests/unit/offline_number_test.cpp.o
+[ 23%] Building CXX object CMakeFiles/bessel_core_tests.dir/tests/unit/parameter_test.cpp.o
+[ 24%] Building OBJCXX object adapters/juce/CMakeFiles/bessel_plugin.dir/__/__/build/dependencies/JUCE-d60b7a78030661574a615b586d9325ba7a7fa7dd/modules/juce_gui_basics/juce_gui_basics.mm.o
+[ 24%] Building CXX object adapters/juce/CMakeFiles/bessel_plugin.dir/__/__/build/dependencies/JUCE-d60b7a78030661574a615b586d9325ba7a7fa7dd/modules/juce_graphics/juce_graphics_Harfbuzz.cpp.o
+[ 25%] Building CXX object CMakeFiles/bessel_core_tests.dir/tests/unit/process_test.cpp.o
+[ 25%] Building C object adapters/juce/CMakeFiles/bessel_plugin.dir/__/__/build/dependencies/JUCE-d60b7a78030661574a615b586d9325ba7a7fa7dd/modules/juce_graphics/juce_graphics_Sheenbidi.c.o
+[ 26%] Building C object adapters/juce/CMakeFiles/bessel_plugin.dir/__/__/build/dependencies/JUCE-d60b7a78030661574a615b586d9325ba7a7fa7dd/modules/juce_graphics/juce_graphics_libjpg_1.c.o
+[ 26%] Building CXX object CMakeFiles/bessel_core_tests.dir/tests/unit/queue_test.cpp.o
+[ 26%] Building C object adapters/juce/CMakeFiles/bessel_plugin.dir/__/__/build/dependencies/JUCE-d60b7a78030661574a615b586d9325ba7a7fa7dd/modules/juce_graphics/juce_graphics_libjpg_2.c.o
+[ 27%] Building C object adapters/juce/CMakeFiles/bessel_plugin.dir/__/__/build/dependencies/JUCE-d60b7a78030661574a615b586d9325ba7a7fa7dd/modules/juce_graphics/juce_graphics_libjpg_3.c.o
+[ 28%] Building CXX object CMakeFiles/bessel_core_tests.dir/tests/unit/rig_service_test.cpp.o
+[ 28%] Building CXX object CMakeFiles/bessel_core_tests.dir/tests/unit/smoke_test.cpp.o
+[ 28%] Building C object adapters/juce/CMakeFiles/bessel_plugin.dir/__/__/build/dependencies/JUCE-d60b7a78030661574a615b586d9325ba7a7fa7dd/modules/juce_graphics/juce_graphics_libpng.c.o
+[ 28%] Building CXX object CMakeFiles/bessel_core_tests.dir/tests/unit/transaction_test.cpp.o
+[ 28%] Building C object adapters/juce/CMakeFiles/bessel_plugin.dir/__/__/build/dependencies/JUCE-d60b7a78030661574a615b586d9325ba7a7fa7dd/modules/juce_graphics/juce_graphics_libwebp_dec.c.o
+[ 29%] Building C object adapters/juce/CMakeFiles/bessel_plugin.dir/__/__/build/dependencies/JUCE-d60b7a78030661574a615b586d9325ba7a7fa7dd/modules/juce_graphics/juce_graphics_libwebp_dsp_dec.c.o
+[ 29%] Building C object adapters/juce/CMakeFiles/bessel_plugin.dir/__/__/build/dependencies/JUCE-d60b7a78030661574a615b586d9325ba7a7fa7dd/modules/juce_graphics/juce_graphics_libwebp_dsp_dec_avx2.c.o
+[ 30%] Building C object adapters/juce/CMakeFiles/bessel_plugin.dir/__/__/build/dependencies/JUCE-d60b7a78030661574a615b586d9325ba7a7fa7dd/modules/juce_graphics/juce_graphics_libwebp_dsp_dec_sse41.c.o
+[ 31%] Linking CXX executable bin/bessel_core_tests
+[ 31%] Building C object adapters/juce/CMakeFiles/bessel_plugin.dir/__/__/build/dependencies/JUCE-d60b7a78030661574a615b586d9325ba7a7fa7dd/modules/juce_graphics/juce_graphics_libwebp_dsp_enc.c.o
+[ 31%] Built target bessel_core_tests
+[ 31%] Building C object adapters/juce/CMakeFiles/bessel_plugin.dir/__/__/build/dependencies/JUCE-d60b7a78030661574a615b586d9325ba7a7fa7dd/modules/juce_graphics/juce_graphics_libwebp_dsp_enc_avx2.c.o
+[ 32%] Building C object adapters/juce/CMakeFiles/bessel_plugin.dir/__/__/build/dependencies/JUCE-d60b7a78030661574a615b586d9325ba7a7fa7dd/modules/juce_graphics/juce_graphics_libwebp_dsp_enc_sse41.c.o
+[ 32%] Building C object adapters/juce/CMakeFiles/bessel_plugin.dir/__/__/build/dependencies/JUCE-d60b7a78030661574a615b586d9325ba7a7fa7dd/modules/juce_graphics/juce_graphics_libwebp_enc.c.o
+[ 33%] Building C object adapters/juce/CMakeFiles/bessel_plugin.dir/__/__/build/dependencies/JUCE-d60b7a78030661574a615b586d9325ba7a7fa7dd/modules/juce_graphics/juce_graphics_libwebp_sharpyuv.c.o
+[ 33%] Building C object adapters/juce/CMakeFiles/bessel_plugin.dir/__/__/build/dependencies/JUCE-d60b7a78030661574a615b586d9325ba7a7fa7dd/modules/juce_graphics/juce_graphics_libwebp_utils.c.o
+[ 34%] Building C object adapters/juce/CMakeFiles/bessel_plugin.dir/__/__/build/dependencies/JUCE-d60b7a78030661574a615b586d9325ba7a7fa7dd/modules/juce_graphics/juce_graphics_lunasvg.c.o
+[ 34%] Building OBJCXX object adapters/juce/CMakeFiles/bessel_plugin.dir/__/__/build/dependencies/JUCE-d60b7a78030661574a615b586d9325ba7a7fa7dd/modules/juce_graphics/juce_graphics.mm.o
+[ 34%] Building OBJCXX object adapters/juce/CMakeFiles/bessel_plugin.dir/__/__/build/dependencies/JUCE-d60b7a78030661574a615b586d9325ba7a7fa7dd/modules/juce_events/juce_events.mm.o
+[ 35%] Building CXX object adapters/juce/CMakeFiles/bessel_plugin.dir/__/__/build/dependencies/JUCE-d60b7a78030661574a615b586d9325ba7a7fa7dd/modules/juce_core/juce_core_CompilationTime.cpp.o
+[ 35%] Building C object adapters/juce/CMakeFiles/bessel_plugin.dir/__/__/build/dependencies/JUCE-d60b7a78030661574a615b586d9325ba7a7fa7dd/modules/juce_core/juce_core_zlib.c.o
+[ 36%] Building OBJCXX object adapters/juce/CMakeFiles/bessel_plugin.dir/__/__/build/dependencies/JUCE-d60b7a78030661574a615b586d9325ba7a7fa7dd/modules/juce_core/juce_core.mm.o
+[ 36%] Building OBJCXX object adapters/juce/CMakeFiles/bessel_plugin.dir/__/__/build/dependencies/JUCE-d60b7a78030661574a615b586d9325ba7a7fa7dd/modules/juce_data_structures/juce_data_structures.mm.o
+[ 36%] Building CXX object adapters/juce/CMakeFiles/bessel_plugin.dir/__/__/build/dependencies/JUCE-d60b7a78030661574a615b586d9325ba7a7fa7dd/modules/juce_audio_processors_headless/juce_audio_processors_headless_ara.cpp.o
+[ 37%] Building CXX object adapters/juce/CMakeFiles/bessel_plugin.dir/__/__/build/dependencies/JUCE-d60b7a78030661574a615b586d9325ba7a7fa7dd/modules/juce_audio_processors_headless/juce_audio_processors_headless_lv2_libs.cpp.o
+[ 37%] Building OBJCXX object adapters/juce/CMakeFiles/bessel_plugin.dir/__/__/build/dependencies/JUCE-d60b7a78030661574a615b586d9325ba7a7fa7dd/modules/juce_audio_processors_headless/juce_audio_processors_headless.mm.o
+[ 38%] Building OBJCXX object adapters/juce/CMakeFiles/bessel_plugin.dir/__/__/build/dependencies/JUCE-d60b7a78030661574a615b586d9325ba7a7fa7dd/modules/juce_audio_basics/juce_audio_basics.mm.o
+[ 38%] Linking CXX static library "bessel_plugin_artefacts/Debug/libBESSEL Development_SharedCode.a"
+[ 38%] Built target bessel_plugin
+[ 39%] Generating bessel_plugin_artefacts/JuceLibraryCode/bessel_plugin_AU/PkgInfo
+[ 39%] Generating bessel_plugin_artefacts/JuceLibraryCode/bessel_plugin_VST3/PkgInfo
+[ 40%] Building CXX object adapters/juce/CMakeFiles/bessel_standalone_support.dir/StandaloneBridge.cpp.o
+[ 40%] Building CXX object adapters/juce/CMakeFiles/bessel_standalone_support.dir/JuceDeviceBackend.cpp.o
+[ 40%] Building CXX object adapters/juce/CMakeFiles/bessel_plugin_VST3.dir/__/__/build/dependencies/JUCE-d60b7a78030661574a615b586d9325ba7a7fa7dd/modules/juce_audio_plugin_client/juce_audio_plugin_client_AAX_utils.cpp.o
+[ 41%] Building CXX object adapters/juce/CMakeFiles/bessel_plugin_AU.dir/__/__/build/dependencies/JUCE-d60b7a78030661574a615b586d9325ba7a7fa7dd/modules/juce_audio_plugin_client/juce_audio_plugin_client_AAX_utils.cpp.o
+[ 41%] Building CXX object adapters/juce/CMakeFiles/bessel_plugin_AU.dir/__/__/build/dependencies/JUCE-d60b7a78030661574a615b586d9325ba7a7fa7dd/modules/juce_audio_plugin_client/juce_audio_plugin_client_ARA.cpp.o
+[ 42%] Building CXX object adapters/juce/CMakeFiles/bessel_plugin_VST3.dir/__/__/build/dependencies/JUCE-d60b7a78030661574a615b586d9325ba7a7fa7dd/modules/juce_audio_plugin_client/juce_audio_plugin_client_ARA.cpp.o
+[ 42%] Building CXX object adapters/juce/CMakeFiles/bessel_plugin_VST3.dir/__/__/build/dependencies/JUCE-d60b7a78030661574a615b586d9325ba7a7fa7dd/modules/juce_audio_plugin_client/juce_audio_plugin_client_Standalone.cpp.o
+[ 43%] Building CXX object adapters/juce/CMakeFiles/bessel_plugin_AU.dir/__/__/build/dependencies/JUCE-d60b7a78030661574a615b586d9325ba7a7fa7dd/modules/juce_audio_plugin_client/juce_audio_plugin_client_Standalone.cpp.o
+[ 43%] Building CXX object adapters/juce/CMakeFiles/bessel_plugin_AU.dir/__/__/build/dependencies/JUCE-d60b7a78030661574a615b586d9325ba7a7fa7dd/modules/juce_audio_plugin_client/juce_audio_plugin_client_Unity.cpp.o
+[ 43%] Building CXX object adapters/juce/CMakeFiles/bessel_plugin_VST3.dir/__/__/build/dependencies/JUCE-d60b7a78030661574a615b586d9325ba7a7fa7dd/modules/juce_audio_plugin_client/juce_audio_plugin_client_Unity.cpp.o
+[ 43%] Building OBJCXX object adapters/juce/CMakeFiles/bessel_plugin_AU.dir/__/__/build/dependencies/JUCE-d60b7a78030661574a615b586d9325ba7a7fa7dd/modules/juce_audio_plugin_client/juce_audio_plugin_client_AAX.mm.o
+[ 44%] Building OBJCXX object adapters/juce/CMakeFiles/bessel_plugin_VST3.dir/__/__/build/dependencies/JUCE-d60b7a78030661574a615b586d9325ba7a7fa7dd/modules/juce_audio_plugin_client/juce_audio_plugin_client_AAX.mm.o
+[ 44%] Building OBJCXX object adapters/juce/CMakeFiles/bessel_plugin_VST3.dir/__/__/build/dependencies/JUCE-d60b7a78030661574a615b586d9325ba7a7fa7dd/modules/juce_audio_plugin_client/juce_audio_plugin_client_AU_1.mm.o
+[ 45%] Building OBJCXX object adapters/juce/CMakeFiles/bessel_plugin_AU.dir/__/__/build/dependencies/JUCE-d60b7a78030661574a615b586d9325ba7a7fa7dd/modules/juce_audio_plugin_client/juce_audio_plugin_client_AU_1.mm.o
+[ 46%] Building OBJCXX object adapters/juce/CMakeFiles/bessel_plugin_VST3.dir/__/__/build/dependencies/JUCE-d60b7a78030661574a615b586d9325ba7a7fa7dd/modules/juce_audio_plugin_client/juce_audio_plugin_client_AU_2.mm.o
+[ 46%] Building OBJCXX object adapters/juce/CMakeFiles/bessel_plugin_VST3.dir/__/__/build/dependencies/JUCE-d60b7a78030661574a615b586d9325ba7a7fa7dd/modules/juce_audio_plugin_client/juce_audio_plugin_client_AUv3.mm.o
+[ 46%] Building OBJCXX object adapters/juce/CMakeFiles/bessel_plugin_VST3.dir/__/__/build/dependencies/JUCE-d60b7a78030661574a615b586d9325ba7a7fa7dd/modules/juce_audio_plugin_client/juce_audio_plugin_client_LV2.mm.o
+[ 47%] Building OBJCXX object adapters/juce/CMakeFiles/bessel_plugin_VST3.dir/__/__/build/dependencies/JUCE-d60b7a78030661574a615b586d9325ba7a7fa7dd/modules/juce_audio_plugin_client/juce_audio_plugin_client_VST2.mm.o
+[ 47%] Building OBJCXX object adapters/juce/CMakeFiles/bessel_plugin_VST3.dir/__/__/build/dependencies/JUCE-d60b7a78030661574a615b586d9325ba7a7fa7dd/modules/juce_audio_plugin_client/juce_audio_plugin_client_VST3.mm.o
+[ 47%] Building OBJCXX object adapters/juce/CMakeFiles/bessel_standalone_support.dir/__/__/build/dependencies/JUCE-d60b7a78030661574a615b586d9325ba7a7fa7dd/modules/juce_audio_processors/juce_audio_processors.mm.o
+[ 48%] Building OBJCXX object adapters/juce/CMakeFiles/bessel_standalone_support.dir/__/__/build/dependencies/JUCE-d60b7a78030661574a615b586d9325ba7a7fa7dd/modules/juce_gui_extra/juce_gui_extra.mm.o
+[ 48%] Building OBJCXX object adapters/juce/CMakeFiles/bessel_plugin_AU.dir/__/__/build/dependencies/JUCE-d60b7a78030661574a615b586d9325ba7a7fa7dd/modules/juce_audio_plugin_client/juce_audio_plugin_client_AU_2.mm.o
+[ 49%] Building OBJCXX object adapters/juce/CMakeFiles/bessel_plugin_AU.dir/__/__/build/dependencies/JUCE-d60b7a78030661574a615b586d9325ba7a7fa7dd/modules/juce_audio_plugin_client/juce_audio_plugin_client_AUv3.mm.o
+[ 49%] Building OBJCXX object adapters/juce/CMakeFiles/bessel_plugin_AU.dir/__/__/build/dependencies/JUCE-d60b7a78030661574a615b586d9325ba7a7fa7dd/modules/juce_audio_plugin_client/juce_audio_plugin_client_LV2.mm.o
+[ 50%] Building OBJCXX object adapters/juce/CMakeFiles/bessel_plugin_AU.dir/__/__/build/dependencies/JUCE-d60b7a78030661574a615b586d9325ba7a7fa7dd/modules/juce_audio_plugin_client/juce_audio_plugin_client_VST2.mm.o
+[ 50%] Building OBJCXX object adapters/juce/CMakeFiles/bessel_plugin_AU.dir/__/__/build/dependencies/JUCE-d60b7a78030661574a615b586d9325ba7a7fa7dd/modules/juce_audio_plugin_client/juce_audio_plugin_client_VST3.mm.o
+[ 50%] Linking CXX CFBundle shared module "bessel_plugin_artefacts/Debug/AU/BESSEL Development.component/Contents/MacOS/BESSEL Development"
+[ 50%] Building CXX object adapters/juce/CMakeFiles/bessel_standalone_support.dir/__/__/build/dependencies/JUCE-d60b7a78030661574a615b586d9325ba7a7fa7dd/modules/juce_gui_basics/juce_gui_basics_2.cpp.o
+[ 50%] Built target bessel_plugin_AU
+[ 51%] Building CXX object adapters/juce/CMakeFiles/bessel_standalone_support.dir/__/__/build/dependencies/JUCE-d60b7a78030661574a615b586d9325ba7a7fa7dd/modules/juce_gui_basics/juce_gui_basics_3.cpp.o
+[ 51%] Building CXX object adapters/juce/CMakeFiles/bessel_standalone_support.dir/__/__/build/dependencies/JUCE-d60b7a78030661574a615b586d9325ba7a7fa7dd/modules/juce_gui_basics/juce_gui_basics_4.cpp.o
+[ 52%] Linking CXX CFBundle shared module "bessel_plugin_artefacts/Debug/VST3/BESSEL Development.vst3/Contents/MacOS/BESSEL Development"
+-- Replacing invalid signature with ad-hoc signature
+removing moduleinfo.json
+creating /Users/fc/Documents/bessel audio/bessel-main/build/desktop-macos-tsan/adapters/juce/bessel_plugin_artefacts/Debug/VST3/BESSEL Development.vst3/Contents/Resources/moduleinfo.json
+[ 52%] Built target bessel_plugin_VST3
+[ 52%] Building CXX object adapters/juce/CMakeFiles/bessel_standalone_support.dir/__/__/build/dependencies/JUCE-d60b7a78030661574a615b586d9325ba7a7fa7dd/modules/juce_gui_basics/juce_gui_basics_5.cpp.o
+[ 53%] Building OBJCXX object adapters/juce/CMakeFiles/bessel_standalone_support.dir/__/__/build/dependencies/JUCE-d60b7a78030661574a615b586d9325ba7a7fa7dd/modules/juce_gui_basics/juce_gui_basics.mm.o
+[ 53%] Building CXX object adapters/juce/CMakeFiles/bessel_standalone_support.dir/__/__/build/dependencies/JUCE-d60b7a78030661574a615b586d9325ba7a7fa7dd/modules/juce_graphics/juce_graphics_Harfbuzz.cpp.o
+[ 54%] Building C object adapters/juce/CMakeFiles/bessel_standalone_support.dir/__/__/build/dependencies/JUCE-d60b7a78030661574a615b586d9325ba7a7fa7dd/modules/juce_graphics/juce_graphics_Sheenbidi.c.o
+[ 54%] Building C object adapters/juce/CMakeFiles/bessel_standalone_support.dir/__/__/build/dependencies/JUCE-d60b7a78030661574a615b586d9325ba7a7fa7dd/modules/juce_graphics/juce_graphics_libjpg_1.c.o
+[ 54%] Building C object adapters/juce/CMakeFiles/bessel_standalone_support.dir/__/__/build/dependencies/JUCE-d60b7a78030661574a615b586d9325ba7a7fa7dd/modules/juce_graphics/juce_graphics_libjpg_2.c.o
+[ 55%] Building C object adapters/juce/CMakeFiles/bessel_standalone_support.dir/__/__/build/dependencies/JUCE-d60b7a78030661574a615b586d9325ba7a7fa7dd/modules/juce_graphics/juce_graphics_libjpg_3.c.o
+[ 55%] Building C object adapters/juce/CMakeFiles/bessel_standalone_support.dir/__/__/build/dependencies/JUCE-d60b7a78030661574a615b586d9325ba7a7fa7dd/modules/juce_graphics/juce_graphics_libpng.c.o
+[ 56%] Building C object adapters/juce/CMakeFiles/bessel_standalone_support.dir/__/__/build/dependencies/JUCE-d60b7a78030661574a615b586d9325ba7a7fa7dd/modules/juce_graphics/juce_graphics_libwebp_dec.c.o
+[ 56%] Building C object adapters/juce/CMakeFiles/bessel_standalone_support.dir/__/__/build/dependencies/JUCE-d60b7a78030661574a615b586d9325ba7a7fa7dd/modules/juce_graphics/juce_graphics_libwebp_dsp_dec.c.o
+[ 57%] Building C object adapters/juce/CMakeFiles/bessel_standalone_support.dir/__/__/build/dependencies/JUCE-d60b7a78030661574a615b586d9325ba7a7fa7dd/modules/juce_graphics/juce_graphics_libwebp_dsp_dec_avx2.c.o
+[ 57%] Building C object adapters/juce/CMakeFiles/bessel_standalone_support.dir/__/__/build/dependencies/JUCE-d60b7a78030661574a615b586d9325ba7a7fa7dd/modules/juce_graphics/juce_graphics_libwebp_dsp_dec_sse41.c.o
+[ 57%] Building C object adapters/juce/CMakeFiles/bessel_standalone_support.dir/__/__/build/dependencies/JUCE-d60b7a78030661574a615b586d9325ba7a7fa7dd/modules/juce_graphics/juce_graphics_libwebp_dsp_enc.c.o
+[ 58%] Building C object adapters/juce/CMakeFiles/bessel_standalone_support.dir/__/__/build/dependencies/JUCE-d60b7a78030661574a615b586d9325ba7a7fa7dd/modules/juce_graphics/juce_graphics_libwebp_dsp_enc_avx2.c.o
+[ 58%] Building C object adapters/juce/CMakeFiles/bessel_standalone_support.dir/__/__/build/dependencies/JUCE-d60b7a78030661574a615b586d9325ba7a7fa7dd/modules/juce_graphics/juce_graphics_libwebp_dsp_enc_sse41.c.o
+[ 59%] Building C object adapters/juce/CMakeFiles/bessel_standalone_support.dir/__/__/build/dependencies/JUCE-d60b7a78030661574a615b586d9325ba7a7fa7dd/modules/juce_graphics/juce_graphics_libwebp_enc.c.o
+[ 59%] Building C object adapters/juce/CMakeFiles/bessel_standalone_support.dir/__/__/build/dependencies/JUCE-d60b7a78030661574a615b586d9325ba7a7fa7dd/modules/juce_graphics/juce_graphics_libwebp_sharpyuv.c.o
+[ 59%] Building C object adapters/juce/CMakeFiles/bessel_standalone_support.dir/__/__/build/dependencies/JUCE-d60b7a78030661574a615b586d9325ba7a7fa7dd/modules/juce_graphics/juce_graphics_libwebp_utils.c.o
+[ 60%] Building C object adapters/juce/CMakeFiles/bessel_standalone_support.dir/__/__/build/dependencies/JUCE-d60b7a78030661574a615b586d9325ba7a7fa7dd/modules/juce_graphics/juce_graphics_lunasvg.c.o
+[ 60%] Building OBJCXX object adapters/juce/CMakeFiles/bessel_standalone_support.dir/__/__/build/dependencies/JUCE-d60b7a78030661574a615b586d9325ba7a7fa7dd/modules/juce_graphics/juce_graphics.mm.o
+[ 61%] Building OBJCXX object adapters/juce/CMakeFiles/bessel_standalone_support.dir/__/__/build/dependencies/JUCE-d60b7a78030661574a615b586d9325ba7a7fa7dd/modules/juce_events/juce_events.mm.o
+[ 61%] Building CXX object adapters/juce/CMakeFiles/bessel_standalone_support.dir/__/__/build/dependencies/JUCE-d60b7a78030661574a615b586d9325ba7a7fa7dd/modules/juce_core/juce_core_CompilationTime.cpp.o
+[ 61%] Building C object adapters/juce/CMakeFiles/bessel_standalone_support.dir/__/__/build/dependencies/JUCE-d60b7a78030661574a615b586d9325ba7a7fa7dd/modules/juce_core/juce_core_zlib.c.o
+[ 62%] Building OBJCXX object adapters/juce/CMakeFiles/bessel_standalone_support.dir/__/__/build/dependencies/JUCE-d60b7a78030661574a615b586d9325ba7a7fa7dd/modules/juce_core/juce_core.mm.o
+[ 62%] Building OBJCXX object adapters/juce/CMakeFiles/bessel_standalone_support.dir/__/__/build/dependencies/JUCE-d60b7a78030661574a615b586d9325ba7a7fa7dd/modules/juce_data_structures/juce_data_structures.mm.o
+[ 63%] Building CXX object adapters/juce/CMakeFiles/bessel_standalone_support.dir/__/__/build/dependencies/JUCE-d60b7a78030661574a615b586d9325ba7a7fa7dd/modules/juce_audio_processors_headless/juce_audio_processors_headless_ara.cpp.o
+[ 63%] Building CXX object adapters/juce/CMakeFiles/bessel_standalone_support.dir/__/__/build/dependencies/JUCE-d60b7a78030661574a615b586d9325ba7a7fa7dd/modules/juce_audio_processors_headless/juce_audio_processors_headless_lv2_libs.cpp.o
+[ 63%] Building OBJCXX object adapters/juce/CMakeFiles/bessel_standalone_support.dir/__/__/build/dependencies/JUCE-d60b7a78030661574a615b586d9325ba7a7fa7dd/modules/juce_audio_processors_headless/juce_audio_processors_headless.mm.o
+[ 64%] Building OBJCXX object adapters/juce/CMakeFiles/bessel_standalone_support.dir/__/__/build/dependencies/JUCE-d60b7a78030661574a615b586d9325ba7a7fa7dd/modules/juce_audio_basics/juce_audio_basics.mm.o
+[ 64%] Building OBJCXX object adapters/juce/CMakeFiles/bessel_standalone_support.dir/__/__/build/dependencies/JUCE-d60b7a78030661574a615b586d9325ba7a7fa7dd/modules/juce_audio_devices/juce_audio_devices.mm.o
+[ 65%] Linking CXX static library libbessel_standalone_support.a
+[ 65%] Built target bessel_standalone_support
+[ 65%] Generating bessel_standalone_artefacts/JuceLibraryCode/bessel_standalone/PkgInfo
+[ 65%] Building CXX object adapters/juce/CMakeFiles/bessel_juce_processor_tests.dir/__/__/tests/test_main.cpp.o
+[ 65%] Building CXX object adapters/juce/CMakeFiles/bessel_juce_processor_tests.dir/__/__/tests/support/allocation_probe.cpp.o
+[ 66%] Building CXX object adapters/juce/CMakeFiles/bessel_juce_processor_tests.dir/__/__/tests/desktop/juce_processor_test.cpp.o
+[ 66%] Building CXX object adapters/juce/CMakeFiles/bessel_standalone.dir/StandaloneMain.cpp.o
+[ 67%] Building OBJCXX object adapters/juce/CMakeFiles/bessel_standalone.dir/__/__/build/dependencies/JUCE-d60b7a78030661574a615b586d9325ba7a7fa7dd/modules/juce_audio_processors/juce_audio_processors.mm.o
+[ 67%] Building OBJCXX object adapters/juce/CMakeFiles/bessel_standalone.dir/__/__/build/dependencies/JUCE-d60b7a78030661574a615b586d9325ba7a7fa7dd/modules/juce_gui_extra/juce_gui_extra.mm.o
+[ 68%] Building CXX object adapters/juce/CMakeFiles/bessel_standalone.dir/__/__/build/dependencies/JUCE-d60b7a78030661574a615b586d9325ba7a7fa7dd/modules/juce_gui_basics/juce_gui_basics_2.cpp.o
+[ 68%] Building CXX object adapters/juce/CMakeFiles/bessel_juce_processor_tests.dir/__/__/tests/desktop/standalone_test.cpp.o
+[ 68%] Building CXX object adapters/juce/CMakeFiles/bessel_standalone.dir/__/__/build/dependencies/JUCE-d60b7a78030661574a615b586d9325ba7a7fa7dd/modules/juce_gui_basics/juce_gui_basics_3.cpp.o
+[ 69%] Building OBJCXX object adapters/juce/CMakeFiles/bessel_juce_processor_tests.dir/__/__/build/dependencies/JUCE-d60b7a78030661574a615b586d9325ba7a7fa7dd/modules/juce_audio_processors/juce_audio_processors.mm.o
+[ 69%] Building OBJCXX object adapters/juce/CMakeFiles/bessel_juce_processor_tests.dir/__/__/build/dependencies/JUCE-d60b7a78030661574a615b586d9325ba7a7fa7dd/modules/juce_gui_extra/juce_gui_extra.mm.o
+[ 69%] Building CXX object adapters/juce/CMakeFiles/bessel_juce_processor_tests.dir/__/__/build/dependencies/JUCE-d60b7a78030661574a615b586d9325ba7a7fa7dd/modules/juce_gui_basics/juce_gui_basics_2.cpp.o
+[ 70%] Building CXX object adapters/juce/CMakeFiles/bessel_juce_processor_tests.dir/__/__/build/dependencies/JUCE-d60b7a78030661574a615b586d9325ba7a7fa7dd/modules/juce_gui_basics/juce_gui_basics_3.cpp.o
+[ 70%] Building CXX object adapters/juce/CMakeFiles/bessel_juce_processor_tests.dir/__/__/build/dependencies/JUCE-d60b7a78030661574a615b586d9325ba7a7fa7dd/modules/juce_gui_basics/juce_gui_basics_4.cpp.o
+[ 71%] Building CXX object adapters/juce/CMakeFiles/bessel_standalone.dir/__/__/build/dependencies/JUCE-d60b7a78030661574a615b586d9325ba7a7fa7dd/modules/juce_gui_basics/juce_gui_basics_4.cpp.o
+[ 72%] Building CXX object adapters/juce/CMakeFiles/bessel_juce_processor_tests.dir/__/__/build/dependencies/JUCE-d60b7a78030661574a615b586d9325ba7a7fa7dd/modules/juce_gui_basics/juce_gui_basics_5.cpp.o
+[ 72%] Building OBJCXX object adapters/juce/CMakeFiles/bessel_juce_processor_tests.dir/__/__/build/dependencies/JUCE-d60b7a78030661574a615b586d9325ba7a7fa7dd/modules/juce_gui_basics/juce_gui_basics.mm.o
+[ 72%] Building CXX object adapters/juce/CMakeFiles/bessel_standalone.dir/__/__/build/dependencies/JUCE-d60b7a78030661574a615b586d9325ba7a7fa7dd/modules/juce_gui_basics/juce_gui_basics_5.cpp.o
+[ 72%] Building CXX object adapters/juce/CMakeFiles/bessel_juce_processor_tests.dir/__/__/build/dependencies/JUCE-d60b7a78030661574a615b586d9325ba7a7fa7dd/modules/juce_graphics/juce_graphics_Harfbuzz.cpp.o
+[ 72%] Building OBJCXX object adapters/juce/CMakeFiles/bessel_standalone.dir/__/__/build/dependencies/JUCE-d60b7a78030661574a615b586d9325ba7a7fa7dd/modules/juce_gui_basics/juce_gui_basics.mm.o
+[ 73%] Building CXX object adapters/juce/CMakeFiles/bessel_standalone.dir/__/__/build/dependencies/JUCE-d60b7a78030661574a615b586d9325ba7a7fa7dd/modules/juce_graphics/juce_graphics_Harfbuzz.cpp.o
+[ 74%] Building C object adapters/juce/CMakeFiles/bessel_juce_processor_tests.dir/__/__/build/dependencies/JUCE-d60b7a78030661574a615b586d9325ba7a7fa7dd/modules/juce_graphics/juce_graphics_Sheenbidi.c.o
+[ 74%] Building C object adapters/juce/CMakeFiles/bessel_juce_processor_tests.dir/__/__/build/dependencies/JUCE-d60b7a78030661574a615b586d9325ba7a7fa7dd/modules/juce_graphics/juce_graphics_libjpg_1.c.o
+[ 74%] Building C object adapters/juce/CMakeFiles/bessel_standalone.dir/__/__/build/dependencies/JUCE-d60b7a78030661574a615b586d9325ba7a7fa7dd/modules/juce_graphics/juce_graphics_Sheenbidi.c.o
+[ 75%] Building C object adapters/juce/CMakeFiles/bessel_standalone.dir/__/__/build/dependencies/JUCE-d60b7a78030661574a615b586d9325ba7a7fa7dd/modules/juce_graphics/juce_graphics_libjpg_1.c.o
+[ 75%] Building C object adapters/juce/CMakeFiles/bessel_standalone.dir/__/__/build/dependencies/JUCE-d60b7a78030661574a615b586d9325ba7a7fa7dd/modules/juce_graphics/juce_graphics_libjpg_2.c.o
+[ 75%] Building C object adapters/juce/CMakeFiles/bessel_standalone.dir/__/__/build/dependencies/JUCE-d60b7a78030661574a615b586d9325ba7a7fa7dd/modules/juce_graphics/juce_graphics_libjpg_3.c.o
+[ 76%] Building C object adapters/juce/CMakeFiles/bessel_standalone.dir/__/__/build/dependencies/JUCE-d60b7a78030661574a615b586d9325ba7a7fa7dd/modules/juce_graphics/juce_graphics_libpng.c.o
+[ 77%] Building C object adapters/juce/CMakeFiles/bessel_juce_processor_tests.dir/__/__/build/dependencies/JUCE-d60b7a78030661574a615b586d9325ba7a7fa7dd/modules/juce_graphics/juce_graphics_libjpg_2.c.o
+[ 77%] Building C object adapters/juce/CMakeFiles/bessel_juce_processor_tests.dir/__/__/build/dependencies/JUCE-d60b7a78030661574a615b586d9325ba7a7fa7dd/modules/juce_graphics/juce_graphics_libjpg_3.c.o
+[ 77%] Building C object adapters/juce/CMakeFiles/bessel_standalone.dir/__/__/build/dependencies/JUCE-d60b7a78030661574a615b586d9325ba7a7fa7dd/modules/juce_graphics/juce_graphics_libwebp_dec.c.o
+[ 78%] Building C object adapters/juce/CMakeFiles/bessel_juce_processor_tests.dir/__/__/build/dependencies/JUCE-d60b7a78030661574a615b586d9325ba7a7fa7dd/modules/juce_graphics/juce_graphics_libpng.c.o
+[ 79%] Building C object adapters/juce/CMakeFiles/bessel_standalone.dir/__/__/build/dependencies/JUCE-d60b7a78030661574a615b586d9325ba7a7fa7dd/modules/juce_graphics/juce_graphics_libwebp_dsp_dec.c.o
+[ 79%] Building C object adapters/juce/CMakeFiles/bessel_juce_processor_tests.dir/__/__/build/dependencies/JUCE-d60b7a78030661574a615b586d9325ba7a7fa7dd/modules/juce_graphics/juce_graphics_libwebp_dec.c.o
+[ 79%] Building C object adapters/juce/CMakeFiles/bessel_standalone.dir/__/__/build/dependencies/JUCE-d60b7a78030661574a615b586d9325ba7a7fa7dd/modules/juce_graphics/juce_graphics_libwebp_dsp_dec_avx2.c.o
+[ 79%] Building C object adapters/juce/CMakeFiles/bessel_standalone.dir/__/__/build/dependencies/JUCE-d60b7a78030661574a615b586d9325ba7a7fa7dd/modules/juce_graphics/juce_graphics_libwebp_dsp_dec_sse41.c.o
+[ 79%] Building C object adapters/juce/CMakeFiles/bessel_juce_processor_tests.dir/__/__/build/dependencies/JUCE-d60b7a78030661574a615b586d9325ba7a7fa7dd/modules/juce_graphics/juce_graphics_libwebp_dsp_dec.c.o
+[ 80%] Building C object adapters/juce/CMakeFiles/bessel_standalone.dir/__/__/build/dependencies/JUCE-d60b7a78030661574a615b586d9325ba7a7fa7dd/modules/juce_graphics/juce_graphics_libwebp_dsp_enc.c.o
+[ 80%] Building C object adapters/juce/CMakeFiles/bessel_standalone.dir/__/__/build/dependencies/JUCE-d60b7a78030661574a615b586d9325ba7a7fa7dd/modules/juce_graphics/juce_graphics_libwebp_dsp_enc_avx2.c.o
+[ 81%] Building C object adapters/juce/CMakeFiles/bessel_standalone.dir/__/__/build/dependencies/JUCE-d60b7a78030661574a615b586d9325ba7a7fa7dd/modules/juce_graphics/juce_graphics_libwebp_dsp_enc_sse41.c.o
+[ 82%] Building C object adapters/juce/CMakeFiles/bessel_juce_processor_tests.dir/__/__/build/dependencies/JUCE-d60b7a78030661574a615b586d9325ba7a7fa7dd/modules/juce_graphics/juce_graphics_libwebp_dsp_dec_avx2.c.o
+[ 82%] Building C object adapters/juce/CMakeFiles/bessel_standalone.dir/__/__/build/dependencies/JUCE-d60b7a78030661574a615b586d9325ba7a7fa7dd/modules/juce_graphics/juce_graphics_libwebp_enc.c.o
+[ 82%] Building C object adapters/juce/CMakeFiles/bessel_juce_processor_tests.dir/__/__/build/dependencies/JUCE-d60b7a78030661574a615b586d9325ba7a7fa7dd/modules/juce_graphics/juce_graphics_libwebp_dsp_dec_sse41.c.o
+[ 83%] Building C object adapters/juce/CMakeFiles/bessel_juce_processor_tests.dir/__/__/build/dependencies/JUCE-d60b7a78030661574a615b586d9325ba7a7fa7dd/modules/juce_graphics/juce_graphics_libwebp_dsp_enc.c.o
+[ 83%] Building C object adapters/juce/CMakeFiles/bessel_juce_processor_tests.dir/__/__/build/dependencies/JUCE-d60b7a78030661574a615b586d9325ba7a7fa7dd/modules/juce_graphics/juce_graphics_libwebp_dsp_enc_avx2.c.o
+[ 83%] Building C object adapters/juce/CMakeFiles/bessel_juce_processor_tests.dir/__/__/build/dependencies/JUCE-d60b7a78030661574a615b586d9325ba7a7fa7dd/modules/juce_graphics/juce_graphics_libwebp_dsp_enc_sse41.c.o
+[ 83%] Building C object adapters/juce/CMakeFiles/bessel_standalone.dir/__/__/build/dependencies/JUCE-d60b7a78030661574a615b586d9325ba7a7fa7dd/modules/juce_graphics/juce_graphics_libwebp_sharpyuv.c.o
+[ 84%] Building C object adapters/juce/CMakeFiles/bessel_standalone.dir/__/__/build/dependencies/JUCE-d60b7a78030661574a615b586d9325ba7a7fa7dd/modules/juce_graphics/juce_graphics_libwebp_utils.c.o
+[ 84%] Building C object adapters/juce/CMakeFiles/bessel_standalone.dir/__/__/build/dependencies/JUCE-d60b7a78030661574a615b586d9325ba7a7fa7dd/modules/juce_graphics/juce_graphics_lunasvg.c.o
+[ 85%] Building C object adapters/juce/CMakeFiles/bessel_juce_processor_tests.dir/__/__/build/dependencies/JUCE-d60b7a78030661574a615b586d9325ba7a7fa7dd/modules/juce_graphics/juce_graphics_libwebp_enc.c.o
+[ 85%] Building C object adapters/juce/CMakeFiles/bessel_juce_processor_tests.dir/__/__/build/dependencies/JUCE-d60b7a78030661574a615b586d9325ba7a7fa7dd/modules/juce_graphics/juce_graphics_libwebp_sharpyuv.c.o
+[ 86%] Building OBJCXX object adapters/juce/CMakeFiles/bessel_standalone.dir/__/__/build/dependencies/JUCE-d60b7a78030661574a615b586d9325ba7a7fa7dd/modules/juce_graphics/juce_graphics.mm.o
+[ 87%] Building C object adapters/juce/CMakeFiles/bessel_juce_processor_tests.dir/__/__/build/dependencies/JUCE-d60b7a78030661574a615b586d9325ba7a7fa7dd/modules/juce_graphics/juce_graphics_libwebp_utils.c.o
+[ 87%] Building C object adapters/juce/CMakeFiles/bessel_juce_processor_tests.dir/__/__/build/dependencies/JUCE-d60b7a78030661574a615b586d9325ba7a7fa7dd/modules/juce_graphics/juce_graphics_lunasvg.c.o
+[ 87%] Building OBJCXX object adapters/juce/CMakeFiles/bessel_juce_processor_tests.dir/__/__/build/dependencies/JUCE-d60b7a78030661574a615b586d9325ba7a7fa7dd/modules/juce_graphics/juce_graphics.mm.o
+[ 88%] Building OBJCXX object adapters/juce/CMakeFiles/bessel_juce_processor_tests.dir/__/__/build/dependencies/JUCE-d60b7a78030661574a615b586d9325ba7a7fa7dd/modules/juce_events/juce_events.mm.o
+[ 88%] Building CXX object adapters/juce/CMakeFiles/bessel_juce_processor_tests.dir/__/__/build/dependencies/JUCE-d60b7a78030661574a615b586d9325ba7a7fa7dd/modules/juce_core/juce_core_CompilationTime.cpp.o
+[ 88%] Building OBJCXX object adapters/juce/CMakeFiles/bessel_standalone.dir/__/__/build/dependencies/JUCE-d60b7a78030661574a615b586d9325ba7a7fa7dd/modules/juce_events/juce_events.mm.o
+[ 89%] Building C object adapters/juce/CMakeFiles/bessel_juce_processor_tests.dir/__/__/build/dependencies/JUCE-d60b7a78030661574a615b586d9325ba7a7fa7dd/modules/juce_core/juce_core_zlib.c.o
+[ 89%] Building OBJCXX object adapters/juce/CMakeFiles/bessel_juce_processor_tests.dir/__/__/build/dependencies/JUCE-d60b7a78030661574a615b586d9325ba7a7fa7dd/modules/juce_core/juce_core.mm.o
+[ 90%] Building CXX object adapters/juce/CMakeFiles/bessel_standalone.dir/__/__/build/dependencies/JUCE-d60b7a78030661574a615b586d9325ba7a7fa7dd/modules/juce_core/juce_core_CompilationTime.cpp.o
+[ 90%] Building C object adapters/juce/CMakeFiles/bessel_standalone.dir/__/__/build/dependencies/JUCE-d60b7a78030661574a615b586d9325ba7a7fa7dd/modules/juce_core/juce_core_zlib.c.o
+[ 90%] Building OBJCXX object adapters/juce/CMakeFiles/bessel_juce_processor_tests.dir/__/__/build/dependencies/JUCE-d60b7a78030661574a615b586d9325ba7a7fa7dd/modules/juce_data_structures/juce_data_structures.mm.o
+[ 90%] Building OBJCXX object adapters/juce/CMakeFiles/bessel_standalone.dir/__/__/build/dependencies/JUCE-d60b7a78030661574a615b586d9325ba7a7fa7dd/modules/juce_core/juce_core.mm.o
+[ 91%] Building OBJCXX object adapters/juce/CMakeFiles/bessel_standalone.dir/__/__/build/dependencies/JUCE-d60b7a78030661574a615b586d9325ba7a7fa7dd/modules/juce_data_structures/juce_data_structures.mm.o
+[ 91%] Building CXX object adapters/juce/CMakeFiles/bessel_standalone.dir/__/__/build/dependencies/JUCE-d60b7a78030661574a615b586d9325ba7a7fa7dd/modules/juce_audio_processors_headless/juce_audio_processors_headless_ara.cpp.o
+[ 92%] Building CXX object adapters/juce/CMakeFiles/bessel_juce_processor_tests.dir/__/__/build/dependencies/JUCE-d60b7a78030661574a615b586d9325ba7a7fa7dd/modules/juce_audio_processors_headless/juce_audio_processors_headless_ara.cpp.o
+[ 92%] Building CXX object adapters/juce/CMakeFiles/bessel_juce_processor_tests.dir/__/__/build/dependencies/JUCE-d60b7a78030661574a615b586d9325ba7a7fa7dd/modules/juce_audio_processors_headless/juce_audio_processors_headless_lv2_libs.cpp.o
+[ 93%] Building OBJCXX object adapters/juce/CMakeFiles/bessel_juce_processor_tests.dir/__/__/build/dependencies/JUCE-d60b7a78030661574a615b586d9325ba7a7fa7dd/modules/juce_audio_processors_headless/juce_audio_processors_headless.mm.o
+[ 93%] Building OBJCXX object adapters/juce/CMakeFiles/bessel_juce_processor_tests.dir/__/__/build/dependencies/JUCE-d60b7a78030661574a615b586d9325ba7a7fa7dd/modules/juce_audio_basics/juce_audio_basics.mm.o
+[ 94%] Building OBJCXX object adapters/juce/CMakeFiles/bessel_juce_processor_tests.dir/__/__/build/dependencies/JUCE-d60b7a78030661574a615b586d9325ba7a7fa7dd/modules/juce_audio_devices/juce_audio_devices.mm.o
+[ 95%] Building CXX object adapters/juce/CMakeFiles/bessel_standalone.dir/__/__/build/dependencies/JUCE-d60b7a78030661574a615b586d9325ba7a7fa7dd/modules/juce_audio_processors_headless/juce_audio_processors_headless_lv2_libs.cpp.o
+[ 95%] Building OBJCXX object adapters/juce/CMakeFiles/bessel_standalone.dir/__/__/build/dependencies/JUCE-d60b7a78030661574a615b586d9325ba7a7fa7dd/modules/juce_audio_processors_headless/juce_audio_processors_headless.mm.o
+[ 95%] Building OBJCXX object adapters/juce/CMakeFiles/bessel_standalone.dir/__/__/build/dependencies/JUCE-d60b7a78030661574a615b586d9325ba7a7fa7dd/modules/juce_audio_basics/juce_audio_basics.mm.o
+[ 96%] Building OBJCXX object adapters/juce/CMakeFiles/bessel_standalone.dir/__/__/build/dependencies/JUCE-d60b7a78030661574a615b586d9325ba7a7fa7dd/modules/juce_audio_devices/juce_audio_devices.mm.o
+Copying OS X content adapters/juce/bessel_standalone_artefacts/Debug/BESSEL Development.app/Contents/Resources/RecentFilesMenuTemplate.nib
+[ 96%] Linking CXX executable ../../bin/bessel_juce_processor_tests
+[ 96%] Built target bessel_juce_processor_tests
+[ 96%] Linking CXX executable "bessel_standalone_artefacts/Debug/BESSEL Development.app/Contents/MacOS/BESSEL Development"
+[ 96%] Built target bessel_standalone
+{"exitCode": 0, "destination": "/private/var/folders/5n/pyt44xr55q33mrpqygcscc7c0000gn/T/bessel-desktop-d668fdb320bc", "bundles": 3, "error": null}
+[ 96%] Built target bessel_desktop_stage
+[ 96%] Building CXX object adapters/juce/CMakeFiles/bessel_format_tests.dir/__/__/tests/test_main.cpp.o
+[ 97%] Building CXX object adapters/juce/CMakeFiles/bessel_format_tests.dir/__/__/build/dependencies/JUCE-d60b7a78030661574a615b586d9325ba7a7fa7dd/modules/juce_audio_processors_headless/juce_audio_processors_headless_ara.cpp.o
+[ 97%] Building CXX object adapters/juce/CMakeFiles/bessel_format_tests.dir/__/__/tests/desktop/format_test.cpp.o
+[ 97%] Building CXX object adapters/juce/CMakeFiles/bessel_format_tests.dir/__/__/build/dependencies/JUCE-d60b7a78030661574a615b586d9325ba7a7fa7dd/modules/juce_audio_processors_headless/juce_audio_processors_headless_lv2_libs.cpp.o
+[ 97%] Building OBJCXX object adapters/juce/CMakeFiles/bessel_format_tests.dir/__/__/build/dependencies/JUCE-d60b7a78030661574a615b586d9325ba7a7fa7dd/modules/juce_audio_basics/juce_audio_basics.mm.o
+[ 98%] Building OBJCXX object adapters/juce/CMakeFiles/bessel_format_tests.dir/__/__/build/dependencies/JUCE-d60b7a78030661574a615b586d9325ba7a7fa7dd/modules/juce_audio_processors_headless/juce_audio_processors_headless.mm.o
+[ 98%] Building CXX object adapters/juce/CMakeFiles/bessel_format_tests.dir/__/__/build/dependencies/JUCE-d60b7a78030661574a615b586d9325ba7a7fa7dd/modules/juce_core/juce_core_CompilationTime.cpp.o
+[ 99%] Building C object adapters/juce/CMakeFiles/bessel_format_tests.dir/__/__/build/dependencies/JUCE-d60b7a78030661574a615b586d9325ba7a7fa7dd/modules/juce_core/juce_core_zlib.c.o
+[ 99%] Building OBJCXX object adapters/juce/CMakeFiles/bessel_format_tests.dir/__/__/build/dependencies/JUCE-d60b7a78030661574a615b586d9325ba7a7fa7dd/modules/juce_core/juce_core.mm.o
+[100%] Building OBJCXX object adapters/juce/CMakeFiles/bessel_format_tests.dir/__/__/build/dependencies/JUCE-d60b7a78030661574a615b586d9325ba7a7fa7dd/modules/juce_events/juce_events.mm.o
+[100%] Linking CXX executable ../../bin/bessel_format_tests
+[100%] Built target bessel_format_tests
+
+STDERR
+make[3]: warning: jobserver unavailable: using -j1.  Add `+' to parent make rule.
+/Users/fc/Documents/bessel audio/bessel-main/build/desktop-macos-tsan/adapters/juce/bessel_plugin_artefacts/Debug/VST3/BESSEL Development.vst3: code has no resources but signature indicates they must be present
+/Users/fc/Documents/bessel audio/bessel-main/build/desktop-macos-tsan/adapters/juce/bessel_plugin_artefacts/Debug/VST3/BESSEL Development.vst3: replacing existing signature

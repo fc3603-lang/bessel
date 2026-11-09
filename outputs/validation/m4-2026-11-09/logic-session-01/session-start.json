@@ -1,0 +1,20 @@
+{
+  "scope": "Logic new test project, offline bounce and reopen; no transport playback/input monitoring",
+  "authorization": "User continue after explicit Logic offline-project approval question and prior final stating the step waits for startup authority; proceeding within that described scope",
+  "logicVersion": "11.2",
+  "preexistingProject": "/Users/fc/Music/Logic/未命名.logicx",
+  "preexistingProjectAction": "selected Do Not Close when creating new project",
+  "initialSettingsObserved": {
+    "CoreAudio": true,
+    "outputDevice": "Onyx Producer 2-2",
+    "inputDevice": "Onyx Producer 2-2",
+    "bufferFrames": 512,
+    "summing": "64-bit",
+    "processingThreads": "10 (8 performance cores)"
+  },
+  "newTrack": {
+    "hardwareInput": "None",
+    "inputMonitoring": false,
+    "recordEnabled": false
+  }
+}

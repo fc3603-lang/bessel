@@ -1,0 +1,38 @@
+STDOUT
+[  3%] Building VST3 manifest helper for bessel_plugin
+[ 12%] Built target bessel_core
+-- Configuring done (0.1s)
+-- Generating done (0.0s)
+-- Build files have been written to: /Users/fc/Documents/bessel audio/bessel-main/build/m4-processor/vst3_helpers/bessel_plugin
+[ 16%] Built target bessel_host_state
+[ 19%] Built target bessel_desktop_contract
+[100%] Built target vst3_helper
+[ 19%] Built target bessel_plugin_vst3_helper
+[ 67%] Built target bessel_plugin
+[ 83%] Built target bessel_plugin_VST3
+[ 83%] Building CXX object adapters/juce/CMakeFiles/bessel_format_tests.dir/__/__/build/dependencies/JUCE-d60b7a78030661574a615b586d9325ba7a7fa7dd/modules/juce_audio_processors_headless/juce_audio_processors_headless_ara.cpp.o
+[ 87%] Building CXX object adapters/juce/CMakeFiles/bessel_format_tests.dir/__/__/tests/desktop/format_test.cpp.o
+[ 90%] Building CXX object adapters/juce/CMakeFiles/bessel_format_tests.dir/__/__/build/dependencies/JUCE-d60b7a78030661574a615b586d9325ba7a7fa7dd/modules/juce_audio_processors_headless/juce_audio_processors_headless_lv2_libs.cpp.o
+[ 90%] Building CXX object adapters/juce/CMakeFiles/bessel_format_tests.dir/__/__/tests/test_main.cpp.o
+[ 90%] Building OBJCXX object adapters/juce/CMakeFiles/bessel_format_tests.dir/__/__/build/dependencies/JUCE-d60b7a78030661574a615b586d9325ba7a7fa7dd/modules/juce_audio_processors_headless/juce_audio_processors_headless.mm.o
+[ 93%] Building OBJCXX object adapters/juce/CMakeFiles/bessel_format_tests.dir/__/__/build/dependencies/JUCE-d60b7a78030661574a615b586d9325ba7a7fa7dd/modules/juce_audio_basics/juce_audio_basics.mm.o
+[ 93%] Building CXX object adapters/juce/CMakeFiles/bessel_format_tests.dir/__/__/build/dependencies/JUCE-d60b7a78030661574a615b586d9325ba7a7fa7dd/modules/juce_core/juce_core_CompilationTime.cpp.o
+[ 96%] Building C object adapters/juce/CMakeFiles/bessel_format_tests.dir/__/__/build/dependencies/JUCE-d60b7a78030661574a615b586d9325ba7a7fa7dd/modules/juce_core/juce_core_zlib.c.o
+[ 96%] Building OBJCXX object adapters/juce/CMakeFiles/bessel_format_tests.dir/__/__/build/dependencies/JUCE-d60b7a78030661574a615b586d9325ba7a7fa7dd/modules/juce_core/juce_core.mm.o
+[ 96%] Building OBJCXX object adapters/juce/CMakeFiles/bessel_format_tests.dir/__/__/build/dependencies/JUCE-d60b7a78030661574a615b586d9325ba7a7fa7dd/modules/juce_events/juce_events.mm.o
+[100%] Linking CXX executable ../../bin/bessel_format_tests
+[100%] Built target bessel_format_tests
+[  1%] Built target bessel_device_session
+[  7%] Built target bessel_core
+[  9%] Built target bessel_host_state
+[ 11%] Built target bessel_desktop_contract
+[ 40%] Built target bessel_plugin
+[ 40%] Building CXX object adapters/juce/CMakeFiles/bessel_standalone_support.dir/JuceDeviceBackend.cpp.o
+[ 42%] Linking CXX static library libbessel_standalone_support.a
+[ 71%] Built target bessel_standalone_support
+[ 71%] Building CXX object adapters/juce/CMakeFiles/bessel_standalone.dir/StandaloneMain.cpp.o
+[ 71%] Linking CXX executable "bessel_standalone_artefacts/Debug/BESSEL Development.app/Contents/MacOS/BESSEL Development"
+[100%] Built target bessel_standalone
+
+STDERR
+make[4]: warning: jobserver unavailable: using -j1.  Add `+' to parent make rule.

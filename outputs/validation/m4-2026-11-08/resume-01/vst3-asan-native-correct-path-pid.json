@@ -1,0 +1,1 @@
+{"pid": 91495, "command": ["/usr/bin/env", "BESSEL_VST3_TEST_PATH=/private/tmp/bessel-m4-asan-native-20261108/BESSEL Development.vst3", "build/desktop-macos-asan/bin/bessel_format_tests", "--group", "format_vst3"]}

@@ -1,0 +1,40 @@
+{
+  "commands": 2,
+  "allExpected": false,
+  "records": [
+    {
+      "label": "trace-release-build",
+      "command": [
+        "cmake",
+        "--build",
+        "--preset",
+        "desktop-macos-release"
+      ],
+      "cwd": "/Users/fc/Documents/bessel audio/bessel-main",
+      "startedAt": "2026-11-09T04:49:32.752905+08:00",
+      "durationSeconds": 2.245411,
+      "exitCode": 2,
+      "expectedExitCode": 0,
+      "matchedExpectedExit": false,
+      "log": "trace-release-build-20261109T044932752905.log",
+      "logSha256": "f12afe40c7cf2938caea66cde47399946500e64b0e7c7fe81ceccad06d96c742"
+    },
+    {
+      "label": "trace-release-build-fixed",
+      "command": [
+        "cmake",
+        "--build",
+        "--preset",
+        "desktop-macos-release"
+      ],
+      "cwd": "/Users/fc/Documents/bessel audio/bessel-main",
+      "startedAt": "2026-11-09T04:50:25.442816+08:00",
+      "durationSeconds": 6.539106,
+      "exitCode": 0,
+      "expectedExitCode": 0,
+      "matchedExpectedExit": true,
+      "log": "trace-release-build-fixed-20261109T045025442816.log",
+      "logSha256": "51c4e01e664c4356c0e02cadfee884b43dbff1f3ba4fd2549428a4052a661e30"
+    }
+  ]
+}

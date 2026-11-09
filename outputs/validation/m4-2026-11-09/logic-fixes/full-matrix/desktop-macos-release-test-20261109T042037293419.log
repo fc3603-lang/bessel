@@ -1,0 +1,88 @@
+STDOUT
+Test project /Users/fc/Documents/bessel audio/bessel-main/build/desktop-macos-release
+      Start  1: core_smoke
+ 1/26 Test  #1: core_smoke .......................   Passed    0.01 sec
+      Start  2: core_graph
+ 2/26 Test  #2: core_graph .......................   Passed    0.00 sec
+      Start  3: core_blocks
+ 3/26 Test  #3: core_blocks ......................   Passed    0.00 sec
+      Start  4: core_latency
+ 4/26 Test  #4: core_latency .....................   Passed    0.00 sec
+      Start  5: core_parameters
+ 5/26 Test  #5: core_parameters ..................   Passed    0.00 sec
+      Start  6: core_process
+ 6/26 Test  #6: core_process .....................   Passed    0.00 sec
+      Start  7: core_queue
+ 7/26 Test  #7: core_queue .......................   Passed    0.01 sec
+      Start  8: core_guard
+ 8/26 Test  #8: core_guard .......................   Passed    0.00 sec
+      Start  9: core_transaction
+ 9/26 Test  #9: core_transaction .................   Passed    0.00 sec
+      Start 10: core_service
+10/26 Test #10: core_service .....................   Passed    0.01 sec
+      Start 11: core_stress
+11/26 Test #11: core_stress ......................   Passed    0.12 sec
+      Start 12: core_control
+12/26 Test #12: core_control .....................   Passed    0.03 sec
+      Start 13: core_state
+13/26 Test #13: core_state .......................   Passed    0.04 sec
+      Start 14: core_version
+14/26 Test #14: core_version .....................   Passed    0.01 sec
+      Start 15: core_control_integration
+15/26 Test #15: core_control_integration .........   Passed    0.01 sec
+      Start 16: core_host_control
+16/26 Test #16: core_host_control ................   Passed    0.01 sec
+      Start 17: desktop_contract
+17/26 Test #17: desktop_contract .................   Passed    0.01 sec
+      Start 18: desktop_state
+18/26 Test #18: desktop_state ....................   Passed    0.01 sec
+      Start 19: desktop_device_session
+19/26 Test #19: desktop_device_session ...........   Passed    0.00 sec
+      Start 20: offline_tools
+20/26 Test #20: offline_tools ....................   Passed    0.43 sec
+      Start 21: state_process
+21/26 Test #21: state_process ....................   Passed    0.10 sec
+      Start 22: desktop_processor
+22/26 Test #22: desktop_processor ................   Passed    0.52 sec
+      Start 23: desktop_standalone_bridge
+23/26 Test #23: desktop_standalone_bridge ........   Passed    0.01 sec
+      Start 24: desktop_standalone_closed
+24/26 Test #24: desktop_standalone_closed ........   Passed    0.48 sec
+      Start 25: desktop_vst3_offline
+25/26 Test #25: desktop_vst3_offline .............   Passed    0.50 sec
+      Start 26: desktop_dependency
+26/26 Test #26: desktop_dependency ...............   Passed    0.60 sec
+
+100% tests passed, 0 tests failed out of 26
+
+Label Time Summary:
+blocks                 =   0.00 sec*proc (1 test)
+control                =   0.03 sec*proc (1 test)
+control_integration    =   0.01 sec*proc (1 test)
+dependency             =   0.60 sec*proc (1 test)
+desktop                =   2.12 sec*proc (6 tests)
+desktop_contract       =   0.01 sec*proc (1 test)
+desktop_state          =   0.01 sec*proc (1 test)
+device_session         =   0.00 sec*proc (1 test)
+format                 =   0.50 sec*proc (1 test)
+graph                  =   0.00 sec*proc (1 test)
+guard                  =   0.00 sec*proc (1 test)
+host_control           =   0.01 sec*proc (1 test)
+latency                =   0.00 sec*proc (1 test)
+parameters             =   0.00 sec*proc (1 test)
+process                =   0.10 sec*proc (2 tests)
+processor              =   0.52 sec*proc (1 test)
+queue                  =   0.01 sec*proc (1 test)
+service                =   0.01 sec*proc (1 test)
+smoke                  =   0.44 sec*proc (2 tests)
+standalone             =   0.49 sec*proc (2 tests)
+state                  =   0.14 sec*proc (2 tests)
+stress                 =   0.12 sec*proc (1 test)
+tools                  =   0.43 sec*proc (1 test)
+transaction            =   0.00 sec*proc (1 test)
+version                =   0.01 sec*proc (1 test)
+vst3                   =   0.50 sec*proc (1 test)
+
+Total Test time (real) =   2.94 sec
+
+STDERR

@@ -1,0 +1,198 @@
+{
+  "result": "PASS",
+  "files": 12,
+  "commands": [
+    {
+      "argv": [
+        "/Users/fc/Documents/bessel audio/bessel-main/build/desktop-macos-release/bin/bessel_render",
+        "compare",
+        "--actual",
+        "/Users/fc/Documents/bessel audio/bessel-main/outputs/validation/m4-2026-11-09/host-ready/constant-48000-input.wav",
+        "--reference",
+        "/Users/fc/Documents/bessel audio/bessel-main/outputs/validation/m4-2026-11-09/host-ready/constant-48000-unity-reference.wav",
+        "--max-error",
+        "0.000001"
+      ],
+      "exitCode": 0,
+      "expectedExitCode": 0,
+      "metrics": {
+        "schemaVersion": 1,
+        "frames": 48000,
+        "channels": 2,
+        "sampleRate": 48000,
+        "maxAbsError": 0,
+        "rmsError": 0,
+        "threshold": 1e-06,
+        "passed": true
+      }
+    },
+    {
+      "argv": [
+        "/Users/fc/Documents/bessel audio/bessel-main/build/desktop-macos-release/bin/bessel_render",
+        "compare",
+        "--actual",
+        "/Users/fc/Documents/bessel audio/bessel-main/outputs/validation/m4-2026-11-09/host-ready/constant-48000-input.wav",
+        "--reference",
+        "/Users/fc/Documents/bessel audio/bessel-main/outputs/validation/m4-2026-11-09/host-ready/constant-48000-half-reference.wav",
+        "--max-error",
+        "0.000001"
+      ],
+      "exitCode": 1,
+      "expectedExitCode": 1,
+      "metrics": {
+        "schemaVersion": 1,
+        "frames": 48000,
+        "channels": 2,
+        "sampleRate": 48000,
+        "maxAbsError": 0.125,
+        "rmsError": 0.125,
+        "threshold": 1e-06,
+        "passed": false
+      }
+    },
+    {
+      "argv": [
+        "/Users/fc/Documents/bessel audio/bessel-main/build/desktop-macos-release/bin/bessel_render",
+        "compare",
+        "--actual",
+        "/Users/fc/Documents/bessel audio/bessel-main/outputs/validation/m4-2026-11-09/host-ready/impulse-48000-input.wav",
+        "--reference",
+        "/Users/fc/Documents/bessel audio/bessel-main/outputs/validation/m4-2026-11-09/host-ready/impulse-48000-unity-reference.wav",
+        "--max-error",
+        "0.000001"
+      ],
+      "exitCode": 0,
+      "expectedExitCode": 0,
+      "metrics": {
+        "schemaVersion": 1,
+        "frames": 48000,
+        "channels": 2,
+        "sampleRate": 48000,
+        "maxAbsError": 0,
+        "rmsError": 0,
+        "threshold": 1e-06,
+        "passed": true
+      }
+    },
+    {
+      "argv": [
+        "/Users/fc/Documents/bessel audio/bessel-main/build/desktop-macos-release/bin/bessel_render",
+        "compare",
+        "--actual",
+        "/Users/fc/Documents/bessel audio/bessel-main/outputs/validation/m4-2026-11-09/host-ready/impulse-48000-input.wav",
+        "--reference",
+        "/Users/fc/Documents/bessel audio/bessel-main/outputs/validation/m4-2026-11-09/host-ready/impulse-48000-half-reference.wav",
+        "--max-error",
+        "0.000001"
+      ],
+      "exitCode": 1,
+      "expectedExitCode": 1,
+      "metrics": {
+        "schemaVersion": 1,
+        "frames": 48000,
+        "channels": 2,
+        "sampleRate": 48000,
+        "maxAbsError": 0.25,
+        "rmsError": 0.0009021097956087903,
+        "threshold": 1e-06,
+        "passed": false
+      }
+    },
+    {
+      "argv": [
+        "/Users/fc/Documents/bessel audio/bessel-main/build/desktop-macos-release/bin/bessel_render",
+        "compare",
+        "--actual",
+        "/Users/fc/Documents/bessel audio/bessel-main/outputs/validation/m4-2026-11-09/host-ready/constant-96000-input.wav",
+        "--reference",
+        "/Users/fc/Documents/bessel audio/bessel-main/outputs/validation/m4-2026-11-09/host-ready/constant-96000-unity-reference.wav",
+        "--max-error",
+        "0.000001"
+      ],
+      "exitCode": 0,
+      "expectedExitCode": 0,
+      "metrics": {
+        "schemaVersion": 1,
+        "frames": 96000,
+        "channels": 2,
+        "sampleRate": 96000,
+        "maxAbsError": 0,
+        "rmsError": 0,
+        "threshold": 1e-06,
+        "passed": true
+      }
+    },
+    {
+      "argv": [
+        "/Users/fc/Documents/bessel audio/bessel-main/build/desktop-macos-release/bin/bessel_render",
+        "compare",
+        "--actual",
+        "/Users/fc/Documents/bessel audio/bessel-main/outputs/validation/m4-2026-11-09/host-ready/constant-96000-input.wav",
+        "--reference",
+        "/Users/fc/Documents/bessel audio/bessel-main/outputs/validation/m4-2026-11-09/host-ready/constant-96000-half-reference.wav",
+        "--max-error",
+        "0.000001"
+      ],
+      "exitCode": 1,
+      "expectedExitCode": 1,
+      "metrics": {
+        "schemaVersion": 1,
+        "frames": 96000,
+        "channels": 2,
+        "sampleRate": 96000,
+        "maxAbsError": 0.125,
+        "rmsError": 0.125,
+        "threshold": 1e-06,
+        "passed": false
+      }
+    },
+    {
+      "argv": [
+        "/Users/fc/Documents/bessel audio/bessel-main/build/desktop-macos-release/bin/bessel_render",
+        "compare",
+        "--actual",
+        "/Users/fc/Documents/bessel audio/bessel-main/outputs/validation/m4-2026-11-09/host-ready/impulse-96000-input.wav",
+        "--reference",
+        "/Users/fc/Documents/bessel audio/bessel-main/outputs/validation/m4-2026-11-09/host-ready/impulse-96000-unity-reference.wav",
+        "--max-error",
+        "0.000001"
+      ],
+      "exitCode": 0,
+      "expectedExitCode": 0,
+      "metrics": {
+        "schemaVersion": 1,
+        "frames": 96000,
+        "channels": 2,
+        "sampleRate": 96000,
+        "maxAbsError": 0,
+        "rmsError": 0,
+        "threshold": 1e-06,
+        "passed": true
+      }
+    },
+    {
+      "argv": [
+        "/Users/fc/Documents/bessel audio/bessel-main/build/desktop-macos-release/bin/bessel_render",
+        "compare",
+        "--actual",
+        "/Users/fc/Documents/bessel audio/bessel-main/outputs/validation/m4-2026-11-09/host-ready/impulse-96000-input.wav",
+        "--reference",
+        "/Users/fc/Documents/bessel audio/bessel-main/outputs/validation/m4-2026-11-09/host-ready/impulse-96000-half-reference.wav",
+        "--max-error",
+        "0.000001"
+      ],
+      "exitCode": 1,
+      "expectedExitCode": 1,
+      "metrics": {
+        "schemaVersion": 1,
+        "frames": 96000,
+        "channels": 2,
+        "sampleRate": 96000,
+        "maxAbsError": 0.25,
+        "rmsError": 0.000637887953849786,
+        "threshold": 1e-06,
+        "passed": false
+      }
+    }
+  ]
+}

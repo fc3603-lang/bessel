@@ -1,0 +1,33 @@
+STDOUT
+[  1%] Built target bessel_device_session
+[  9%] Built target bessel_core
+[ 12%] Built target bessel_desktop_contract
+[ 12%] Built target bessel_host_state
+[ 40%] Built target bessel_plugin
+[ 70%] Built target bessel_standalone_support
+[ 70%] Building CXX object adapters/juce/CMakeFiles/bessel_juce_processor_tests.dir/__/__/tests/desktop/juce_processor_test.cpp.o
+[ 70%] Linking CXX executable ../../bin/bessel_juce_processor_tests
+[100%] Built target bessel_juce_processor_tests
+[  0%] Building VST3 manifest helper for bessel_plugin
+[  1%] Built target bessel_device_session
+[  7%] Built target bessel_core
+-- Configuring done (0.1s)
+[ 10%] Built target bessel_host_state
+[ 10%] Built target bessel_desktop_contract
+-- Generating done (0.0s)
+-- Build files have been written to: /Users/fc/Documents/bessel audio/bessel-main/build/desktop-macos-debug/vst3_helpers/bessel_plugin
+[100%] Built target vst3_helper
+[ 10%] Built target bessel_plugin_vst3_helper
+[ 34%] Built target bessel_plugin
+[ 51%] Built target bessel_plugin_VST3
+[ 51%] Built target bessel_plugin_AU
+[ 76%] Built target bessel_standalone_support
+[100%] Built target bessel_standalone
+{"exitCode": 0, "destination": "/private/var/folders/5n/pyt44xr55q33mrpqygcscc7c0000gn/T/bessel-desktop-e4ede9a91593", "bundles": 3, "error": null}
+[100%] Built target bessel_desktop_stage
+[100%] Building CXX object adapters/juce/CMakeFiles/bessel_au_format_probe.dir/__/__/tests/desktop/au_format_probe.cpp.o
+[100%] Linking CXX executable ../../bin/bessel_au_format_probe
+[100%] Built target bessel_au_format_probe
+
+STDERR
+make[4]: warning: jobserver unavailable: using -j1.  Add `+' to parent make rule.

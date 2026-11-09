@@ -1,0 +1,5 @@
+INSTANCE loadedOutOfProcess=0
+INSTANCE loadedOutOfProcess=0
+INSTANCE loadedOutOfProcess=0
+INSTANCE loadedOutOfProcess=0
+PASS actual AU: process-local factory, audio, gain, 48k save / 96k fresh restore

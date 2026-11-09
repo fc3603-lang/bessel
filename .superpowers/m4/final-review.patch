@@ -1,0 +1,4023 @@
+--- m3/CMakeLists.txt
++++ m4/CMakeLists.txt
+@@ -1,5 +1,8 @@
+ cmake_minimum_required(VERSION 3.25)
+ project(Bessel VERSION 0.1.0 LANGUAGES CXX)
++
++option(BESSEL_BUILD_DESKTOP "Build isolated JUCE desktop adapters" OFF)
++set(BESSEL_JUCE_SOURCE_DIR "" CACHE PATH "Pinned JUCE source directory for desktop builds")
+ 
+ set(CMAKE_CXX_STANDARD 20)
+ set(CMAKE_CXX_STANDARD_REQUIRED ON)
+@@ -32,6 +35,14 @@
+ target_include_directories(bessel_core PUBLIC include)
+ target_link_libraries(bessel_core PUBLIC Threads::Threads)
+ 
++add_library(bessel_desktop_contract STATIC src/desktop/host_contract.cpp)
++target_link_libraries(bessel_desktop_contract PUBLIC bessel_core)
++add_library(bessel_host_state STATIC adapters/juce/HostState.cpp)
++target_include_directories(bessel_host_state PUBLIC adapters/juce)
++target_link_libraries(bessel_host_state PUBLIC bessel_core)
++add_library(bessel_device_session STATIC src/desktop/device_session.cpp)
++target_include_directories(bessel_device_session PUBLIC include)
++
+ file(GLOB _bessel_tool_sources CONFIGURE_DEPENDS tools/render/*.cpp)
+ add_executable(bessel_render ${_bessel_tool_sources})
+ target_link_libraries(bessel_render PRIVATE bessel_core)
+@@ -41,14 +52,31 @@
+ include(CTest)
+ if(BUILD_TESTING)
+     file(GLOB _bessel_test_sources CONFIGURE_DEPENDS tests/unit/*.cpp tests/stress/*.cpp tests/integration/*.cpp)
+-    add_executable(bessel_core_tests tests/test_main.cpp ${_bessel_test_sources})
++    add_executable(bessel_core_tests tests/test_main.cpp tests/support/allocation_probe.cpp ${_bessel_test_sources})
+     target_link_libraries(bessel_core_tests PRIVATE bessel_core)
+     target_include_directories(bessel_core_tests PRIVATE tests)
+-    foreach(_bessel_group smoke graph blocks latency parameters process queue guard transaction service stress control state version control_integration)
++    foreach(_bessel_group smoke graph blocks latency parameters process queue guard transaction service stress control state version control_integration host_control)
+         add_test(NAME "core_${_bessel_group}" COMMAND bessel_core_tests --group "${_bessel_group}")
+         set_tests_properties("core_${_bessel_group}" PROPERTIES LABELS "${_bessel_group}" TIMEOUT 60)
+     endforeach()
+     set_tests_properties(core_stress PROPERTIES TIMEOUT 300)
++    add_executable(bessel_host_contract_tests tests/test_main.cpp tests/support/allocation_probe.cpp
++        tests/desktop/host_contract_test.cpp tests/desktop/host_contract_integration_test.cpp)
++    target_link_libraries(bessel_host_contract_tests PRIVATE bessel_desktop_contract)
++    target_include_directories(bessel_host_contract_tests PRIVATE tests)
++    add_test(NAME desktop_contract COMMAND bessel_host_contract_tests --group host_contract)
++    set_tests_properties(desktop_contract PROPERTIES LABELS "desktop_contract" TIMEOUT 60)
++    add_executable(bessel_host_state_tests tests/test_main.cpp tests/support/allocation_probe.cpp
++        tests/desktop/host_state_test.cpp)
++    target_link_libraries(bessel_host_state_tests PRIVATE bessel_host_state)
++    target_include_directories(bessel_host_state_tests PRIVATE tests)
++    add_test(NAME desktop_state COMMAND bessel_host_state_tests --group host_state)
++    set_tests_properties(desktop_state PROPERTIES LABELS "desktop_state" TIMEOUT 60)
++    add_executable(bessel_device_session_tests tests/test_main.cpp tests/desktop/device_session_test.cpp)
++    target_include_directories(bessel_device_session_tests PRIVATE tests)
++    target_link_libraries(bessel_device_session_tests PRIVATE bessel_device_session)
++    add_test(NAME desktop_device_session COMMAND bessel_device_session_tests --group device_session)
++    set_tests_properties(desktop_device_session PROPERTIES LABELS "desktop;device_session" TIMEOUT 60)
+     find_package(Python3 3.9 REQUIRED COMPONENTS Interpreter)
+     add_test(NAME offline_tools COMMAND "${Python3_EXECUTABLE}"
+         "${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/test_render.py"
+@@ -59,3 +87,9 @@
+         "$<TARGET_FILE:bessel_state_probe>")
+     set_tests_properties(state_process PROPERTIES LABELS "state;process" TIMEOUT 120)
+ endif()
++
++if(BESSEL_BUILD_DESKTOP)
++    enable_language(C)
++    enable_language(OBJCXX)
++    add_subdirectory(adapters/juce)
++endif()
+--- m3/CMakePresets.json
++++ m4/CMakePresets.json
+@@ -1,22 +1,158 @@
+ {
+   "version": 6,
+-  "cmakeMinimumRequired": {"major": 3, "minor": 25, "patch": 0},
++  "cmakeMinimumRequired": {
++    "major": 3,
++    "minor": 25,
++    "patch": 0
++  },
+   "configurePresets": [
+-    {"name": "core-debug", "generator": "Unix Makefiles", "binaryDir": "${sourceDir}/build/core-debug", "cacheVariables": {"CMAKE_BUILD_TYPE": "Debug", "BUILD_TESTING": "ON", "BESSEL_SANITIZER": "none"}},
+-    {"name": "core-release", "inherits": "core-debug", "binaryDir": "${sourceDir}/build/core-release", "cacheVariables": {"CMAKE_BUILD_TYPE": "Release"}},
+-    {"name": "core-asan", "inherits": "core-debug", "binaryDir": "${sourceDir}/build/core-asan", "cacheVariables": {"BESSEL_SANITIZER": "address"}},
+-    {"name": "core-tsan", "inherits": "core-debug", "binaryDir": "${sourceDir}/build/core-tsan", "cacheVariables": {"BESSEL_SANITIZER": "thread"}}
++    {
++      "name": "core-debug",
++      "generator": "Unix Makefiles",
++      "binaryDir": "${sourceDir}/build/core-debug",
++      "cacheVariables": {
++        "CMAKE_BUILD_TYPE": "Debug",
++        "BUILD_TESTING": "ON",
++        "BESSEL_SANITIZER": "none",
++        "BESSEL_BUILD_DESKTOP": "OFF"
++      }
++    },
++    {
++      "name": "core-release",
++      "inherits": "core-debug",
++      "binaryDir": "${sourceDir}/build/core-release",
++      "cacheVariables": {
++        "CMAKE_BUILD_TYPE": "Release"
++      }
++    },
++    {
++      "name": "core-asan",
++      "inherits": "core-debug",
++      "binaryDir": "${sourceDir}/build/core-asan",
++      "cacheVariables": {
++        "BESSEL_SANITIZER": "address"
++      }
++    },
++    {
++      "name": "core-tsan",
++      "inherits": "core-debug",
++      "binaryDir": "${sourceDir}/build/core-tsan",
++      "cacheVariables": {
++        "BESSEL_SANITIZER": "thread"
++      }
++    },
++    {
++      "name": "desktop-macos-debug",
++      "inherits": "core-debug",
++      "binaryDir": "${sourceDir}/build/desktop-macos-debug",
++      "cacheVariables": {
++        "BESSEL_BUILD_DESKTOP": "ON",
++        "BESSEL_JUCE_SOURCE_DIR": "${sourceDir}/build/dependencies/JUCE-d60b7a78030661574a615b586d9325ba7a7fa7dd",
++        "CMAKE_OSX_DEPLOYMENT_TARGET": "14.0",
++        "CMAKE_OSX_ARCHITECTURES": "arm64"
++      }
++    },
++    {
++      "name": "desktop-macos-release",
++      "inherits": "desktop-macos-debug",
++      "binaryDir": "${sourceDir}/build/desktop-macos-release",
++      "cacheVariables": {
++        "CMAKE_BUILD_TYPE": "Release"
++      }
++    }
+   ],
+   "buildPresets": [
+-    {"name": "core-debug", "configurePreset": "core-debug", "jobs": 4},
+-    {"name": "core-release", "configurePreset": "core-release", "jobs": 4},
+-    {"name": "core-asan", "configurePreset": "core-asan", "jobs": 4},
+-    {"name": "core-tsan", "configurePreset": "core-tsan", "jobs": 4}
++    {
++      "name": "core-debug",
++      "configurePreset": "core-debug",
++      "jobs": 4
++    },
++    {
++      "name": "core-release",
++      "configurePreset": "core-release",
++      "jobs": 4
++    },
++    {
++      "name": "core-asan",
++      "configurePreset": "core-asan",
++      "jobs": 4
++    },
++    {
++      "name": "core-tsan",
++      "configurePreset": "core-tsan",
++      "jobs": 4
++    },
++    {
++      "name": "desktop-macos-debug",
++      "configurePreset": "desktop-macos-debug",
++      "jobs": 4
++    },
++    {
++      "name": "desktop-macos-release",
++      "configurePreset": "desktop-macos-release",
++      "jobs": 4
++    }
+   ],
+   "testPresets": [
+-    {"name": "core-debug", "configurePreset": "core-debug", "output": {"outputOnFailure": true}, "execution": {"noTestsAction": "error"}},
+-    {"name": "core-release", "configurePreset": "core-release", "output": {"outputOnFailure": true}, "execution": {"noTestsAction": "error"}},
+-    {"name": "core-asan", "configurePreset": "core-asan", "output": {"outputOnFailure": true}, "execution": {"noTestsAction": "error"}},
+-    {"name": "core-tsan", "configurePreset": "core-tsan", "output": {"outputOnFailure": true}, "execution": {"noTestsAction": "error"}}
++    {
++      "name": "core-debug",
++      "configurePreset": "core-debug",
++      "output": {
++        "outputOnFailure": true
++      },
++      "execution": {
++        "noTestsAction": "error"
++      }
++    },
++    {
++      "name": "core-release",
++      "configurePreset": "core-release",
++      "output": {
++        "outputOnFailure": true
++      },
++      "execution": {
++        "noTestsAction": "error"
++      }
++    },
++    {
++      "name": "core-asan",
++      "configurePreset": "core-asan",
++      "output": {
++        "outputOnFailure": true
++      },
++      "execution": {
++        "noTestsAction": "error"
++      }
++    },
++    {
++      "name": "core-tsan",
++      "configurePreset": "core-tsan",
++      "output": {
++        "outputOnFailure": true
++      },
++      "execution": {
++        "noTestsAction": "error"
++      }
++    },
++    {
++      "name": "desktop-macos-debug",
++      "configurePreset": "desktop-macos-debug",
++      "output": {
++        "outputOnFailure": true
++      },
++      "execution": {
++        "noTestsAction": "error"
++      }
++    },
++    {
++      "name": "desktop-macos-release",
++      "configurePreset": "desktop-macos-release",
++      "output": {
++        "outputOnFailure": true
++      },
++      "execution": {
++        "noTestsAction": "error"
++      }
++    }
+   ]
+ }
+--- m3/cmake/JuceDependency.cmake
++++ m4/cmake/JuceDependency.cmake
+@@ -0,0 +1,21 @@
++# Desktop builds consume an explicitly supplied, locked source tree. No downloads.
++if(NOT APPLE)
++    message(FATAL_ERROR "The first BESSEL desktop adapter targets macOS only")
++endif()
++if(NOT BESSEL_JUCE_SOURCE_DIR)
++    message(FATAL_ERROR "Set BESSEL_JUCE_SOURCE_DIR to the exact source in third_party/juce.lock.json")
++endif()
++find_package(Python3 3.9 REQUIRED COMPONENTS Interpreter)
++execute_process(
++    COMMAND "${Python3_EXECUTABLE}" "${PROJECT_SOURCE_DIR}/tools/dependencies/verify-juce.py"
++        "${BESSEL_JUCE_SOURCE_DIR}"
++    RESULT_VARIABLE _bessel_juce_check
++    OUTPUT_VARIABLE _bessel_juce_identity
++    ERROR_VARIABLE _bessel_juce_error
++    OUTPUT_STRIP_TRAILING_WHITESPACE)
++if(NOT _bessel_juce_check EQUAL 0)
++    message(FATAL_ERROR "${_bessel_juce_error}")
++endif()
++message(STATUS "BESSEL locked dependency: ${_bessel_juce_identity}")
++set(JUCE_COPY_PLUGIN_AFTER_BUILD OFF CACHE BOOL "Keep all plugins isolated" FORCE)
++add_subdirectory("${BESSEL_JUCE_SOURCE_DIR}" "${PROJECT_BINARY_DIR}/juce" EXCLUDE_FROM_ALL)
+--- m3/third_party/manifest.json
++++ m4/third_party/manifest.json
+@@ -1,6 +1,16 @@
+ {
+   "schemaVersion": 1,
+-  "stage": "M0-M1",
+-  "dependencies": [],
+-  "notes": "Core and renderer use the C++20 standard library. Validation uses Python standard library, CMake/CTest and the installed C++ toolchain; tool versions are recorded per run. No JUCE, DSP backend, model, IR or SDK is bundled."
++  "stage": "M0-M4",
++  "dependencies": [
++    {
++      "name": "JUCE",
++      "version": "9.0.5",
++      "optional": true,
++      "usedBy": "desktop adapters only",
++      "lock": "juce.lock.json",
++      "licence": "AGPL-3.0-only OR commercial JUCE licence",
++      "distributionDecision": "unconfirmed; internal development artifacts only"
++    }
++  ],
++  "notes": "Core and offline renderer remain C++20 standard-library only. Desktop builds explicitly opt into the pinned JUCE source, including its bundled VST3 SDK; default core builds never download dependencies. Tool versions and exact dependency source identity are recorded per run. No real DSP backend, model or IR is bundled."
+ }
+--- m3/third_party/juce.lock.json
++++ m4/third_party/juce.lock.json
+@@ -0,0 +1,24 @@
++{
++  "schemaVersion": 1,
++  "name": "JUCE",
++  "version": "9.0.5",
++  "commit": "d60b7a78030661574a615b586d9325ba7a7fa7dd",
++  "url": "https://codeload.github.com/juce-framework/JUCE/tar.gz/d60b7a78030661574a615b586d9325ba7a7fa7dd",
++  "archiveSha256": "8237b2976871982eb9107fd67b576d95bf02355d99540a0127c4e7c001ecd9f5",
++  "sourceTreeSha256": "7f405694fc46c102722c05cc1c0ea8152d5a0bfecdf7fc703b0a35dcb4ded9ae",
++  "sourceFileCount": 5194,
++  "licenceDeclared": "AGPL-3.0-only OR commercial JUCE licence",
++  "distributionDecision": "unconfirmed; isolated internal development only; no BESSEL licence changed",
++  "bundledVst3Sdk": {
++    "version": "3.8.0",
++    "licence": "MIT",
++    "source": "https://github.com/steinbergmedia/vst3sdk"
++  },
++  "criticalFiles": {
++    "CMakeLists.txt": "5b7623206d5ee322767f311853149e4d24f50687dd6eea34de4742348bb854a0",
++    "LICENSE.md": "6318e8f9bfcd5471de3608ea1ed10953279e912b9c76b78d55575b90f6bf1bf2",
++    "JUCE.spdx.json": "b0e711d2ea5e6872e83f515dae4e4322db0bee7349757461f254499135ee889e",
++    "modules/juce_core/system/juce_StandardHeader.h": "1909d9158bc940ceffe92edf9b6d6ffa05a92b79342b2f5cb9184f1e33387fce",
++    "modules/juce_audio_processors_headless/format_types/VST3_SDK/LICENSE.txt": "d6115b263faa1cdf8c7372d70889c833dde1cec95252e7ee93e4f7d599ec96ca"
++  }
++}
+--- m3/tools/dependencies/verify-juce.py
++++ m4/tools/dependencies/verify-juce.py
+@@ -0,0 +1,58 @@
++#!/usr/bin/env python3
++"""Validate an explicitly supplied JUCE source against the project lock; no network."""
++import argparse
++import hashlib
++import json
++import os
++from pathlib import Path
++import re
++import sys
++
++ROOT = Path(__file__).resolve().parents[2]
++
++
++def verify(source, lock):
++    if not source.is_dir():
++        raise ValueError('JUCE source directory does not exist')
++    cmake = source / 'CMakeLists.txt'
++    if not cmake.is_file() or cmake.stat().st_size > 1024 * 1024:
++        raise ValueError('JUCE source CMakeLists mismatch')
++    version = re.search(r'project\(JUCE\s+VERSION\s+([0-9.]+)\s', cmake.read_text())
++    if not version or version.group(1) != lock['version']:
++        raise ValueError('JUCE source version mismatch')
++    files = {}
++    for path in sorted(source.rglob('*')):
++        if path.name == '.DS_Store':
++            continue
++        if path.is_symlink():
++            value = 'symlink:' + os.readlink(path)
++        elif path.is_file():
++            value = hashlib.sha256(path.read_bytes()).hexdigest()
++        else:
++            continue
++        files[str(path.relative_to(source))] = value
++    fingerprint = hashlib.sha256(json.dumps(files, sort_keys=True, separators=(',', ':')).encode()).hexdigest()
++    if len(files) != lock['sourceFileCount'] or fingerprint != lock['sourceTreeSha256']:
++        raise ValueError('JUCE source tree fingerprint mismatch; use the exact locked archive')
++    return {'name': lock['name'], 'version': version.group(1), 'commit': lock['commit'],
++            'sourceTreeSha256': fingerprint, 'sourceFileCount': len(files)}
++
++
++def main():
++    parser = argparse.ArgumentParser(description=__doc__)
++    parser.add_argument('source', type=Path)
++    parser.add_argument('--lock', type=Path, default=ROOT / 'third_party/juce.lock.json')
++    args = parser.parse_args()
++    try:
++        lock = json.loads(args.lock.read_text())
++        if lock['schemaVersion'] != 1 or lock['name'] != 'JUCE':
++            raise ValueError('unsupported dependency lock')
++        print(json.dumps(verify(args.source.resolve(), lock), sort_keys=True))
++        return 0
++    except (OSError, ValueError, KeyError) as error:
++        print(f'JUCE verification failed: {error}', file=sys.stderr)
++        return 1
++
++
++if __name__ == '__main__':
++    raise SystemExit(main())
+--- m3/include/bessel/engine/engine.hpp
++++ m4/include/bessel/engine/engine.hpp
+@@ -44,6 +44,13 @@
+     float value{};
+     std::uint32_t sampleOffset{};
+     std::uint32_t rampFrames{}; // Zero preserves the immediate M1 event contract.
++};
++
++// Updates an already mapped stable Host Slot at the current block boundary.
++// No binding, string ownership or control transaction is performed.
++struct HostValueEvent {
++    std::uint32_t slot{};
++    float normalizedValue{};
+ };
+ 
+ struct EngineStats {
+--- m3/include/bessel/engine/realtime_engine.hpp
++++ m4/include/bessel/engine/realtime_engine.hpp
+@@ -19,6 +19,7 @@
+     std::size_t parameterCapacity{64};
+     std::size_t maxAudioEvents{256};
+     std::size_t controlCapacity{64};
++    std::size_t maxHostEvents{256}; // At most 4096; zero disables Host Slot values.
+ };
+ struct PlanTicket {
+     std::uint32_t slot{UINT32_MAX};
+@@ -72,8 +73,13 @@
+     std::uint32_t latencyFrames{}, tailFrames{};
+ };
+ 
+-// One audio thread calls process, never concurrently with itself. All other
+-// methods are non-RT and share one control mutex. The constructor's spec and
++struct AudioAppliedSnapshot {
++    std::uint64_t requestId{}, generation{}, controlRevision{};
++    std::uint32_t latencyFrames{}, tailFrames{};
++};
++
++// One audio thread calls process and audioApplied, never concurrently with itself.
++// Other control methods are non-RT and share one control mutex. The constructor's spec and
+ // budgets are immutable. Controlled full-Rig requests choose explicit replacement,
+ // same-Rig migration or DAW restoration policies; graph-only M1/M2 paths remain.
+ //
+@@ -155,8 +161,16 @@
+     // transaction path above, including its global sequence and receipt rules.
+     RequestOutcome postParameter(std::uint64_t generation, std::string_view instanceId,
+                                  std::string_view parameterId, float value, std::uint64_t sequence);
+-    void process(AudioBlockView, std::span<const ParameterEvent> = {},
+-                 const ProcessContext & = {}) noexcept;
++    // Host values apply after graph commit/migration, before effective events.
++    // Zero, invalid and stopped blocks consume no values; rejected/excess values
++    // count as invalidEvents, while an unbound slot is a non-error no-op.
++    void process(AudioBlockView, std::span<const ParameterEvent> = {}, const ProcessContext & = {},
++                 std::span<const HostValueEvent> = {}) noexcept;
++    // ONLY the same audio thread as process may read this POD snapshot. Never
++    // call from non-RT control code: use readApplied/readDawState there instead.
++    // Metadata remains readable after requestStop until finishShutdown, which
++    // requires joined callbacks; no audio-thread access is allowed after finish.
++    [[nodiscard]] AudioAppliedSnapshot audioApplied() const noexcept;
+     EngineStats stats() const noexcept; // Independent atomic counters, no M1 refs.
+     void requestStop() noexcept;
+     void finishShutdownAfterAudioStopped();
+--- m3/include/bessel/control/control_runtime.hpp
++++ m4/include/bessel/control/control_runtime.hpp
+@@ -16,6 +16,8 @@
+                                                         float) noexcept;
+ [[nodiscard]] std::vector<ParameterSpec> makeBuiltinCatalog(const RigPreset &);
+ 
++enum class HostValueOutcome { applied, unbound, rejected };
++
+ class PreparedControl {
+   public:
+     struct Impl;
+@@ -28,6 +30,9 @@
+     [[nodiscard]] std::vector<Diagnostic> prepareTransition(const PreparedControl &previous);
+     void activate(std::uint64_t generation, const PreparedControl *previous) noexcept;
+     void beginBlock() noexcept;
++    // Audio-owned, bounded value update; preserves command sequence and receipts.
++    // An unoccupied slot is a no-op; a stale occupied identity keeps its value.
++    [[nodiscard]] HostValueOutcome applyHostValue(HostValueEvent) noexcept;
+     [[nodiscard]] bool validateCommand(const ControlCommand &) const noexcept;
+     [[nodiscard]] ControlOutcome apply(const ControlCommand &) noexcept;
+     [[nodiscard]] bool acceptsPreviousGeneration(const ControlCommand &,
+--- m3/src/engine/realtime_engine.cpp
++++ m4/src/engine/realtime_engine.cpp
+@@ -104,7 +104,7 @@
+             !s.maxBlockFrames || s.maxBlockFrames > 1048576 || !s.maxChannels ||
+             s.maxChannels > 8 || !o.repositoryCapacity || o.repositoryCapacity > 65536 ||
+             !o.parameterCapacity || o.parameterCapacity > 65536 || o.maxAudioEvents > 65536 ||
+-            o.controlCapacity > 4096)
++            o.controlCapacity > 4096 || o.maxHostEvents > 4096)
+             throw std::invalid_argument("invalid immutable realtime engine spec/budget");
+         // Bound the product, not only each individual dimension. Include the
+         // worst-case owned mailbox addresses (two strings of at most 255 bytes).
+@@ -663,7 +663,8 @@
+ }
+ 
+ void RealtimeEngine::process(AudioBlockView block, std::span<const ParameterEvent> events,
+-                             const ProcessContext &) noexcept {
++                             const ProcessContext &,
++                             std::span<const HostValueEvent> hostValues) noexcept {
+     realtime::Scope scope;
+     auto &p = *impl_;
+     if (!block.frames)
+@@ -733,13 +734,20 @@
+     if (p.audioActive == noSlot) {
+         silence(block);
+         delta.processedFrames = block.frames;
+-        delta.invalidEvents = events.size();
++        delta.invalidEvents = events.size() + hostValues.size();
+     } else {
+         auto &s = p.slots[p.audioActive];
+         std::size_t count = 0;
+         if (s.controls) {
++            const auto hostCount = std::min(hostValues.size(), p.options.maxHostEvents);
++            delta.invalidEvents += hostValues.size() - hostCount;
++            for (std::size_t i = 0; i < hostCount; ++i)
++                if (s.controls->applyHostValue(hostValues[i]) == HostValueOutcome::rejected)
++                    ++delta.invalidEvents;
+             for (const auto &event : s.controls->takeEvents())
+                 s.events[count++] = event;
++        } else {
++            delta.invalidEvents += hostValues.size();
+         }
+         const auto boxes = s.mailboxCount.load(acquire);
+         for (std::size_t i = 0; i < boxes; ++i) {
+@@ -762,7 +770,7 @@
+             }
+         }
+         const auto audioEvents = std::min(events.size(), p.options.maxAudioEvents);
+-        delta.invalidEvents = events.size() - audioEvents;
++        delta.invalidEvents += events.size() - audioEvents;
+         std::uint32_t previousOffset = 0;
+         for (std::size_t i = 0; i < audioEvents; ++i) {
+             if (!s.controls) {
+@@ -788,6 +796,14 @@
+     p.nonfinite.fetch_add(delta.nonFiniteOutputSamples, relaxed);
+     p.invalidEvents.fetch_add(delta.invalidEvents, relaxed);
+ }
++AudioAppliedSnapshot RealtimeEngine::audioApplied() const noexcept {
++    const auto &p = *impl_;
++    if (p.audioActive == noSlot)
++        return {};
++    const auto &slot = p.slots[p.audioActive];
++    return {slot.ticket.requestId, p.audioGeneration, slot.controls ? slot.controls->revision() : 0,
++            slot.plan->latencyFrames(), slot.plan->tailFrames()};
++}
+ EngineStats RealtimeEngine::stats() const noexcept {
+     return {impl_->processed.load(relaxed), impl_->sanitized.load(relaxed),
+             impl_->nonfinite.load(relaxed), impl_->invalidEvents.load(relaxed),
+--- m3/src/control/control_runtime.cpp
++++ m4/src/control/control_runtime.cpp
+@@ -419,6 +419,23 @@
+ std::uint64_t PreparedControl::revision() const noexcept { return impl_->state.revision; }
+ std::uint64_t PreparedControl::lastSequence() const noexcept { return impl_->state.sequence; }
+ void PreparedControl::beginBlock() noexcept {}
++HostValueOutcome PreparedControl::applyHostValue(HostValueEvent event) noexcept {
++    auto &x = *impl_;
++    if (x.state.revision == std::numeric_limits<std::uint64_t>::max() ||
++        event.slot >= x.limits.maxHostSlots || !std::isfinite(event.normalizedValue) ||
++        event.normalizedValue < 0 || event.normalizedValue > 1)
++        return HostValueOutcome::rejected;
++    auto &host = x.state.hosts[event.slot];
++    if (!host.occupied)
++        return HostValueOutcome::unbound;
++    host.normalized = event.normalizedValue;
++    if (host.parameter != none)
++        x.target(host.parameter,
++                 *denormalizeParameter(x.catalog[host.parameter].definition, event.normalizedValue),
++                 ControlSource::host);
++    ++x.state.revision;
++    return HostValueOutcome::applied;
++}
+ 
+ bool PreparedControl::validateCommand(const ControlCommand &c) const noexcept {
+     const auto &x = *impl_;
+--- m3/include/bessel/desktop/host_contract.hpp
++++ m4/include/bessel/desktop/host_contract.hpp
+@@ -0,0 +1,46 @@
++#pragma once
++
++#include "bessel/engine/engine.hpp"
++
++#include <array>
++#include <cstdint>
++#include <optional>
++#include <span>
++
++namespace bessel::desktop {
++struct BusLayout {
++    std::uint32_t mainInputs{2}, mainOutputs{2}, auxInputs{};
++};
++bool isSupported(BusLayout) noexcept;
++
++// Owns pointer arrays, not audio storage. Keep alive for the entire process call.
++struct MappedBuses {
++    std::array<const float *, 4> inputs{};
++    std::array<float *, 2> outputs{};
++    std::uint32_t inputCount{}, outputCount{}, frames{};
++    bool valid{};
++    AudioBlockView block() const noexcept;
++};
++MappedBuses mapBuses(BusLayout, std::span<const float *const> main,
++                     std::span<const float *const> aux, std::span<float *const> outputs,
++                     std::uint32_t frames) noexcept;
++
++struct HostClockInput {
++    std::optional<double> tempo;
++    std::optional<std::int64_t> samplePosition;
++    std::optional<bool> playing;
++    bool externalSync{};
++};
++class HostClock {
++  public:
++    ProcessContext resolve(const HostClockInput &, std::uint32_t frames) noexcept;
++    bool tap(double bpm) noexcept;
++    void reset(std::uint64_t samplePosition = 0) noexcept;
++
++  private:
++    std::uint64_t samplePosition_{};
++    double tempo_{120.0};
++    bool playing_{false};
++    bool externalSync_{false};
++};
++} // namespace bessel::desktop
+--- m3/src/desktop/host_contract.cpp
++++ m4/src/desktop/host_contract.cpp
+@@ -0,0 +1,80 @@
++#include "bessel/desktop/host_contract.hpp"
++
++#include <cmath>
++#include <limits>
++
++namespace bessel::desktop {
++namespace {
++bool validTempo(double bpm) noexcept { return std::isfinite(bpm) && bpm > 0.0 && bpm <= 1000.0; }
++} // namespace
++
++bool isSupported(BusLayout layout) noexcept {
++    return layout.auxInputs <= 2 &&
++           ((layout.mainInputs == 1 && (layout.mainOutputs == 1 || layout.mainOutputs == 2)) ||
++            (layout.mainInputs == 2 && layout.mainOutputs == 2));
++}
++
++AudioBlockView MappedBuses::block() const noexcept {
++    if (!valid || inputCount > inputs.size() || outputCount > outputs.size())
++        return {};
++    return {{inputs.data(), inputCount}, {outputs.data(), outputCount}, frames};
++}
++
++MappedBuses mapBuses(BusLayout layout, std::span<const float *const> main,
++                     std::span<const float *const> aux, std::span<float *const> outputs,
++                     std::uint32_t frames) noexcept {
++    if (!isSupported(layout) || main.size() > layout.mainInputs || aux.size() > layout.auxInputs ||
++        outputs.size() != layout.mainOutputs)
++        return {};
++    for (auto *output : outputs)
++        if (output == nullptr)
++            return {};
++    MappedBuses mapped;
++    for (std::size_t i = 0; i < main.size(); ++i)
++        mapped.inputs[i] = main[i];
++    for (std::size_t i = 0; i < aux.size(); ++i)
++        mapped.inputs[i + 2] = aux[i];
++    for (std::size_t i = 0; i < outputs.size(); ++i)
++        mapped.outputs[i] = outputs[i];
++    mapped.inputCount = layout.auxInputs ? 4 : 2;
++    mapped.outputCount = layout.mainOutputs;
++    mapped.frames = frames;
++    mapped.valid = true;
++    return mapped;
++}
++
++ProcessContext HostClock::resolve(const HostClockInput &input, std::uint32_t frames) noexcept {
++    externalSync_ = input.externalSync;
++    if (externalSync_) {
++        if (input.tempo && validTempo(*input.tempo))
++            tempo_ = *input.tempo;
++        if (input.samplePosition)
++            samplePosition_ =
++                *input.samplePosition < 0 ? 0 : static_cast<std::uint64_t>(*input.samplePosition);
++        if (input.playing)
++            playing_ = *input.playing;
++    } else {
++        playing_ = true;
++    }
++    const ProcessContext context{samplePosition_, tempo_, playing_};
++    if (playing_ && frames > 0) {
++        constexpr auto maximum = std::numeric_limits<std::uint64_t>::max();
++        samplePosition_ = frames > maximum - samplePosition_ ? maximum : samplePosition_ + frames;
++    }
++    return context;
++}
++
++bool HostClock::tap(double bpm) noexcept {
++    if (externalSync_ || !validTempo(bpm))
++        return false;
++    tempo_ = bpm;
++    return true;
++}
++
++void HostClock::reset(std::uint64_t samplePosition) noexcept {
++    samplePosition_ = samplePosition;
++    tempo_ = 120.0;
++    playing_ = false;
++    externalSync_ = false;
++}
++} // namespace bessel::desktop
+--- m3/include/bessel/desktop/device_session.hpp
++++ m4/include/bessel/desktop/device_session.hpp
+@@ -0,0 +1,47 @@
++#pragma once
++
++#include <cstdint>
++#include <string>
++
++namespace bessel::desktop {
++struct DeviceSettings {
++    std::string inputName, outputName;
++    double sampleRate{48000};
++    std::uint32_t bufferFrames{128}, inputChannels{2}, outputChannels{2};
++};
++enum class DeviceSessionState { closed, configured, opening, active, error };
++class DeviceBackend {
++  public:
++    virtual ~DeviceBackend() = default;
++    virtual std::string open(const DeviceSettings &) = 0;
++    virtual std::string start() = 0;
++    virtual void stop() noexcept = 0;
++    virtual void close() noexcept = 0;
++};
++
++// NRT, single-owner operations only. The borrowed backend must outlive this session.
++class DeviceSession {
++  public:
++    explicit DeviceSession(DeviceBackend &) noexcept;
++    ~DeviceSession();
++    DeviceSession(const DeviceSession &) = delete;
++    DeviceSession &operator=(const DeviceSession &) = delete;
++    DeviceSession(DeviceSession &&) = delete;
++    DeviceSession &operator=(DeviceSession &&) = delete;
++    bool configure(DeviceSettings);
++    bool enable();
++    void disable() noexcept;
++    DeviceSessionState state() const noexcept;
++    const DeviceSettings &settings() const noexcept;
++    const std::string &error() const noexcept;
++
++  private:
++    void cleanup() noexcept;
++    DeviceBackend &backend_;
++    DeviceSettings settings_;
++    std::string error_;
++    DeviceSessionState state_{DeviceSessionState::closed};
++    bool configured_{false};
++    bool attempted_{false};
++};
++} // namespace bessel::desktop
+--- m3/src/desktop/device_session.cpp
++++ m4/src/desktop/device_session.cpp
+@@ -0,0 +1,85 @@
++#include "bessel/desktop/device_session.hpp"
++
++#include <cmath>
++#include <exception>
++#include <utility>
++
++namespace bessel::desktop {
++namespace {
++bool valid(const DeviceSettings &settings) noexcept {
++    const auto validName = [](const std::string &name) {
++        return name.size() <= 1024 && name.find('\0') == std::string::npos;
++    };
++    const bool channels = (settings.inputChannels == 1 &&
++                           (settings.outputChannels == 1 || settings.outputChannels == 2)) ||
++                          (settings.inputChannels == 2 && settings.outputChannels == 2);
++    return std::isfinite(settings.sampleRate) && settings.sampleRate >= 8000 &&
++           settings.sampleRate <= 384000 && settings.bufferFrames >= 1 &&
++           settings.bufferFrames <= 1048576 && channels && validName(settings.inputName) &&
++           validName(settings.outputName);
++}
++} // namespace
++
++DeviceSession::DeviceSession(DeviceBackend &backend) noexcept : backend_(backend) {}
++DeviceSession::~DeviceSession() { cleanup(); }
++
++bool DeviceSession::configure(DeviceSettings settings) {
++    if (state_ == DeviceSessionState::active || state_ == DeviceSessionState::opening ||
++        !valid(settings))
++        return false;
++    settings_ = std::move(settings);
++    configured_ = true;
++    error_.clear();
++    state_ = DeviceSessionState::configured;
++    return true;
++}
++
++bool DeviceSession::enable() {
++    if (state_ == DeviceSessionState::active)
++        return true;
++    if (!configured_ || state_ == DeviceSessionState::opening)
++        return false;
++    state_ = DeviceSessionState::opening;
++    attempted_ = true;
++    try {
++        auto failure = backend_.open(settings_);
++        if (failure.empty())
++            failure = backend_.start();
++        if (failure.empty()) {
++            error_.clear();
++            state_ = DeviceSessionState::active;
++            return true;
++        }
++        cleanup();
++        state_ = DeviceSessionState::error;
++        error_ = std::move(failure);
++    } catch (const std::exception &exception) {
++        cleanup();
++        state_ = DeviceSessionState::error;
++        error_ = exception.what();
++    } catch (...) {
++        cleanup();
++        state_ = DeviceSessionState::error;
++        error_ = "Unknown device backend exception";
++    }
++    return false;
++}
++
++void DeviceSession::cleanup() noexcept {
++    if (!attempted_)
++        return;
++    backend_.stop();
++    backend_.close();
++    attempted_ = false;
++}
++
++void DeviceSession::disable() noexcept {
++    cleanup();
++    error_.clear();
++    state_ = configured_ ? DeviceSessionState::configured : DeviceSessionState::closed;
++}
++
++DeviceSessionState DeviceSession::state() const noexcept { return state_; }
++const DeviceSettings &DeviceSession::settings() const noexcept { return settings_; }
++const std::string &DeviceSession::error() const noexcept { return error_; }
++} // namespace bessel::desktop
+--- m3/tests/unit/host_control_test.cpp
++++ m4/tests/unit/host_control_test.cpp
+@@ -0,0 +1,301 @@
++#include "bessel/application/rig_service.hpp"
++#include "bessel/control/control_runtime.hpp"
++#include "bessel/engine/realtime_guard.hpp"
++#include "support/allocation_probe.hpp"
++#include "support/test_modules.hpp"
++#include <array>
++#include <limits>
++#include <type_traits>
++
++using namespace bessel;
++using namespace bessel::test;
++namespace {
++static_assert(std::is_trivially_copyable_v<HostValueEvent>);
++static_assert(std::is_trivially_copyable_v<AudioAppliedSnapshot>);
++RigPreset hostPreset() {
++    RigPreset p;
++    p.graph = identity();
++    p.graph.rigId = "host-control";
++    p.graph.nodes.insert(p.graph.nodes.begin() + 1, node("g", "gain"));
++    p.graph.connections = {wire("i", "g"), wire("g", "o")};
++    p.controls.hostSlots = {{3, {"g", "gain"}, .53125f, true}, {4, {"g", "bypass"}, 0, true}};
++    return p;
++}
++struct Rendered {
++    std::array<float, 128> samples{};
++    AudioAppliedSnapshot applied;
++};
++Rendered render(RealtimeEngine &e, std::span<const HostValueEvent> hosts = {},
++                std::uint32_t frames = 128, std::span<const ParameterEvent> parameters = {},
++                bool invalid = false) {
++    std::array<float, 128> in{};
++    in.fill(1);
++    Rendered result;
++    const float *i[] = {in.data()};
++    float *o[] = {invalid ? nullptr : result.samples.data()};
++    realtime::resetCounters();
++    {
++        AllocationProbe probe;
++        realtime::Scope callback;
++        e.process({i, o, frames}, parameters, {}, hosts);
++        result.applied = e.audioApplied();
++    }
++    CHECK(allocationCount == 0);
++    CHECK(deallocationCount == 0);
++    const auto guarded = realtime::snapshot();
++    CHECK(guarded.allocations == 0 && guarded.deallocations == 0 && guarded.locks == 0 &&
++          guarded.files == 0 && guarded.planDestructions == 0);
++    return result;
++}
++ControlCommand command(RealtimeEngine &e, std::uint64_t sequence, ControlCommandKind kind,
++                       float value = 0) {
++    ControlCommand c;
++    c.generation = e.readApplied().generation;
++    c.sequence = sequence;
++    c.kind = kind;
++    c.value = value;
++    return c;
++}
++ControlFrame frame(PreparedControl &c) {
++    c.publish();
++    auto f = c.snapshot();
++    CHECK(f);
++    return *f;
++}
++std::unique_ptr<PreparedControl> prepare(RigPreset p = hostPreset(), ControlLimits limits = {}) {
++    auto c = compileControl(p, makeBuiltinCatalog(p), limits);
++    CHECK(c);
++    c.control->activate(1, nullptr);
++    return std::move(c.control);
++}
++} // namespace
++
++// Missing host dispatch, incorrect physical conversion, ramp length or discrete mapping fail here.
++BESSEL_TEST(host_values_drive_real_gain_ramp_and_discrete_bypass, "host_control") {
++    RealtimeEngine e;
++    RigService service(e, [](auto task) { task(); });
++    CHECK(service.beginPreset(hostPreset(), {}, 1).outcome == RequestOutcome::accepted);
++    render(e);
++    const HostValueEvent gain[] = {{3, .5625f}}; // -16 + 32 * .5625 = 2.
++    auto block = render(e, gain);
++    for (std::size_t i = 0; i < 64; ++i)
++        CHECK_NEAR(block.samples[i], 1 + float(i + 1) / 64, 1e-6);
++    CHECK_NEAR(block.samples[127], 2, 0);
++    const HostValueEvent bypass[] = {{4, .75f}};
++    block = render(e, bypass);
++    for (float v : block.samples)
++        CHECK_NEAR(v, 1, 0);
++    const HostValueEvent enable[] = {{4, .25f}};
++    CHECK_NEAR(render(e, enable).samples[0], 2, 0);
++    auto saved = e.readDawState();
++    CHECK(saved && saved->applied.lastSequence == 0);
++    CHECK(e.stats().invalidEvents == 0);
++    CHECK(e.collectControlReceipts().empty());
++}
++
++BESSEL_TEST(host_values_preserve_host_priority_and_takeover_suspension, "host_control") {
++    auto p = hostPreset();
++    p.controls.scenes = {
++        {"A", {}, {{"pedal", "expression", {{"g", "gain"}, 0, 8, 1}, "", TakeoverPolicy::pickup}}}};
++    p.controls.defaultScene = "A";
++    RealtimeEngine e;
++    RigService service(e, [](auto task) { task(); });
++    service.beginPreset(p, {}, 1);
++    render(e);
++    auto physical = command(e, 1, ControlCommandKind::physical, .9f);
++    physical.id = "expression";
++    CHECK(e.postControl(physical).outcome == ControlOutcome::accepted);
++    auto manual = command(e, 2, ControlCommandKind::manual, 7);
++    manual.address = {"g", "gain"};
++    manual.explicitRelease = true;
++    CHECK(e.postControl(manual).outcome == ControlOutcome::accepted);
++    const HostValueEvent hosts[] = {{3, .59375f}}; // Physical gain 3.
++    const ParameterEvent raw[] = {{"g", "gain", 9, 0}};
++    const auto block = render(e, hosts, 128, raw);
++    CHECK_NEAR(block.samples[127], 3, 0);
++    const auto state = e.readDawState();
++    CHECK(state && state->applied.state.bindings[0].state == TakeoverState::hostSuspended);
++    CHECK(state->applied.lastSequence == 1);
++    const auto receipts = e.collectControlReceipts();
++    CHECK(receipts.size() == 2);
++    CHECK(receipts[0].outcome == ControlOutcome::applied);
++    CHECK(receipts[1].outcome == ControlOutcome::rejected);
++    CHECK(e.stats().invalidEvents == 1);
++}
++
++BESSEL_TEST(host_values_unbound_and_invalid_identity_memory_have_distinct_outcomes,
++            "host_control") {
++    auto p = hostPreset();
++    p.controls.hostSlots.push_back({7, {"missing", "gain"}, .1f, true, false});
++    ControlLimits limits;
++    limits.maxHostSlots = 8;
++    auto c = prepare(p, limits);
++    (void)c->takeEvents();
++    const auto revision = c->revision();
++    CHECK(c->applyHostValue({6, .4f}) == HostValueOutcome::unbound);
++    CHECK(c->revision() == revision);
++    CHECK(c->applyHostValue({7, .7f}) == HostValueOutcome::applied);
++    CHECK(c->revision() == revision + 1);
++    CHECK(c->lastSequence() == 0);
++    CHECK(c->takeEvents().empty());
++    const auto state = frame(*c);
++    CHECK(state.document.hostSlots.size() == 3);
++    CHECK(state.document.hostSlots[2].occupied && !state.document.hostSlots[2].targetValid);
++    CHECK_NEAR(state.document.hostSlots[2].normalizedValue, .7f, 0);
++    CHECK(state.document.hostSlots[2].address == ParameterAddress{"missing", "gain"});
++    for (auto event : std::array<HostValueEvent, 6>{{{8, .5f},
++                                                     {3, -.01f},
++                                                     {3, 1.01f},
++                                                     {3, std::numeric_limits<float>::quiet_NaN()},
++                                                     {3, std::numeric_limits<float>::infinity()},
++                                                     {6, -.1f}}})
++        CHECK(c->applyHostValue(event) == HostValueOutcome::rejected);
++    CHECK(c->revision() == revision + 1);
++    CHECK_NEAR(frame(*c).document.hostSlots[0].normalizedValue, .53125f, 0);
++}
++
++BESSEL_TEST(host_values_revision_exhaustion_rejects_without_mutation, "host_control") {
++    auto p = hostPreset();
++    auto initial = prepare(p);
++    CHECK(initial->applyHostValue({3, .5625f}) == HostValueOutcome::applied);
++    auto saved = frame(*initial);
++    saved.controlRevision = std::numeric_limits<std::uint64_t>::max();
++    saved.lastSequence = 42;
++    auto result = compileControl(p, makeBuiltinCatalog(p), {}, RigLoadMode::restoreDaw, saved);
++    CHECK(result);
++    auto &c = *result.control;
++    c.activate(2, nullptr);
++    (void)c.takeEvents();
++    CHECK(c.applyHostValue({3, .9f}) == HostValueOutcome::rejected);
++    CHECK(c.applyHostValue({6, .2f}) == HostValueOutcome::rejected);
++    CHECK(c.revision() == std::numeric_limits<std::uint64_t>::max());
++    CHECK(c.lastSequence() == 42);
++    CHECK(c.takeEvents().empty());
++    CHECK_NEAR(frame(c).document.hostSlots[0].normalizedValue, .5625f, 0);
++}
++
++BESSEL_TEST(host_values_apply_after_same_rig_commit_to_new_actual_mapping, "host_control") {
++    RealtimeEngine e;
++    RigService service(e, [](auto task) { task(); });
++    service.beginPreset(hostPreset(), {}, 1);
++    render(e);
++    auto next = hostPreset();
++    auto h = node("h", "gain");
++    h.gain = .5f;
++    next.graph.nodes.insert(next.graph.nodes.end() - 1, h);
++    next.graph.connections = {wire("i", "g"), wire("g", "h"), wire("h", "o")};
++    next.controls.hostSlots[0].address = {"h", "gain"};
++    const auto pending = service.beginPreset(next, {}, 2, RigLoadMode::sameRigEdit, {}, true);
++    CHECK(pending.outcome == RequestOutcome::accepted);
++    const HostValueEvent hosts[] = {{3, .5625f}};
++    const auto block = render(e, hosts);
++    CHECK(block.applied.requestId == pending.ticket.requestId);
++    CHECK(block.applied.generation == 2);
++    CHECK_NEAR(block.samples[127], 2, 0);
++    const auto state = e.readDawState();
++    CHECK(state && state->applied.document.hostSlots[0].address == ParameterAddress{"h", "gain"});
++    CHECK_NEAR(state->applied.document.hostSlots[0].normalizedValue, .5625f, 0);
++}
++
++BESSEL_TEST(host_values_zero_invalid_and_stopped_blocks_never_consume, "host_control") {
++    RealtimeEngine e;
++    RigService service(e, [](auto task) { task(); });
++    auto pending = service.beginPreset(hostPreset(), {}, 1);
++    const HostValueEvent hosts[] = {{3, .5625f}};
++    CHECK(render(e, hosts, 0).applied.requestId == 0);
++    CHECK(render(e, hosts, 128, {}, true).applied.requestId == 0);
++    const auto original = render(e).applied;
++    CHECK(original.requestId == pending.ticket.requestId);
++    CHECK(render(e, hosts, 0).applied.controlRevision == original.controlRevision);
++    CHECK(render(e, hosts, 128, {}, true).applied.controlRevision == original.controlRevision);
++    CHECK_NEAR(render(e).samples[127], 1, 0);
++    e.requestStop();
++    const auto stopped = render(e, hosts);
++    CHECK(stopped.applied.requestId == original.requestId);
++    CHECK(stopped.applied.controlRevision == original.controlRevision);
++    CHECK_NEAR(stopped.samples[127], 0, 0);
++    CHECK(e.stats().invalidEvents == 0);
++    e.finishShutdownAfterAudioStopped();
++}
++
++BESSEL_TEST(host_values_bounded_excess_disabled_unbound_and_invalid_accounting, "host_control") {
++    RealtimeOptions options;
++    options.maxHostEvents = 2;
++    RealtimeEngine e({}, options);
++    RigService service(e, [](auto task) { task(); });
++    service.beginPreset(hostPreset(), {}, 1);
++    const auto initial = render(e).applied;
++    const HostValueEvent hosts[] = {{3, .5625f}, {6, .8f}, {3, .9f}};
++    const auto block = render(e, hosts);
++    CHECK_NEAR(block.samples[127], 2, 0);
++    CHECK(block.applied.controlRevision == initial.controlRevision + 1);
++    CHECK(e.stats().invalidEvents == 1);
++    const HostValueEvent invalid[] = {{128, .3f}, {3, std::numeric_limits<float>::quiet_NaN()}};
++    CHECK(render(e, invalid).applied.controlRevision == block.applied.controlRevision);
++    CHECK(e.stats().invalidEvents == 3);
++    options.maxHostEvents = 0;
++    RealtimeEngine disabled({}, options);
++    RigService other(disabled, [](auto task) { task(); });
++    other.beginPreset(hostPreset(), {}, 1);
++    CHECK_NEAR(render(disabled, hosts).samples[127], 1, 0);
++    CHECK(disabled.stats().invalidEvents == 3);
++    options.maxHostEvents = 4097;
++    bool rejected = false;
++    try {
++        RealtimeEngine invalidOptions({}, options);
++    } catch (const std::invalid_argument &) {
++        rejected = true;
++    }
++    CHECK(rejected);
++    options.maxHostEvents = 4096;
++    RealtimeEngine bounded({}, options);
++    CHECK(render(bounded).applied.requestId == 0);
++}
++
++BESSEL_TEST(host_values_legacy_and_empty_graph_reject_and_count_all, "host_control") {
++    RealtimeEngine e;
++    const HostValueEvent hosts[] = {{0, .2f}, {3, .5625f}};
++    CHECK(render(e, hosts).applied.requestId == 0);
++    CHECK(e.stats().invalidEvents == 2);
++    auto rig = identity();
++    const auto pending = e.beginRequest({1, {}, rig.rigId});
++    auto plan = compileRig(rig, {}, {});
++    CHECK(plan);
++    CHECK(e.submitPrepared(pending.ticket, std::move(plan.plan)) == RequestOutcome::accepted);
++    const auto block = render(e, hosts);
++    CHECK_NEAR(block.samples[127], 1, 0);
++    CHECK(e.stats().invalidEvents == 4);
++    CHECK(block.applied.requestId == pending.ticket.requestId);
++    CHECK(block.applied.generation == 1 && block.applied.controlRevision == 0);
++}
++
++BESSEL_TEST(audio_applied_tracks_actual_identity_revision_latency_and_tail, "host_control") {
++    RealtimeEngine e;
++    auto zero = render(e).applied;
++    CHECK(zero.requestId == 0 && zero.generation == 0 && zero.controlRevision == 0 &&
++          zero.latencyFrames == 0 && zero.tailFrames == 0);
++    auto p = hostPreset();
++    auto latency = node("lat", "latency");
++    latency.algorithmLatencyFrames = 17;
++    auto delay = node("delay", "delay");
++    delay.delayFrames = 23;
++    p.graph.nodes.insert(p.graph.nodes.end() - 1, latency);
++    p.graph.nodes.insert(p.graph.nodes.end() - 1, delay);
++    p.graph.connections = {wire("i", "g"), wire("g", "lat"), wire("lat", "delay"),
++                           wire("delay", "o")};
++    RigService service(e, [](auto task) { task(); });
++    const auto pending = service.beginPreset(p, {}, 1);
++    CHECK(render(e, {}, 0).applied.requestId == 0);
++    const auto actual = render(e).applied;
++    CHECK(actual.requestId == pending.ticket.requestId && actual.generation == 1);
++    CHECK(actual.controlRevision == 1 && actual.latencyFrames == 17 && actual.tailFrames == 23);
++    auto future = service.beginPreset(p, {}, 2, RigLoadMode::sameRigEdit);
++    CHECK(future.outcome == RequestOutcome::accepted);
++    CHECK(render(e, {}, 0).applied.requestId == actual.requestId);
++    const HostValueEvent hosts[] = {{3, .5625f}};
++    const auto next = render(e, hosts).applied;
++    CHECK(next.requestId == future.ticket.requestId && next.generation == 2);
++    CHECK(next.controlRevision == 3 && next.latencyFrames == 17 && next.tailFrames == 23);
++    const auto state = e.readDawState();
++    CHECK(state && state->applied.controlRevision == next.controlRevision);
++}
+--- m3/tests/unit/process_test.cpp
++++ m4/tests/unit/process_test.cpp
+@@ -7,46 +7,6 @@
+ #include <cstdlib>
+ #include <new>
+ #include <vector>
+-
+-// Test executable only: intercept allocation AND destruction while process runs.
+-// This does not intercept third-party private allocators or prove lock freedom.
+-void* operator new(std::size_t bytes) {
+-    if (bessel::test::rejectAllocationsAtOrAbove && bytes >= bessel::test::rejectAllocationsAtOrAbove)
+-        throw std::bad_alloc();
+-    bessel::realtime::noteForbidden(bessel::realtime::Operation::allocation);
+-    if (bessel::test::probeEnabled) ++bessel::test::allocationCount;
+-    if (auto* p = std::malloc(bytes == 0 ? 1 : bytes)) return p;
+-    throw std::bad_alloc();
+-}
+-void* operator new[](std::size_t bytes) { return ::operator new(bytes); }
+-void operator delete(void* p) noexcept {
+-    if (p) bessel::realtime::noteForbidden(bessel::realtime::Operation::deallocation);
+-    if (p && bessel::test::probeEnabled) ++bessel::test::deallocationCount;
+-    std::free(p);
+-}
+-void operator delete[](void* p) noexcept { ::operator delete(p); }
+-void* operator new(std::size_t bytes, std::align_val_t alignment) {
+-    if (bessel::test::rejectAllocationsAtOrAbove && bytes >= bessel::test::rejectAllocationsAtOrAbove)
+-        throw std::bad_alloc();
+-    bessel::realtime::noteForbidden(bessel::realtime::Operation::allocation);
+-    if (bessel::test::probeEnabled) ++bessel::test::allocationCount;
+-    void* p{};
+-    if (posix_memalign(&p, static_cast<std::size_t>(alignment), bytes == 0 ? 1 : bytes) != 0) throw std::bad_alloc();
+-    return p;
+-}
+-void* operator new[](std::size_t bytes, std::align_val_t alignment) { return ::operator new(bytes, alignment); }
+-void operator delete(void* p, std::align_val_t) noexcept { ::operator delete(p); }
+-void operator delete[](void* p, std::align_val_t) noexcept { ::operator delete(p); }
+-void* operator new(std::size_t bytes, const std::nothrow_t&) noexcept { try { return ::operator new(bytes); } catch (...) { return nullptr; } }
+-void* operator new[](std::size_t bytes, const std::nothrow_t&) noexcept { try { return ::operator new[](bytes); } catch (...) { return nullptr; } }
+-void operator delete(void* p, const std::nothrow_t&) noexcept { ::operator delete(p); }
+-void operator delete[](void* p, const std::nothrow_t&) noexcept { ::operator delete[](p); }
+-#if defined(__cpp_sized_deallocation)
+-void operator delete(void* p, std::size_t) noexcept { ::operator delete(p); }
+-void operator delete[](void* p, std::size_t) noexcept { ::operator delete(p); }
+-void operator delete(void* p, std::size_t, std::align_val_t) noexcept { ::operator delete(p); }
+-void operator delete[](void* p, std::size_t, std::align_val_t) noexcept { ::operator delete(p); }
+-#endif
+ 
+ using namespace bessel;
+ 
+--- m3/tests/support/allocation_probe.cpp
++++ m4/tests/support/allocation_probe.cpp
+@@ -0,0 +1,66 @@
++#include "allocation_probe.hpp"
++#include "bessel/engine/realtime_guard.hpp"
++#include <cstdlib>
++#include <new>
++
++// Test executable only: intercept allocation AND destruction while process runs.
++// This does not intercept third-party private allocators or prove lock freedom.
++void *operator new(std::size_t bytes) {
++    if (bessel::test::rejectAllocationsAtOrAbove &&
++        bytes >= bessel::test::rejectAllocationsAtOrAbove)
++        throw std::bad_alloc();
++    bessel::realtime::noteForbidden(bessel::realtime::Operation::allocation);
++    if (bessel::test::probeEnabled)
++        ++bessel::test::allocationCount;
++    if (auto *p = std::malloc(bytes == 0 ? 1 : bytes))
++        return p;
++    throw std::bad_alloc();
++}
++void *operator new[](std::size_t bytes) { return ::operator new(bytes); }
++void operator delete(void *p) noexcept {
++    if (p)
++        bessel::realtime::noteForbidden(bessel::realtime::Operation::deallocation);
++    if (p && bessel::test::probeEnabled)
++        ++bessel::test::deallocationCount;
++    std::free(p);
++}
++void operator delete[](void *p) noexcept { ::operator delete(p); }
++void *operator new(std::size_t bytes, std::align_val_t alignment) {
++    if (bessel::test::rejectAllocationsAtOrAbove &&
++        bytes >= bessel::test::rejectAllocationsAtOrAbove)
++        throw std::bad_alloc();
++    bessel::realtime::noteForbidden(bessel::realtime::Operation::allocation);
++    if (bessel::test::probeEnabled)
++        ++bessel::test::allocationCount;
++    void *p{};
++    if (posix_memalign(&p, static_cast<std::size_t>(alignment), bytes == 0 ? 1 : bytes) != 0)
++        throw std::bad_alloc();
++    return p;
++}
++void *operator new[](std::size_t bytes, std::align_val_t alignment) {
++    return ::operator new(bytes, alignment);
++}
++void operator delete(void *p, std::align_val_t) noexcept { ::operator delete(p); }
++void operator delete[](void *p, std::align_val_t) noexcept { ::operator delete(p); }
++void *operator new(std::size_t bytes, const std::nothrow_t &) noexcept {
++    try {
++        return ::operator new(bytes);
++    } catch (...) {
++        return nullptr;
++    }
++}
++void *operator new[](std::size_t bytes, const std::nothrow_t &) noexcept {
++    try {
++        return ::operator new[](bytes);
++    } catch (...) {
++        return nullptr;
++    }
++}
++void operator delete(void *p, const std::nothrow_t &) noexcept { ::operator delete(p); }
++void operator delete[](void *p, const std::nothrow_t &) noexcept { ::operator delete[](p); }
++#if defined(__cpp_sized_deallocation)
++void operator delete(void *p, std::size_t) noexcept { ::operator delete(p); }
++void operator delete[](void *p, std::size_t) noexcept { ::operator delete(p); }
++void operator delete(void *p, std::size_t, std::align_val_t) noexcept { ::operator delete(p); }
++void operator delete[](void *p, std::size_t, std::align_val_t) noexcept { ::operator delete(p); }
++#endif
+--- m3/tests/desktop/host_contract_test.cpp
++++ m4/tests/desktop/host_contract_test.cpp
+@@ -0,0 +1,181 @@
++#include "bessel/desktop/host_contract.hpp"
++#include "support/allocation_probe.hpp"
++#include "support/test_harness.hpp"
++
++#include <limits>
++
++using namespace bessel::desktop;
++
++// Rejecting or accepting any layout outside the explicit matrix is a contract break.
++BESSEL_TEST(host_contract_layout_matrix, "host_contract") {
++    for (std::uint32_t in = 0; in <= 4; ++in)
++        for (std::uint32_t out = 0; out <= 4; ++out)
++            for (std::uint32_t aux = 0; aux <= 4; ++aux) {
++                const bool expected = aux <= 2 && ((in == 1 && out == 1) || (in == 1 && out == 2) ||
++                                                   (in == 2 && out == 2));
++                CHECK(isSupported({in, out, aux}) == expected);
++            }
++    CHECK(!isSupported({std::numeric_limits<std::uint32_t>::max(), 2, 0}));
++}
++
++// Catches wrong logical aux offsets, mono duplication, and accidental output clearing.
++BESSEL_TEST(host_contract_maps_values_and_missing_inputs, "host_contract") {
++    float mainL[]{1, 2}, mainR[]{3, 4}, auxL[]{5, 6}, auxR[]{7, 8};
++    float outL[]{9, 10}, outR[]{11, 12};
++    const float *main[]{mainL, mainR};
++    const float *aux[]{auxL, auxR};
++    float *outputs[]{outL, outR};
++    for (BusLayout layout : {BusLayout{1, 1, 0},
++                             {1, 2, 0},
++                             {2, 2, 0},
++                             {1, 1, 1},
++                             {1, 2, 1},
++                             {2, 2, 1},
++                             {1, 1, 2},
++                             {1, 2, 2},
++                             {2, 2, 2}}) {
++        auto mapped = mapBuses(layout, {main, layout.mainInputs}, {aux, layout.auxInputs},
++                               {outputs, layout.mainOutputs}, 2);
++        CHECK(mapped.valid);
++        auto block = mapped.block();
++        CHECK(block.inputs.size() == (layout.auxInputs ? 4 : 2));
++        CHECK(block.outputs.size() == layout.mainOutputs);
++        CHECK(block.frames == 2);
++        CHECK(block.inputs[0][1] == 2);
++        CHECK(block.inputs[1] == (layout.mainInputs == 2 ? mainR : nullptr));
++        if (layout.auxInputs) {
++            CHECK(block.inputs[2][0] == 5);
++            CHECK(block.inputs[3] == (layout.auxInputs == 2 ? auxR : nullptr));
++        }
++        CHECK(block.outputs[0] == outL);
++        CHECK(outL[0] == 9 && outR[1] == 12);
++    }
++    const float *nullInput[]{nullptr};
++    auto missing = mapBuses({2, 2, 2}, {}, nullInput, outputs, 2);
++    CHECK(missing.valid && missing.inputCount == 4);
++    for (const auto *input : missing.block().inputs)
++        CHECK(input == nullptr);
++    auto zero = mapBuses({2, 2, 0}, main, {}, outputs, 0);
++    CHECK(zero.valid && zero.block().frames == 0 && zero.block().outputs.size() == 2);
++}
++
++// Catches exposing invalid spans and mutating outputs during rejected mapping.
++BESSEL_TEST(host_contract_rejects_bad_spans_without_output_writes, "host_contract") {
++    float data[]{17, 19};
++    const float *inputs[]{data, data, data};
++    float *outputs[]{data, data, data};
++    float *nullOutput[]{data, nullptr};
++    const auto empty = [&](MappedBuses mapped) {
++        CHECK(!mapped.valid);
++        CHECK(mapped.block().inputs.empty());
++        CHECK(mapped.block().outputs.empty());
++        CHECK(mapped.block().frames == 0);
++        CHECK(data[0] == 17 && data[1] == 19);
++    };
++    empty(mapBuses({2, 1, 0}, {}, {}, {outputs, 1}, 2));
++    empty(mapBuses({1, 2, 0}, {inputs, 2}, {}, {outputs, 2}, 2));
++    empty(mapBuses({2, 2, 1}, {}, {inputs, 2}, {outputs, 2}, 2));
++    empty(mapBuses({2, 2, 0}, {}, {inputs, 1}, {outputs, 2}, 2));
++    empty(mapBuses({2, 2, 0}, {}, {}, {outputs, 1}, 2));
++    empty(mapBuses({2, 2, 0}, {}, {}, outputs, 2));
++    empty(mapBuses({2, 2, 0}, {}, {}, nullOutput, 2));
++    empty(mapBuses({1, 1, 0}, {}, {}, {}, 0));
++}
++
++// Pointer snapshots must survive mutation of the caller's arrays before processing.
++BESSEL_TEST(host_contract_snapshots_inplace_permuted_pointers, "host_contract") {
++    float left[]{1, 2}, right[]{3, 4};
++    const float *inputs[]{left, right};
++    float *outputs[]{right, left};
++    auto mapped = mapBuses({2, 2, 0}, inputs, {}, outputs, 2);
++    inputs[0] = nullptr;
++    outputs[0] = nullptr;
++    const auto block = mapped.block();
++    CHECK(mapped.valid);
++    CHECK(block.inputs[0] == left && block.inputs[1] == right);
++    CHECK(block.outputs[0] == right && block.outputs[1] == left);
++    CHECK(block.inputs[0][0] == 1 && block.inputs[1][1] == 4);
++    auto copied = mapped;
++    mapped.inputs[0] = nullptr;
++    CHECK(copied.block().inputs[0] == left);
++}
++
++// Catches ignoring authoritative stopped/rewound host transport or accepting invalid BPM.
++BESSEL_TEST(host_contract_external_clock_retains_valid_metadata, "host_contract") {
++    HostClock clock;
++    auto context = clock.resolve({150.0, 100, true, true}, 32);
++    CHECK(context.tempo == 150 && context.samplePosition == 100 && context.playing);
++    context = clock.resolve({{}, {}, {}, true}, 8);
++    CHECK(context.samplePosition == 132 && context.tempo == 150 && context.playing);
++    for (double invalid : {0.0, -1.0, 1000.1, std::numeric_limits<double>::infinity(),
++                           std::numeric_limits<double>::quiet_NaN()}) {
++        context = clock.resolve({invalid, 7, false, true}, 16);
++        CHECK(context.tempo == 150 && context.samplePosition == 7 && !context.playing);
++        CHECK(!clock.tap(99));
++    }
++    context = clock.resolve({1000.0, -99, {}, true}, 0);
++    CHECK(context.tempo == 1000 && context.samplePosition == 0 && !context.playing);
++    context = clock.resolve({{}, {}, {}, true}, 16);
++    CHECK(context.samplePosition == 0 && !context.playing);
++    clock.reset();
++    context = clock.resolve({{}, {}, {}, true}, 8);
++    CHECK(context.tempo == 120 && context.samplePosition == 0 && !context.playing);
++    CHECK(!clock.tap(90));
++}
++
++// Catches offline metadata leakage, wrong block-start positions, overflow and tap validation.
++BESSEL_TEST(host_contract_internal_clock_tap_zero_and_saturation, "host_contract") {
++    HostClock clock;
++    CHECK(clock.tap(88));
++    auto context = clock.resolve({999.0, 999, false, false}, 16);
++    CHECK(context.tempo == 88 && context.samplePosition == 0 && context.playing);
++    for (double invalid : {0.0, -5.0, 1001.0, std::numeric_limits<double>::infinity(),
++                           std::numeric_limits<double>::quiet_NaN()})
++        CHECK(!clock.tap(invalid));
++    context = clock.resolve({}, 0);
++    CHECK(context.tempo == 88 && context.samplePosition == 16 && context.playing);
++    context = clock.resolve({}, 1);
++    CHECK(context.samplePosition == 16);
++    clock.reset(std::numeric_limits<std::uint64_t>::max() - 2);
++    CHECK(clock.tap(0.25));
++    context = clock.resolve({}, 8);
++    CHECK(context.samplePosition == std::numeric_limits<std::uint64_t>::max() - 2);
++    CHECK(context.tempo == 0.25 && context.playing);
++    context = clock.resolve({}, 8);
++    CHECK(context.samplePosition == std::numeric_limits<std::uint64_t>::max());
++    clock.reset(55);
++    CHECK(clock.tap(90));
++    context = clock.resolve({}, 1);
++    CHECK(context.samplePosition == 55 && context.tempo == 90);
++    clock.resolve({123.0, 300, false, true}, 4);
++    context = clock.resolve({900.0, 900, false, false}, 4);
++    CHECK(context.samplePosition == 300 && context.tempo == 123 && context.playing);
++    CHECK(clock.tap(93));
++}
++
++// Linked global new/delete probe catches allocations and frees across all RT contract operations.
++BESSEL_TEST(host_contract_operations_allocate_and_free_nothing, "host_contract") {
++    float samples[]{1, 2};
++    const float *inputs[]{samples};
++    float *outputs[]{samples};
++    HostClock clock;
++    bool valid = true;
++    std::size_t allocations{}, deallocations{};
++    {
++        bessel::test::AllocationProbe probe;
++        for (unsigned i = 0; i < 1000; ++i) {
++            auto mapped = mapBuses({1, 1, 0}, inputs, {}, outputs, 2);
++            valid &= mapped.valid && mapped.block().inputs[0] == samples;
++            clock.resolve({}, 2);
++            valid &= clock.tap(91);
++            clock.resolve({120.0, 0, false, true}, 0);
++            valid &= !clock.tap(91);
++            clock.reset();
++            valid &= !mapBuses({2, 1, 0}, {}, {}, {}, 2).valid;
++        }
++        allocations = bessel::test::allocationCount;
++        deallocations = bessel::test::deallocationCount;
++    }
++    CHECK(valid);
++    CHECK(allocations == 0 && deallocations == 0);
++}
+--- m3/tests/desktop/host_contract_integration_test.cpp
++++ m4/tests/desktop/host_contract_integration_test.cpp
+@@ -0,0 +1,75 @@
++#include "bessel/desktop/host_contract.hpp"
++#include "support/allocation_probe.hpp"
++#include "support/test_modules.hpp"
++#include <array>
++
++using namespace bessel;
++using namespace bessel::desktop;
++using namespace bessel::test;
++
++BESSEL_TEST(host_contract_aux_mapping_and_permuted_inplace_actual_core, "host_contract") {
++    Engine engine;
++    engine.prepare({48000, 16, 4});
++    RigDocument rig;
++    rig.rigId = "host-aux-mapping";
++    auto mix = node("mix", "merge", 2);
++    mix.mixGains = {2, -1};
++    rig.nodes = {node("main", "input", 2, 0), node("aux", "input", 2, 2), mix,
++                 node("out", "output", 2, 0)};
++    rig.connections = {wire("main", "mix", "out", "a"), wire("aux", "mix", "out", "b"),
++                       wire("mix", "out")};
++    CHECK(engine.loadRig(rig, {}).empty());
++    std::array<float, 129> left{}, right{}, auxLeft{}, auxRight{};
++    for (std::size_t i = 0; i < left.size(); ++i) {
++        left[i] = static_cast<float>(i) / 200;
++        right[i] = -static_cast<float>(i) / 300;
++        auxLeft[i] = .1f;
++        auxRight[i] = -.2f;
++    }
++    const auto originalLeft = left, originalRight = right;
++    const float *main[] = {left.data(), right.data()};
++    const float *aux[] = {auxLeft.data(), auxRight.data()};
++    float *out[] = {right.data(), left.data()};
++    {
++        AllocationProbe probe;
++        const auto mapped = mapBuses({2, 2, 2}, main, aux, out, 129);
++        CHECK(mapped.valid);
++        engine.process(mapped.block());
++    }
++    CHECK(allocationCount == 0);
++    CHECK(deallocationCount == 0);
++    for (std::size_t i = 0; i < left.size(); ++i) {
++        CHECK_NEAR(right[i], 2 * originalLeft[i] - auxLeft[i], 1e-6);
++        CHECK_NEAR(left[i], 2 * originalRight[i] - auxRight[i], 1e-6);
++    }
++}
++
++BESSEL_TEST(host_contract_mono_stereo_explicit_rig_conversion_actual_core, "host_contract") {
++    Engine engine;
++    engine.prepare({48000, 16, 4});
++    auto gain = node("gain", "gain");
++    gain.gain = .5f;
++    RigDocument rig{
++        "host-mono-stereo",
++        {node("in", "input"), gain, node("convert", "mono_to_stereo"), node("out", "output", 2)},
++        {wire("in", "gain"), wire("gain", "convert"), wire("convert", "out")}};
++    CHECK(engine.loadRig(rig, {}).empty());
++    std::array<float, 129> mono{}, right{};
++    for (std::size_t i = 0; i < mono.size(); ++i)
++        mono[i] = static_cast<float>(i) / 200;
++    const auto original = mono;
++    const float *main[] = {mono.data()};
++    float *out[] = {mono.data(), right.data()};
++    {
++        AllocationProbe probe;
++        const auto mapped = mapBuses({1, 2, 0}, main, {}, out, 129);
++        CHECK(mapped.valid);
++        engine.process(mapped.block());
++    }
++    CHECK(allocationCount == 0);
++    CHECK(deallocationCount == 0);
++    for (std::size_t i = 0; i < mono.size(); ++i) {
++        CHECK_NEAR(mono[i], original[i] * .5f, 1e-6);
++        CHECK_NEAR(right[i], original[i] * .5f, 1e-6);
++    }
++}
+--- m3/tests/desktop/host_state_test.cpp
++++ m4/tests/desktop/host_state_test.cpp
+@@ -0,0 +1,281 @@
++#include "HostState.hpp"
++#include "support/allocation_probe.hpp"
++#include "support/test_harness.hpp"
++#include <bit>
++#include <limits>
++
++using namespace bessel;
++using namespace bessel::desktop;
++namespace {
++constexpr std::size_t headerSize = 74;
++constexpr std::size_t coreOffset = headerSize + hostSlotCount * 4 + 4;
++RigPreset preset() {
++    RigPreset p;
++    p.graph.rigId = "host-state-测试";
++    p.graph.nodes = {{"gain", "utility.gain"}};
++    p.controls.baseValues = {{{"gain", "gain"}, .4f}};
++    p.controls.hostSlots = {{0, {"gain", "gain"}, .25f, true, true},
++                            {127, {"gone", "gain"}, .75f, true, false},
++                            {7, {}, .1f, false, false}};
++    return p;
++}
++DawState daw() {
++    auto p = preset();
++    ControlFrame f;
++    f.generation = 42;
++    f.controlRevision = 9;
++    f.lastSequence = 17;
++    f.document = p.controls;
++    f.state.parameters = {{{"gain", "gain"}, .4f, .5f, {}, ControlSource::host}};
++    return makeDawState(p, f, p);
++}
++HostState configured() {
++    HostState s{preset()};
++    s.hostValues.fill(.5f);
++    s.hostValues[7] = .625f;
++    s.hostValues[50] = 0;
++    s.hostValues[51] = 1;
++    return s;
++}
++std::string encode(const HostState &s) {
++    auto result = encodeHostState(s);
++    CHECK(result);
++    return *result.value;
++}
++void u32(std::string &s, std::size_t at, std::uint32_t value) {
++    for (unsigned i = 0; i < 4; ++i)
++        s[at + i] = static_cast<char>((value >> (i * 8)) & 255);
++}
++void resign(std::string &s) { s.replace(10, 64, sha256(std::string_view(s).substr(headerSize))); }
++std::string envelope(const std::string &native, char kind = 'P') {
++    std::string result = "BESSELHS";
++    result += '\1';
++    result += kind;
++    result.append(64, '0');
++    for (float value : defaultHostValues()) {
++        auto at = result.size();
++        result.resize(at + 4);
++        u32(result, at, std::bit_cast<std::uint32_t>(value));
++    }
++    auto at = result.size();
++    result.resize(at + 4);
++    u32(result, at, static_cast<std::uint32_t>(native.size()));
++    result += native;
++    resign(result);
++    return result;
++}
++void rejectsUnchanged(std::string bytes, std::string_view expectedMessage = {}) {
++    auto original = bytes;
++    auto result = decodeHostState(bytes);
++    CHECK(!result);
++    CHECK(!result.diagnostics.empty());
++    if (!expectedMessage.empty())
++        CHECK(result.diagnostics.front().message == expectedMessage);
++    CHECK(bytes == original);
++}
++} // namespace
++
++BESSEL_TEST(host_state_identity_defaults_and_capacity, "host_state") {
++    CHECK(hostSlotCount == 128);
++    for (float value : defaultHostValues())
++        CHECK(value == .5f);
++    CHECK(hostParameterId(0) == "bessel.host.000");
++    CHECK(hostParameterId(9) == "bessel.host.009");
++    CHECK(hostParameterId(10) == "bessel.host.010");
++    CHECK(hostParameterId(127) == "bessel.host.127");
++    CHECK(!hostParameterId(128));
++    CHECK(!hostParameterId(std::numeric_limits<std::uint32_t>::max()));
++}
++BESSEL_TEST(host_state_configured_roundtrip_exact_native_and_canonical_values, "host_state") {
++    auto s = configured();
++    const auto nativeBefore = encodePreset(std::get<RigPreset>(s.core));
++    CHECK(nativeBefore);
++    auto originalValues = s.hostValues;
++    auto bytes = encode(s);
++    CHECK(bytes.substr(0, 8) == "BESSELHS");
++    CHECK(bytes[8] == 1);
++    CHECK(bytes[9] == 'P');
++    CHECK(bytes.substr(10, 64) == sha256(std::string_view(bytes).substr(headerSize)));
++    CHECK(bytes.substr(coreOffset) == *nativeBefore.value);
++    CHECK(bytes.size() == coreOffset + nativeBefore.value->size());
++    CHECK(static_cast<unsigned char>(bytes[headerSize + 2]) == 0x80);
++    CHECK(static_cast<unsigned char>(bytes[headerSize + 3]) == 0x3e); // float .25 LE
++    auto decoded = decodeHostState(bytes);
++    CHECK(decoded);
++    CHECK(std::holds_alternative<RigPreset>(decoded.value->core));
++    CHECK(decoded.value->hostValues[0] == .25f);
++    CHECK(decoded.value->hostValues[127] == .75f);
++    CHECK(decoded.value->hostValues[7] == .625f);
++    CHECK(decoded.value->hostValues[50] == 0);
++    CHECK(decoded.value->hostValues[51] == 1);
++    CHECK(encode(*decoded.value) == bytes);
++    CHECK(s.hostValues == originalValues);
++    CHECK(encodePreset(std::get<RigPreset>(s.core)).value == nativeBefore.value);
++}
++BESSEL_TEST(host_state_applied_roundtrip_preserves_generation_and_recovery, "host_state") {
++    HostState s{daw()};
++    auto nativeBefore = encodeDawState(std::get<DawState>(s.core));
++    CHECK(nativeBefore);
++    auto originalValues = s.hostValues;
++    auto bytes = encode(s);
++    CHECK(bytes[9] == 'D');
++    CHECK(bytes.substr(coreOffset) == *nativeBefore.value);
++    auto decoded = decodeHostState(bytes);
++    CHECK(decoded);
++    CHECK(std::holds_alternative<DawState>(decoded.value->core));
++    const auto &d = std::get<DawState>(decoded.value->core);
++    CHECK(d.applied.generation == 42);
++    CHECK(d.applied.controlRevision == 9);
++    CHECK(d.applied.lastSequence == 17);
++    CHECK(d.recoveryDraft);
++    CHECK(decoded.value->hostValues[127] == .75f);
++    CHECK(encode(*decoded.value) == bytes);
++    CHECK(s.hostValues == originalValues);
++    CHECK(encodeDawState(std::get<DawState>(s.core)).value == nativeBefore.value);
++}
++BESSEL_TEST(host_state_sticky_invalid_aliases_remain_independent, "host_state") {
++    auto s = configured();
++    auto &p = std::get<RigPreset>(s.core);
++    p.controls.hostSlots.push_back({126, {"gone", "gain"}, .125f, true, false});
++    auto bytes = encode(s);
++    auto decoded = decodeHostState(bytes);
++    CHECK(decoded);
++    CHECK(decoded.value->hostValues[126] == .125f);
++    CHECK(decoded.value->hostValues[127] == .75f);
++    CHECK(std::get<RigPreset>(decoded.value->core).controls.hostSlots.size() == 4);
++}
++BESSEL_TEST(host_state_invalid_host_floats_reject_even_bound_and_preserve_input, "host_state") {
++    for (float invalid :
++         {-0.001f, 1.001f, std::numeric_limits<float>::infinity(),
++          -std::numeric_limits<float>::infinity(), std::numeric_limits<float>::quiet_NaN()}) {
++        for (std::size_t slot : {0u, 7u, 127u}) {
++            auto s = configured();
++            s.hostValues[slot] = invalid;
++            auto bits = std::bit_cast<std::uint32_t>(s.hostValues[slot]);
++            auto nativeBefore = encodePreset(std::get<RigPreset>(s.core));
++            auto result = encodeHostState(s);
++            CHECK(!result);
++            CHECK(!result.diagnostics.empty());
++            CHECK(std::bit_cast<std::uint32_t>(s.hostValues[slot]) == bits);
++            CHECK(encodePreset(std::get<RigPreset>(s.core)).value == nativeBefore.value);
++            auto bytes = encode(configured());
++            u32(bytes, headerSize + slot * 4, bits);
++            resign(bytes);
++            rejectsUnchanged(bytes);
++        }
++    }
++}
++BESSEL_TEST(host_state_adapter_capacity_rejects_occupied_and_unoccupied_core_slots, "host_state") {
++    for (bool occupied : {false, true}) {
++        auto p = preset();
++        p.controls.hostSlots = {{128, {"gain", "gain"}, .5f, occupied, false}};
++        CHECK(encodePreset(p)); // Native codec has a different capacity contract.
++        auto nativeBefore = encodePreset(p).value;
++        CHECK(!encodeHostState(HostState{p}));
++        CHECK(encodePreset(p).value == nativeBefore);
++        rejectsUnchanged(envelope(*nativeBefore), "core host slot exceeds adapter capacity");
++        auto d = daw();
++        d.committed.controls = p.controls;
++        d.applied.document = p.controls;
++        auto nativeDaw = encodeDawState(d);
++        CHECK(nativeDaw);
++        CHECK(!encodeHostState(HostState{d}));
++        rejectsUnchanged(envelope(*nativeDaw.value, 'D'),
++                         "core host slot exceeds adapter capacity");
++    }
++}
++BESSEL_TEST(host_state_rechecksummed_bound_value_contradictions_reject, "host_state") {
++    for (const auto &state : {configured(), HostState{daw()}}) {
++        for (std::size_t slot : {0u, 127u}) {
++            auto bytes = encode(state);
++            u32(bytes, headerSize + slot * 4, std::bit_cast<std::uint32_t>(.5f));
++            resign(bytes);
++            rejectsUnchanged(bytes, "host value contradicts occupied core slot");
++        }
++    }
++}
++BESSEL_TEST(host_state_envelope_header_integrity_truncation_and_trailing_reject, "host_state") {
++    auto bytes = encode(configured());
++    for (std::size_t at : {0u, 7u, 8u, 9u, 10u, 73u, 75u, 590u}) {
++        auto bad = bytes;
++        bad[at] ^= 0x40;
++        rejectsUnchanged(bad);
++    }
++    auto uppercaseHash = bytes;
++    uppercaseHash.replace(10, 64, std::string(64, 'A'));
++    rejectsUnchanged(uppercaseHash);
++    for (std::size_t count : {0u, 8u, 74u, 589u})
++        rejectsUnchanged(bytes.substr(0, count));
++    rejectsUnchanged(bytes.substr(0, bytes.size() - 1));
++    auto trailing = bytes + 'x';
++    resign(trailing);
++    rejectsUnchanged(trailing);
++    rejectsUnchanged(*encodePreset(preset()).value);
++}
++BESSEL_TEST(host_state_core_length_and_envelope_size_bounds_reject, "host_state") {
++    auto bytes = encode(configured());
++    for (auto count :
++         {0u, 1u, static_cast<unsigned>(maxStateBytes + 1), std::numeric_limits<unsigned>::max()}) {
++        auto bad = bytes;
++        u32(bad, coreOffset - 4, count);
++        resign(bad);
++        rejectsUnchanged(bad);
++    }
++    auto tooLarge = std::string(coreOffset + maxStateBytes + 1, 'x');
++    rejectsUnchanged(tooLarge);
++}
++BESSEL_TEST(host_state_native_schema_utf8_duplicates_and_daw_coherence_reject, "host_state") {
++    for (unsigned badKind = 0; badKind < 4; ++badKind) {
++        auto p = preset();
++        if (badKind == 0)
++            p.schemaVersion = 2;
++        if (badKind == 1)
++            p.graph.rigId = "\xff";
++        if (badKind == 2)
++            p.graph.nodes.push_back(p.graph.nodes.front());
++        if (badKind == 3)
++            p.controls.hostSlots.push_back(p.controls.hostSlots.front());
++        CHECK(!encodeHostState(HostState{p}));
++    }
++    auto d = daw();
++    d.applied.document.hostSlots[0].normalizedValue = .1f;
++    CHECK(!encodeHostState(HostState{d}));
++    CHECK(d.applied.document.hostSlots[0].normalizedValue == .1f);
++    auto s = configured();
++    std::get<RigPreset>(s.core).controls.macros.resize(maxStateItems + 1);
++    CHECK(!encodeHostState(s));
++}
++BESSEL_TEST(host_state_rechecksummed_native_version_schema_and_count_reject, "host_state") {
++    auto native = *encodePreset(preset()).value;
++    for (auto at : {9u, 74u}) {
++        auto bad = native;
++        bad[at] = 2;
++        if (at == 74)
++            resign(bad);
++        rejectsUnchanged(envelope(bad),
++                         at == 9 ? "unsupported codec version or kind"
++                                 : "unsupported preset schema (only 1; no implicit migration)");
++    }
++    auto badCount = native;
++    u32(badCount, 82 + preset().graph.rigId.size(), 0xffffffff);
++    resign(badCount);
++    rejectsUnchanged(envelope(badCount), "item budget exceeded");
++    auto wrongKind = encode(configured());
++    wrongKind[9] = 'D';
++    rejectsUnchanged(wrongKind);
++}
++BESSEL_TEST(host_state_invalid_checksum_and_length_do_not_allocate_core_payload, "host_state") {
++    auto bytes = encode(configured());
++    bytes.append(100000, 'x');
++    struct AllocationLimit {
++        AllocationLimit() { bessel::test::rejectAllocationsAtOrAbove = 4096; }
++        ~AllocationLimit() { bessel::test::rejectAllocationsAtOrAbove = 0; }
++    } limit;
++    auto checksumFailure = decodeHostState(bytes);
++    CHECK(!checksumFailure);
++    CHECK(checksumFailure.diagnostics.front().message == "host state checksum mismatch");
++    resign(bytes);
++    auto lengthFailure = decodeHostState(bytes);
++    CHECK(!lengthFailure);
++    CHECK(lengthFailure.diagnostics.front().message == "invalid core state length");
++}
+--- m3/tests/desktop/device_session_test.cpp
++++ m4/tests/desktop/device_session_test.cpp
+@@ -0,0 +1,228 @@
++#include "bessel/desktop/device_session.hpp"
++#include "support/test_harness.hpp"
++
++#include <functional>
++#include <limits>
++#include <type_traits>
++
++using namespace bessel::desktop;
++namespace {
++// Fake only at the device boundary: these events are not real-device qualification.
++struct Backend final : DeviceBackend {
++    std::vector<std::string> events;
++    std::string openError, startError;
++    int openThrow{}, startThrow{};
++    DeviceSettings opened;
++    std::function<void()> onOpen, onStart;
++    std::string open(const DeviceSettings &settings) override {
++        events.push_back("open");
++        opened = settings;
++        if (onOpen)
++            onOpen();
++        if (openThrow == 1)
++            throw std::runtime_error("open exception");
++        if (openThrow == 2)
++            throw 42;
++        return openError;
++    }
++    std::string start() override {
++        events.push_back("start");
++        if (onStart)
++            onStart();
++        if (startThrow == 1)
++            throw std::runtime_error("start exception");
++        if (startThrow == 2)
++            throw 42;
++        return startError;
++    }
++    void stop() noexcept override { events.push_back("stop"); }
++    void close() noexcept override { events.push_back("close"); }
++};
++bool same(const DeviceSettings &a, const DeviceSettings &b) {
++    return a.inputName == b.inputName && a.outputName == b.outputName &&
++           a.sampleRate == b.sampleRate && a.bufferFrames == b.bufferFrames &&
++           a.inputChannels == b.inputChannels && a.outputChannels == b.outputChannels;
++}
++} // namespace
++
++static_assert(!std::is_copy_constructible_v<DeviceSession>);
++static_assert(!std::is_move_constructible_v<DeviceSession>);
++static_assert(std::is_nothrow_destructible_v<DeviceSession>);
++
++BESSEL_TEST(device_session_default_closed_and_unconfigured, "device_session") {
++    Backend backend;
++    {
++        DeviceSession session(backend);
++        CHECK(session.state() == DeviceSessionState::closed);
++        CHECK(session.error().empty());
++        CHECK(!session.enable());
++        session.disable();
++        CHECK(session.state() == DeviceSessionState::closed);
++    }
++    CHECK(backend.events.empty());
++}
++
++BESSEL_TEST(device_session_configuration_boundaries, "device_session") {
++    Backend backend;
++    DeviceSession session(backend);
++    for (double rate : {8000.0, 384000.0})
++        for (std::uint32_t frames : {1u, 1048576u})
++            for (auto channels : {std::pair{1u, 1u}, {1u, 2u}, {2u, 2u}}) {
++                DeviceSettings config{std::string(1024, 'i'), "", rate, frames, channels.first,
++                                      channels.second};
++                CHECK(session.configure(config));
++                CHECK(same(session.settings(), config));
++                CHECK(session.state() == DeviceSessionState::configured);
++                config.inputName = "caller mutation";
++                CHECK(session.settings().inputName.size() == 1024);
++            }
++    const auto saved = session.settings();
++    const auto reject = [&](DeviceSettings invalid) {
++        CHECK(!session.configure(invalid));
++        CHECK(same(session.settings(), saved));
++        CHECK(session.state() == DeviceSessionState::configured);
++        CHECK(session.error().empty());
++    };
++    for (double rate :
++         {7999.0, 384001.0, std::numeric_limits<double>::infinity(),
++          -std::numeric_limits<double>::infinity(), std::numeric_limits<double>::quiet_NaN()}) {
++        auto bad = saved;
++        bad.sampleRate = rate;
++        reject(bad);
++    }
++    for (auto frames : {0u, 1048577u, std::numeric_limits<unsigned>::max()}) {
++        auto bad = saved;
++        bad.bufferFrames = frames;
++        reject(bad);
++    }
++    for (std::uint32_t in = 0; in <= 4; ++in)
++        for (std::uint32_t out = 0; out <= 4; ++out) {
++            if ((in == 1 && (out == 1 || out == 2)) || (in == 2 && out == 2))
++                continue;
++            auto bad = saved;
++            bad.inputChannels = in;
++            bad.outputChannels = out;
++            reject(bad);
++        }
++    for (bool input : {false, true})
++        for (const auto &name : {std::string(1025, 'x'), std::string("a\0b", 3)}) {
++            auto bad = saved;
++            (input ? bad.inputName : bad.outputName) = name;
++            reject(bad);
++        }
++    CHECK(backend.events.empty());
++}
++
++BESSEL_TEST(device_session_enable_disable_order_and_reentry_gate, "device_session") {
++    Backend backend;
++    DeviceSession session(backend);
++    const DeviceSettings config{"input", "output", 96000, 512, 1, 2};
++    CHECK(session.configure(config));
++    backend.onOpen = [&] {
++        CHECK(session.state() == DeviceSessionState::opening);
++        CHECK(!session.configure({}));
++        CHECK(!session.enable());
++        CHECK(same(session.settings(), config));
++    };
++    backend.onStart = [&] { CHECK(session.state() == DeviceSessionState::opening); };
++    CHECK(session.enable());
++    CHECK(session.state() == DeviceSessionState::active);
++    CHECK(same(backend.opened, config));
++    CHECK(session.enable());
++    CHECK(!session.configure({}));
++    CHECK(backend.events == std::vector<std::string>({"open", "start"}));
++    session.disable();
++    session.disable();
++    CHECK(session.state() == DeviceSessionState::configured);
++    CHECK(same(session.settings(), config));
++    CHECK(session.error().empty());
++    CHECK(backend.events == std::vector<std::string>({"open", "start", "stop", "close"}));
++    CHECK(session.enable());
++}
++
++BESSEL_TEST(device_session_failure_cleanup_diagnostics_and_retry, "device_session") {
++    for (int failure = 0; failure < 6; ++failure) {
++        Backend backend;
++        if (failure == 0)
++            backend.openError = "open rejected";
++        if (failure == 1)
++            backend.startError = "start rejected";
++        if (failure == 2)
++            backend.openThrow = 1;
++        if (failure == 3)
++            backend.startThrow = 1;
++        if (failure == 4)
++            backend.openThrow = 2;
++        if (failure == 5)
++            backend.startThrow = 2;
++        DeviceSession session(backend);
++        CHECK(session.configure({}));
++        CHECK(!session.enable());
++        CHECK(session.state() == DeviceSessionState::error);
++        CHECK(!session.error().empty());
++        if (failure == 0)
++            CHECK(session.error().find("open rejected") != std::string::npos);
++        if (failure == 1)
++            CHECK(session.error().find("start rejected") != std::string::npos);
++        if (failure == 2)
++            CHECK(session.error().find("open exception") != std::string::npos);
++        if (failure == 3)
++            CHECK(session.error().find("start exception") != std::string::npos);
++        const bool failedOpen = failure == 0 || failure == 2 || failure == 4;
++        CHECK(backend.events == (failedOpen
++                                     ? std::vector<std::string>{"open", "stop", "close"}
++                                     : std::vector<std::string>{"open", "start", "stop", "close"}));
++        const auto savedError = session.error();
++        auto invalid = session.settings();
++        invalid.bufferFrames = 0;
++        CHECK(!session.configure(invalid));
++        CHECK(session.state() == DeviceSessionState::error && session.error() == savedError);
++        backend.events.clear();
++        backend.openError.clear();
++        backend.startError.clear();
++        backend.openThrow = backend.startThrow = 0;
++        CHECK(session.enable());
++        CHECK(session.error().empty());
++        CHECK(session.state() == DeviceSessionState::active);
++        session.disable();
++        CHECK(backend.events == std::vector<std::string>({"open", "start", "stop", "close"}));
++    }
++}
++
++BESSEL_TEST(device_session_failed_attempt_disable_and_reconfigure, "device_session") {
++    Backend backend;
++    DeviceSession session(backend);
++    CHECK(session.configure({}));
++    backend.openError = "failure";
++    CHECK(!session.enable());
++    auto events = backend.events;
++    session.disable();
++    CHECK(backend.events == events);
++    CHECK(session.state() == DeviceSessionState::configured && session.error().empty());
++    CHECK(!session.enable());
++    CHECK(session.configure({"replacement", ""}));
++    CHECK(session.state() == DeviceSessionState::configured && session.error().empty());
++}
++
++BESSEL_TEST(device_session_destructor_only_cleans_owned_attempt, "device_session") {
++    Backend backend;
++    {
++        DeviceSession session(backend);
++        CHECK(session.configure({}));
++    }
++    CHECK(backend.events.empty());
++    {
++        DeviceSession session(backend);
++        CHECK(session.configure({}));
++        CHECK(session.enable());
++    }
++    CHECK(backend.events == std::vector<std::string>({"open", "start", "stop", "close"}));
++    backend.events.clear();
++    backend.startError = "failure";
++    {
++        DeviceSession session(backend);
++        CHECK(session.configure({}));
++        CHECK(!session.enable());
++    }
++    CHECK(backend.events == std::vector<std::string>({"open", "start", "stop", "close"}));
++}
+--- m3/tests/desktop/juce_processor_test.cpp
++++ m4/tests/desktop/juce_processor_test.cpp
+@@ -0,0 +1,474 @@
++#include "BesselProcessor.hpp"
++#include "HostState.hpp"
++#include "support/test_modules.hpp"
++#include "support/allocation_probe.hpp"
++#include "bessel/engine/realtime_guard.hpp"
++#include "bessel/control/control_runtime.hpp"
++#include <atomic>
++#include <thread>
++#include <chrono>
++#include <limits>
++using namespace bessel;
++using namespace bessel::desktop;
++using namespace bessel::test;
++namespace {
++void fill(juce::AudioBuffer<float> &b, float value = .25f) {
++    for (int c = 0; c < b.getNumChannels(); ++c)
++        std::fill_n(b.getWritePointer(c), b.getNumSamples(), value);
++}
++void output(const juce::AudioBuffer<float> &, float);
++namespace {
++RigPreset desktopRig(std::uint32_t inputs = 2, std::uint32_t outputs = 2) {
++    RigPreset p;
++    p.graph.rigId = "desktop-test";
++    p.graph.nodes = {{"in", "utility.input", inputs},
++                     {"g", "utility.gain", inputs},
++                     {"out", "utility.output", outputs}};
++    p.graph.connections = {{"in", "out", "g", "in"}};
++    if (inputs != outputs) {
++        p.graph.nodes.push_back({"convert", "utility.mono_to_stereo"});
++        p.graph.connections.push_back({"g", "out", "convert", "in"});
++        p.graph.connections.push_back({"convert", "out", "out", "in"});
++    } else
++        p.graph.connections.push_back({"g", "out", "out", "in"});
++    p.controls.baseValues = {{{"g", "gain"}, 1}};
++    p.controls.hostSlots = {{0, {"g", "gain"}, .53125f}};
++    return p;
++}
++juce::MemoryBlock chunk(const HostState &state) {
++    auto bytes = encodeHostState(state);
++    CHECK(bytes);
++    return {bytes.value->data(), bytes.value->size()};
++}
++void restore(BesselProcessor &p, const HostState &state) {
++    auto bytes = chunk(state);
++    p.setStateInformation(bytes.getData(), static_cast<int>(bytes.getSize()));
++    CHECK(p.lastError().empty());
++}
++HostState savedState(BesselProcessor &p) {
++    juce::MemoryBlock bytes;
++    p.getStateInformation(bytes);
++    CHECK(bytes.getSize() > 0);
++    auto state = decodeHostState({static_cast<const char *>(bytes.getData()), bytes.getSize()});
++    CHECK(state);
++    return std::move(*state.value);
++}
++void tick(BesselProcessor &p, juce::AudioBuffer<float> &b, float value = .25f) {
++    fill(b, value);
++    juce::MidiBuffer midi;
++    p.processBlock(b, midi);
++}
++void layout(BesselProcessor &p, int inputs, int outputs, int aux = 0) {
++    auto buses = p.getBusesLayout();
++    buses.inputBuses.set(0, juce::AudioChannelSet::canonicalChannelSet(inputs));
++    buses.inputBuses.set(1, juce::AudioChannelSet::canonicalChannelSet(aux));
++    buses.outputBuses.set(0, juce::AudioChannelSet::canonicalChannelSet(outputs));
++    CHECK(p.setBusesLayout(buses));
++}
++HostState complexDaw() {
++    auto p = desktopRig();
++    p.graph.nodes.push_back({"h", "utility.gain", 2});
++    p.graph.connections = {
++        {"in", "out", "g", "in"}, {"g", "out", "h", "in"}, {"h", "out", "out", "in"}};
++    p.controls.scenes = {{"A", {{{"h", "gain"}, 1}}, {}}, {"B", {{{"h", "gain"}, .8f}}, {}}};
++    p.controls.defaultScene = "A";
++    p.controls.macros = {{"level", {{{"h", "gain"}, 0, 2, 1}}}};
++    p.controls.stomps = {{"boost", {{{"g", "bypass"}, 1}}, true}};
++    p.controls.hostSlots[0].normalizedValue = .515625f;
++    auto control = compileControl(p, makeBuiltinCatalog(p));
++    CHECK(control);
++    control.control->activate(11, nullptr);
++    ControlCommand command;
++    command.generation = 11;
++    command.sequence = 1;
++    command.kind = ControlCommandKind::scene;
++    command.id = "B";
++    CHECK(control.control->apply(command) == ControlOutcome::applied);
++    command.sequence = 2;
++    command.kind = ControlCommandKind::macro;
++    command.id = "level";
++    command.value = .2f;
++    CHECK(control.control->apply(command) == ControlOutcome::applied);
++    command.sequence = 3;
++    command.kind = ControlCommandKind::stomp;
++    command.id = "boost";
++    command.value = 1;
++    CHECK(control.control->apply(command) == ControlOutcome::applied);
++    control.control->publish();
++    auto frame = control.control->snapshot();
++    CHECK(frame);
++    auto daw = makeDawState(p, *frame);
++    auto draft = p;
++    draft.graph.rigId = "unapplied-recovery";
++    daw.recoveryDraft = std::move(draft);
++    HostState result{std::move(daw)};
++    result.hostValues[127] = .83f;
++    return result;
++}
++} // namespace
++
++BESSEL_TEST(juce_processor_layouts_aux_and_reprepare, "juce_processor") {
++    for (auto sizes : {std::pair{1, 1}, std::pair{1, 2}, std::pair{2, 2}}) {
++        BesselProcessor p;
++        layout(p, sizes.first, sizes.second);
++        p.prepareToPlay(48000, 16);
++        CHECK(p.lastError().empty());
++        juce::AudioBuffer<float> b(sizes.second, 257);
++        tick(p, b);
++        output(b, .25f);
++        p.releaseResources();
++        p.prepareToPlay(96000, 31);
++        CHECK(p.lastError().empty());
++        tick(p, b);
++        output(b, .25f);
++    }
++    BesselProcessor p;
++    layout(p, 2, 2, 2);
++    auto rig = desktopRig();
++    rig.graph.nodes.push_back({"aux", "utility.input", 2, 2});
++    rig.graph.nodes.push_back({"mix", "utility.merge", 2});
++    rig.graph.nodes.back().mixGains = {2, -1};
++    rig.graph.connections = {{"in", "out", "g", "in"},
++                             {"g", "out", "mix", "a"},
++                             {"aux", "out", "mix", "b"},
++                             {"mix", "out", "out", "in"}};
++    restore(p, HostState{rig});
++    p.prepareToPlay(48000, 16);
++    CHECK(p.lastError().empty());
++    juce::AudioBuffer<float> b(4, 129);
++    fill(b, .25f);
++    std::fill_n(b.getWritePointer(2), 129, .1f);
++    std::fill_n(b.getWritePointer(3), 129, .2f);
++    juce::MidiBuffer midi;
++    {
++        AllocationProbe probe;
++        p.processBlock(b, midi);
++    }
++    CHECK(allocationCount == 0);
++    CHECK(deallocationCount == 0);
++    for (int f = 0; f < 129; ++f) {
++        CHECK_NEAR(b.getSample(0, f), .4f, 1e-6);
++        CHECK_NEAR(b.getSample(1, f), .3f, 1e-6);
++    }
++}
++BESSEL_TEST(juce_processor_running_restore_and_post_restore_host_wins, "juce_processor") {
++    BesselProcessor source;
++    source.prepareToPlay(48000, 16);
++    source.getParameters()[0]->setValue(.515625f);
++    juce::AudioBuffer<float> b(2, 128);
++    tick(source, b);
++    tick(source, b);
++    output(b, .125f);
++    auto state = savedState(source);
++    BesselProcessor p;
++    p.prepareToPlay(48000, 16);
++    tick(p, b);
++    output(b, .25f);
++    restore(p, state);
++    tick(p, b);
++    output(b, 0); // committing/settling block is explicitly muted
++    tick(p, b);
++    output(b, .125f);
++    CHECK_NEAR(p.getParameters()[0]->getValue(), .515625f, 1e-7);
++    p.getParameters()[0]->setValue(.5078125f); // .25 gain, after restoration
++    tick(p, b);
++    tick(p, b);
++    output(b, .0625f);
++    CHECK_NEAR(p.readAppliedState()->applied.document.hostSlots[0].normalizedValue, .5078125f,
++               1e-7);
++}
++BESSEL_TEST(juce_processor_preprepare_automation_after_restore_wins, "juce_processor") {
++    BesselProcessor source;
++    source.prepareToPlay(48000, 128);
++    auto state = savedState(source);
++    BesselProcessor p;
++    restore(p, state);
++    p.getParameters()[0]->setValue(.5078125f);
++    p.prepareToPlay(48000, 16);
++    CHECK(p.lastError().empty());
++    juce::AudioBuffer<float> b(2, 128);
++    tick(p, b);
++    tick(p, b);
++    output(b, .0625f);
++    CHECK_NEAR(p.getParameters()[0]->getValue(), .5078125f, 1e-7);
++}
++BESSEL_TEST(juce_processor_scene_macro_stomp_and_recovery_are_exact, "juce_processor") {
++    auto state = complexDaw();
++    for (bool running : {false, true}) {
++        BesselProcessor p;
++        if (running)
++            p.prepareToPlay(48000, 16);
++        restore(p, state);
++        if (!running)
++            p.prepareToPlay(48000, 16);
++        CHECK(p.lastError().empty());
++        juce::AudioBuffer<float> b(2, 128);
++        tick(p, b);
++        if (running) {
++            output(b, 0);
++            tick(p, b);
++        }
++        output(b, .1f);
++        const auto read = p.readAppliedState();
++        CHECK(read);
++        CHECK(read->committed.graph.rigId == "desktop-test");
++        CHECK(read->applied.state.sceneId == "B");
++        CHECK(read->applied.state.macros[0].hasValue);
++        CHECK_NEAR(read->applied.state.macros[0].position, .2f, 1e-7);
++        CHECK(read->applied.state.stomps[0].active);
++        CHECK_NEAR(p.getParameters()[127]->getValue(), .83f, 1e-7);
++        auto saved = savedState(p);
++        CHECK(std::get<DawState>(saved.core).committed.graph.rigId != "unapplied-recovery");
++    }
++}
++BESSEL_TEST(juce_processor_latency_and_runtime_change_rejection, "juce_processor") {
++    auto rig = desktopRig();
++    rig.graph.nodes.push_back({"lat", "utility.latency", 2});
++    rig.graph.nodes.back().algorithmLatencyFrames = 17;
++    rig.graph.connections = {
++        {"in", "out", "g", "in"}, {"g", "out", "lat", "in"}, {"lat", "out", "out", "in"}};
++    BesselProcessor p;
++    restore(p, HostState{rig});
++    p.prepareToPlay(48000, 16);
++    CHECK(p.lastError().empty());
++    CHECK(p.getLatencySamples() == 17);
++    juce::AudioBuffer<float> b(2, 128);
++    b.clear();
++    b.setSample(0, 0, 1);
++    b.setSample(1, 0, 1);
++    juce::MidiBuffer midi;
++    p.processBlock(b, midi);
++    for (int c = 0; c < 2; ++c)
++        for (int f = 0; f < 128; ++f)
++            CHECK_NEAR(b.getSample(c, f), f == 17 ? 1 : 0, 1e-6);
++    auto result = p.loadPreset(desktopRig());
++    CHECK(result.outcome != RequestOutcome::accepted);
++    CHECK(!p.lastError().empty());
++    CHECK(p.getLatencySamples() == 17);
++    tick(p, b);
++    CHECK_NEAR(b.getSample(0, 127), .25f, 1e-6);
++}
++BESSEL_TEST(juce_processor_live_tail_tracks_actual_applied_plan, "juce_processor") {
++    BesselProcessor p;
++    p.prepareToPlay(48000, 16);
++    CHECK(p.getTailLengthSeconds() == 0);
++    auto rig = desktopRig();
++    rig.graph.nodes.push_back({"delay", "utility.delay", 2});
++    rig.graph.nodes.back().delayFrames = 240;
++    rig.graph.connections = {
++        {"in", "out", "g", "in"}, {"g", "out", "delay", "in"}, {"delay", "out", "out", "in"}};
++    CHECK(p.loadPreset(rig).outcome == RequestOutcome::accepted);
++    CHECK(p.getTailLengthSeconds() == 0); // candidate has not been applied
++    juce::AudioBuffer<float> b(2, 128);
++    tick(p, b);
++    CHECK_NEAR(p.getTailLengthSeconds(), 240.0 / 48000, 1e-12);
++}
++BESSEL_TEST(juce_processor_corruption_and_bad_assets_keep_old_audio, "juce_processor") {
++    BesselProcessor p;
++    p.prepareToPlay(48000, 16);
++    p.getParameters()[0]->setValue(.515625f);
++    juce::AudioBuffer<float> b(2, 128);
++    tick(p, b);
++    tick(p, b);
++    output(b, .125f);
++    auto original = savedState(p);
++    auto bytes = chunk(original);
++    static_cast<char *>(bytes.getData())[8] = 99;
++    p.setStateInformation(bytes.getData(), static_cast<int>(bytes.getSize()));
++    CHECK(!p.lastError().empty());
++    tick(p, b);
++    output(b, .125f);
++    auto rig = desktopRig();
++    rig.assets = {{"g", "/bessel-nonexistent-test-asset", std::string(64, 'a')}};
++    auto bad = chunk(HostState{rig});
++    p.setStateInformation(bad.getData(), static_cast<int>(bad.getSize()));
++    CHECK(!p.lastError().empty());
++    tick(p, b);
++    output(b, .125f);
++    CHECK_NEAR(p.getParameters()[0]->getValue(), .515625f, 1e-7);
++    auto unknown = desktopRig();
++    unknown.graph.nodes[1].typeId = "unknown.module";
++    CHECK(p.loadPreset(unknown).outcome != RequestOutcome::accepted);
++    tick(p, b);
++    output(b, .125f);
++}
++BESSEL_TEST(juce_processor_zero_frame_does_not_consume_host_automation, "juce_processor") {
++    BesselProcessor p;
++    p.prepareToPlay(48000, 16);
++    p.getParameters()[0]->setValue(.5078125f);
++    juce::AudioBuffer<float> zero(2, 0);
++    juce::MidiBuffer midi;
++    p.processBlock(zero, midi);
++    CHECK_NEAR(p.readAppliedState()->applied.document.hostSlots[0].normalizedValue, .53125f, 1e-7);
++    juce::AudioBuffer<float> b(2, 129);
++    tick(p, b);
++    CHECK_NEAR(b.getSample(0, 128), .0625f, 1e-6);
++}
++void output(const juce::AudioBuffer<float> &b, float value) {
++    for (int c = 0; c < b.getNumChannels(); ++c)
++        for (int f = 0; f < b.getNumSamples(); ++f)
++            CHECK_NEAR(b.getSample(c, f), value, 1e-6);
++}
++} // namespace
++BESSEL_TEST(juce_processor_identity_and_default_audio, "juce_processor") {
++    BesselProcessor p;
++    CHECK(p.getParameters().size() == 128);
++    CHECK(!p.hasEditor());
++    CHECK(p.createEditor() == nullptr);
++    for (int i = 0; i < 128; ++i) {
++        auto *parameter = dynamic_cast<juce::AudioProcessorParameterWithID *>(p.getParameters()[i]);
++        CHECK(parameter);
++        CHECK(parameter->paramID.toStdString() == *hostParameterId(i));
++        CHECK(parameter->getVersionHint() == 1);
++    }
++    p.prepareToPlay(48000, 16);
++    CHECK(p.lastError().empty());
++    juce::AudioBuffer<float> b(2, 129);
++    juce::MidiBuffer midi;
++    fill(b);
++    p.processBlock(b, midi);
++    output(b, .25f);
++}
++
++BESSEL_TEST(juce_processor_pending_preset_saves_committed_sound_and_draft, "juce_processor") {
++    BesselProcessor p;
++    p.prepareToPlay(48000, 16);
++    auto pending = desktopRig();
++    pending.graph.rigId = "pending-desktop";
++    pending.controls.hostSlots[0].normalizedValue = .515625f;
++    CHECK(p.loadPreset(pending, RigLoadMode::replaceRig, true).outcome == RequestOutcome::accepted);
++    const auto state = savedState(p);
++    const auto &daw = std::get<DawState>(state.core);
++    CHECK(daw.committed.graph.rigId == "bessel.desktop.default");
++    CHECK(daw.recoveryDraft);
++    CHECK(daw.recoveryDraft->graph.rigId == "pending-desktop");
++    BesselProcessor restored;
++    restore(restored, state);
++    restored.prepareToPlay(48000, 16);
++    CHECK(restored.lastError().empty());
++    juce::AudioBuffer<float> b(2, 128);
++    tick(restored, b);
++    output(b, .25f);
++    tick(p, b);
++    tick(p, b);
++    output(b, .125f);
++}
++
++BESSEL_TEST(juce_processor_concurrent_audio_state_and_restore_join_before_release,
++            "juce_processor") {
++    BesselProcessor p;
++    p.prepareToPlay(48000, 31);
++    CHECK(p.lastError().empty());
++    const auto original = savedState(p);
++    std::atomic<std::uint64_t> callbacks{};
++    std::atomic<bool> invalid{}, allocated{};
++    std::jthread audio([&](std::stop_token stop) {
++        juce::AudioBuffer<float> b(2, 31);
++        juce::MidiBuffer midi;
++        AllocationProbe probe;
++        while (!stop.stop_requested()) {
++            fill(b, .25f);
++            p.processBlock(b, midi);
++            for (int c = 0; c < 2; ++c)
++                for (int f = 0; f < 31; ++f) {
++                    const auto value = b.getSample(c, f);
++                    if (!std::isfinite(value) || value < 0 || value > .250001f)
++                        invalid.store(true);
++                }
++            callbacks.fetch_add(1, std::memory_order_release);
++        }
++        allocated.store(allocationCount != 0 || deallocationCount != 0, std::memory_order_release);
++    });
++    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
++    while (callbacks.load(std::memory_order_acquire) < 10 &&
++           std::chrono::steady_clock::now() < deadline)
++        std::this_thread::yield();
++    CHECK(callbacks.load() >= 10);
++    for (int i = 0; i < 40; ++i) {
++        p.getParameters()[0]->setValue(i % 2 ? .515625f : .53125f);
++        auto state = savedState(p);
++        CHECK(std::holds_alternative<DawState>(state.core));
++        if (i % 4 == 0)
++            restore(p, original);
++    }
++    audio.request_stop();
++    audio.join();
++    CHECK(!invalid.load());
++    CHECK(!allocated.load());
++    CHECK(callbacks.load() >= 10);
++    p.releaseResources();
++    p.prepareToPlay(96000, 16);
++    CHECK(p.lastError().empty());
++}
++
++BESSEL_TEST(juce_processor_parameter_invalid_values_are_safe_and_bounded, "juce_processor") {
++    BesselProcessor p;
++    auto *slot = p.getParameters()[127];
++    CHECK(slot->getValue() == .5f);
++    {
++        AllocationProbe probe;
++        slot->setValue(std::numeric_limits<float>::quiet_NaN());
++        slot->setValue(std::numeric_limits<float>::infinity());
++    }
++    CHECK(allocationCount == 0);
++    CHECK(deallocationCount == 0);
++    CHECK(slot->getValue() == .5f);
++    slot->setValue(-1);
++    CHECK(slot->getValue() == 0);
++    slot->setValue(2);
++    CHECK(slot->getValue() == 1);
++}
++BESSEL_TEST(juce_processor_configured_and_editorless_restore, "juce_processor") {
++    BesselProcessor p;
++    juce::MemoryBlock configured;
++    p.getStateInformation(configured);
++    CHECK(configured.getSize() > 0);
++    auto decoded =
++        decodeHostState({static_cast<const char *>(configured.getData()), configured.getSize()});
++    CHECK(decoded);
++    CHECK(std::holds_alternative<RigPreset>(decoded.value->core));
++    p.prepareToPlay(48000, 128);
++    CHECK(p.getParameters().size() == 128);
++    p.getParameters()[0]->setValue(.515625f); // gain .5
++    juce::AudioBuffer<float> b(2, 128);
++    juce::MidiBuffer midi;
++    fill(b);
++    p.processBlock(b, midi);
++    fill(b);
++    p.processBlock(b, midi);
++    output(b, .125f);
++    juce::MemoryBlock state;
++    p.getStateInformation(state);
++    CHECK(state.getSize() > 0);
++    BesselProcessor restored;
++    restored.setStateInformation(state.getData(), static_cast<int>(state.getSize()));
++    restored.prepareToPlay(96000, 16);
++    CHECK(restored.lastError().empty());
++    fill(b);
++    restored.processBlock(b, midi);
++    output(b, .125f);
++    CHECK_NEAR(restored.getParameters()[0]->getValue(), .515625f, 1e-7);
++}
++BESSEL_TEST(juce_processor_callback_is_realtime_safe, "juce_processor") {
++    BesselProcessor p;
++    p.prepareToPlay(48000, 16);
++    CHECK(p.getParameters().size() == 128);
++    juce::AudioBuffer<float> b(2, 129);
++    juce::MidiBuffer midi;
++    fill(b);
++    realtime::resetCounters();
++    {
++        AllocationProbe probe;
++        realtime::Scope scope;
++        p.getParameters()[0]->setValue(.5f);
++        p.getParameters()[127]->setValue(.7f);
++        p.processBlock(b, midi);
++    }
++    CHECK(allocationCount == 0);
++    CHECK(deallocationCount == 0);
++    auto counts = realtime::snapshot();
++    CHECK(counts.locks == 0);
++    CHECK(counts.files == 0);
++    CHECK(counts.planDestructions == 0);
++    CHECK_NEAR(b.getSample(0, 128), 0, 1e-6);
++}
+--- m3/tests/desktop/standalone_test.cpp
++++ m4/tests/desktop/standalone_test.cpp
+@@ -0,0 +1,112 @@
++#include "JuceDeviceBackend.hpp"
++#include "StandaloneBridge.hpp"
++#include "support/allocation_probe.hpp"
++#include "support/test_harness.hpp"
++#include <array>
++#include <limits>
++
++using namespace bessel::desktop;
++using namespace bessel::test;
++
++BESSEL_TEST(standalone_real_backend_construction_and_configuration_leave_device_closed,
++            "standalone") {
++    BesselProcessor processor;
++    JuceDeviceBackend backend(processor);
++    {
++        DeviceSession session(backend);
++        CHECK(session.state() == DeviceSessionState::closed);
++        CHECK(!backend.hasDevice());
++        CHECK(!backend.isOpen());
++        CHECK(!backend.isStreaming());
++        CHECK(session.configure({}));
++        CHECK(!backend.hasDevice());
++        CHECK(!backend.isOpen());
++        CHECK(!backend.isStreaming());
++        session.disable();
++        CHECK(!backend.hasDevice());
++    }
++    CHECK(!backend.hasDevice());
++}
++
++BESSEL_TEST(standalone_callback_actual_audio_permuted_inplace_and_oversize_without_allocation,
++            "standalone") {
++    BesselProcessor processor;
++    StandaloneBridge bridge(processor);
++    CHECK(bridge.prepare(48000, 16, 2, 2));
++    CHECK(bridge.ready());
++    CHECK(bridge.error().empty());
++    std::array<float, 129> left{}, right{};
++    for (std::size_t i = 0; i < left.size(); ++i) {
++        left[i] = static_cast<float>(i) / 200;
++        right[i] = -left[i];
++    }
++    const auto originalLeft = left, originalRight = right;
++    const float *in[] = {left.data(), right.data()};
++    float *out[] = {right.data(), left.data()};
++    {
++        AllocationProbe probe;
++        bridge.audioDeviceIOCallbackWithContext(in, 2, out, 2, 129, {});
++    }
++    CHECK(allocationCount == 0);
++    CHECK(deallocationCount == 0);
++    for (std::size_t i = 0; i < left.size(); ++i) {
++        CHECK_NEAR(right[i], originalLeft[i], 1e-6);
++        CHECK_NEAR(left[i], originalRight[i], 1e-6);
++    }
++    bridge.stop();
++    CHECK(!bridge.ready());
++    bridge.audioDeviceIOCallbackWithContext(in, 2, out, 2, 129, {});
++    for (float v : left)
++        CHECK(v == 0);
++    for (float v : right)
++        CHECK(v == 0);
++}
++
++BESSEL_TEST(standalone_callback_mono_stereo_missing_input_and_zero_frame, "standalone") {
++    BesselProcessor processor;
++    StandaloneBridge bridge(processor);
++    CHECK(bridge.prepare(96000, 31, 1, 2));
++    std::array<float, 129> mono{}, right{};
++    mono.fill(.25f);
++    const float *in[] = {mono.data()};
++    float *out[] = {mono.data(), right.data()};
++    {
++        AllocationProbe probe;
++        bridge.audioDeviceIOCallbackWithContext(in, 1, out, 2, 129, {});
++    }
++    CHECK(allocationCount == 0);
++    CHECK(deallocationCount == 0);
++    for (std::size_t i = 0; i < mono.size(); ++i) {
++        CHECK_NEAR(mono[i], .25f, 1e-6);
++        CHECK_NEAR(right[i], .25f, 1e-6);
++    }
++    bridge.audioDeviceIOCallbackWithContext(nullptr, 0, out, 2, 129, {});
++    for (float v : mono)
++        CHECK(v == 0);
++    for (float v : right)
++        CHECK(v == 0);
++    mono.fill(.8f);
++    right.fill(.7f);
++    bridge.audioDeviceIOCallbackWithContext(nullptr, 0, out, 2, 0, {});
++    CHECK(mono[0] == .8f);
++    CHECK(right[0] == .7f);
++    bridge.stop();
++}
++
++BESSEL_TEST(standalone_bridge_invalid_prepare_and_wrong_channel_callback_are_safe, "standalone") {
++    BesselProcessor processor;
++    StandaloneBridge bridge(processor);
++    CHECK(!bridge.prepare(std::numeric_limits<double>::quiet_NaN(), 128, 2, 2));
++    CHECK(!bridge.prepare(48000, 0, 2, 2));
++    CHECK(!bridge.prepare(48000, 128, 2, 1));
++    CHECK(bridge.prepare(48000, 16, 2, 2));
++    std::array<float, 8> data{};
++    data.fill(1);
++    float *output[] = {data.data()};
++    bridge.audioDeviceIOCallbackWithContext(nullptr, 0, output, 1, 8, {});
++    for (float v : data)
++        CHECK(v == 0);
++    bridge.stop();
++    bridge.stop();
++    CHECK(!bridge.ready());
++}
+--- m3/tests/desktop/format_test.cpp
++++ m4/tests/desktop/format_test.cpp
+@@ -0,0 +1,72 @@
++#include <juce_audio_processors_headless/juce_audio_processors_headless.h>
++#include "support/test_harness.hpp"
++#include <iostream>
++
++using namespace bessel::test;
++
++namespace {
++juce::AudioProcessorParameter *gainSlot(juce::AudioProcessor &processor) {
++    for (auto *parameter : processor.getParameters())
++        if (parameter->getName(64) == "Host Slot 001")
++            return parameter;
++    return nullptr;
++}
++void render(juce::AudioProcessor &processor, float expected) {
++    juce::AudioBuffer<float> audio(2, 128);
++    juce::MidiBuffer midi;
++    for (int pass = 0; pass < 2; ++pass) {
++        for (int c = 0; c < 2; ++c)
++            std::fill_n(audio.getWritePointer(c), 128, .25f);
++        processor.processBlock(audio, midi);
++    }
++    for (int c = 0; c < 2; ++c)
++        for (int f = 0; f < 128; ++f)
++            CHECK_NEAR(audio.getSample(c, f), expected, 1e-6);
++}
++} // namespace
++
++BESSEL_TEST(vst3_actual_bundle_editorless_audio_and_state_roundtrip, "format_vst3") {
++    std::cerr << "stage: runtime" << std::endl;
++    juce::ScopedJuceInitialiser_GUI juceRuntime;
++    juce::VST3PluginFormatHeadless format;
++    juce::OwnedArray<juce::PluginDescription> types;
++    const juce::File bundle(BESSEL_TEST_VST3_PATH);
++    CHECK(bundle.isDirectory());
++    std::cerr << "stage: discover" << std::endl;
++    format.findAllTypesForFile(types, bundle.getFullPathName());
++    std::cerr << "stage: discovered " << types.size() << std::endl;
++    CHECK(types.size() == 1);
++    CHECK(types[0]->name == "BESSEL Development");
++    juce::String error;
++    std::cerr << "stage: create source" << std::endl;
++    auto source = format.createInstanceFromDescription(*types[0], 48000, 128, error);
++    std::cerr << "stage: prepare source" << std::endl;
++    CHECK(source);
++    CHECK(error.isEmpty());
++    CHECK(source->getParameters().size() >= 128);
++    source->prepareToPlay(48000, 128);
++    render(*source, .25f);
++    auto *parameter = gainSlot(*source);
++    CHECK(parameter);
++    parameter->setValueNotifyingHost(.515625f);
++    render(*source, .125f);
++    juce::MemoryBlock state;
++    source->getStateInformation(state);
++    std::cerr << "stage: create restored" << std::endl;
++    CHECK(state.getSize() > 0);
++    auto restored = format.createInstanceFromDescription(*types[0], 96000, 128, error);
++    CHECK(restored);
++    CHECK(error.isEmpty());
++    std::cerr << "stage: set state" << std::endl;
++    restored->setStateInformation(state.getData(), static_cast<int>(state.getSize()));
++    restored->prepareToPlay(96000, 128);
++    render(*restored, .125f);
++    auto *restoredParameter = gainSlot(*restored);
++    CHECK(restoredParameter);
++    CHECK_NEAR(restoredParameter->getValue(), .515625f, 1e-7);
++    std::cerr << "stage: release" << std::endl;
++    source->releaseResources();
++    restored->releaseResources();
++    restored.reset();source.reset();
++    std::cerr << "stage: complete" << std::endl;
++}
+--- m3/tests/desktop/test_dependency.py
++++ m4/tests/desktop/test_dependency.py
+@@ -0,0 +1,41 @@
++"""Exercise the real dependency gate with the pinned source and foreign trees."""
++import json
++from pathlib import Path
++import subprocess
++import sys
++import tempfile
++import unittest
++
++ROOT = Path(__file__).resolve().parents[2]
++SOURCE = Path(sys.argv.pop(1)).resolve()
++GATE = ROOT / 'tools/dependencies/verify-juce.py'
++
++
++class DependencyGate(unittest.TestCase):
++    def run_gate(self, source):
++        return subprocess.run([sys.executable, str(GATE), str(source)], capture_output=True, text=True)
++
++    def test_pinned_real_source_matches_locked_tree(self):
++        result = self.run_gate(SOURCE)
++        self.assertEqual(result.returncode, 0, result.stderr)
++        report = json.loads(result.stdout)
++        self.assertEqual(report.get('version'), '9.0.5')
++        lock = json.loads((ROOT / 'third_party/juce.lock.json').read_text())
++        self.assertEqual(report.get('sourceTreeSha256'), lock['sourceTreeSha256'])
++
++    def test_missing_source_rejects(self):
++        with tempfile.TemporaryDirectory(prefix='bessel-dependency-') as directory:
++            result = self.run_gate(Path(directory) / 'absent')
++            self.assertNotEqual(result.returncode, 0)
++
++    def test_same_declared_version_is_insufficient_without_exact_sources(self):
++        with tempfile.TemporaryDirectory(prefix='bessel-dependency-') as directory:
++            source = Path(directory)
++            (source / 'CMakeLists.txt').write_bytes((SOURCE / 'CMakeLists.txt').read_bytes())
++            result = self.run_gate(source)
++            self.assertNotEqual(result.returncode, 0)
++            self.assertIn('mismatch', result.stderr.lower())
++
++
++if __name__ == '__main__':
++    unittest.main()
+--- m3/adapters/juce/CMakeLists.txt
++++ m4/adapters/juce/CMakeLists.txt
+@@ -0,0 +1,78 @@
++include("${PROJECT_SOURCE_DIR}/cmake/JuceDependency.cmake")
++
++juce_add_plugin(bessel_plugin
++    COMPANY_NAME "HANKEL DSP"
++    BUNDLE_ID "com.hankeldsp.bessel.development"
++    PLUGIN_MANUFACTURER_CODE Hnkl
++    PLUGIN_CODE Bssl
++    FORMATS AU VST3
++    PRODUCT_NAME "BESSEL Development"
++    DESCRIPTION "BESSEL development adapter"
++    IS_SYNTH FALSE
++    NEEDS_MIDI_INPUT FALSE
++    NEEDS_MIDI_OUTPUT FALSE
++    IS_MIDI_EFFECT FALSE
++    EDITOR_WANTS_KEYBOARD_FOCUS FALSE
++    COPY_PLUGIN_AFTER_BUILD FALSE
++    NEEDS_WEB_BROWSER FALSE
++    NEEDS_CURL FALSE
++    VST3_CATEGORIES Fx Tools)
++target_sources(bessel_plugin PRIVATE BesselProcessor.cpp HostParameter.cpp)
++target_include_directories(bessel_plugin PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}")
++target_compile_definitions(bessel_plugin PUBLIC
++    JUCE_WEB_BROWSER=0 JUCE_USE_CURL=0 JUCE_VST3_CAN_REPLACE_VST2=0)
++target_link_libraries(bessel_plugin PRIVATE
++    bessel_core bessel_desktop_contract bessel_host_state juce::juce_audio_processors
++    PUBLIC juce::juce_recommended_config_flags)
++set_target_properties(bessel_core bessel_desktop_contract bessel_host_state bessel_device_session
++    PROPERTIES POSITION_INDEPENDENT_CODE ON)
++
++add_library(bessel_standalone_support STATIC StandaloneBridge.cpp JuceDeviceBackend.cpp)
++target_include_directories(bessel_standalone_support PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}")
++target_compile_definitions(bessel_standalone_support PUBLIC
++    JUCE_WEB_BROWSER=0 JUCE_USE_CURL=0 JUCE_VST3_CAN_REPLACE_VST2=0)
++target_link_libraries(bessel_standalone_support PRIVATE bessel_plugin PUBLIC bessel_device_session
++    juce::juce_audio_processors juce::juce_audio_devices)
++
++juce_add_gui_app(bessel_standalone
++    PRODUCT_NAME "BESSEL Development"
++    COMPANY_NAME "HANKEL DSP"
++    BUNDLE_ID "com.hankeldsp.bessel.development.standalone"
++    MICROPHONE_PERMISSION_ENABLED TRUE
++    MICROPHONE_PERMISSION_TEXT "BESSEL uses the audio input device you explicitly enable.")
++target_sources(bessel_standalone PRIVATE StandaloneMain.cpp)
++target_link_libraries(bessel_standalone PRIVATE bessel_standalone_support
++    juce::juce_recommended_config_flags)
++
++if(BUILD_TESTING)
++    add_executable(bessel_juce_processor_tests
++        "${PROJECT_SOURCE_DIR}/tests/test_main.cpp"
++        "${PROJECT_SOURCE_DIR}/tests/support/allocation_probe.cpp"
++        "${PROJECT_SOURCE_DIR}/tests/desktop/juce_processor_test.cpp"
++        "${PROJECT_SOURCE_DIR}/tests/desktop/standalone_test.cpp")
++    target_include_directories(bessel_juce_processor_tests PRIVATE
++        "${PROJECT_SOURCE_DIR}/tests" "${PROJECT_SOURCE_DIR}/adapters/juce")
++    target_compile_definitions(bessel_juce_processor_tests PRIVATE
++        JUCE_WEB_BROWSER=0 JUCE_USE_CURL=0 JUCE_VST3_CAN_REPLACE_VST2=0)
++    target_link_libraries(bessel_juce_processor_tests PRIVATE bessel_standalone_support)
++    add_test(NAME desktop_processor COMMAND bessel_juce_processor_tests --group juce_processor)
++    set_tests_properties(desktop_processor PROPERTIES LABELS "desktop;processor" TIMEOUT 180)
++    add_test(NAME desktop_standalone_bridge COMMAND bessel_juce_processor_tests --group standalone)
++    set_tests_properties(desktop_standalone_bridge PROPERTIES LABELS "desktop;standalone" TIMEOUT 120)
++    add_test(NAME desktop_standalone_closed COMMAND "$<TARGET_FILE:bessel_standalone>" --verify-closed)
++    set_tests_properties(desktop_standalone_closed PROPERTIES LABELS "desktop;standalone" TIMEOUT 30)
++    add_executable(bessel_format_tests
++        "${PROJECT_SOURCE_DIR}/tests/test_main.cpp"
++        "${PROJECT_SOURCE_DIR}/tests/desktop/format_test.cpp")
++    target_include_directories(bessel_format_tests PRIVATE "${PROJECT_SOURCE_DIR}/tests")
++    target_compile_definitions(bessel_format_tests PRIVATE JUCE_PLUGINHOST_VST3=1
++        JUCE_WEB_BROWSER=0 JUCE_USE_CURL=0
++        BESSEL_TEST_VST3_PATH="$<TARGET_BUNDLE_DIR:bessel_plugin_VST3>")
++    target_link_libraries(bessel_format_tests PRIVATE juce::juce_audio_processors_headless)
++    add_dependencies(bessel_format_tests bessel_plugin_VST3)
++    add_test(NAME desktop_vst3_offline COMMAND bessel_format_tests --group format_vst3)
++    set_tests_properties(desktop_vst3_offline PROPERTIES LABELS "desktop;vst3;format" TIMEOUT 120)
++    add_test(NAME desktop_dependency COMMAND "${Python3_EXECUTABLE}"
++        "${PROJECT_SOURCE_DIR}/tests/desktop/test_dependency.py" "${BESSEL_JUCE_SOURCE_DIR}")
++    set_tests_properties(desktop_dependency PROPERTIES LABELS "desktop;dependency" TIMEOUT 60)
++endif()
+--- m3/adapters/juce/BesselProcessor.hpp
++++ m4/adapters/juce/BesselProcessor.hpp
+@@ -0,0 +1,40 @@
++#pragma once
++#include "bessel/application/rig_service.hpp"
++#include <juce_audio_processors/juce_audio_processors.h>
++#include <memory>
++
++namespace bessel::desktop {
++// prepare/release/destruction require externally stopped and joined callbacks.
++// Non-RT application/state calls are serialized internally; process has one consumer.
++class BesselProcessor final : public juce::AudioProcessor {
++  public:
++    BesselProcessor();
++    ~BesselProcessor() override;
++    const juce::String getName() const override;
++    void prepareToPlay(double, int) override;
++    void releaseResources() override;
++    void processBlock(juce::AudioBuffer<float> &, juce::MidiBuffer &) override;
++    bool isBusesLayoutSupported(const BusesLayout &) const override;
++    bool acceptsMidi() const override { return false; }
++    bool producesMidi() const override { return false; }
++    bool isMidiEffect() const override { return false; }
++    double getTailLengthSeconds() const override;
++    bool hasEditor() const override { return false; }
++    juce::AudioProcessorEditor *createEditor() override { return nullptr; }
++    int getNumPrograms() override { return 1; }
++    int getCurrentProgram() override { return 0; }
++    void setCurrentProgram(int) override {}
++    const juce::String getProgramName(int) override { return {}; }
++    void changeProgramName(int, const juce::String &) override {}
++    void getStateInformation(juce::MemoryBlock &) override;
++    void setStateInformation(const void *, int) override;
++    std::optional<DawState> readAppliedState() const;
++    std::string lastError() const;
++    BeginResult loadPreset(RigPreset, RigLoadMode = RigLoadMode::replaceRig,
++                           bool adoptPresetHostBindings = false);
++
++  private:
++    struct Impl;
++    std::unique_ptr<Impl> impl_;
++};
++} // namespace bessel::desktop
+--- m3/adapters/juce/BesselProcessor.cpp
++++ m4/adapters/juce/BesselProcessor.cpp
+@@ -0,0 +1,443 @@
++#include "BesselProcessor.hpp"
++#include "HostParameter.hpp"
++#include "HostState.hpp"
++#include "bessel/control/control_runtime.hpp"
++#include "bessel/desktop/host_contract.hpp"
++#include <algorithm>
++#include <array>
++#include <cmath>
++#include <mutex>
++#include <stdexcept>
++#include <thread>
++
++namespace bessel::desktop {
++namespace {
++constexpr std::uint64_t preparing = UINT64_MAX;
++RigPreset builtin(BusLayout layout) {
++    RigPreset p;
++    p.graph.rigId = "bessel.desktop.default";
++    p.graph.nodes = {{"in", "utility.input", layout.mainInputs},
++                     {"g", "utility.gain", layout.mainInputs},
++                     {"out", "utility.output", layout.mainOutputs}};
++    p.graph.connections = {{"in", "out", "g", "in"}};
++    if (layout.mainInputs != layout.mainOutputs) {
++        p.graph.nodes.push_back({"convert", "utility.mono_to_stereo"});
++        p.graph.connections.push_back({"g", "out", "convert", "in"});
++        p.graph.connections.push_back({"convert", "out", "out", "in"});
++    } else
++        p.graph.connections.push_back({"g", "out", "out", "in"});
++    p.controls.baseValues = {{{"g", "gain"}, 1}};
++    p.controls.hostSlots = {{0, {"g", "gain"}, .53125f}};
++    return p;
++}
++BusLayout layoutOf(const juce::AudioProcessor::BusesLayout &buses) {
++    return {static_cast<std::uint32_t>(buses.getNumChannels(true, 0)),
++            static_cast<std::uint32_t>(buses.getNumChannels(false, 0)),
++            static_cast<std::uint32_t>(buses.getNumChannels(true, 1))};
++}
++const RigPreset &presetOf(const HostState &state) {
++    if (auto *p = std::get_if<RigPreset>(&state.core))
++        return *p;
++    return std::get<DawState>(state.core).committed;
++}
++std::optional<ControlFrame> restoreOf(const HostState &state) {
++    if (auto *d = std::get_if<DawState>(&state.core))
++        return d->applied;
++    return {};
++}
++std::string diagnostic(const std::vector<Diagnostic> &errors) {
++    return errors.empty() ? "preparation rejected" : errors.front().message;
++}
++void checkInterfaces(const RigPreset &preset, BusLayout layout) {
++    std::array<bool, 2> outputs{};
++    bool input = false;
++    for (const auto &n : preset.graph.nodes) {
++        if (n.typeId == "utility.input") {
++            input = true;
++            for (std::uint64_t c = n.interfaceChannel;
++                 c < std::uint64_t(n.interfaceChannel) + n.channels; ++c)
++                if (!(c < layout.mainInputs || (c >= 2 && c < 2 + layout.auxInputs)))
++                    throw std::runtime_error("Rig requests unavailable main/aux input port");
++        }
++        if (n.typeId == "utility.output") {
++            for (std::uint64_t c = n.interfaceChannel;
++                 c < std::uint64_t(n.interfaceChannel) + n.channels; ++c) {
++                if (c >= layout.mainOutputs)
++                    throw std::runtime_error("Rig requests unavailable output port");
++                outputs[c] = true;
++            }
++        }
++    }
++    if (!input || !outputs[0] || (layout.mainOutputs == 2 && !outputs[1]))
++        throw std::runtime_error(
++            "Rig requires explicit available input and all main output interfaces");
++}
++} // namespace
++struct BesselProcessor::Impl {
++    mutable std::mutex mutex;
++    HostState configured{builtin({})};
++    bool custom{};
++    std::string error;
++    std::array<HostParameter *, hostSlotCount> parameters{};
++    std::array<std::uint32_t, hostSlotCount> consumed{}; // audio only
++    std::array<std::atomic<std::uint32_t>, hostSlotCount> restoreBaseline{};
++    std::array<HostValueEvent, hostSlotCount> events{};
++    std::atomic<std::uint64_t> gate{};
++    std::atomic<bool> processing{};
++    std::uint64_t settlingRequest{};
++    std::uint32_t settledFrames{};
++    std::atomic<double> tailSeconds{};
++    std::unique_ptr<RealtimeEngine> engine;
++    std::unique_ptr<RigService> service;
++    RigService::Task deferred;
++    PlanTicket latest;
++    ProcessSpec spec;
++    BusLayout layout;
++    HostClock clock;
++    std::uint64_t revision{};
++
++    DeviceProfile profile() const {
++        DeviceProfile p;
++        p.inputChannels = 4;
++        p.outputChannels = layout.mainOutputs;
++        return p;
++    }
++    void shutdown() {
++        if (service)
++            service->close();
++        deferred = {};
++        service.reset();
++        if (engine) {
++            engine->requestStop();
++            engine->finishShutdownAfterAudioStopped();
++            engine.reset();
++        }
++        gate.store(0, std::memory_order_release);
++    }
++    HostValues values() const {
++        HostValues result;
++        for (std::size_t i = 0; i < hostSlotCount; ++i)
++            result[i] = parameters[i]->getValue();
++        return result;
++    }
++    HostState saved() const {
++        HostState result = configured;
++        if (engine) {
++            if (auto applied = engine->readDawState()) {
++                if (latest && applied->committed.graph.rigId.size()) {
++                    const auto request = service->readRequest(latest);
++                    if (request.state == RequestState::preparing ||
++                        request.state == RequestState::ready ||
++                        request.state == RequestState::commitQueued)
++                        applied->recoveryDraft = service->readDraft(latest);
++                }
++                result.core = std::move(*applied);
++            }
++        }
++        result.hostValues = values();
++        return result;
++    }
++    void preflight(const HostState &state, RigLoadMode mode, bool adopt) {
++        const auto &p = presetOf(state);
++        checkInterfaces(p, layout);
++        auto valid = validatePreset(p);
++        if (!valid)
++            throw std::runtime_error(diagnostic(valid.diagnostics));
++        auto assets = validateAssets(*valid.value);
++        if (!assets.empty())
++            throw std::runtime_error(diagnostic(assets));
++        auto compiled = compileRig(valid.value->graph, profile(), spec);
++        if (!compiled)
++            throw std::runtime_error(diagnostic(compiled.diagnostics));
++        auto control = compileControl(*valid.value, compiled.plan->parameterCatalog(), {}, mode,
++                                      restoreOf(state), adopt);
++        if (!control)
++            throw std::runtime_error(diagnostic(control.diagnostics));
++        if (engine && compiled.plan->latencyFrames() != engine->readApplied().latencyFrames)
++            throw std::runtime_error(
++                "Latency change requires host reprepare; current sound preserved");
++    }
++    BeginResult publish(const HostState &state, RigLoadMode mode, bool adopt, bool restoring,
++                        bool restoreParameters = true) {
++        engine->collectRetired();
++        auto result =
++            std::holds_alternative<DawState>(state.core)
++                ? service->beginRestore(std::get<DawState>(state.core), profile(), ++revision)
++                : service->beginPreset(std::get<RigPreset>(state.core), profile(), ++revision, mode,
++                                       {}, adopt);
++        if (result.outcome != RequestOutcome::accepted) {
++            error = "request not accepted";
++            return result;
++        }
++        const auto oldGate = gate.load(std::memory_order_acquire);
++        std::array<std::uint64_t, hostSlotCount> before{};
++        if (restoring) {
++            gate.store(preparing, std::memory_order_seq_cst);
++            // Close the event-delivery epoch before publication. Only this non-RT
++            // caller waits; a callback entering later observes the closed gate.
++            while (processing.load(std::memory_order_seq_cst))
++                std::this_thread::yield();
++            for (std::size_t i = 0; i < hostSlotCount; ++i)
++                before[i] = parameters[i]->snapshot();
++        }
++        auto work = std::move(deferred);
++        if (work)
++            work();
++        const auto receipt = service->readRequest(result.ticket);
++        if (receipt.state != RequestState::commitQueued && receipt.state != RequestState::ready &&
++            receipt.state != RequestState::applied) {
++            error = diagnostic(receipt.diagnostics);
++            if (restoring)
++                gate.store(oldGate, std::memory_order_release);
++            return {RequestOutcome::rejected, result.ticket};
++        }
++        latest = result.ticket;
++        if (restoring) {
++            for (std::size_t i = 0; i < hostSlotCount; ++i) {
++                restoreBaseline[i].store(static_cast<std::uint32_t>(before[i] >> 32),
++                                         std::memory_order_relaxed);
++                if (restoreParameters)
++                    parameters[i]->restore(state.hostValues[i], before[i]);
++            }
++            gate.store(result.ticket.requestId, std::memory_order_release);
++        }
++        error.clear();
++        return result;
++    }
++};
++BesselProcessor::BesselProcessor()
++    : AudioProcessor(BusesProperties()
++                         .withInput("Input", juce::AudioChannelSet::stereo(), true)
++                         .withOutput("Output", juce::AudioChannelSet::stereo(), true)
++                         .withInput("Aux", juce::AudioChannelSet::stereo(), false)),
++      impl_(std::make_unique<Impl>()) {
++    for (std::size_t i = 0; i < hostSlotCount; ++i) {
++        auto *p = new HostParameter(static_cast<std::uint32_t>(i), i == 0 ? .53125f : .5f);
++        impl_->parameters[i] = p;
++        addParameter(p);
++    }
++    impl_->configured.hostValues[0] = .53125f;
++}
++BesselProcessor::~BesselProcessor() { impl_->shutdown(); }
++const juce::String BesselProcessor::getName() const { return "BESSEL Development"; }
++bool BesselProcessor::isBusesLayoutSupported(const BusesLayout &buses) const {
++    return buses.inputBuses.size() == 2 && buses.outputBuses.size() == 1 &&
++           isSupported(layoutOf(buses));
++}
++void BesselProcessor::prepareToPlay(double rate, int block) {
++    auto &x = *impl_;
++    std::lock_guard lock(x.mutex);
++    try {
++        if (x.engine)
++            x.configured = x.saved();
++        x.shutdown();
++        if (!std::isfinite(rate) || rate <= 0 || block <= 0)
++            throw std::runtime_error("Invalid host process specification");
++        x.layout = layoutOf(getBusesLayout());
++        if (!isSupported(x.layout))
++            throw std::runtime_error("Unsupported host bus layout");
++        x.spec = {rate, static_cast<std::uint32_t>(block), 4};
++        if (!x.custom && !std::holds_alternative<DawState>(x.configured.core))
++            x.configured.core = builtin(x.layout);
++        const auto mode = std::holds_alternative<DawState>(x.configured.core)
++                              ? RigLoadMode::restoreDaw
++                              : RigLoadMode::replaceRig;
++        x.preflight(x.configured, mode, true);
++        x.engine = std::make_unique<RealtimeEngine>(x.spec);
++        x.service = std::make_unique<RigService>(
++            *x.engine, [&x](RigService::Task task) { x.deferred = std::move(task); });
++        // Configured state has already restored the cache. A later host write must
++        // survive prepare, including a write racing this non-RT preparation.
++        auto result = x.publish(x.configured, mode, true, true, false);
++        if (result.outcome != RequestOutcome::accepted)
++            throw std::runtime_error(x.error);
++        // Sequential pre-roll before the host owns the audio consumer. Settle all utility
++        // 64-frame parameter ramps on silence without consuming host input or clock.
++        std::array<std::array<float, 128>, 4> samples{};
++        const float *inputs[] = {samples[0].data(), samples[1].data(), samples[2].data(),
++                                 samples[3].data()};
++        float *outputs[] = {samples[0].data(), samples[1].data()};
++        std::size_t pending = 0;
++        for (std::size_t i = 0; i < hostSlotCount; ++i) {
++            const auto word = x.parameters[i]->snapshot();
++            const auto version = static_cast<std::uint32_t>(word >> 32);
++            if (version != x.consumed[i]) {
++                x.events[pending++] = {static_cast<std::uint32_t>(i), HostParameter::valueOf(word)};
++                x.consumed[i] = version;
++            }
++        }
++        x.engine->process({inputs, {outputs, x.layout.mainOutputs}, 128}, {}, {},
++                          {x.events.data(), pending});
++        auto applied = x.engine->readApplied();
++        if (applied.ticket != result.ticket)
++            throw std::runtime_error("Initial Rig did not apply");
++        setLatencySamples(static_cast<int>(applied.latencyFrames));
++        x.tailSeconds.store(applied.tailFrames / rate, std::memory_order_release);
++        x.gate.store(0, std::memory_order_release);
++        x.settlingRequest = 0;
++        x.settledFrames = 0;
++        x.clock.reset();
++        x.error.clear();
++    } catch (const std::exception &e) {
++        x.error = e.what();
++        x.shutdown();
++    }
++}
++void BesselProcessor::releaseResources() {
++    auto &x = *impl_;
++    std::lock_guard lock(x.mutex);
++    if (x.engine)
++        x.configured = x.saved();
++    x.shutdown();
++}
++double BesselProcessor::getTailLengthSeconds() const {
++    return impl_->tailSeconds.load(std::memory_order_acquire);
++}
++void BesselProcessor::processBlock(juce::AudioBuffer<float> &buffer, juce::MidiBuffer &) {
++    auto &x = *impl_;
++    const auto frames = buffer.getNumSamples();
++    if (!frames)
++        return;
++    if (!x.engine) {
++        buffer.clear();
++        return;
++    }
++    x.processing.store(true, std::memory_order_seq_cst);
++    struct Exit {
++        std::atomic<bool> &active;
++        ~Exit() { active.store(false, std::memory_order_seq_cst); }
++    } exit{x.processing};
++    auto main = getBusBuffer(buffer, true, 0), aux = getBusBuffer(buffer, true, 1),
++         out = getBusBuffer(buffer, false, 0);
++    std::array<const float *, 2> ins{}, auxiliaries{};
++    std::array<float *, 2> outs{};
++    for (std::uint32_t c = 0; c < x.layout.mainInputs; ++c)
++        ins[c] = main.getReadPointer(static_cast<int>(c));
++    for (std::uint32_t c = 0; c < x.layout.auxInputs; ++c)
++        auxiliaries[c] = aux.getReadPointer(static_cast<int>(c));
++    for (std::uint32_t c = 0; c < x.layout.mainOutputs; ++c)
++        outs[c] = out.getWritePointer(static_cast<int>(c));
++    const auto buses = mapBuses(
++        x.layout, {ins.data(), x.layout.mainInputs}, {auxiliaries.data(), x.layout.auxInputs},
++        {outs.data(), x.layout.mainOutputs}, static_cast<std::uint32_t>(frames));
++    if (!buses.valid) {
++        out.clear();
++        return;
++    }
++    HostClockInput time;
++    if (auto *playhead = getPlayHead())
++        if (auto position = playhead->getPosition()) {
++            if (auto bpm = position->getBpm())
++                time.tempo = *bpm;
++            if (auto samples = position->getTimeInSamples())
++                time.samplePosition = *samples;
++            time.playing = position->getIsPlaying();
++            time.externalSync = true;
++        }
++    const auto gate = x.gate.load(std::memory_order_seq_cst);
++    std::size_t count = 0;
++    if (gate == 0)
++        for (std::size_t i = 0; i < hostSlotCount; ++i) {
++            auto word = x.parameters[i]->snapshot();
++            auto revision = static_cast<std::uint32_t>(word >> 32);
++            if (revision != x.consumed[i]) {
++                x.events[count++] = {static_cast<std::uint32_t>(i), HostParameter::valueOf(word)};
++                x.consumed[i] = revision;
++            }
++        }
++    x.engine->process(buses.block(), {}, x.clock.resolve(time, static_cast<std::uint32_t>(frames)),
++                      {x.events.data(), count});
++    x.tailSeconds.store(x.engine->audioApplied().tailFrames / x.spec.sampleRate,
++                        std::memory_order_release);
++    const auto after = x.gate.load(std::memory_order_acquire);
++    if (gate || after) {
++        out.clear();
++        if (after && after != preparing && x.engine->audioApplied().requestId == after) {
++            if (x.settlingRequest != after) {
++                x.settlingRequest = after;
++                x.settledFrames = 0;
++            }
++            x.settledFrames += static_cast<std::uint32_t>(std::min(frames, 64));
++            if (x.settledFrames >= 64) {
++                for (std::size_t i = 0; i < hostSlotCount; ++i)
++                    x.consumed[i] = x.restoreBaseline[i].load(std::memory_order_relaxed);
++                auto expected = after;
++                x.gate.compare_exchange_strong(expected, 0, std::memory_order_acq_rel);
++            }
++        }
++    }
++}
++void BesselProcessor::getStateInformation(juce::MemoryBlock &destination) {
++    auto &x = *impl_;
++    std::lock_guard lock(x.mutex);
++    try {
++        auto encoded = encodeHostState(x.saved());
++        if (!encoded) {
++            x.error = diagnostic(encoded.diagnostics);
++            return;
++        }
++        destination.replaceAll(encoded.value->data(), encoded.value->size());
++    } catch (const std::exception &e) {
++        x.error = e.what();
++    }
++}
++void BesselProcessor::setStateInformation(const void *bytes, int size) {
++    auto &x = *impl_;
++    std::lock_guard lock(x.mutex);
++    try {
++        if (!bytes || size <= 0)
++            throw std::runtime_error("Invalid empty host state");
++        auto decoded =
++            decodeHostState({static_cast<const char *>(bytes), static_cast<std::size_t>(size)});
++        if (!decoded)
++            throw std::runtime_error(diagnostic(decoded.diagnostics));
++        if (!x.engine)
++            x.layout = layoutOf(getBusesLayout());
++        auto mode = std::holds_alternative<DawState>(decoded.value->core) ? RigLoadMode::restoreDaw
++                                                                          : RigLoadMode::replaceRig;
++        x.preflight(*decoded.value, mode, true);
++        if (x.engine) {
++            if (x.publish(*decoded.value, mode, true, true).outcome != RequestOutcome::accepted)
++                return;
++        } else
++            for (std::size_t i = 0; i < hostSlotCount; ++i) {
++                const auto before = x.parameters[i]->snapshot();
++                x.parameters[i]->restore(decoded.value->hostValues[i], before);
++                x.consumed[i] = static_cast<std::uint32_t>(before >> 32);
++            }
++        x.configured = std::move(*decoded.value);
++        x.custom = true;
++        x.error.clear();
++    } catch (const std::exception &e) {
++        x.error = e.what();
++    }
++}
++std::optional<DawState> BesselProcessor::readAppliedState() const {
++    std::lock_guard lock(impl_->mutex);
++    return impl_->engine ? impl_->engine->readDawState() : std::nullopt;
++}
++std::string BesselProcessor::lastError() const {
++    std::lock_guard lock(impl_->mutex);
++    return impl_->error;
++}
++BeginResult BesselProcessor::loadPreset(RigPreset preset, RigLoadMode mode, bool adopt) {
++    auto &x = *impl_;
++    std::lock_guard lock(x.mutex);
++    try {
++        if (!x.engine)
++            throw std::runtime_error("Preset loading requires a prepared processor");
++        HostState state{std::move(preset), x.values()};
++        x.preflight(state, mode, adopt);
++        auto result = x.publish(state, mode, adopt, false);
++        if (result.outcome == RequestOutcome::accepted)
++            x.custom = true;
++        return result;
++    } catch (const std::exception &e) {
++        x.error = e.what();
++        return {};
++    }
++}
++} // namespace bessel::desktop
++juce::AudioProcessor *JUCE_CALLTYPE createPluginFilter() {
++    return new bessel::desktop::BesselProcessor;
++}
+--- m3/adapters/juce/HostParameter.hpp
++++ m4/adapters/juce/HostParameter.hpp
+@@ -0,0 +1,23 @@
++#pragma once
++#include <juce_audio_processors/juce_audio_processors.h>
++#include <atomic>
++#include <cstdint>
++namespace bessel::desktop {
++class HostParameter final : public juce::AudioProcessorParameterWithID {
++  public:
++    explicit HostParameter(std::uint32_t slot, float initial);
++    float getValue() const override;
++    void setValue(float) override;
++    float getDefaultValue() const override;
++    juce::String getText(float, int) const override;
++    float getValueForText(const juce::String &) const override;
++    std::uint64_t snapshot() const noexcept;
++    static float valueOf(std::uint64_t) noexcept;
++    // Atomic CAS: restore loses to a host write after the captured snapshot.
++    void restore(float, std::uint64_t expected) noexcept;
++
++  private:
++    std::atomic<std::uint64_t> word_{};
++    float initial_{};
++};
++} // namespace bessel::desktop
+--- m3/adapters/juce/HostParameter.cpp
++++ m4/adapters/juce/HostParameter.cpp
+@@ -0,0 +1,42 @@
++#include "HostParameter.hpp"
++#include "HostState.hpp"
++#include <algorithm>
++#include <bit>
++#include <cmath>
++namespace bessel::desktop {
++static_assert(std::atomic<std::uint64_t>::is_always_lock_free);
++HostParameter::HostParameter(std::uint32_t slot, float initial)
++    : AudioProcessorParameterWithID(juce::ParameterID{*hostParameterId(slot), 1},
++                                    "Host Slot " + juce::String(slot + 1).paddedLeft('0', 3)),
++      word_(std::bit_cast<std::uint32_t>(initial)), initial_(initial) {}
++std::uint64_t HostParameter::snapshot() const noexcept {
++    return word_.load(std::memory_order_acquire);
++}
++float HostParameter::valueOf(std::uint64_t word) noexcept {
++    return std::bit_cast<float>(static_cast<std::uint32_t>(word));
++}
++float HostParameter::getValue() const { return valueOf(snapshot()); }
++void HostParameter::setValue(float value) {
++    if (!std::isfinite(value))
++        return;
++    value = std::clamp(value, 0.0f, 1.0f);
++    auto old = snapshot();
++    std::uint64_t next;
++    do {
++        next = ((old + (std::uint64_t{1} << 32)) & 0xffffffff00000000ULL) |
++               std::bit_cast<std::uint32_t>(value);
++    } while (!word_.compare_exchange_weak(old, next, std::memory_order_acq_rel));
++}
++void HostParameter::restore(float value, std::uint64_t expected) noexcept {
++    const auto next = (expected & 0xffffffff00000000ULL) | std::bit_cast<std::uint32_t>(value);
++    word_.compare_exchange_strong(expected, next, std::memory_order_acq_rel);
++}
++float HostParameter::getDefaultValue() const { return initial_; }
++juce::String HostParameter::getText(float value, int maximum) const {
++    return juce::String(value, 4).substring(0, maximum);
++}
++float HostParameter::getValueForText(const juce::String &text) const {
++    auto value = text.getFloatValue();
++    return std::isfinite(value) ? std::clamp(value, 0.0f, 1.0f) : initial_;
++}
++} // namespace bessel::desktop
+--- m3/adapters/juce/HostState.hpp
++++ m4/adapters/juce/HostState.hpp
+@@ -0,0 +1,22 @@
++#pragma once
++
++#include "bessel/persistence/state_codec.hpp"
++#include <array>
++#include <cstddef>
++#include <cstdint>
++#include <optional>
++#include <string>
++#include <variant>
++
++namespace bessel::desktop {
++inline constexpr std::size_t hostSlotCount = 128;
++using HostValues = std::array<float, hostSlotCount>;
++HostValues defaultHostValues() noexcept;
++std::optional<std::string> hostParameterId(std::uint32_t slot);
++struct HostState {
++    std::variant<RigPreset, DawState> core;
++    HostValues hostValues{defaultHostValues()};
++};
++CodecResult<std::string> encodeHostState(const HostState &);
++CodecResult<HostState> decodeHostState(std::string_view);
++} // namespace bessel::desktop
+--- m3/adapters/juce/HostState.cpp
++++ m4/adapters/juce/HostState.cpp
+@@ -0,0 +1,149 @@
++#include "HostState.hpp"
++#include <bit>
++#include <cmath>
++#include <limits>
++#include <stdexcept>
++#include <type_traits>
++
++namespace bessel::desktop {
++namespace {
++constexpr std::string_view magic = "BESSELHS";
++constexpr std::size_t headerBytes = 74;
++constexpr std::size_t valuesBytes = hostSlotCount * sizeof(std::uint32_t);
++constexpr std::size_t prefixBytes = valuesBytes + sizeof(std::uint32_t);
++constexpr std::size_t maximumEnvelopeBytes = headerBytes + prefixBytes + maxStateBytes;
++static_assert(sizeof(float) == 4 && std::numeric_limits<float>::is_iec559);
++
++void require(bool valid, const char *message) {
++    if (!valid)
++        throw std::invalid_argument(message);
++}
++template <class T> CodecResult<T> failure(const std::exception &error) {
++    return {{}, {{"host_state.invalid", {}, {}, error.what()}}};
++}
++bool normalized(float value) noexcept { return std::isfinite(value) && value >= 0 && value <= 1; }
++void validateValues(const HostValues &values) {
++    for (float value : values)
++        require(normalized(value), "host value must be finite and normalized");
++}
++const std::vector<HostSlot> &coreSlots(const HostState &state) {
++    return std::visit(
++        [](const auto &core) -> const std::vector<HostSlot> & {
++            if constexpr (std::is_same_v<std::decay_t<decltype(core)>, RigPreset>)
++                return core.controls.hostSlots;
++            else
++                return core.applied.document.hostSlots;
++        },
++        state.core);
++}
++void validateCapacity(const std::vector<HostSlot> &slots) {
++    for (const auto &slot : slots)
++        require(slot.slot < hostSlotCount, "core host slot exceeds adapter capacity");
++}
++void appendU32(std::string &bytes, std::uint32_t value) {
++    for (unsigned i = 0; i < 4; ++i)
++        bytes += static_cast<char>((value >> (i * 8)) & 255);
++}
++std::uint32_t readU32(std::string_view bytes, std::size_t offset) noexcept {
++    std::uint32_t value{};
++    for (unsigned i = 0; i < 4; ++i)
++        value |= static_cast<std::uint32_t>(static_cast<unsigned char>(bytes[offset + i]))
++                 << (i * 8);
++    return value;
++}
++} // namespace
++
++HostValues defaultHostValues() noexcept {
++    HostValues values;
++    values.fill(.5f);
++    return values;
++}
++std::optional<std::string> hostParameterId(std::uint32_t slot) {
++    if (slot >= hostSlotCount)
++        return std::nullopt;
++    std::string id = "bessel.host.000";
++    id[id.size() - 3] = static_cast<char>('0' + slot / 100);
++    id[id.size() - 2] = static_cast<char>('0' + slot / 10 % 10);
++    id[id.size() - 1] = static_cast<char>('0' + slot % 10);
++    return id;
++}
++CodecResult<std::string> encodeHostState(const HostState &state) {
++    try {
++        // Validate every supplied value, including values that core ownership overrides.
++        validateValues(state.hostValues);
++        const auto &slots = coreSlots(state);
++        validateCapacity(slots);
++        auto native = std::visit(
++            [](const auto &core) {
++                if constexpr (std::is_same_v<std::decay_t<decltype(core)>, RigPreset>)
++                    return encodePreset(core);
++                else
++                    return encodeDawState(core);
++            },
++            state.core);
++        if (!native)
++            return {{}, std::move(native.diagnostics)};
++        require(native.value->size() <= maxStateBytes, "core state exceeds byte limit");
++        auto values = state.hostValues;
++        for (const auto &slot : slots)
++            if (slot.occupied)
++                values[slot.slot] = slot.normalizedValue;
++        std::string payload;
++        payload.reserve(prefixBytes + native.value->size());
++        for (float value : values)
++            appendU32(payload, std::bit_cast<std::uint32_t>(value));
++        appendU32(payload, static_cast<std::uint32_t>(native.value->size()));
++        payload += *native.value;
++        std::string result{magic};
++        result += '\1';
++        result += std::holds_alternative<RigPreset>(state.core) ? 'P' : 'D';
++        result += sha256(payload);
++        result += payload;
++        return {std::move(result), {}};
++    } catch (const std::exception &error) {
++        return failure<std::string>(error);
++    }
++}
++CodecResult<HostState> decodeHostState(std::string_view bytes) {
++    try {
++        require(bytes.size() >= headerBytes + prefixBytes && bytes.size() <= maximumEnvelopeBytes,
++                "invalid host state size");
++        require(bytes.substr(0, magic.size()) == magic && bytes[8] == 1 &&
++                    (bytes[9] == 'P' || bytes[9] == 'D'),
++                "unsupported host codec version or kind");
++        const auto payload = bytes.substr(headerBytes);
++        // Hash the borrowed bounded payload before parsing counts or copying core data.
++        require(bytes.substr(10, 64) == sha256(payload), "host state checksum mismatch");
++        const auto coreBytes = readU32(payload, valuesBytes);
++        require(coreBytes <= maxStateBytes && coreBytes == payload.size() - prefixBytes,
++                "invalid core state length");
++        HostValues values;
++        for (std::size_t i = 0; i < values.size(); ++i)
++            values[i] = std::bit_cast<float>(readU32(payload, i * 4));
++        validateValues(values);
++        HostState state;
++        const auto nativeBytes = payload.substr(prefixBytes);
++        if (bytes[9] == 'P') {
++            auto decoded = decodePreset(nativeBytes);
++            if (!decoded)
++                return {{}, std::move(decoded.diagnostics)};
++            state.core = std::move(*decoded.value);
++        } else {
++            auto decoded = decodeDawState(nativeBytes);
++            if (!decoded)
++                return {{}, std::move(decoded.diagnostics)};
++            state.core = std::move(*decoded.value);
++        }
++        const auto &slots = coreSlots(state);
++        validateCapacity(slots);
++        for (const auto &slot : slots)
++            if (slot.occupied)
++                require(values[slot.slot] == slot.normalizedValue,
++                        "host value contradicts occupied core slot");
++        state.hostValues = values;
++        return {std::move(state), {}};
++    } catch (const std::exception &error) {
++        return failure<HostState>(error);
++    }
++}
++} // namespace bessel::desktop
+--- m3/adapters/juce/StandaloneBridge.hpp
++++ m4/adapters/juce/StandaloneBridge.hpp
+@@ -0,0 +1,31 @@
++#pragma once
++
++#include "BesselProcessor.hpp"
++#include <juce_audio_devices/juce_audio_devices.h>
++#include <array>
++#include <atomic>
++#include <string>
++
++namespace bessel::desktop {
++// One audio consumer. prepare/stop/destruction require stopped, joined callbacks.
++class StandaloneBridge final : public juce::AudioIODeviceCallback {
++  public:
++    explicit StandaloneBridge(BesselProcessor &processor) noexcept;
++    bool prepare(double rate, int frames, int inputs, int outputs);
++    void stop() noexcept;
++    bool ready() const noexcept;
++    const std::string &error() const noexcept;
++    void audioDeviceIOCallbackWithContext(const float *const *, int, float *const *, int, int,
++                                          const juce::AudioIODeviceCallbackContext &) override;
++    void audioDeviceAboutToStart(juce::AudioIODevice *) override;
++    void audioDeviceStopped() override;
++
++  private:
++    BesselProcessor &processor_;
++    juce::AudioBuffer<float> scratch_;
++    juce::MidiBuffer midi_;
++    int frames_{}, inputs_{}, outputs_{};
++    std::atomic<bool> ready_{};
++    std::string error_;
++};
++} // namespace bessel::desktop
+--- m3/adapters/juce/StandaloneBridge.cpp
++++ m4/adapters/juce/StandaloneBridge.cpp
+@@ -0,0 +1,99 @@
++#include "StandaloneBridge.hpp"
++#include "bessel/desktop/host_contract.hpp"
++#include <algorithm>
++#include <cmath>
++
++namespace bessel::desktop {
++StandaloneBridge::StandaloneBridge(BesselProcessor &p) noexcept : processor_(p) {}
++bool StandaloneBridge::prepare(double rate, int frames, int inputs, int outputs) {
++    stop();
++    error_.clear();
++    if (!std::isfinite(rate) || rate < 8000 || rate > 384000 || frames < 1 || frames > 1048576 ||
++        inputs < 1 || outputs < 1 ||
++        !isSupported(
++            {static_cast<std::uint32_t>(inputs), static_cast<std::uint32_t>(outputs), 0})) {
++        error_ = "Unsupported audio device configuration";
++        return false;
++    }
++    try {
++        auto layout = processor_.getBusesLayout();
++        layout.inputBuses.set(0, juce::AudioChannelSet::canonicalChannelSet(inputs));
++        layout.inputBuses.set(1, juce::AudioChannelSet::disabled());
++        layout.outputBuses.set(0, juce::AudioChannelSet::canonicalChannelSet(outputs));
++        if (!processor_.setBusesLayout(layout)) {
++            error_ = "Processor rejected device channels";
++            return false;
++        }
++        scratch_.setSize(std::max(inputs, outputs), frames);
++        frames_ = frames;
++        inputs_ = inputs;
++        outputs_ = outputs;
++        processor_.prepareToPlay(rate, frames);
++        error_ = processor_.lastError();
++        if (!error_.empty())
++            return false;
++        ready_.store(true, std::memory_order_release);
++        return true;
++    } catch (const std::exception &e) {
++        error_ = e.what();
++        return false;
++    }
++}
++void StandaloneBridge::stop() noexcept {
++    if (ready_.exchange(false, std::memory_order_acq_rel)) {
++        try {
++            processor_.releaseResources();
++        } catch (...) {
++        }
++    }
++}
++bool StandaloneBridge::ready() const noexcept { return ready_.load(std::memory_order_acquire); }
++const std::string &StandaloneBridge::error() const noexcept { return error_; }
++void StandaloneBridge::audioDeviceIOCallbackWithContext(
++    const float *const *in, int inputCount, float *const *out, int channels, int frames,
++    const juce::AudioIODeviceCallbackContext &) {
++    if (frames <= 0)
++        return;
++    bool valid = ready() && inputCount >= 0 && inputCount <= inputs_ && channels == outputs_ && out;
++    if (valid)
++        for (int c = 0; c < channels; ++c)
++            if (!out[c])
++                valid = false;
++    if (!valid) {
++        for (int c = 0; c < channels; ++c)
++            if (out && out[c])
++                std::fill_n(out[c], frames, 0.0f);
++        return;
++    }
++    for (int offset = 0; offset < frames;) {
++        const int count = std::min(frames_, frames - offset);
++        // Read every input before writing any device output; this also preserves
++        // exact in-place channel permutations. Partial overlaps are unsupported.
++        for (int c = 0; c < scratch_.getNumChannels(); ++c) {
++            auto *target = scratch_.getWritePointer(c);
++            if (c < inputCount && in && in[c])
++                std::copy_n(in[c] + offset, count, target);
++            else
++                std::fill_n(target, count, 0.0f);
++        }
++        float *pointers[] = {scratch_.getWritePointer(0),
++                             scratch_.getNumChannels() > 1 ? scratch_.getWritePointer(1) : nullptr};
++        juce::AudioBuffer<float> view(pointers, scratch_.getNumChannels(), count);
++        processor_.processBlock(view, midi_);
++        for (int c = 0; c < outputs_; ++c)
++            std::copy_n(view.getReadPointer(c), count, out[c] + offset);
++        offset += count;
++    }
++}
++void StandaloneBridge::audioDeviceAboutToStart(juce::AudioIODevice *device) {
++    if (device)
++        prepare(device->getCurrentSampleRate(), device->getCurrentBufferSizeSamples(),
++                device->getActiveInputChannels().countNumberOfSetBits(),
++                device->getActiveOutputChannels().countNumberOfSetBits());
++    else {
++        stop();
++        error_ = "No audio device";
++    }
++}
++void StandaloneBridge::audioDeviceStopped() { stop(); }
++} // namespace bessel::desktop
+--- m3/adapters/juce/JuceDeviceBackend.hpp
++++ m4/adapters/juce/JuceDeviceBackend.hpp
+@@ -0,0 +1,26 @@
++#pragma once
++
++#include "StandaloneBridge.hpp"
++#include "bessel/desktop/device_session.hpp"
++
++namespace bessel::desktop {
++// Construction does not enumerate or open devices. open/start are explicit NRT actions.
++class JuceDeviceBackend final : public DeviceBackend {
++  public:
++    explicit JuceDeviceBackend(BesselProcessor &processor) noexcept;
++    ~JuceDeviceBackend() override;
++    std::string open(const DeviceSettings &) override;
++    std::string start() override;
++    void stop() noexcept override;
++    void close() noexcept override;
++    bool hasDevice() const noexcept;
++    bool isOpen() const noexcept;
++    bool isStreaming() const noexcept;
++    juce::String description() const;
++
++  private:
++    StandaloneBridge bridge_;
++    std::unique_ptr<juce::AudioIODeviceType> type_;
++    std::unique_ptr<juce::AudioIODevice> device_;
++};
++} // namespace bessel::desktop
+--- m3/adapters/juce/JuceDeviceBackend.cpp
++++ m4/adapters/juce/JuceDeviceBackend.cpp
+@@ -0,0 +1,92 @@
++#include "JuceDeviceBackend.hpp"
++#include "bessel/desktop/host_contract.hpp"
++#include <cmath>
++
++namespace bessel::desktop {
++JuceDeviceBackend::JuceDeviceBackend(BesselProcessor &processor) noexcept : bridge_(processor) {}
++JuceDeviceBackend::~JuceDeviceBackend() {
++    stop();
++    close();
++}
++std::string JuceDeviceBackend::open(const DeviceSettings &settings) {
++    if (device_)
++        return "Close the current device before changing settings";
++    const auto validName = [](const std::string &name) {
++        return name.size() <= 1024 && name.find('\0') == std::string::npos;
++    };
++    if (!std::isfinite(settings.sampleRate) || settings.sampleRate < 8000 ||
++        settings.sampleRate > 384000 || settings.bufferFrames < 1 ||
++        settings.bufferFrames > 1048576 ||
++        !isSupported({settings.inputChannels, settings.outputChannels, 0}) ||
++        !validName(settings.inputName) || !validName(settings.outputName))
++        return "Invalid device settings";
++    // Native device discovery and allocation begin only after explicit enable.
++    type_.reset(juce::AudioIODeviceType::createAudioIODeviceType_CoreAudio());
++    if (!type_)
++        return "CoreAudio is unavailable";
++    type_->scanForDevices();
++    const auto select = [&](bool input, const std::string &requested) -> juce::String {
++        const auto names = type_->getDeviceNames(input);
++        if (!requested.empty()) {
++            const juce::String name(requested);
++            return names.contains(name) ? name : juce::String{};
++        }
++        const auto index = type_->getDefaultDeviceIndex(input);
++        return juce::isPositiveAndBelow(index, names.size()) ? names[index] : juce::String{};
++    };
++    const auto input = select(true, settings.inputName),
++               output = select(false, settings.outputName);
++    if (input.isEmpty() || output.isEmpty())
++        return "Selected input or output device was not found";
++    device_.reset(type_->createDevice(output, input));
++    if (!device_)
++        return "Could not create the selected audio device";
++    if (device_->getInputChannelNames().size() < static_cast<int>(settings.inputChannels) ||
++        device_->getOutputChannelNames().size() < static_cast<int>(settings.outputChannels))
++        return "Selected device does not provide the requested channels";
++    juce::BigInteger inputs, outputs;
++    inputs.setRange(0, static_cast<int>(settings.inputChannels), true);
++    outputs.setRange(0, static_cast<int>(settings.outputChannels), true);
++    const auto error = device_->open(inputs, outputs, settings.sampleRate,
++                                     static_cast<int>(settings.bufferFrames));
++    if (error.isNotEmpty())
++        return error.toStdString();
++    if (device_->getActiveInputChannels().countNumberOfSetBits() !=
++            static_cast<int>(settings.inputChannels) ||
++        device_->getActiveOutputChannels().countNumberOfSetBits() !=
++            static_cast<int>(settings.outputChannels))
++        return "Audio device opened a different channel layout";
++    return {};
++}
++std::string JuceDeviceBackend::start() {
++    if (!isOpen())
++        return "No audio device is open";
++    device_->start(&bridge_);
++    if (!bridge_.ready())
++        return bridge_.error().empty() ? "Audio processor did not prepare" : bridge_.error();
++    if (!isStreaming())
++        return "Audio device did not start";
++    return {};
++}
++void JuceDeviceBackend::stop() noexcept {
++    if (device_)
++        device_->stop(); // joins the native callback before releasing the processor
++    bridge_.stop();
++}
++void JuceDeviceBackend::close() noexcept {
++    stop();
++    if (device_)
++        device_->close();
++    device_.reset();
++    type_.reset();
++}
++bool JuceDeviceBackend::hasDevice() const noexcept { return device_ != nullptr; }
++bool JuceDeviceBackend::isOpen() const noexcept { return device_ && device_->isOpen(); }
++bool JuceDeviceBackend::isStreaming() const noexcept { return device_ && device_->isPlaying(); }
++juce::String JuceDeviceBackend::description() const {
++    if (!isOpen())
++        return "Audio off";
++    return device_->getName() + " | " + juce::String(device_->getCurrentSampleRate(), 0) +
++           " Hz | " + juce::String(device_->getCurrentBufferSizeSamples()) + " samples";
++}
++} // namespace bessel::desktop
+--- m3/adapters/juce/StandaloneMain.cpp
++++ m4/adapters/juce/StandaloneMain.cpp
+@@ -0,0 +1,209 @@
++#include "JuceDeviceBackend.hpp"
++#include <iostream>
++#include <string_view>
++
++namespace bessel::desktop {
++namespace {
++class MainContent final : public juce::Component, private juce::Timer {
++  public:
++    MainContent() : backend_(processor_), session_(backend_) {
++        title_.setText("BESSEL", juce::dontSendNotification);
++        title_.setFont(juce::FontOptions(30.0f, juce::Font::bold));
++        subtitle_.setText("Amp Modeling & Multi-Effects", juce::dontSendNotification);
++        inputLabel_.setText("Input device", juce::dontSendNotification);
++        outputLabel_.setText("Output device", juce::dontSendNotification);
++        input_.setTextToShowWhenEmpty("Default input", juce::Colours::grey);
++        output_.setTextToShowWhenEmpty("Default output", juce::Colours::grey);
++        rateLabel_.setText("Sample rate", juce::dontSendNotification);
++        blockLabel_.setText("Buffer", juce::dontSendNotification);
++        routingLabel_.setText("Channels", juce::dontSendNotification);
++        for (auto rate : {44100, 48000, 96000})
++            rate_.addItem(juce::String(rate) + " Hz", rate);
++        for (auto size : {64, 128, 256, 512})
++            block_.addItem(juce::String(size) + " samples", size);
++        routing_.addItem("Mono to Mono", 1);
++        routing_.addItem("Mono to Stereo", 2);
++        routing_.addItem("Stereo to Stereo", 3);
++        rate_.setSelectedId(48000);
++        block_.setSelectedId(128);
++        routing_.setSelectedId(3);
++        apply_.setButtonText("Apply settings");
++        enable_.setButtonText("Enable audio");
++        disable_.setButtonText("Disable audio");
++        gainLabel_.setText("Gain", juce::dontSendNotification);
++        gain_.setRange(0, 2, .01);
++        gain_.setValue(1, juce::dontSendNotification);
++        gain_.setTextValueSuffix(" x");
++        gain_.setSliderStyle(juce::Slider::LinearHorizontal);
++        gain_.setTextBoxStyle(juce::Slider::TextBoxRight, false, 70, 24);
++        for (auto *component : std::initializer_list<juce::Component *>{
++                 &title_, &subtitle_, &status_, &detail_, &inputLabel_, &input_, &outputLabel_,
++                 &output_, &rateLabel_, &rate_, &blockLabel_, &block_, &routingLabel_, &routing_,
++                 &apply_, &enable_, &disable_, &gainLabel_, &gain_})
++            addAndMakeVisible(component);
++        const auto changed = [this] {
++            applied_ = false;
++            uiError_.clear();
++            refresh();
++        };
++        input_.onTextChange = changed;
++        output_.onTextChange = changed;
++        rate_.onChange = changed;
++        block_.onChange = changed;
++        routing_.onChange = changed;
++        apply_.onClick = [this] {
++            DeviceSettings settings;
++            settings.inputName = input_.getText().toStdString();
++            settings.outputName = output_.getText().toStdString();
++            settings.sampleRate = rate_.getSelectedId();
++            settings.bufferFrames = static_cast<std::uint32_t>(block_.getSelectedId());
++            settings.inputChannels = routing_.getSelectedId() == 3 ? 2 : 1;
++            settings.outputChannels = routing_.getSelectedId() == 1 ? 1 : 2;
++            applied_ = session_.configure(std::move(settings));
++            uiError_ = applied_ ? juce::String{} : juce::String("Check the audio settings");
++            refresh();
++        };
++        enable_.onClick = [this] {
++            if (applied_ && !session_.enable())
++                uiError_ = session_.error();
++            else
++                uiError_.clear();
++            refresh();
++        };
++        disable_.onClick = [this] {
++            session_.disable();
++            uiError_.clear();
++            refresh();
++        };
++        gain_.onValueChange = [this] {
++            const auto normalized = static_cast<float>((gain_.getValue() + 16) / 32);
++            processor_.getParameters()[0]->setValueNotifyingHost(normalized);
++        };
++        setSize(600, 430);
++        refresh();
++        startTimer(500);
++    }
++    ~MainContent() override {
++        stopTimer();
++        session_.disable();
++    }
++    void paint(juce::Graphics &graphics) override { graphics.fillAll(juce::Colour(0xff161b22)); }
++    void resized() override {
++        auto area = getLocalBounds().reduced(24);
++        title_.setBounds(area.removeFromTop(42));
++        subtitle_.setBounds(area.removeFromTop(24));
++        area.removeFromTop(12);
++        status_.setBounds(area.removeFromTop(26));
++        detail_.setBounds(area.removeFromTop(34));
++        const auto row = [&](juce::Label &label, juce::Component &field) {
++            auto line = area.removeFromTop(32);
++            label.setBounds(line.removeFromLeft(120));
++            field.setBounds(line.reduced(0, 3));
++        };
++        row(inputLabel_, input_);
++        row(outputLabel_, output_);
++        auto line = area.removeFromTop(56);
++        auto first = line.removeFromLeft(170), second = line.removeFromLeft(170);
++        rateLabel_.setBounds(first.removeFromTop(24));
++        rate_.setBounds(first.reduced(0, 2));
++        blockLabel_.setBounds(second.removeFromTop(24));
++        block_.setBounds(second.reduced(0, 2));
++        routingLabel_.setBounds(line.removeFromTop(24));
++        routing_.setBounds(line.reduced(0, 2));
++        area.removeFromTop(10);
++        auto buttons = area.removeFromTop(32);
++        apply_.setBounds(buttons.removeFromLeft(175).reduced(0, 2));
++        buttons.removeFromLeft(10);
++        enable_.setBounds(buttons.removeFromLeft(175).reduced(0, 2));
++        buttons.removeFromLeft(10);
++        disable_.setBounds(buttons.reduced(0, 2));
++        area.removeFromTop(12);
++        row(gainLabel_, gain_);
++    }
++
++  private:
++    void refresh() {
++        const bool active =
++            session_.state() == DeviceSessionState::active && backend_.isStreaming();
++        status_.setText(active ? "Audio on" : "Audio off", juce::dontSendNotification);
++        status_.setColour(juce::Label::textColourId,
++                          active ? juce::Colours::lightgreen : juce::Colours::white);
++        const auto details =
++            active                  ? backend_.description()
++            : uiError_.isNotEmpty() ? uiError_
++            : applied_ ? juce::String("Settings ready. Enable audio when your devices are ready.")
++                       : juce::String("Choose your settings and apply them. Audio stays off.");
++        detail_.setText(details, juce::dontSendNotification);
++        for (auto *component : std::initializer_list<juce::Component *>{
++                 &input_, &output_, &rate_, &block_, &routing_, &apply_})
++            component->setEnabled(!active);
++        enable_.setEnabled(!active && applied_);
++        disable_.setEnabled(active || backend_.hasDevice());
++    }
++    void timerCallback() override {
++        if (session_.state() == DeviceSessionState::active && !backend_.isStreaming()) {
++            session_.disable();
++            uiError_ = "Audio device stopped. Enable audio to retry.";
++        }
++        refresh();
++    }
++    BesselProcessor processor_;
++    JuceDeviceBackend backend_;
++    DeviceSession session_;
++    juce::Label title_, subtitle_, status_, detail_, inputLabel_, outputLabel_, rateLabel_,
++        blockLabel_, routingLabel_, gainLabel_;
++    juce::TextEditor input_, output_;
++    juce::ComboBox rate_, block_, routing_;
++    juce::TextButton apply_, enable_, disable_;
++    juce::Slider gain_;
++    bool applied_{};
++    juce::String uiError_;
++};
++
++class MainWindow final : public juce::DocumentWindow {
++  public:
++    MainWindow() : DocumentWindow("BESSEL Development", juce::Colour(0xff161b22), allButtons) {
++        setUsingNativeTitleBar(true);
++        setContentOwned(new MainContent, true);
++        setResizable(false, false);
++        centreWithSize(getWidth(), getHeight());
++        setVisible(true);
++    }
++    void closeButtonPressed() override {
++        juce::JUCEApplication::getInstance()->systemRequestedQuit();
++    }
++};
++} // namespace
++
++class StandaloneApplication final : public juce::JUCEApplication {
++  public:
++    const juce::String getApplicationName() override { return "BESSEL Development"; }
++    const juce::String getApplicationVersion() override { return "0.1.0"; }
++    bool moreThanOneInstanceAllowed() override { return false; }
++    void initialise(const juce::String &) override { window_ = std::make_unique<MainWindow>(); }
++    void shutdown() override { window_.reset(); }
++    void systemRequestedQuit() override { quit(); }
++
++  private:
++    std::unique_ptr<MainWindow> window_;
++};
++} // namespace bessel::desktop
++
++JUCE_CREATE_APPLICATION_DEFINE(bessel::desktop::StandaloneApplication)
++
++int main(int argc, char *argv[]) {
++    // The offline device-closed check needs no AppKit/WindowServer connection.
++    // Normal launches use the standard JUCE application entry and real window.
++    if (argc == 2 && std::string_view(argv[1]) == "--verify-closed") {
++        bessel::desktop::BesselProcessor processor;
++        bessel::desktop::JuceDeviceBackend backend(processor);
++        bessel::desktop::DeviceSession session(backend);
++        const bool closed = session.state() == bessel::desktop::DeviceSessionState::closed &&
++                            !backend.hasDevice() && !backend.isOpen() && !backend.isStreaming();
++        std::cout << "{\"deviceClosed\":" << (closed ? "true" : "false") << ",\"streaming\":false}"
++                  << std::endl;
++        return closed ? 0 : 1;
++    }
++    juce::JUCEApplicationBase::createInstance = &juce_CreateApplication;
++    return juce::JUCEApplicationBase::main(argc, const_cast<const char **>(argv));
++}

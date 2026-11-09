@@ -1,0 +1,481 @@
+{
+  "scope": "actual local staged bundle identity, architecture, signature and format exports",
+  "presets": {
+    "desktop-macos-debug": {
+      "AU": {
+        "path": "/private/var/folders/5n/pyt44xr55q33mrpqygcscc7c0000gn/T/bessel-desktop-e4ede9a91593/BESSEL Development.component",
+        "sha256": "6d5fe4ecfa90a9d655950159677f4ac3542f643c1f237236b89578970ca71220",
+        "bundleId": "com.hankeldsp.bessel.development",
+        "commands": [
+          {
+            "argv": [
+              "/usr/bin/lipo",
+              "-archs",
+              "/private/var/folders/5n/pyt44xr55q33mrpqygcscc7c0000gn/T/bessel-desktop-e4ede9a91593/BESSEL Development.component/Contents/MacOS/BESSEL Development"
+            ],
+            "exitCode": 0,
+            "stdout": "arm64\n",
+            "stderr": ""
+          },
+          {
+            "argv": [
+              "/usr/bin/codesign",
+              "--verify",
+              "--deep",
+              "--strict",
+              "/private/var/folders/5n/pyt44xr55q33mrpqygcscc7c0000gn/T/bessel-desktop-e4ede9a91593/BESSEL Development.component"
+            ],
+            "exitCode": 0,
+            "stdout": "",
+            "stderr": ""
+          },
+          {
+            "argv": [
+              "/usr/bin/nm",
+              "-gU",
+              "/private/var/folders/5n/pyt44xr55q33mrpqygcscc7c0000gn/T/bessel-desktop-e4ede9a91593/BESSEL Development.component/Contents/MacOS/BESSEL Development"
+            ],
+            "exitCode": 0,
+            "stdout": "0000000000007ed8 T _BESSEL_DevelopmentAUFactory\n0000000000007e08 T _JuceAUFactory",
+            "stderr": ""
+          }
+        ]
+      },
+      "VST3": {
+        "path": "/private/var/folders/5n/pyt44xr55q33mrpqygcscc7c0000gn/T/bessel-desktop-e4ede9a91593/BESSEL Development.vst3",
+        "sha256": "aae3cf91c8faf1bf08941bece6901fd17dd63ad5b35053b3fe716e492403963a",
+        "bundleId": "com.hankeldsp.bessel.development",
+        "commands": [
+          {
+            "argv": [
+              "/usr/bin/lipo",
+              "-archs",
+              "/private/var/folders/5n/pyt44xr55q33mrpqygcscc7c0000gn/T/bessel-desktop-e4ede9a91593/BESSEL Development.vst3/Contents/MacOS/BESSEL Development"
+            ],
+            "exitCode": 0,
+            "stdout": "arm64\n",
+            "stderr": ""
+          },
+          {
+            "argv": [
+              "/usr/bin/codesign",
+              "--verify",
+              "--deep",
+              "--strict",
+              "/private/var/folders/5n/pyt44xr55q33mrpqygcscc7c0000gn/T/bessel-desktop-e4ede9a91593/BESSEL Development.vst3"
+            ],
+            "exitCode": 0,
+            "stdout": "",
+            "stderr": ""
+          },
+          {
+            "argv": [
+              "/usr/bin/nm",
+              "-gU",
+              "/private/var/folders/5n/pyt44xr55q33mrpqygcscc7c0000gn/T/bessel-desktop-e4ede9a91593/BESSEL Development.vst3/Contents/MacOS/BESSEL Development"
+            ],
+            "exitCode": 0,
+            "stdout": "000000000003bc20 T _GetPluginFactory\n000000000003b8dc T _bundleEntry\n000000000003ba84 T _bundleExit",
+            "stderr": ""
+          }
+        ]
+      },
+      "Standalone": {
+        "path": "/private/var/folders/5n/pyt44xr55q33mrpqygcscc7c0000gn/T/bessel-desktop-e4ede9a91593/BESSEL Development.app",
+        "sha256": "ebda92ac82f688d7b4ec38083cb928abf2a491f40349a2b8caefed536b62cfd7",
+        "bundleId": "com.hankeldsp.bessel.development.standalone",
+        "commands": [
+          {
+            "argv": [
+              "/usr/bin/lipo",
+              "-archs",
+              "/private/var/folders/5n/pyt44xr55q33mrpqygcscc7c0000gn/T/bessel-desktop-e4ede9a91593/BESSEL Development.app/Contents/MacOS/BESSEL Development"
+            ],
+            "exitCode": 0,
+            "stdout": "arm64\n",
+            "stderr": ""
+          },
+          {
+            "argv": [
+              "/usr/bin/codesign",
+              "--verify",
+              "--deep",
+              "--strict",
+              "/private/var/folders/5n/pyt44xr55q33mrpqygcscc7c0000gn/T/bessel-desktop-e4ede9a91593/BESSEL Development.app"
+            ],
+            "exitCode": 0,
+            "stdout": "",
+            "stderr": ""
+          },
+          {
+            "argv": [
+              "/usr/bin/nm",
+              "-gU",
+              "/private/var/folders/5n/pyt44xr55q33mrpqygcscc7c0000gn/T/bessel-desktop-e4ede9a91593/BESSEL Development.app/Contents/MacOS/BESSEL Development"
+            ],
+            "exitCode": 0,
+            "stdout": "0000000100a562c0 T __ZN4juce6StringC1ENS_16CharPointer_UTF8E\n0000000100a6ac68 T __ZN4juce6StringC1ENS_16CharPointer_UTF8ES1_\n0000000100a7ed48 T __ZN4juce6StringC1ENS_16CharPointer_UTF8Em\n0000000100a7ec5c T __ZN4juce6StringC1ENS_17CharPointer_ASCIIE\n0000000100a7eb6c T __ZN4juce6StringC1ENS_17CharPointer_UTF16E\n0000000100a7f864 T __ZN4juce6StringC1ENS_17CharPointer_UTF16ES1_\n0000000100a7ee3c T __ZN4juce6StringC1ENS_17CharPointer_UTF16Em\n0000000100a7ebe4 T __ZN4juce6StringC1ENS_17CharPointer_UTF32E\n0000000100a7f938 T __ZN4juce6StringC1ENS_17CharPointer_UTF32ES1_\n0000000100a7ef30 T __ZN4juce6StringC1ENS_17CharPointer_UTF32Em\n0000000100a4ffcc T __ZN4juce6StringC1ENS_9StringRefE\n0000000100a52eb4 T __ZN4juce6StringC1EOS0_\n0000000100a7f3c4 T __ZN4juce6StringC1EPKDu\n0000000100a7f59c T __ZN4juce6StringC1EPKDum\n0000000100a520e4 T __ZN4juce6StringC1EPKc\n0000000100a7e94c T __ZN4juce6StringC1EPKcm\n0000000100a7ea38 T __ZN4juce6StringC1EPKw\n0000000100a7efbc T __ZN4juce6StringC1EPKwm\n0000000100a7e530 T __ZN4juce6StringC1ERKNS0_18PreallocationBytesE\n0000000100a7fa24 T __ZN4juce6StringC1ERKNSt3__112basic_stringIcNS1_11char_traitsIcEENS1_9allocatorIcEEEE\n0000000100a4f754 T __ZN4juce6StringC1ERKS0_\n0000000100a802b4 T __ZN4juce6StringC1Ed\n0000000100a56624 T __ZN4juce6StringC1Edib\n0000000100a80238 T __ZN4juce6StringC1Ef\n0000000100a8033c T __ZN4juce6StringC1Efib\n0000000100a6c80c T __ZN4juce6StringC1Ei\n0000000100a64ff8 T __ZN4juce6StringC1Ej\n0000000100a8001c T __ZN4juce6StringC1El\n0000000100a80128 T __ZN4juce6StringC1Em\n0000000100a7fcbc T __ZN4juce6StringC1Es\n0000000100a7fd2c T __ZN4juce6StringC1Et\n0000000100a4fc58 T __ZN4juce6StringC1Ev\n0000000100a5666c T __ZN4juce6StringC1Ex\n0000000100a7ff10 T __ZN4juce6StringC1Ey\n0000000100a7ea6c T __ZN4juce6StringC2ENS_16CharPointer_UTF8E\n0000000100a7f688 T __ZN4juce6StringC2ENS_16CharPointer_UTF8ES1_\n0000000100a7ec90 T __ZN4juce6StringC2ENS_16CharPointer_UTF8Em\n0000000100a7ec18 T __ZN4juce6StringC2ENS_17CharPointer_ASCIIE\n0000000100a7eaec T __ZN4juce6StringC2ENS_17CharPointer_UTF16E\n0000000100a7f7cc T __ZN4juce6StringC2ENS_17CharPointer_UTF16ES1_\n0000000100a7ed84 T __ZN4juce6StringC2ENS_17CharPointer_UTF16Em\n0000000100a7eba0 T __ZN4juce6StringC2ENS_17CharPointer_UTF32E\n0000000100a7f8a0 T __ZN4juce6StringC2ENS_17CharPointer_UTF32ES1_\n0000000100a7ee78 T __ZN4juce6StringC2ENS_17CharPointer_UTF32Em\n0000000100a7fa58 T __ZN4juce6StringC2ENS_9StringRefE\n0000000100a7e424 T __ZN4juce6StringC2EOS0_\n0000000100a7eff8 T __ZN4juce6StringC2EPKDu\n0000000100a7f4b0 T __ZN4juce6StringC2EPKDum\n0000000100a7e6b4 T __ZN4juce6StringC2EPKc\n0000000100a7e82c T __ZN4juce6StringC2EPKcm\n0000000100a7e988 T __ZN4juce6StringC2EPKw\n0000000100a7ef6c T __ZN4juce6StringC2EPKwm\n0000000100a7e470 T __ZN4juce6StringC2ERKNS0_18PreallocationBytesE\n0000000100a7f974 T __ZN4juce6StringC2ERKNSt3__112basic_stringIcNS1_11char_traitsIcEENS1_9allocatorIcEEEE\n0000000100a7e2ec T __ZN4juce6StringC2ERKS0_\n0000000100a8026c T __ZN4juce6StringC2Ed\n0000000100a80384 T __ZN4juce6StringC2Edib\n0000000100a8015c T __ZN4juce6StringC2Ef\n0000000100a802e8 T __ZN4juce6StringC2Efib\n0000000100a7fad0 T __ZN4juce6StringC2Ei\n0000000100a7fba8 T __ZN4juce6StringC2Ej\n0000000100a7ff44 T __ZN4juce6StringC2El\n0000000100a80050 T __ZN4juce6StringC2Em\n0000000100a7fc80 T __ZN4juce6StringC2Es\n0000000100a7fcf0 T __ZN4juce6StringC2Et\n0000000100a7e24c T __ZN4juce6StringC2Ev\n0000000100a7fd60 T __ZN4juce6StringC2Ex\n0000000100a7fe38 T __ZN4juce6StringC2Ey",
+            "stderr": ""
+          }
+        ]
+      }
+    },
+    "desktop-macos-release": {
+      "AU": {
+        "path": "/private/var/folders/5n/pyt44xr55q33mrpqygcscc7c0000gn/T/bessel-desktop-bba1173360e6/BESSEL Development.component",
+        "sha256": "8740cac061384d9897cdebedd0434cde828573e7e420e71b17ab513c5a90276a",
+        "bundleId": "com.hankeldsp.bessel.development",
+        "commands": [
+          {
+            "argv": [
+              "/usr/bin/lipo",
+              "-archs",
+              "/private/var/folders/5n/pyt44xr55q33mrpqygcscc7c0000gn/T/bessel-desktop-bba1173360e6/BESSEL Development.component/Contents/MacOS/BESSEL Development"
+            ],
+            "exitCode": 0,
+            "stdout": "arm64\n",
+            "stderr": ""
+          },
+          {
+            "argv": [
+              "/usr/bin/codesign",
+              "--verify",
+              "--deep",
+              "--strict",
+              "/private/var/folders/5n/pyt44xr55q33mrpqygcscc7c0000gn/T/bessel-desktop-bba1173360e6/BESSEL Development.component"
+            ],
+            "exitCode": 0,
+            "stdout": "",
+            "stderr": ""
+          },
+          {
+            "argv": [
+              "/usr/bin/nm",
+              "-gU",
+              "/private/var/folders/5n/pyt44xr55q33mrpqygcscc7c0000gn/T/bessel-desktop-bba1173360e6/BESSEL Development.component/Contents/MacOS/BESSEL Development"
+            ],
+            "exitCode": 0,
+            "stdout": "0000000000007d14 T _BESSEL_DevelopmentAUFactory\n0000000000007cc4 T _JuceAUFactory",
+            "stderr": ""
+          }
+        ]
+      },
+      "VST3": {
+        "path": "/private/var/folders/5n/pyt44xr55q33mrpqygcscc7c0000gn/T/bessel-desktop-bba1173360e6/BESSEL Development.vst3",
+        "sha256": "f6daa7cffa5fd01fa8a4a511057c844c6a543eefcac2955ff3c942e99dc29461",
+        "bundleId": "com.hankeldsp.bessel.development",
+        "commands": [
+          {
+            "argv": [
+              "/usr/bin/lipo",
+              "-archs",
+              "/private/var/folders/5n/pyt44xr55q33mrpqygcscc7c0000gn/T/bessel-desktop-bba1173360e6/BESSEL Development.vst3/Contents/MacOS/BESSEL Development"
+            ],
+            "exitCode": 0,
+            "stdout": "arm64\n",
+            "stderr": ""
+          },
+          {
+            "argv": [
+              "/usr/bin/codesign",
+              "--verify",
+              "--deep",
+              "--strict",
+              "/private/var/folders/5n/pyt44xr55q33mrpqygcscc7c0000gn/T/bessel-desktop-bba1173360e6/BESSEL Development.vst3"
+            ],
+            "exitCode": 0,
+            "stdout": "",
+            "stderr": ""
+          },
+          {
+            "argv": [
+              "/usr/bin/nm",
+              "-gU",
+              "/private/var/folders/5n/pyt44xr55q33mrpqygcscc7c0000gn/T/bessel-desktop-bba1173360e6/BESSEL Development.vst3/Contents/MacOS/BESSEL Development"
+            ],
+            "exitCode": 0,
+            "stdout": "000000000002d538 T _GetPluginFactory\n000000000002d340 T _bundleEntry\n000000000002d49c T _bundleExit",
+            "stderr": ""
+          }
+        ]
+      },
+      "Standalone": {
+        "path": "/private/var/folders/5n/pyt44xr55q33mrpqygcscc7c0000gn/T/bessel-desktop-bba1173360e6/BESSEL Development.app",
+        "sha256": "257a45b5fbf7ddc59f2f951ac79ba90a9b83a98ef2f79edb3a116ecbdb260015",
+        "bundleId": "com.hankeldsp.bessel.development.standalone",
+        "commands": [
+          {
+            "argv": [
+              "/usr/bin/lipo",
+              "-archs",
+              "/private/var/folders/5n/pyt44xr55q33mrpqygcscc7c0000gn/T/bessel-desktop-bba1173360e6/BESSEL Development.app/Contents/MacOS/BESSEL Development"
+            ],
+            "exitCode": 0,
+            "stdout": "arm64\n",
+            "stderr": ""
+          },
+          {
+            "argv": [
+              "/usr/bin/codesign",
+              "--verify",
+              "--deep",
+              "--strict",
+              "/private/var/folders/5n/pyt44xr55q33mrpqygcscc7c0000gn/T/bessel-desktop-bba1173360e6/BESSEL Development.app"
+            ],
+            "exitCode": 0,
+            "stdout": "",
+            "stderr": ""
+          },
+          {
+            "argv": [
+              "/usr/bin/nm",
+              "-gU",
+              "/private/var/folders/5n/pyt44xr55q33mrpqygcscc7c0000gn/T/bessel-desktop-bba1173360e6/BESSEL Development.app/Contents/MacOS/BESSEL Development"
+            ],
+            "exitCode": 0,
+            "stdout": "000000010046c1e0 T __ZN4juce6StringC1ENS_16CharPointer_UTF8E\n000000010048833c T __ZN4juce6StringC1ENS_16CharPointer_UTF8ES1_\n00000001004a0eb8 T __ZN4juce6StringC1ENS_16CharPointer_UTF8Em\n00000001004a0d48 T __ZN4juce6StringC1ENS_17CharPointer_ASCIIE\n00000001004a0b64 T __ZN4juce6StringC1ENS_17CharPointer_UTF16E\n00000001004a1324 T __ZN4juce6StringC1ENS_17CharPointer_UTF16ES1_\n00000001004a0f68 T __ZN4juce6StringC1ENS_17CharPointer_UTF16Em\n00000001004a0bec T __ZN4juce6StringC1ENS_17CharPointer_UTF32E\n00000001004a13a4 T __ZN4juce6StringC1ENS_17CharPointer_UTF32ES1_\n00000001004a1018 T __ZN4juce6StringC1ENS_17CharPointer_UTF32Em\n0000000100463068 T __ZN4juce6StringC1ENS_9StringRefE\n0000000100467248 T __ZN4juce6StringC1EOS0_\n00000001004a1164 T __ZN4juce6StringC1EPKDu\n00000001004a1200 T __ZN4juce6StringC1EPKDum\n0000000100465618 T __ZN4juce6StringC1EPKc\n00000001004a0960 T __ZN4juce6StringC1EPKcm\n00000001004a0a98 T __ZN4juce6StringC1EPKw\n00000001004a10c8 T __ZN4juce6StringC1EPKwm\n00000001004a06fc T __ZN4juce6StringC1ERKNS0_18PreallocationBytesE\n00000001004a1438 T __ZN4juce6StringC1ERKNSt3__112basic_stringIcNS1_11char_traitsIcEENS1_9allocatorIcEEEE\n0000000100462360 T __ZN4juce6StringC1ERKS0_\n00000001004a21e0 T __ZN4juce6StringC1Ed\n000000010046c69c T __ZN4juce6StringC1Edib\n00000001004a217c T __ZN4juce6StringC1Ef\n00000001004a2244 T __ZN4juce6StringC1Efib\n000000010048b2b4 T __ZN4juce6StringC1Ei\n0000000100483a40 T __ZN4juce6StringC1Ej\n00000001004a1d54 T __ZN4juce6StringC1El\n00000001004a1f08 T __ZN4juce6StringC1Em\n00000001004a1780 T __ZN4juce6StringC1Es\n00000001004a1934 T __ZN4juce6StringC1Et\n0000000100462924 T __ZN4juce6StringC1Ev\n000000010046c6cc T __ZN4juce6StringC1Ex\n00000001004a1ba0 T __ZN4juce6StringC1Ey\n00000001004a0adc T __ZN4juce6StringC2ENS_16CharPointer_UTF8E\n00000001004a1258 T __ZN4juce6StringC2ENS_16CharPointer_UTF8ES1_\n00000001004a0e60 T __ZN4juce6StringC2ENS_16CharPointer_UTF8Em\n00000001004a0c30 T __ZN4juce6StringC2ENS_17CharPointer_ASCIIE\n00000001004a0b20 T __ZN4juce6StringC2ENS_17CharPointer_UTF16E\n00000001004a12e4 T __ZN4juce6StringC2ENS_17CharPointer_UTF16ES1_\n00000001004a0f10 T __ZN4juce6StringC2ENS_17CharPointer_UTF16Em\n00000001004a0ba8 T __ZN4juce6StringC2ENS_17CharPointer_UTF32E\n00000001004a1364 T __ZN4juce6StringC2ENS_17CharPointer_UTF32ES1_\n00000001004a0fc0 T __ZN4juce6StringC2ENS_17CharPointer_UTF32Em\n00000001004a148c T __ZN4juce6StringC2ENS_9StringRefE\n00000001004a06a0 T __ZN4juce6StringC2EOS0_\n00000001004a1120 T __ZN4juce6StringC2EPKDu\n00000001004a11a8 T __ZN4juce6StringC2EPKDum\n00000001004a0754 T __ZN4juce6StringC2EPKc\n00000001004a086c T __ZN4juce6StringC2EPKcm\n00000001004a0a54 T __ZN4juce6StringC2EPKw\n00000001004a1070 T __ZN4juce6StringC2EPKwm\n00000001004a06b8 T __ZN4juce6StringC2ERKNS0_18PreallocationBytesE\n00000001004a13e4 T __ZN4juce6StringC2ERKNSt3__112basic_stringIcNS1_11char_traitsIcEENS1_9allocatorIcEEEE\n00000001004a0664 T __ZN4juce6StringC2ERKS0_\n00000001004a21b0 T __ZN4juce6StringC2Ed\n00000001004a2278 T __ZN4juce6StringC2Edib\n00000001004a1fc0 T __ZN4juce6StringC2Ef\n00000001004a2210 T __ZN4juce6StringC2Efib\n00000001004a14d0 T __ZN4juce6StringC2Ei\n00000001004a15cc T __ZN4juce6StringC2Ej\n00000001004a1c58 T __ZN4juce6StringC2El\n00000001004a1e50 T __ZN4juce6StringC2Em\n00000001004a1684 T __ZN4juce6StringC2Es\n00000001004a187c T __ZN4juce6StringC2Et\n00000001004a0604 T __ZN4juce6StringC2Ev\n00000001004a19ec T __ZN4juce6StringC2Ex\n00000001004a1ae8 T __ZN4juce6StringC2Ey",
+            "stderr": ""
+          }
+        ]
+      }
+    },
+    "desktop-macos-asan": {
+      "AU": {
+        "path": "/private/var/folders/5n/pyt44xr55q33mrpqygcscc7c0000gn/T/bessel-desktop-3a538c64af5d/BESSEL Development.component",
+        "sha256": "91373c8da901eeed79f4e1385f7b2e04b2519d95badeb4c62495d5410374aef7",
+        "bundleId": "com.hankeldsp.bessel.development",
+        "commands": [
+          {
+            "argv": [
+              "/usr/bin/lipo",
+              "-archs",
+              "/private/var/folders/5n/pyt44xr55q33mrpqygcscc7c0000gn/T/bessel-desktop-3a538c64af5d/BESSEL Development.component/Contents/MacOS/BESSEL Development"
+            ],
+            "exitCode": 0,
+            "stdout": "arm64\n",
+            "stderr": ""
+          },
+          {
+            "argv": [
+              "/usr/bin/codesign",
+              "--verify",
+              "--deep",
+              "--strict",
+              "/private/var/folders/5n/pyt44xr55q33mrpqygcscc7c0000gn/T/bessel-desktop-3a538c64af5d/BESSEL Development.component"
+            ],
+            "exitCode": 0,
+            "stdout": "",
+            "stderr": ""
+          },
+          {
+            "argv": [
+              "/usr/bin/nm",
+              "-gU",
+              "/private/var/folders/5n/pyt44xr55q33mrpqygcscc7c0000gn/T/bessel-desktop-3a538c64af5d/BESSEL Development.component/Contents/MacOS/BESSEL Development"
+            ],
+            "exitCode": 0,
+            "stdout": "0000000000009188 T _BESSEL_DevelopmentAUFactory\n00000000000089b8 T _JuceAUFactory",
+            "stderr": ""
+          }
+        ]
+      },
+      "VST3": {
+        "path": "/private/var/folders/5n/pyt44xr55q33mrpqygcscc7c0000gn/T/bessel-desktop-3a538c64af5d/BESSEL Development.vst3",
+        "sha256": "9e57cd77241a2448949110ede2ecdc904c7a9165903bb48cae10c2c5254625f3",
+        "bundleId": "com.hankeldsp.bessel.development",
+        "commands": [
+          {
+            "argv": [
+              "/usr/bin/lipo",
+              "-archs",
+              "/private/var/folders/5n/pyt44xr55q33mrpqygcscc7c0000gn/T/bessel-desktop-3a538c64af5d/BESSEL Development.vst3/Contents/MacOS/BESSEL Development"
+            ],
+            "exitCode": 0,
+            "stdout": "arm64\n",
+            "stderr": ""
+          },
+          {
+            "argv": [
+              "/usr/bin/codesign",
+              "--verify",
+              "--deep",
+              "--strict",
+              "/private/var/folders/5n/pyt44xr55q33mrpqygcscc7c0000gn/T/bessel-desktop-3a538c64af5d/BESSEL Development.vst3"
+            ],
+            "exitCode": 0,
+            "stdout": "",
+            "stderr": ""
+          },
+          {
+            "argv": [
+              "/usr/bin/nm",
+              "-gU",
+              "/private/var/folders/5n/pyt44xr55q33mrpqygcscc7c0000gn/T/bessel-desktop-3a538c64af5d/BESSEL Development.vst3/Contents/MacOS/BESSEL Development"
+            ],
+            "exitCode": 0,
+            "stdout": "0000000000111bdc T _GetPluginFactory\n0000000000110b9c T _bundleEntry\n0000000000111340 T _bundleExit",
+            "stderr": ""
+          }
+        ]
+      },
+      "Standalone": {
+        "path": "/private/var/folders/5n/pyt44xr55q33mrpqygcscc7c0000gn/T/bessel-desktop-3a538c64af5d/BESSEL Development.app",
+        "sha256": "436c2358f0520ebf6d17dca0c709fc36f010b7d76f58ae79bd2ca0c4cb9279e6",
+        "bundleId": "com.hankeldsp.bessel.development.standalone",
+        "commands": [
+          {
+            "argv": [
+              "/usr/bin/lipo",
+              "-archs",
+              "/private/var/folders/5n/pyt44xr55q33mrpqygcscc7c0000gn/T/bessel-desktop-3a538c64af5d/BESSEL Development.app/Contents/MacOS/BESSEL Development"
+            ],
+            "exitCode": 0,
+            "stdout": "arm64\n",
+            "stderr": ""
+          },
+          {
+            "argv": [
+              "/usr/bin/codesign",
+              "--verify",
+              "--deep",
+              "--strict",
+              "/private/var/folders/5n/pyt44xr55q33mrpqygcscc7c0000gn/T/bessel-desktop-3a538c64af5d/BESSEL Development.app"
+            ],
+            "exitCode": 0,
+            "stdout": "",
+            "stderr": ""
+          },
+          {
+            "argv": [
+              "/usr/bin/nm",
+              "-gU",
+              "/private/var/folders/5n/pyt44xr55q33mrpqygcscc7c0000gn/T/bessel-desktop-3a538c64af5d/BESSEL Development.app/Contents/MacOS/BESSEL Development"
+            ],
+            "exitCode": 0,
+            "stdout": "000000010352fb80 T __ZN4juce6StringC1ENS_16CharPointer_UTF8E\n0000000103586c20 T __ZN4juce6StringC1ENS_16CharPointer_UTF8ES1_\n00000001035de2cc T __ZN4juce6StringC1ENS_16CharPointer_UTF8Em\n00000001035ddf40 T __ZN4juce6StringC1ENS_17CharPointer_ASCIIE\n00000001035ddcd0 T __ZN4juce6StringC1ENS_17CharPointer_UTF16E\n00000001035e0958 T __ZN4juce6StringC1ENS_17CharPointer_UTF16ES1_\n00000001035de660 T __ZN4juce6StringC1ENS_17CharPointer_UTF16Em\n00000001035dde08 T __ZN4juce6StringC1ENS_17CharPointer_UTF32E\n00000001035e0cbc T __ZN4juce6StringC1ENS_17CharPointer_UTF32ES1_\n00000001035de9f4 T __ZN4juce6StringC1ENS_17CharPointer_UTF32Em\n0000000103518624 T __ZN4juce6StringC1ENS_9StringRefE\n0000000103524cf8 T __ZN4juce6StringC1EOS0_\n00000001035df7d4 T __ZN4juce6StringC1EPKDu\n00000001035dfe44 T __ZN4juce6StringC1EPKDum\n0000000103521934 T __ZN4juce6StringC1EPKc\n00000001035dd71c T __ZN4juce6StringC1EPKcm\n00000001035dda44 T __ZN4juce6StringC1EPKw\n00000001035deb38 T __ZN4juce6StringC1EPKwm\n00000001035dc5ac T __ZN4juce6StringC1ERKNS0_18PreallocationBytesE\n00000001035e1160 T __ZN4juce6StringC1ERKNSt3__112basic_stringIcNS1_11char_traitsIcEENS1_9allocatorIcEEEE\n0000000103515260 T __ZN4juce6StringC1ERKS0_\n00000001035e32b4 T __ZN4juce6StringC1Ed\n00000001035305dc T __ZN4juce6StringC1Edib\n00000001035e3180 T __ZN4juce6StringC1Ef\n00000001035e342c T __ZN4juce6StringC1Efib\n000000010358e700 T __ZN4juce6StringC1Ei\n0000000103570f60 T __ZN4juce6StringC1Ej\n00000001035e2948 T __ZN4juce6StringC1El\n00000001035e2d9c T __ZN4juce6StringC1Em\n00000001035e1b90 T __ZN4juce6StringC1Es\n00000001035e1cb8 T __ZN4juce6StringC1Et\n0000000103517484 T __ZN4juce6StringC1Ev\n0000000103530694 T __ZN4juce6StringC1Ex\n00000001035e24f4 T __ZN4juce6StringC1Ey\n00000001035ddab0 T __ZN4juce6StringC2ENS_16CharPointer_UTF8E\n00000001035e017c T __ZN4juce6StringC2ENS_16CharPointer_UTF8ES1_\n00000001035ddfac T __ZN4juce6StringC2ENS_16CharPointer_UTF8Em\n00000001035dde74 T __ZN4juce6StringC2ENS_17CharPointer_ASCIIE\n00000001035ddbc0 T __ZN4juce6StringC2ENS_17CharPointer_UTF16E\n00000001035e0668 T __ZN4juce6StringC2ENS_17CharPointer_UTF16ES1_\n00000001035de340 T __ZN4juce6StringC2ENS_17CharPointer_UTF16Em\n00000001035ddd3c T __ZN4juce6StringC2ENS_17CharPointer_UTF32E\n00000001035e09cc T __ZN4juce6StringC2ENS_17CharPointer_UTF32ES1_\n00000001035de6d4 T __ZN4juce6StringC2ENS_17CharPointer_UTF32Em\n00000001035e11cc T __ZN4juce6StringC2ENS_9StringRefE\n00000001035dc02c T __ZN4juce6StringC2EOS0_\n00000001035debac T __ZN4juce6StringC2EPKDu\n00000001035dfb0c T __ZN4juce6StringC2EPKDum\n00000001035dccfc T __ZN4juce6StringC2EPKc\n00000001035dd214 T __ZN4juce6StringC2EPKcm\n00000001035dd790 T __ZN4juce6StringC2EPKw\n00000001035dea68 T __ZN4juce6StringC2EPKwm\n00000001035dc0e8 T __ZN4juce6StringC2ERKNS0_18PreallocationBytesE\n00000001035e0d30 T __ZN4juce6StringC2ERKNSt3__112basic_stringIcNS1_11char_traitsIcEENS1_9allocatorIcEEEE\n00000001035dbb5c T __ZN4juce6StringC2ERKS0_\n00000001035e31ec T __ZN4juce6StringC2Ed\n00000001035e34e4 T __ZN4juce6StringC2Edib\n00000001035e2e08 T __ZN4juce6StringC2Ef\n00000001035e3320 T __ZN4juce6StringC2Efib\n00000001035e1304 T __ZN4juce6StringC2Ei\n00000001035e16ec T __ZN4juce6StringC2Ej\n00000001035e2560 T __ZN4juce6StringC2El\n00000001035e29b4 T __ZN4juce6StringC2Em\n00000001035e1ad4 T __ZN4juce6StringC2Es\n00000001035e1bfc T __ZN4juce6StringC2Et\n00000001035dba40 T __ZN4juce6StringC2Ev\n00000001035e1d24 T __ZN4juce6StringC2Ex\n00000001035e210c T __ZN4juce6StringC2Ey",
+            "stderr": ""
+          }
+        ]
+      }
+    },
+    "desktop-macos-tsan": {
+      "AU": {
+        "path": "/private/var/folders/5n/pyt44xr55q33mrpqygcscc7c0000gn/T/bessel-desktop-d668fdb320bc/BESSEL Development.component",
+        "sha256": "3ad6109fddc4d7dcc19a8a4a20628dc45998ae44109e6ba668f1d4c6cfab4e53",
+        "bundleId": "com.hankeldsp.bessel.development",
+        "commands": [
+          {
+            "argv": [
+              "/usr/bin/lipo",
+              "-archs",
+              "/private/var/folders/5n/pyt44xr55q33mrpqygcscc7c0000gn/T/bessel-desktop-d668fdb320bc/BESSEL Development.component/Contents/MacOS/BESSEL Development"
+            ],
+            "exitCode": 0,
+            "stdout": "arm64\n",
+            "stderr": ""
+          },
+          {
+            "argv": [
+              "/usr/bin/codesign",
+              "--verify",
+              "--deep",
+              "--strict",
+              "/private/var/folders/5n/pyt44xr55q33mrpqygcscc7c0000gn/T/bessel-desktop-d668fdb320bc/BESSEL Development.component"
+            ],
+            "exitCode": 0,
+            "stdout": "",
+            "stderr": ""
+          },
+          {
+            "argv": [
+              "/usr/bin/nm",
+              "-gU",
+              "/private/var/folders/5n/pyt44xr55q33mrpqygcscc7c0000gn/T/bessel-desktop-d668fdb320bc/BESSEL Development.component/Contents/MacOS/BESSEL Development"
+            ],
+            "exitCode": 0,
+            "stdout": "00000000000086a0 T _BESSEL_DevelopmentAUFactory\n00000000000084e4 T _JuceAUFactory",
+            "stderr": ""
+          }
+        ]
+      },
+      "VST3": {
+        "path": "/private/var/folders/5n/pyt44xr55q33mrpqygcscc7c0000gn/T/bessel-desktop-d668fdb320bc/BESSEL Development.vst3",
+        "sha256": "8352127637802d9de9dbd7430280cbb435f1060ca061a25e28c80ca2eeeeeb01",
+        "bundleId": "com.hankeldsp.bessel.development",
+        "commands": [
+          {
+            "argv": [
+              "/usr/bin/lipo",
+              "-archs",
+              "/private/var/folders/5n/pyt44xr55q33mrpqygcscc7c0000gn/T/bessel-desktop-d668fdb320bc/BESSEL Development.vst3/Contents/MacOS/BESSEL Development"
+            ],
+            "exitCode": 0,
+            "stdout": "arm64\n",
+            "stderr": ""
+          },
+          {
+            "argv": [
+              "/usr/bin/codesign",
+              "--verify",
+              "--deep",
+              "--strict",
+              "/private/var/folders/5n/pyt44xr55q33mrpqygcscc7c0000gn/T/bessel-desktop-d668fdb320bc/BESSEL Development.vst3"
+            ],
+            "exitCode": 0,
+            "stdout": "",
+            "stderr": ""
+          },
+          {
+            "argv": [
+              "/usr/bin/nm",
+              "-gU",
+              "/private/var/folders/5n/pyt44xr55q33mrpqygcscc7c0000gn/T/bessel-desktop-d668fdb320bc/BESSEL Development.vst3/Contents/MacOS/BESSEL Development"
+            ],
+            "exitCode": 0,
+            "stdout": "000000000005fa40 T _GetPluginFactory\n000000000005f47c T _bundleEntry\n000000000005f7d0 T _bundleExit",
+            "stderr": ""
+          }
+        ]
+      },
+      "Standalone": {
+        "path": "/private/var/folders/5n/pyt44xr55q33mrpqygcscc7c0000gn/T/bessel-desktop-d668fdb320bc/BESSEL Development.app",
+        "sha256": "d279e180e73340451061de6b7e1753994005d9bfc2a3a9e086921f71f1e7cfcb",
+        "bundleId": "com.hankeldsp.bessel.development.standalone",
+        "commands": [
+          {
+            "argv": [
+              "/usr/bin/lipo",
+              "-archs",
+              "/private/var/folders/5n/pyt44xr55q33mrpqygcscc7c0000gn/T/bessel-desktop-d668fdb320bc/BESSEL Development.app/Contents/MacOS/BESSEL Development"
+            ],
+            "exitCode": 0,
+            "stdout": "arm64\n",
+            "stderr": ""
+          },
+          {
+            "argv": [
+              "/usr/bin/codesign",
+              "--verify",
+              "--deep",
+              "--strict",
+              "/private/var/folders/5n/pyt44xr55q33mrpqygcscc7c0000gn/T/bessel-desktop-d668fdb320bc/BESSEL Development.app"
+            ],
+            "exitCode": 0,
+            "stdout": "",
+            "stderr": ""
+          },
+          {
+            "argv": [
+              "/usr/bin/nm",
+              "-gU",
+              "/private/var/folders/5n/pyt44xr55q33mrpqygcscc7c0000gn/T/bessel-desktop-d668fdb320bc/BESSEL Development.app/Contents/MacOS/BESSEL Development"
+            ],
+            "exitCode": 0,
+            "stdout": "000000010111cef0 T __ZN4juce6StringC1ENS_16CharPointer_UTF8E\n000000010113a9e0 T __ZN4juce6StringC1ENS_16CharPointer_UTF8ES1_\n0000000101158760 T __ZN4juce6StringC1ENS_16CharPointer_UTF8Em\n0000000101158594 T __ZN4juce6StringC1ENS_17CharPointer_ASCIIE\n0000000101158394 T __ZN4juce6StringC1ENS_17CharPointer_UTF16E\n0000000101159888 T __ZN4juce6StringC1ENS_17CharPointer_UTF16ES1_\n000000010115893c T __ZN4juce6StringC1ENS_17CharPointer_UTF16Em\n0000000101158494 T __ZN4juce6StringC1ENS_17CharPointer_UTF32E\n0000000101159a70 T __ZN4juce6StringC1ENS_17CharPointer_UTF32ES1_\n0000000101158b18 T __ZN4juce6StringC1ENS_17CharPointer_UTF32Em\n0000000101114974 T __ZN4juce6StringC1ENS_9StringRefE\n0000000101118b24 T __ZN4juce6StringC1EOS0_\n0000000101159148 T __ZN4juce6StringC1EPKDu\n00000001011593e0 T __ZN4juce6StringC1EPKDum\n000000010111781c T __ZN4juce6StringC1EPKc\n0000000101157f18 T __ZN4juce6StringC1EPKcm\n00000001011580f8 T __ZN4juce6StringC1EPKw\n0000000101158c34 T __ZN4juce6StringC1EPKwm\n0000000101157850 T __ZN4juce6StringC1ERKNS0_18PreallocationBytesE\n0000000101159c3c T __ZN4juce6StringC1ERKNSt3__112basic_stringIcNS1_11char_traitsIcEENS1_9allocatorIcEEEE\n0000000101113d94 T __ZN4juce6StringC1ERKS0_\n000000010115ab48 T __ZN4juce6StringC1Ed\n000000010111d3b4 T __ZN4juce6StringC1Edib\n000000010115aa4c T __ZN4juce6StringC1Ef\n000000010115ac60 T __ZN4juce6StringC1Efib\n000000010113d27c T __ZN4juce6StringC1Ei\n00000001011320f4 T __ZN4juce6StringC1Ej\n000000010115a698 T __ZN4juce6StringC1El\n000000010115a85c T __ZN4juce6StringC1Em\n000000010115a0c8 T __ZN4juce6StringC1Es\n000000010115a1b8 T __ZN4juce6StringC1Et\n00000001011144ec T __ZN4juce6StringC1Ev\n000000010111d444 T __ZN4juce6StringC1Ex\n000000010115a4d4 T __ZN4juce6StringC1Ey\n0000000101158164 T __ZN4juce6StringC2ENS_16CharPointer_UTF8E\n0000000101159530 T __ZN4juce6StringC2ENS_16CharPointer_UTF8ES1_\n0000000101158600 T __ZN4juce6StringC2ENS_16CharPointer_UTF8Em\n0000000101158500 T __ZN4juce6StringC2ENS_17CharPointer_ASCIIE\n000000010115827c T __ZN4juce6StringC2ENS_17CharPointer_UTF16E\n000000010115971c T __ZN4juce6StringC2ENS_17CharPointer_UTF16ES1_\n00000001011587dc T __ZN4juce6StringC2ENS_17CharPointer_UTF16Em\n0000000101158400 T __ZN4juce6StringC2ENS_17CharPointer_UTF32E\n0000000101159904 T __ZN4juce6StringC2ENS_17CharPointer_UTF32ES1_\n00000001011589b8 T __ZN4juce6StringC2ENS_17CharPointer_UTF32Em\n0000000101159ca8 T __ZN4juce6StringC2ENS_9StringRefE\n0000000101157674 T __ZN4juce6StringC2EOS0_\n0000000101158cb0 T __ZN4juce6StringC2EPKDu\n0000000101159290 T __ZN4juce6StringC2EPKDum\n0000000101157af0 T __ZN4juce6StringC2EPKc\n0000000101157d50 T __ZN4juce6StringC2EPKcm\n0000000101157f94 T __ZN4juce6StringC2EPKw\n0000000101158b94 T __ZN4juce6StringC2EPKwm\n00000001011576e4 T __ZN4juce6StringC2ERKNS0_18PreallocationBytesE\n0000000101159aec T __ZN4juce6StringC2ERKNSt3__112basic_stringIcNS1_11char_traitsIcEENS1_9allocatorIcEEEE\n0000000101157458 T __ZN4juce6StringC2ERKS0_\n000000010115aab8 T __ZN4juce6StringC2Ed\n000000010115acf0 T __ZN4juce6StringC2Edib\n000000010115a8c8 T __ZN4juce6StringC2Ef\n000000010115abb4 T __ZN4juce6StringC2Efib\n0000000101159d94 T __ZN4juce6StringC2Ei\n0000000101159eec T __ZN4juce6StringC2Ej\n000000010115a540 T __ZN4juce6StringC2El\n000000010115a704 T __ZN4juce6StringC2Em\n000000010115a044 T __ZN4juce6StringC2Es\n000000010115a134 T __ZN4juce6StringC2Et\n0000000101157358 T __ZN4juce6StringC2Ev\n000000010115a224 T __ZN4juce6StringC2Ex\n000000010115a37c T __ZN4juce6StringC2Ey",
+            "stderr": ""
+          }
+        ]
+      }
+    }
+  }
+}

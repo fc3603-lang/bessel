@@ -1,0 +1,12 @@
+{
+  "command": [
+    "outputs/validation/m4-2026-11-09/logic-fixes/remote-host-04/process-boundary-control",
+    "remote",
+    "apple",
+    "none"
+  ],
+  "exitCode": 1,
+  "timedOut": false,
+  "seconds": 0.29124525003135204,
+  "ownedProcessStopped": true
+}

@@ -1,0 +1,10 @@
+STDOUT
+[  8%] Built target bessel_core
+[ 10%] Built target bessel_desktop_contract
+[ 12%] Built target bessel_host_state
+[ 56%] Built target bessel_plugin
+[ 57%] Building CXX object adapters/juce/CMakeFiles/bessel_juce_processor_tests.dir/__/__/tests/desktop/juce_processor_test.cpp.o
+[ 59%] Linking CXX executable ../../bin/bessel_juce_processor_tests
+[100%] Built target bessel_juce_processor_tests
+
+STDERR

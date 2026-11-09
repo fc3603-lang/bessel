@@ -171,6 +171,7 @@ class RealtimeEngine {
     // Metadata remains readable after requestStop until finishShutdown, which
     // requires joined callbacks; no audio-thread access is allowed after finish.
     [[nodiscard]] AudioAppliedSnapshot audioApplied() const noexcept;
+    [[nodiscard]] std::optional<float> audioHostValue(std::uint32_t slot) const noexcept;
     EngineStats stats() const noexcept; // Independent atomic counters, no M1 refs.
     void requestStop() noexcept;
     void finishShutdownAfterAudioStopped();

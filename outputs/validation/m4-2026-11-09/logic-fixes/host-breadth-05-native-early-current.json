@@ -1,0 +1,13 @@
+{
+  "command": [
+    "outputs/validation/m4-2026-11-09/host-breadth-05/prepare-presets",
+    "verify-early",
+    "outputs/validation/m4-2026-11-09/host-ready/BESSEL-Unity-Exact.aupreset",
+    "/var/folders/5n/pyt44xr55q33mrpqygcscc7c0000gn/T/bessel-desktop-bba1173360e6/BESSEL Development.component",
+    "outputs/validation/m4-2026-11-09/host-breadth-05"
+  ],
+  "exitCode": 0,
+  "timedOut": false,
+  "seconds": 0.5127040410879999,
+  "ownedProcessStopped": true
+}

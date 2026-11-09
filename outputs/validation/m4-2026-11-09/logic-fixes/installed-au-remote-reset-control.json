@@ -1,0 +1,10 @@
+{
+  "command": [
+    "outputs/validation/m4-2026-11-09/logic-fixes/remote-host-02/au-remote-reset-control",
+    "remote"
+  ],
+  "exitCode": 1,
+  "timedOut": false,
+  "seconds": 0.8801940409466624,
+  "ownedProcessStopped": true
+}

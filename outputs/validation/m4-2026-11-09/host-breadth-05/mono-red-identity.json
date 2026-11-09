@@ -1,0 +1,7 @@
+{
+  "tests/desktop/au_format_probe.cpp": "a84354d4a355df77196c0e1ed9cbdfe0d7ad999663aabdebadb1e2e15558c611",
+  "cmake/BesselAuCompatibility.cmake": "27a30102d6dedb34f642d91e1c0ee6ca07d712aa8fce219be31ea648ab4a81cd",
+  "build/desktop-macos-release/bin/bessel_au_format_probe": "89fbc1645dbed74ff43e2149ed047be0b309d7eae1e4b60aef34ab9de1be03c4",
+  "build/desktop-macos-release/adapters/juce/bessel_au_client.mm": "5e676d29dc00051036126bc69d0e93ec97b1bb0a11c09ff199649e8298611a12",
+  "/var/folders/5n/pyt44xr55q33mrpqygcscc7c0000gn/T/bessel-desktop-bba1173360e6/BESSEL Development.component/Contents/MacOS/BESSEL Development": "27bfc285dadd33a0ebaca34972780e2294f311fb31b48dc8effe5490484d1bd4"
+}

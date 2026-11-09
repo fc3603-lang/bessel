@@ -1,0 +1,13 @@
+{
+  "command": [
+    "/usr/bin/env",
+    "BESSEL_VST3_TEST_PATH=/private/tmp/bessel-m4-asan-native-20261108/BESSEL Development.vst3",
+    "build/desktop-macos-asan/adapters/juce/bessel_format_tests",
+    "--group",
+    "format_vst3"
+  ],
+  "exitCode": 127,
+  "timedOut": false,
+  "seconds": 0.003305083140730858,
+  "ownedProcessStopped": true
+}

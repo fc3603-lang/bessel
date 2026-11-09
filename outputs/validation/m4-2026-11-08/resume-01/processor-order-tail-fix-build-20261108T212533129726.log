@@ -1,0 +1,13 @@
+STDOUT
+[  8%] Built target bessel_core
+[ 10%] Built target bessel_desktop_contract
+[ 12%] Built target bessel_host_state
+[ 14%] Building CXX object adapters/juce/CMakeFiles/bessel_plugin.dir/BesselProcessor.cpp.o
+[ 14%] Building CXX object adapters/juce/CMakeFiles/bessel_plugin.dir/HostParameter.cpp.o
+[ 15%] Linking CXX static library "bessel_plugin_artefacts/Debug/libBESSEL Development_SharedCode.a"
+[ 56%] Built target bessel_plugin
+[ 57%] Building CXX object adapters/juce/CMakeFiles/bessel_juce_processor_tests.dir/__/__/tests/desktop/juce_processor_test.cpp.o
+[ 59%] Linking CXX executable ../../bin/bessel_juce_processor_tests
+[100%] Built target bessel_juce_processor_tests
+
+STDERR

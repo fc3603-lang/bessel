@@ -1,0 +1,2 @@
+READBACK mono variant=1 rig=bessel.desktop.default pulls=3 maxAbsError=0
+FAIL applied Rig readback

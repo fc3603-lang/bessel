@@ -1,0 +1,98 @@
+[
+  {
+    "command": [
+      "outputs/validation/m4-2026-11-09/logic-fixes/remote-host-04/process-boundary-control",
+      "local",
+      "apple",
+      "none"
+    ],
+    "exitCode": 1,
+    "timedOut": false,
+    "seconds": 0.5094966250471771,
+    "ownedProcessStopped": true,
+    "mode": "local",
+    "component": "apple",
+    "lifecycle": "none",
+    "log": "outputs/validation/m4-2026-11-09/logic-fixes/boundary-04-local-apple-none.log"
+  },
+  {
+    "command": [
+      "outputs/validation/m4-2026-11-09/logic-fixes/remote-host-04/process-boundary-control",
+      "remote",
+      "apple",
+      "none"
+    ],
+    "exitCode": 1,
+    "timedOut": false,
+    "seconds": 0.29124525003135204,
+    "ownedProcessStopped": true,
+    "mode": "remote",
+    "component": "apple",
+    "lifecycle": "none",
+    "log": "outputs/validation/m4-2026-11-09/logic-fixes/boundary-04-remote-apple-none.log"
+  },
+  {
+    "command": [
+      "outputs/validation/m4-2026-11-09/logic-fixes/remote-host-04/process-boundary-control",
+      "remote",
+      "apple",
+      "reset"
+    ],
+    "exitCode": 1,
+    "timedOut": false,
+    "seconds": 0.28925625002011657,
+    "ownedProcessStopped": true,
+    "mode": "remote",
+    "component": "apple",
+    "lifecycle": "reset",
+    "log": "outputs/validation/m4-2026-11-09/logic-fixes/boundary-04-remote-apple-reset.log"
+  },
+  {
+    "command": [
+      "outputs/validation/m4-2026-11-09/logic-fixes/remote-host-04/process-boundary-control",
+      "remote",
+      "bessel",
+      "none"
+    ],
+    "exitCode": 1,
+    "timedOut": false,
+    "seconds": 0.3385875409003347,
+    "ownedProcessStopped": true,
+    "mode": "remote",
+    "component": "bessel",
+    "lifecycle": "none",
+    "log": "outputs/validation/m4-2026-11-09/logic-fixes/boundary-04-remote-bessel-none.log"
+  },
+  {
+    "command": [
+      "outputs/validation/m4-2026-11-09/logic-fixes/remote-host-04/process-boundary-control",
+      "remote",
+      "bessel",
+      "reset"
+    ],
+    "exitCode": 1,
+    "timedOut": false,
+    "seconds": 0.2941061251331121,
+    "ownedProcessStopped": true,
+    "mode": "remote",
+    "component": "bessel",
+    "lifecycle": "reset",
+    "log": "outputs/validation/m4-2026-11-09/logic-fixes/boundary-04-remote-bessel-reset.log"
+  },
+  {
+    "command": [
+      "outputs/validation/m4-2026-11-09/logic-fixes/remote-host-04/process-boundary-control",
+      "remote",
+      "bessel",
+      "reinitialize"
+    ],
+    "exitCode": 0,
+    "timedOut": false,
+    "seconds": 0.34057954093441367,
+    "ownedProcessStopped": true,
+    "mode": "remote",
+    "component": "bessel",
+    "lifecycle": "reinitialize",
+    "log": "outputs/validation/m4-2026-11-09/logic-fixes/boundary-04-remote-bessel-reinitialize.log"
+  }
+]

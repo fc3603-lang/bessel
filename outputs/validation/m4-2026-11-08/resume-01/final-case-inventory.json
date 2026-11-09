@@ -1,0 +1,54 @@
+{
+  "bessel_core_tests": {
+    "caseCount": 136,
+    "groups": {
+      "control_integration": 8,
+      "state": 21,
+      "version": 1,
+      "stress": 3,
+      "blocks": 3,
+      "control": 37,
+      "graph": 9,
+      "guard": 3,
+      "host_control": 10,
+      "latency": 4,
+      "smoke": 5,
+      "parameters": 4,
+      "process": 3,
+      "queue": 3,
+      "service": 10,
+      "transaction": 12
+    }
+  },
+  "bessel_host_contract_tests": {
+    "caseCount": 9,
+    "groups": {
+      "host_contract": 9
+    }
+  },
+  "bessel_host_state_tests": {
+    "caseCount": 12,
+    "groups": {
+      "host_state": 12
+    }
+  },
+  "bessel_device_session_tests": {
+    "caseCount": 6,
+    "groups": {
+      "device_session": 6
+    }
+  },
+  "bessel_juce_processor_tests": {
+    "caseCount": 22,
+    "groups": {
+      "juce_processor": 18,
+      "standalone": 4
+    }
+  },
+  "bessel_format_tests": {
+    "caseCount": 1,
+    "groups": {
+      "format_vst3": 1
+    }
+  }
+}

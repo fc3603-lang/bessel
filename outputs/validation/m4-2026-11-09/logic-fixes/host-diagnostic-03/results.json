@@ -1,0 +1,64 @@
+{
+  "commands": 3,
+  "allExpected": true,
+  "records": [
+    {
+      "label": "trace-v2-release-build",
+      "command": [
+        "cmake",
+        "--build",
+        "--preset",
+        "desktop-macos-release"
+      ],
+      "cwd": "/Users/fc/Documents/bessel audio/bessel-main",
+      "startedAt": "2026-11-09T04:55:06.652163+08:00",
+      "durationSeconds": 4.389889,
+      "exitCode": 0,
+      "expectedExitCode": 0,
+      "matchedExpectedExit": true,
+      "log": "trace-v2-release-build-20261109T045506652163.log",
+      "logSha256": "af998d41e4d2ffd16febe0b53edd36837edc3c2795015a054b7af4fe92c339a4"
+    },
+    {
+      "label": "au-mode-boundary-probe-build",
+      "command": [
+        "cmake",
+        "--build",
+        "--preset",
+        "desktop-macos-release",
+        "--target",
+        "bessel_au_format_probe"
+      ],
+      "cwd": "/Users/fc/Documents/bessel audio/bessel-main",
+      "startedAt": "2026-11-09T05:02:50.923287+08:00",
+      "durationSeconds": 2.156722,
+      "exitCode": 0,
+      "expectedExitCode": 0,
+      "matchedExpectedExit": true,
+      "log": "au-mode-boundary-probe-build-20261109T050250923287.log",
+      "logSha256": "634e4a1a7cf57c3b23a059316b55f0561ffbec71bb2083dded1e65e03d99a9b1"
+    },
+    {
+      "label": "au-cache-reset-control-build",
+      "command": [
+        "clang++",
+        "-std=c++20",
+        "outputs/validation/m4-2026-11-09/logic-fixes/host-diagnostic-03/au-cache-reset-control.cpp",
+        "-framework",
+        "AudioToolbox",
+        "-framework",
+        "CoreFoundation",
+        "-o",
+        "outputs/validation/m4-2026-11-09/logic-fixes/host-diagnostic-03/au-cache-reset-control"
+      ],
+      "cwd": "/Users/fc/Documents/bessel audio/bessel-main",
+      "startedAt": "2026-11-09T05:04:49.387601+08:00",
+      "durationSeconds": 0.56798,
+      "exitCode": 0,
+      "expectedExitCode": 0,
+      "matchedExpectedExit": true,
+      "log": "au-cache-reset-control-build-20261109T050449387601.log",
+      "logSha256": "3cadabec897fd961a14ae0f164fbcc2d872da835fd7c259079ac6fab44594c72"
+    }
+  ]
+}

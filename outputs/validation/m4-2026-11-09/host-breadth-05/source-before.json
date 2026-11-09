@@ -1,0 +1,10 @@
+{
+  "tests/desktop/au_format_probe.cpp": {
+    "sha256": "436c9df94bb8444c8d83b100d31b0ebe8aea070b6e311c5150c31528cec0f2de",
+    "copy": "au_format_probe.cpp.before"
+  },
+  "cmake/BesselAuCompatibility.cmake": {
+    "sha256": "27a30102d6dedb34f642d91e1c0ee6ca07d712aa8fce219be31ea648ab4a81cd",
+    "copy": "BesselAuCompatibility.cmake.before"
+  }
+}

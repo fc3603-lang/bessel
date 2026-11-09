@@ -1,0 +1,4 @@
+STDOUT
+{"result": "PASS", "desktopPresetsPassed": 4, "desktopCtestGroupsPerPreset": 26, "nativeVst3CasesPerPreset": 3, "currentBuildInputDrift": [], "unchangedCoreRelevantInputDrift": [], "installedAuSignatureVerified": true, "installedAuContentMatchesReceipt": true, "strictAuvalExitCode": 0, "fixtureFiles": 12, "notValidated": ["actual Logic/Cubase projects", "physical device streaming"], "LogicLaunchApproval": "requested; no answer at this checkpoint"}
+
+STDERR

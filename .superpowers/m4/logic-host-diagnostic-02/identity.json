@@ -1,0 +1,22 @@
+{
+  "adapters/juce/HostParameter.cpp": {
+    "beforeSha256": "2abc8dd7b975d888044dea22bc890b2c53e563a53379ece83e823852cf4eaa8d",
+    "afterSha256": "a673d12241560c514f0dcf775e80e4496958ff39f75a8a738236d47a3ee237a0"
+  },
+  "adapters/juce/CMakeLists.txt": {
+    "beforeSha256": "dc35fea802e9260766abd76b38ac95eed1a286e84b58d90980cd98c288bd7fdc",
+    "afterSha256": "794968866ebf9a44171f71f77572f6d12b8f1231ec297dca291c2ae1a99bf10e"
+  },
+  "cmake/BesselAuCompatibility.cmake": {
+    "beforeSha256": null,
+    "afterSha256": "27a30102d6dedb34f642d91e1c0ee6ca07d712aa8fce219be31ea648ab4a81cd"
+  },
+  "tests/desktop/juce_processor_test.cpp": {
+    "beforeSha256": "6ef90d33751d21dce6ad9219a49dbe7064e1a0b666222b301e5c03200f5a895c",
+    "afterSha256": "77d43ba1cd9f6772950b7d5fe2804f5b367ce867d97bf260d1d1f79e1dfd4247"
+  },
+  "tests/desktop/au_format_probe.cpp": {
+    "beforeSha256": "5b71b5c08f9ee802b25e227d2bce6a2f3d34801220db6c2aa16c167dd6499093",
+    "afterSha256": "436c9df94bb8444c8d83b100d31b0ebe8aea070b6e311c5150c31528cec0f2de"
+  }
+}

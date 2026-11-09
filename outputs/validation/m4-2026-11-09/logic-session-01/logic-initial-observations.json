@@ -1,0 +1,29 @@
+{
+  "unity": {
+    "frames": 48000,
+    "sampleRate": 48000,
+    "channels": 2,
+    "maxAbsError": 0,
+    "artifact": "logic-unity-48k.wav"
+  },
+  "halfBeforeFix": {
+    "comparison": "FAIL retained",
+    "artifact": "logic-half-before-fix-48k.wav",
+    "first1024Frames": 0,
+    "settledSample": 0.12480020523071289,
+    "expectedSample": 0.125,
+    "observedIssues": [
+      "late offline restore gate wrote silence into export",
+      "AX slider quantized requested5156.25 to5156; exact text entry still to test"
+    ]
+  },
+  "parameterDisplay": {
+    "observed": "all value fields blank in actual Logic generic control screenshot",
+    "rootCause": "JUCE AU calls getText(normalized,0); substring(0,0) was empty",
+    "evidence": "CUA screenshot and actual AU ParameterStringFromValue RED"
+  },
+  "project": "BESSEL-Logic-48k.logicx",
+  "monitoring": false,
+  "transportPlayback": false,
+  "project48kAction": "import matched sample rate; Change Project selected rather than converting input"
+}

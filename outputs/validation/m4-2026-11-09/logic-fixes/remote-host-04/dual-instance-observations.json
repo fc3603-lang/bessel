@@ -1,0 +1,54 @@
+{
+  "project": "BESSEL-Logic-Dual-96k.logicx",
+  "actualVisualOrder": {
+    "top": "new instance, initially Unity exact preset",
+    "bottom": "original instance, initially Half exact preset"
+  },
+  "evidence": "After initial B failed with constant .125, opened top and observed BESSEL-Unity-Exact; bottom observed BESSEL-Half-Exact. Corrected target before claiming independence.",
+  "states": [
+    {
+      "case": "A",
+      "topGain": 1,
+      "bottomGain": 0.5,
+      "expectedSample": 0.125,
+      "file": "logic-dual-A-half-unity-96k.wav",
+      "maxAbsError": 0
+    },
+    {
+      "case": "B-wrong-target",
+      "topGain": 1,
+      "bottomGain": 0.5,
+      "attemptedExpectedSample": 0.0625,
+      "actualSample": 0.125,
+      "file": "logic-dual-B-half-half-96k.wav",
+      "exitCode": 1,
+      "retained": true
+    },
+    {
+      "case": "B-correct-target",
+      "topGain": 0.5,
+      "bottomGain": 0.5,
+      "expectedSample": 0.0625,
+      "file": "logic-dual-B-top-half-bottom-half-96k.wav",
+      "maxAbsError": 0
+    },
+    {
+      "case": "C-isolation",
+      "topGain": 0.5,
+      "bottomGain": 1,
+      "expectedSample": 0.125,
+      "file": "logic-dual-C-top-half-bottom-unity-96k.wav",
+      "maxAbsError": 0
+    },
+    {
+      "case": "C-reopened-no-editor",
+      "topGain": 0.5,
+      "bottomGain": 1,
+      "expectedSample": 0.125,
+      "file": "logic-dual-C-reopened-96k.wav",
+      "maxAbsError": 0
+    }
+  ],
+  "uiValuesAreRounded": true,
+  "authority": "own isolated Logic project only; no playback or input monitoring"
+}

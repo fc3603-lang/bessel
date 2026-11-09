@@ -1,0 +1,34 @@
+{
+  "recordedAt": "2026-11-09T08:03:26.004202+00:00",
+  "archives": [
+    {
+      "file": "BESSEL-source-2026-11-09-host-checkpoint.zip",
+      "sha256": "811856ac7d52340b11fd6ec526ae45c265878c15b2e159ccc517f7fc2a2ad1da",
+      "bytes": 534420,
+      "files": 144,
+      "allEntriesReadBack": true
+    },
+    {
+      "file": "Apple-AU-same-time-reset-repro-2026-11-09.zip",
+      "sha256": "417b4983d2b8f5a1a57feaeb9ba62acfd05063a1c7efb880c4fb4c348a991b97",
+      "bytes": 14068,
+      "files": 16,
+      "allEntriesReadBack": true
+    },
+    {
+      "file": "BESSEL-AU-installed-2026-11-09.zip",
+      "sha256": "b21d3d30968417724c68d144564b0d5a7f394bb2385b50780b9c96442d13716a",
+      "bytes": 3842968,
+      "files": 4,
+      "allEntriesReadBack": true
+    }
+  ],
+  "scope": "local durable source/install and focused external-boundary reproduction; not full conversation or raw workspace backup",
+  "sourceArchiveExcludes": [
+    "build products and downloaded dependencies",
+    "full raw validation history and conversation export"
+  ],
+  "githubUpdated": false,
+  "m4Accepted": false,
+  "logicTestsSavedAndQuit": true
+}

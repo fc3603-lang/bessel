@@ -1,0 +1,8 @@
+STDOUT
+PASS juce_processor_identity_and_default_audio
+PASS juce_processor_configured_and_editorless_restore
+PASS juce_processor_callback_is_realtime_safe
+3 cases, 0 failures
+
+STDERR
+JUCE v9.0.5

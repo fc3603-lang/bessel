@@ -1,0 +1,99 @@
+STDOUT
+[  2%] Building VST3 manifest helper for bessel_plugin
+[  2%] Building CXX object CMakeFiles/bessel_core.dir/src/control/control_runtime.cpp.o
+[  2%] Building CXX object CMakeFiles/bessel_device_session.dir/src/desktop/device_session.cpp.o
+[  2%] Building CXX object CMakeFiles/bessel_core.dir/src/application/rig_service.cpp.o
+-- The CXX compiler identification is AppleClang 17.0.0.17000603
+-- Detecting CXX compiler ABI info
+-- Detecting CXX compiler ABI info - done
+-- Check for working CXX compiler: /usr/bin/c++ - skipped
+-- Detecting CXX compile features
+-- Detecting CXX compile features - done
+-- Configuring done (0.3s)
+[  2%] Linking CXX static library libbessel_device_session.a
+-- Generating done (0.0s)
+-- Build files have been written to: /Users/fc/Documents/bessel audio/bessel-main/build/desktop-macos-release/vst3_helpers/bessel_plugin
+[  2%] Built target bessel_device_session
+[  3%] Building CXX object CMakeFiles/bessel_core.dir/src/engine/core.cpp.o
+[ 50%] Building CXX object CMakeFiles/vst3_helper.dir/Users/fc/Documents/bessel_audio/bessel-main/build/dependencies/JUCE-d60b7a78030661574a615b586d9325ba7a7fa7dd/modules/juce_audio_plugin_client/VST3/juce_VST3ManifestHelper.cpp.o
+[100%] Linking CXX executable vst3_helper
+[100%] Built target vst3_helper
+[  3%] Built target bessel_plugin_vst3_helper
+[  3%] Building CXX object CMakeFiles/bessel_device_session_tests.dir/tests/test_main.cpp.o
+[  4%] Building CXX object CMakeFiles/bessel_device_session_tests.dir/tests/desktop/device_session_test.cpp.o
+[  4%] Building CXX object CMakeFiles/bessel_core.dir/src/engine/realtime_engine.cpp.o
+[  5%] Building CXX object CMakeFiles/bessel_core.dir/src/engine/realtime_guard.cpp.o
+[  5%] Building CXX object CMakeFiles/bessel_core.dir/src/persistence/state_codec.cpp.o
+[  5%] Building CXX object CMakeFiles/bessel_core.dir/src/modules/utility/modules.cpp.o
+[  5%] Linking CXX executable bin/bessel_device_session_tests
+[  5%] Built target bessel_device_session_tests
+[  6%] Linking CXX static library libbessel_core.a
+[  6%] Built target bessel_core
+[  6%] Building CXX object CMakeFiles/bessel_host_state.dir/adapters/juce/HostState.cpp.o
+[  7%] Building CXX object CMakeFiles/bessel_state_probe.dir/tools/state/state_probe.cpp.o
+[  7%] Building CXX object CMakeFiles/bessel_render.dir/tools/render/main.cpp.o
+[  7%] Building CXX object CMakeFiles/bessel_desktop_contract.dir/src/desktop/host_contract.cpp.o
+[  7%] Linking CXX static library libbessel_desktop_contract.a
+[  7%] Built target bessel_desktop_contract
+[  8%] Building CXX object CMakeFiles/bessel_render.dir/tools/render/rig_io.cpp.o
+[  9%] Linking CXX static library libbessel_host_state.a
+[  9%] Built target bessel_host_state
+[  9%] Building CXX object CMakeFiles/bessel_core_tests.dir/tests/test_main.cpp.o
+[  9%] Building CXX object CMakeFiles/bessel_host_contract_tests.dir/tests/test_main.cpp.o
+[ 10%] Building CXX object CMakeFiles/bessel_core_tests.dir/tests/support/allocation_probe.cpp.o
+[ 11%] Linking CXX executable bin/bessel_state_probe
+[ 12%] Building CXX object CMakeFiles/bessel_host_contract_tests.dir/tests/support/allocation_probe.cpp.o
+[ 12%] Building CXX object CMakeFiles/bessel_core_tests.dir/tests/integration/control_integration_test.cpp.o
+[ 12%] Built target bessel_state_probe
+[ 12%] Building CXX object CMakeFiles/bessel_host_contract_tests.dir/tests/desktop/host_contract_test.cpp.o
+[ 12%] Building CXX object CMakeFiles/bessel_core_tests.dir/tests/integration/state_codec_test.cpp.o
+[ 13%] Building CXX object CMakeFiles/bessel_core_tests.dir/tests/integration/state_control_roundtrip_test.cpp.o
+[ 13%] Building CXX object CMakeFiles/bessel_host_contract_tests.dir/tests/desktop/host_contract_integration_test.cpp.o
+[ 14%] Linking CXX executable bin/bessel_host_contract_tests
+[ 14%] Built target bessel_host_contract_tests
+[ 14%] Building CXX object CMakeFiles/bessel_core_tests.dir/tests/integration/version_test.cpp.o
+[ 15%] Building CXX object CMakeFiles/bessel_core_tests.dir/tests/stress/control_lifecycle_test.cpp.o
+[ 15%] Building CXX object CMakeFiles/bessel_core_tests.dir/tests/stress/lifecycle_test.cpp.o
+[ 15%] Building CXX object CMakeFiles/bessel_core_tests.dir/tests/unit/block_test.cpp.o
+[ 16%] Building CXX object CMakeFiles/bessel_core_tests.dir/tests/unit/control_test.cpp.o
+[ 16%] Building CXX object CMakeFiles/bessel_core_tests.dir/tests/unit/graph_test.cpp.o
+[ 17%] Building CXX object CMakeFiles/bessel_core_tests.dir/tests/unit/guard_test.cpp.o
+[ 17%] Building CXX object CMakeFiles/bessel_core_tests.dir/tests/unit/host_control_test.cpp.o
+[ 18%] Building CXX object CMakeFiles/bessel_core_tests.dir/tests/unit/latency_test.cpp.o
+[ 18%] Building CXX object CMakeFiles/bessel_core_tests.dir/tests/unit/parameter_test.cpp.o
+[ 18%] Building CXX object CMakeFiles/bessel_core_tests.dir/tests/unit/process_test.cpp.o
+[ 19%] Building CXX object CMakeFiles/bessel_core_tests.dir/tests/unit/queue_test.cpp.o
+[ 19%] Building CXX object CMakeFiles/bessel_core_tests.dir/tests/unit/rig_service_test.cpp.o
+[ 20%] Building CXX object CMakeFiles/bessel_core_tests.dir/tests/unit/smoke_test.cpp.o
+[ 20%] Building CXX object CMakeFiles/bessel_core_tests.dir/tests/unit/transaction_test.cpp.o
+[ 20%] Linking CXX executable bin/bessel_core_tests
+[ 20%] Built target bessel_core_tests
+
+STDERR
+make[3]: warning: jobserver unavailable: using -j1.  Add `+' to parent make rule.
+/Users/fc/Documents/bessel audio/bessel-main/tools/render/main.cpp:67:27: error: 'from_chars' is unavailable: introduced in macOS 26.0
+   67 |     auto [end, ec] = std::from_chars(s.data(), s.data() + s.size(), x);
+      |                           ^
+/Users/fc/Documents/bessel audio/bessel-main/tools/render/main.cpp:231:22: note: in instantiation of function template specialization '(anonymous namespace)::number<double>' requested here
+  231 |     auto frequency = number<double>(get(a, "--frequency", "440"));
+      |                      ^
+/Applications/Xcode.app/Contents/Developer/Platforms/MacOSX.platform/Developer/SDKs/MacOSX.sdk/usr/include/c++/v1/__charconv/from_chars_floating_point.h:63:1: note: 'from_chars' has been explicitly marked unavailable here
+   63 | from_chars(const char* __first, const char* __last, double& __value, chars_format __fmt = chars_format::general) {
+      | ^
+1 error generated.
+make[2]: *** [CMakeFiles/bessel_render.dir/tools/render/main.cpp.o] Error 1
+make[2]: *** Waiting for unfinished jobs....
+/Users/fc/Documents/bessel audio/bessel-main/tools/render/rig_io.cpp:14:27: error: 'from_chars' is unavailable: introduced in macOS 26.0
+   14 |     auto [end, ec] = std::from_chars(s.data(), s.data() + s.size(), v);
+      |                           ^
+/Users/fc/Documents/bessel audio/bessel-main/tools/render/rig_io.cpp:94:34: note: in instantiation of function template specialization 'offline::(anonymous namespace)::number<float>' requested here
+   94 |                         n.gain = number<float>(v);
+      |                                  ^
+/Applications/Xcode.app/Contents/Developer/Platforms/MacOSX.platform/Developer/SDKs/MacOSX.sdk/usr/include/c++/v1/__charconv/from_chars_floating_point.h:58:1: note: 'from_chars' has been explicitly marked unavailable here
+   58 | from_chars(const char* __first, const char* __last, float& __value, chars_format __fmt = chars_format::general) {
+      | ^
+1 error generated.
+make[2]: *** [CMakeFiles/bessel_render.dir/tools/render/rig_io.cpp.o] Error 1
+make[1]: *** [CMakeFiles/bessel_render.dir/all] Error 2
+make[1]: *** Waiting for unfinished jobs....
+make: *** [all] Error 2

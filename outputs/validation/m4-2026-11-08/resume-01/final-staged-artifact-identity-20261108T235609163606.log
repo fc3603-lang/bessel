@@ -1,0 +1,4 @@
+STDOUT
+Verified 9 staged bundles: arm64, strict signatures, hashes, AU/VST3 exports; no exported JUCE String constructors in VST3.
+
+STDERR

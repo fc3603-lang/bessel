@@ -1,0 +1,9 @@
+STDOUT
+PASS standalone_real_backend_construction_and_configuration_leave_device_closed
+PASS standalone_callback_actual_audio_permuted_inplace_and_oversize_without_allocation
+PASS standalone_callback_mono_stereo_missing_input_and_zero_frame
+PASS standalone_bridge_invalid_prepare_and_wrong_channel_callback_are_safe
+4 cases, 0 failures
+
+STDERR
+JUCE v9.0.5

@@ -1,0 +1,60 @@
+{
+  "recordedAt": "2026-11-09T03:24:52.647522+00:00",
+  "files": {
+    "apple-only-reset-repro.mm": "c63d90773c8e151025ef80f0255e879704ad02148650aca198804658c02d0886",
+    "apple-only-results.json": "42d25c864cf443ad807fa0a0c4fecb070efb68afb01e5103c7a30f3b42cff5d9",
+    "apple-only-04-local-reset-sample.log": "30f1f0adcb3bad2b06de7fa6c6961e8c4d232dacea0671f3bd01b7e5e273c3f4",
+    "apple-only-04-remote-reset-sample.log": "ed14401de07cd220e5c1c1794c8ca8c5d254657c870869614af986bd523e95f2",
+    "apple-only-04-remote-reinitialize-sample.log": "755d259549e66a1ec7b0d1776eef89b6964edadc8c99e301f55324cd7823e2fe",
+    "apple-only-04-remote-reset-host.log": "a5b6716a9ca00ef7ff07298499e8e706159d96aaaeb1afbd72080d27befc0703",
+    "logic-apple-au-first-48k.wav": "1c0f082ab7972aa9fea56c05abcc4b6f47b618ef6d73b15cbcae18b5c40615aa",
+    "logic-apple-au-repeat-48k.wav": "c10e8850d07ba0da092200b1934afe3c25b9e8881a5e6fa7d4c2ad8bced12123",
+    "logic-sandbox-safe-first-48k.wav": "ea2a3f1d0dd2d34de30b5f780ad3f5c0a368f32bf607bc81675db8210f7cc420",
+    "logic-sandbox-safe-repeat-48k.wav": "fca4ba2fa5749df0b80a1e22ede7606bb8ba6652611a0fab2adc16b8bea0f4f1",
+    "logic-sandbox-safe-reopened-48k.wav": "7ce93191d3e30242def0ef78020206af08ad7f0a292420792790664b46e1372b",
+    "constant-48000-input.wav": "7e484767edcd9f33349ed713941f8cf7f531b6f1ffe275106959d056e9b4581d",
+    "constant-48000-unity-reference.wav": "7e484767edcd9f33349ed713941f8cf7f531b6f1ffe275106959d056e9b4581d",
+    "constant-48000-half-reference.wav": "c51e00f5c0e8fca895417630cd6d1db19bcdd0b9f4dee7519d6d8b07ead85b04",
+    "README.md": "ba56c9f623c10b32f5def3d0fa02c8d239ed14f5c351d9cff147c7490b12ddb9"
+  },
+  "environment": {
+    "/usr/bin/sw_vers": {
+      "argv": [
+        "/usr/bin/sw_vers"
+      ],
+      "exitCode": 0,
+      "stdout": "ProductName:\t\tmacOS\nProductVersion:\t\t26.2\nBuildVersion:\t\t25C56\n",
+      "stderr": ""
+    },
+    "/usr/bin/uname": {
+      "argv": [
+        "/usr/bin/uname",
+        "-m"
+      ],
+      "exitCode": 0,
+      "stdout": "arm64\n",
+      "stderr": ""
+    },
+    "/usr/bin/xcodebuild": {
+      "argv": [
+        "/usr/bin/xcodebuild",
+        "-version"
+      ],
+      "exitCode": 0,
+      "stdout": "Xcode 26.2\nBuild version 17C52\n",
+      "stderr": ""
+    },
+    "/usr/bin/clang++": {
+      "argv": [
+        "/usr/bin/clang++",
+        "--version"
+      ],
+      "exitCode": 0,
+      "stdout": "Apple clang version 17.0.0 (clang-1700.6.3.2)\nTarget: arm64-apple-darwin25.2.0\nThread model: posix\nInstalledDir: /Applications/Xcode.app/Contents/Developer/Toolchains/XcodeDefault.xctoolchain/usr/bin\n",
+      "stderr": ""
+    }
+  },
+  "logic": "11.2 build 6306",
+  "threshold": 1e-06,
+  "scope": "local reproduction packet only; not sent or uploaded; no device streaming; no BESSEL/JUCE dependency in native Apple-only source"
+}

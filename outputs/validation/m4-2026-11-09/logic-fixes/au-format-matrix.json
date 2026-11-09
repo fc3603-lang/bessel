@@ -1,0 +1,54 @@
+[
+  {
+    "preset": "desktop-macos-debug",
+    "exitCode": 0,
+    "bundle": {
+      "source": "/Users/fc/Documents/bessel audio/bessel-main/build/desktop-macos-debug/adapters/juce/bessel_plugin_artefacts/Debug/AU/BESSEL Development.component",
+      "path": "/private/var/folders/5n/pyt44xr55q33mrpqygcscc7c0000gn/T/bessel-desktop-e4ede9a91593/BESSEL Development.component",
+      "bundleId": "com.hankeldsp.bessel.development",
+      "version": "0.1.0",
+      "sourceExecutableSha256": "9cabc4f6362def276eed59156b74d4f352d21d2f0e3542cd41b0fee29a1f1ed3",
+      "stagedExecutableSha256": "961626644d605ea036d31753dc562cc22628e96a6d26672ea212f8ea9090671d",
+      "signatureVerified": true
+    }
+  },
+  {
+    "preset": "desktop-macos-release",
+    "exitCode": 0,
+    "bundle": {
+      "source": "/Users/fc/Documents/bessel audio/bessel-main/build/desktop-macos-release/adapters/juce/bessel_plugin_artefacts/Release/AU/BESSEL Development.component",
+      "path": "/private/var/folders/5n/pyt44xr55q33mrpqygcscc7c0000gn/T/bessel-desktop-bba1173360e6/BESSEL Development.component",
+      "bundleId": "com.hankeldsp.bessel.development",
+      "version": "0.1.0",
+      "sourceExecutableSha256": "dae7ded1422e30622f1998e12121c314b8d2ffea7e4790fb971cfeac480a6a61",
+      "stagedExecutableSha256": "dc87c02eb85cbb722ef76990eb4e303e1b2aa325485f404868dadee55ee5de22",
+      "signatureVerified": true
+    }
+  },
+  {
+    "preset": "desktop-macos-asan",
+    "exitCode": 0,
+    "bundle": {
+      "source": "/Users/fc/Documents/bessel audio/bessel-main/build/desktop-macos-asan/adapters/juce/bessel_plugin_artefacts/Debug/AU/BESSEL Development.component",
+      "path": "/private/var/folders/5n/pyt44xr55q33mrpqygcscc7c0000gn/T/bessel-desktop-3a538c64af5d/BESSEL Development.component",
+      "bundleId": "com.hankeldsp.bessel.development",
+      "version": "0.1.0",
+      "sourceExecutableSha256": "d976e08b54ce11dad0bed4f773250552ac420915f9cf2e2d4f5d76be66923c60",
+      "stagedExecutableSha256": "d7655f16ef0bd6f992fa31ba3c9794eac31c49d76b889ead466f5a665cdb9f2f",
+      "signatureVerified": true
+    }
+  },
+  {
+    "preset": "desktop-macos-tsan",
+    "exitCode": 0,
+    "bundle": {
+      "source": "/Users/fc/Documents/bessel audio/bessel-main/build/desktop-macos-tsan/adapters/juce/bessel_plugin_artefacts/Debug/AU/BESSEL Development.component",
+      "path": "/private/var/folders/5n/pyt44xr55q33mrpqygcscc7c0000gn/T/bessel-desktop-d668fdb320bc/BESSEL Development.component",
+      "bundleId": "com.hankeldsp.bessel.development",
+      "version": "0.1.0",
+      "sourceExecutableSha256": "f2af614cd2a9f4ddcad9a303dee3b52b1d7e0ccdd82f568e83d3a2fe3ad30fd8",
+      "stagedExecutableSha256": "e9be303fc249efd3146fa9604a81b9c5888ae6dc1aef86f7abf9c9d7272824b0",
+      "signatureVerified": true
+    }
+  }
+]

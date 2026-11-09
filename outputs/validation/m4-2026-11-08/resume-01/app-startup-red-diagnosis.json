@@ -1,0 +1,42 @@
+{
+  "sourceCrashReport": "BESSEL Development-2026-11-08-213643.ips",
+  "exception": {
+    "codes": "0x0000000000000000, 0x0000000000000000",
+    "rawCodes": [
+      0,
+      0
+    ],
+    "type": "EXC_CRASH",
+    "signal": "SIGABRT"
+  },
+  "termination": {
+    "flags": 0,
+    "code": 6,
+    "namespace": "SIGNAL",
+    "indicator": "Abort trap: 6",
+    "byProc": "BESSEL Development",
+    "byPid": 83132
+  },
+  "frames": [
+    "__pthread_kill",
+    "pthread_kill",
+    "abort",
+    "___RegisterApplication_block_invoke",
+    "_dispatch_client_callout",
+    "_dispatch_once_callout",
+    "_RegisterApplication",
+    "GetCurrentProcess",
+    "-[NSMenuBarPresentationInstance _getAggregateUIMode:withOptions:]",
+    "_NSGetAggregateUIMode",
+    "-[NSMenuBarPresentationInstance _isVisible]",
+    "+[NSMenuBarPresentationInstance _isMenuBarVisible]",
+    "_NSInitializeAppContext",
+    "-[NSApplication init]",
+    "+[NSApplication sharedApplication]",
+    "juce::initialiseNSApplication()",
+    "juce::JUCEApplicationBase::main(int, char const**)",
+    "main",
+    "start"
+  ],
+  "diagnosis": "AppKit application registration abort before StandaloneApplication::initialise; headless closed check must run before AppKit init. Separate CMake PUBLIC plugin definitions conflict also diagnosed."
+}
