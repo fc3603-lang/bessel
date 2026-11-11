@@ -105,13 +105,17 @@ struct ModuleDefinition {
 
 using ModuleFactory = std::function<ModuleDefinition(const NodeSpec &, const ProcessSpec &)>;
 
+using ModuleStateEstimator = std::function<std::uint64_t(const NodeSpec &, const ProcessSpec &)>;
+
 class ModuleRegistry {
   public:
-    void add(std::string typeId, ModuleFactory factory);
+    void add(std::string typeId, ModuleFactory factory, ModuleStateEstimator estimator = {});
+    [[nodiscard]] std::uint64_t stateSamples(const NodeSpec &, const ProcessSpec &) const;
     [[nodiscard]] ModuleDefinition create(const NodeSpec &, const ProcessSpec &) const;
 
   private:
     std::map<std::string, ModuleFactory, std::less<>> factories_;
+    std::map<std::string, ModuleStateEstimator, std::less<>> estimators_;
 };
 
 // utility.input/output/gain/split/merge/mono_to_stereo/stereo_to_mono/delay/latency.

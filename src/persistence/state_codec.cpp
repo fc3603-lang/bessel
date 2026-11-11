@@ -325,7 +325,7 @@ struct Reader {
 const std::set<std::string> builtin = {
     "utility.input",          "utility.output", "utility.gain",
     "utility.split",          "utility.merge",  "utility.mono_to_stereo",
-    "utility.stereo_to_mono", "utility.delay",  "utility.latency"};
+    "utility.stereo_to_mono", "utility.delay",  "utility.latency", "cab.ir", "amp.nam.lstm", "amp.nam.wavenet"};
 void id(std::set<std::string> &ids, const std::string &s) {
     require(!s.empty() && s.find('\0') == std::string::npos && ids.insert(s).second,
             "empty, null or duplicate ID");

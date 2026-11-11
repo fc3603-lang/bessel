@@ -318,13 +318,25 @@ CompileResult compileRig(const RigDocument &document, const DeviceProfile &profi
             fail("invalid_parameter", node.instanceId, "", "initial gains must be finite");
             return result;
         }
-        samples += static_cast<std::uint64_t>(node.channels) *
-                   (static_cast<std::uint64_t>(node.delayFrames) + node.algorithmLatencyFrames);
-        if (samples > profile.maxBufferSamples) {
+        std::uint64_t extra = 0;
+        try { extra = registry.stateSamples(node, spec); }
+        catch (const std::exception &exception) {
+            fail("module_factory", node.instanceId, "", exception.what());
+            return result;
+        }
+        if (samples > profile.maxBufferSamples || extra > profile.maxBufferSamples - samples) {
+            fail("buffer_budget", node.instanceId, "", "module state exceeds device sample budget");
+            return result;
+        }
+        samples += extra;
+        const auto delaySamples = static_cast<std::uint64_t>(node.channels) *
+                                  (static_cast<std::uint64_t>(node.delayFrames) + node.algorithmLatencyFrames);
+        if (delaySamples > profile.maxBufferSamples - samples) {
             fail("buffer_budget", node.instanceId, "",
                  "state storage exceeds device sample budget");
             return result;
         }
+        samples += delaySamples;
     }
     if (samples > profile.maxBufferSamples) {
         fail("buffer_budget", "", "", "input staging exceeds device sample budget");

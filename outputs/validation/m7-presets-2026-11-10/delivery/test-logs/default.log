@@ -1,0 +1,919 @@
+Start testing: Nov 10 23:59 CST
+----------------------------------------------------------
+1/34 Testing: core_smoke
+1/34 Test: core_smoke
+Command: "/Users/fc/Documents/bessel audio/bessel-main/build/desktop-macos-release/bin/bessel_core_tests" "--group" "smoke"
+Directory: /Users/fc/Documents/bessel audio/bessel-main/build/desktop-macos-release
+"core_smoke" start time: Nov 10 23:59 CST
+Output:
+----------------------------------------------------------
+PASS offline_numbers_decimal_grammar_range_and_classic_locale
+PASS identity_preserves_real_samples
+PASS unconnected_outputs_are_silent
+PASS nonfinite_input_is_sanitized_and_counted
+PASS unprepared_engine_silences_without_crashing
+5 cases, 0 failures
+<end of output>
+Test time =   0.40 sec
+----------------------------------------------------------
+Test Passed.
+"core_smoke" end time: Nov 10 23:59 CST
+"core_smoke" time elapsed: 00:00:00
+----------------------------------------------------------
+
+2/34 Testing: core_graph
+2/34 Test: core_graph
+Command: "/Users/fc/Documents/bessel audio/bessel-main/build/desktop-macos-release/bin/bessel_core_tests" "--group" "graph"
+Directory: /Users/fc/Documents/bessel audio/bessel-main/build/desktop-macos-release
+"core_graph" start time: Nov 10 23:59 CST
+Output:
+----------------------------------------------------------
+PASS graph_noncommuting_order_and_layout
+PASS graph_split_merge_polarity_and_unconnected
+PASS graph_explicit_channel_conversion
+PASS graph_four_interface_routes_and_output_conflicts
+PASS graph_structured_rejections
+PASS graph_audio_and_sidechain_cycles
+PASS graph_audio_source_can_feed_explicit_sidechain_input
+PASS graph_exact_sample_budget_and_preflight_factory_guard
+PASS graph_shared_input_endpoints_are_allowed
+9 cases, 0 failures
+<end of output>
+Test time =   0.01 sec
+----------------------------------------------------------
+Test Passed.
+"core_graph" end time: Nov 10 23:59 CST
+"core_graph" time elapsed: 00:00:00
+----------------------------------------------------------
+
+3/34 Testing: core_blocks
+3/34 Test: core_blocks
+Command: "/Users/fc/Documents/bessel audio/bessel-main/build/desktop-macos-release/bin/bessel_core_tests" "--group" "blocks"
+Directory: /Users/fc/Documents/bessel audio/bessel-main/build/desktop-macos-release
+"core_blocks" start time: Nov 10 23:59 CST
+Output:
+----------------------------------------------------------
+PASS block_full_rate_size_matrix_and_variable
+PASS block_nonfinite_input_and_internal_output
+PASS block_prepare_reset_and_invalid_spec_preserve
+3 cases, 0 failures
+<end of output>
+Test time =   0.01 sec
+----------------------------------------------------------
+Test Passed.
+"core_blocks" end time: Nov 10 23:59 CST
+"core_blocks" time elapsed: 00:00:00
+----------------------------------------------------------
+
+4/34 Testing: core_latency
+4/34 Test: core_latency
+Command: "/Users/fc/Documents/bessel audio/bessel-main/build/desktop-macos-release/bin/bessel_core_tests" "--group" "latency"
+Directory: /Users/fc/Documents/bessel audio/bessel-main/build/desktop-macos-release
+"core_latency" start time: Nov 10 23:59 CST
+Output:
+----------------------------------------------------------
+PASS latency_parallel_17_samples_compensated
+PASS latency_intentional_delay_retains_240_samples
+PASS latency_multiple_outputs_align_algorithm_only
+PASS latency_independent_instances_failed_load_history_and_zero
+4 cases, 0 failures
+<end of output>
+Test time =   0.00 sec
+----------------------------------------------------------
+Test Passed.
+"core_latency" end time: Nov 10 23:59 CST
+"core_latency" time elapsed: 00:00:00
+----------------------------------------------------------
+
+5/34 Testing: core_parameters
+5/34 Test: core_parameters
+Command: "/Users/fc/Documents/bessel audio/bessel-main/build/desktop-macos-release/bin/bessel_core_tests" "--group" "parameters"
+Directory: /Users/fc/Documents/bessel audio/bessel-main/build/desktop-macos-release
+"core_parameters" start time: Nov 10 23:59 CST
+Output:
+----------------------------------------------------------
+PASS parameter_events_exact_across_segments
+PASS parameter_invalid_event_policy_and_zero_frames
+PASS parameter_descriptors_and_sample_offset_gain_ramp
+PASS parameter_bypass_and_range_rejection_use_declared_targets
+4 cases, 0 failures
+<end of output>
+Test time =   0.01 sec
+----------------------------------------------------------
+Test Passed.
+"core_parameters" end time: Nov 10 23:59 CST
+"core_parameters" time elapsed: 00:00:00
+----------------------------------------------------------
+
+6/34 Testing: core_process
+6/34 Test: core_process
+Command: "/Users/fc/Documents/bessel audio/bessel-main/build/desktop-macos-release/bin/bessel_core_tests" "--group" "process"
+Directory: /Users/fc/Documents/bessel audio/bessel-main/build/desktop-macos-release
+"core_process" start time: Nov 10 23:59 CST
+Output:
+----------------------------------------------------------
+PASS process_does_not_allocate_or_deallocate_across_chunks_and_events
+PASS in_place_cross_channel_mapping_preloads_all_inputs
+PASS null_or_absent_inputs_and_unmapped_outputs_are_silent
+3 cases, 0 failures
+<end of output>
+Test time =   0.00 sec
+----------------------------------------------------------
+Test Passed.
+"core_process" end time: Nov 10 23:59 CST
+"core_process" time elapsed: 00:00:00
+----------------------------------------------------------
+
+7/34 Testing: core_queue
+7/34 Test: core_queue
+Command: "/Users/fc/Documents/bessel audio/bessel-main/build/desktop-macos-release/bin/bessel_core_tests" "--group" "queue"
+Directory: /Users/fc/Documents/bessel audio/bessel-main/build/desktop-macos-release
+"core_queue" start time: Nov 10 23:59 CST
+Output:
+----------------------------------------------------------
+PASS queue_single_slot_full_and_wraparound
+PASS queue_fifo_and_invalid_capacity
+PASS queue_real_concurrent_fifo
+3 cases, 0 failures
+<end of output>
+Test time =   0.02 sec
+----------------------------------------------------------
+Test Passed.
+"core_queue" end time: Nov 10 23:59 CST
+"core_queue" time elapsed: 00:00:00
+----------------------------------------------------------
+
+8/34 Testing: core_guard
+8/34 Test: core_guard
+Command: "/Users/fc/Documents/bessel audio/bessel-main/build/desktop-macos-release/bin/bessel_core_tests" "--group" "guard"
+Directory: /Users/fc/Documents/bessel audio/bessel-main/build/desktop-macos-release
+"core_guard" start time: Nov 10 23:59 CST
+Output:
+----------------------------------------------------------
+PASS guard_scope_is_thread_local_and_nested
+PASS guard_blocks_controlled_lock_and_file_entries
+PASS guard_observes_actual_cpp_array_and_aligned_allocations
+3 cases, 0 failures
+<end of output>
+Test time =   0.01 sec
+----------------------------------------------------------
+Test Passed.
+"core_guard" end time: Nov 10 23:59 CST
+"core_guard" time elapsed: 00:00:00
+----------------------------------------------------------
+
+9/34 Testing: core_transaction
+9/34 Test: core_transaction
+Command: "/Users/fc/Documents/bessel audio/bessel-main/build/desktop-macos-release/bin/bessel_core_tests" "--group" "transaction"
+Directory: /Users/fc/Documents/bessel audio/bessel-main/build/desktop-macos-release
+"core_transaction" start time: Nov 10 23:59 CST
+Output:
+----------------------------------------------------------
+PASS transaction_accepted_is_not_applied_and_zero_invalid_blocks_do_not_commit
+PASS transaction_slow_late_and_already_queued_old_intentions_cannot_apply
+PASS transaction_retirement_reports_applied_and_retired_once_without_collection_gap
+PASS transaction_queue_repository_capacity_duplicate_cancel_and_ticket_aba
+PASS transaction_revisions_generation_preconditions_rejection_preserve_running_audio
+PASS transaction_parameters_own_addresses_coalesce_sequence_and_do_not_migrate
+PASS transaction_shutdown_without_callback_reclaims_and_control_outlives_engine
+PASS transaction_rt_process_is_guarded_and_bounded_events_are_reported
+PASS transaction_cancelled_inflight_preparation_keeps_repository_lease_until_completion
+PASS transaction_aggregate_metadata_budget_rejects_before_large_allocation
+PASS transaction_moved_from_plan_is_rejected_and_running_audio_survives
+PASS transaction_collection_oom_does_not_consume_unreturned_receipts
+12 cases, 0 failures
+<end of output>
+Test time =   0.01 sec
+----------------------------------------------------------
+Test Passed.
+"core_transaction" end time: Nov 10 23:59 CST
+"core_transaction" time elapsed: 00:00:00
+----------------------------------------------------------
+
+10/34 Testing: core_service
+10/34 Test: core_service
+Command: "/Users/fc/Documents/bessel audio/bessel-main/build/desktop-macos-release/bin/bessel_core_tests" "--group" "service"
+Directory: /Users/fc/Documents/bessel audio/bessel-main/build/desktop-macos-release
+"core_service" start time: Nov 10 23:59 CST
+Output:
+----------------------------------------------------------
+PASS service_deterministic_slow_a_fast_b_and_payload_is_owned
+PASS service_close_cancel_queued_jobs_remain_safe_and_active_audio_survives
+PASS service_engine_destroyed_before_external_jobs_and_stop_before_completion
+PASS service_compile_failure_and_budget_failure_preserve_active_audio
+PASS service_in_progress_compile_cannot_publish_after_close
+PASS service_default_worker_joins_on_destruction
+PASS service_cancelled_queued_jobs_do_not_exhaust_worker_queue
+PASS service_diagnostic_allocation_failure_releases_compiler_lease
+PASS service_executor_exception_does_not_leak_reserved_slot_under_oom
+PASS service_discarded_executor_task_cancels_without_service_close
+10 cases, 0 failures
+<end of output>
+Test time =   0.01 sec
+----------------------------------------------------------
+Test Passed.
+"core_service" end time: Nov 10 23:59 CST
+"core_service" time elapsed: 00:00:00
+----------------------------------------------------------
+
+11/34 Testing: core_stress
+11/34 Test: core_stress
+Command: "/Users/fc/Documents/bessel audio/bessel-main/build/desktop-macos-release/bin/bessel_core_tests" "--group" "stress"
+Directory: /Users/fc/Documents/bessel audio/bessel-main/build/desktop-macos-release
+"core_stress" start time: Nov 10 23:59 CST
+Output:
+----------------------------------------------------------
+PASS control_10000_commands_concurrent_prepare_snapshot_save_and_retire
+PASS lifecycle_10000_prepared_commits_cancel_and_retire
+PASS lifecycle_10000_background_worker_and_service_close
+3 cases, 0 failures
+<end of output>
+Test time =   0.16 sec
+----------------------------------------------------------
+Test Passed.
+"core_stress" end time: Nov 10 23:59 CST
+"core_stress" time elapsed: 00:00:00
+----------------------------------------------------------
+
+12/34 Testing: core_control
+12/34 Test: core_control
+Command: "/Users/fc/Documents/bessel audio/bessel-main/build/desktop-macos-release/bin/bessel_core_tests" "--group" "control"
+Directory: /Users/fc/Documents/bessel audio/bessel-main/build/desktop-macos-release
+"core_control" start time: Nov 10 23:59 CST
+Output:
+----------------------------------------------------------
+PASS control_linear_units_endpoints_inverse_discrete_schema
+PASS control_scene_pickup_crossing_anchor_manual_release_offline
+PASS control_hold_requires_movement_immediate_uses_last_position
+PASS control_scene_target_change_and_invalid_commands_are_atomic
+PASS control_macro_expansion_conflicts_and_atomic_fanout
+PASS control_host_priority_stable_slot_manual_reject_and_scene_preserves
+PASS control_stomp_temporary_reset_scene_and_legacy_event_smoothing
+PASS control_limits_unknown_ids_bad_range_curve_and_versions
+PASS control_same_rig_migrates_latest_values_scene_sources_and_stomp
+PASS control_replacement_defaults_preserves_latest_host_or_explicit_adoption
+PASS control_restore_targets_and_physical_reconnect_policy
+PASS control_audio_work_is_allocation_free_and_snapshots_are_atomic
+PASS control_replacement_does_not_apply_discarded_preset_host_map
+PASS control_new_parameter_uses_active_scene_binding_on_migration
+PASS control_deleted_host_target_keeps_invalid_address_and_stale_manual_rejects
+PASS control_same_rig_binding_change_requires_reprepare_and_macro_redirect_survives_retire
+PASS control_snapshot_allocation_failure_releases_pin_and_restore_stomp
+PASS control_pickup_initial_equality_acquires_and_offline_owner_needs_release
+PASS control_macro_host_conflict_rejects_whole_fanout_and_new_mapping_rejects_migration
+PASS control_acquired_owner_survives_disconnect_until_explicit_release
+PASS control_base_edits_preserve_all_scene_pickup_reachability
+PASS control_initial_hold_uses_saved_base_and_stale_source_wont_retarget_new_node
+PASS control_activation_migration_publish_and_raw_events_are_allocation_free
+PASS control_stomp_and_physical_bypass_overlap_rejected_before_audio
+PASS control_review_ignored_macro_target_metadata_is_bounded
+PASS control_review_same_rig_adopt_releases_old_host_and_retargets_slot
+PASS control_review_same_rig_adopt_reengages_physical_binding
+PASS control_review_semantically_invalid_host_stays_invalid_through_edit_and_restore
+PASS control_review_deleted_host_target_reappearance_does_not_revalidate
+PASS control_revision_exhaustion_rejects_commands_without_mutation
+PASS control_revision_exhaustion_rejects_raw_events_and_saturates_migration
+PASS control_macro_position_readback_restore_and_failed_fanout_are_atomic
+PASS control_macro_position_migrates_latest_compatible_id_only
+PASS control_physical_macro_position_remembers_source_and_host_suspension
+PASS control_macro_restore_rejects_invalid_readback_and_defaults_omitted
+PASS control_invalid_host_history_and_new_valid_slot_restore_together
+PASS control_host_duplicate_checks_only_resolved_valid_owners_but_always_slot_ids
+37 cases, 0 failures
+<end of output>
+Test time =   0.02 sec
+----------------------------------------------------------
+Test Passed.
+"core_control" end time: Nov 10 23:59 CST
+"core_control" time elapsed: 00:00:00
+----------------------------------------------------------
+
+13/34 Testing: core_state
+13/34 Test: core_state
+Command: "/Users/fc/Documents/bessel audio/bessel-main/build/desktop-macos-release/bin/bessel_core_tests" "--group" "state"
+Directory: /Users/fc/Documents/bessel audio/bessel-main/build/desktop-macos-release
+"core_state" start time: Nov 10 23:59 CST
+Output:
+----------------------------------------------------------
+PASS state_full_roundtrip_and_integrity
+PASS state_save_daw_capture_applied_only
+PASS state_identity_import_undo
+PASS state_sha_assets_atomic_real_readback
+PASS state_capture_updates_active_scene_without_mutating_original
+PASS state_rejects_duplicate_readback_and_null_identifiers
+PASS state_checked_payload_rejects_hostile_decode_before_allocation
+PASS state_canonicalization_and_macro_fanout_budget
+PASS state_macro_fanout_budget
+PASS state_atomic_preserves_foreign_colliding_temporary_file
+PASS state_sha_long_standard_vectors
+PASS state_copy_reserves_orphan_identities_and_generates_distinct_ids
+PASS state_orphan_host_target_validity_survives_persistence_and_identity
+PASS state_daw_macro_readback_roundtrip_and_rig_exclusion
+PASS state_daw_macro_readback_invalid_identity_and_position_reject
+PASS state_daw_macro_readback_decode_rejects_out_of_range_with_valid_checksum
+PASS state_owned_temporary_directory_cleans_up_after_assertion_exception
+PASS state_binding_identity_tuple_roundtrips_production_frame
+PASS state_binding_identity_exact_duplicates_and_invalid_components_reject
+PASS state_reverse_direct_binding_production_frame_roundtrip
+PASS state_reverse_macro_binding_production_frame_roundtrip
+21 cases, 0 failures
+<end of output>
+Test time =   0.05 sec
+----------------------------------------------------------
+Test Passed.
+"core_state" end time: Nov 10 23:59 CST
+"core_state" time elapsed: 00:00:00
+----------------------------------------------------------
+
+14/34 Testing: core_version
+14/34 Test: core_version
+Command: "/Users/fc/Documents/bessel audio/bessel-main/build/desktop-macos-release/bin/bessel_core_tests" "--group" "version"
+Directory: /Users/fc/Documents/bessel audio/bessel-main/build/desktop-macos-release
+"core_version" start time: Nov 10 23:59 CST
+Output:
+----------------------------------------------------------
+PASS version_strict_manifest_copy_and_future_rejection
+1 cases, 0 failures
+<end of output>
+Test time =   0.01 sec
+----------------------------------------------------------
+Test Passed.
+"core_version" end time: Nov 10 23:59 CST
+"core_version" time elapsed: 00:00:00
+----------------------------------------------------------
+
+15/34 Testing: core_control_integration
+15/34 Test: core_control_integration
+Command: "/Users/fc/Documents/bessel audio/bessel-main/build/desktop-macos-release/bin/bessel_core_tests" "--group" "control_integration"
+Directory: /Users/fc/Documents/bessel audio/bessel-main/build/desktop-macos-release
+"core_control_integration" start time: Nov 10 23:59 CST
+Output:
+----------------------------------------------------------
+PASS controlled_service_acceptance_is_pending_and_owns_unresolved_document
+PASS controlled_scene_atomicity_bounded_receipts_and_actual_audio
+PASS controlled_preparing_save_and_commit_migrate_latest_scene_host_stomp_values
+PASS controlled_replacement_host_preservation_adoption_and_raw_ownership
+PASS controlled_compile_asset_version_and_schema_failures_preserve_audio_and_draft
+PASS controlled_receipt_oom_and_shutdown_preserve_work_and_last_snapshot
+PASS controlled_deleted_target_keeps_invalid_host_identity_and_undo_adopts_valid_mapping
+PASS controlled_public_submission_rejects_mismatched_graph_and_parameter_semantics
+8 cases, 0 failures
+<end of output>
+Test time =   0.01 sec
+----------------------------------------------------------
+Test Passed.
+"core_control_integration" end time: Nov 10 23:59 CST
+"core_control_integration" time elapsed: 00:00:00
+----------------------------------------------------------
+
+16/34 Testing: core_host_control
+16/34 Test: core_host_control
+Command: "/Users/fc/Documents/bessel audio/bessel-main/build/desktop-macos-release/bin/bessel_core_tests" "--group" "host_control"
+Directory: /Users/fc/Documents/bessel audio/bessel-main/build/desktop-macos-release
+"core_host_control" start time: Nov 10 23:59 CST
+Output:
+----------------------------------------------------------
+PASS host_audio_readback_tracks_occupied_values_and_never_allocates
+PASS host_values_drive_real_gain_ramp_and_discrete_bypass
+PASS host_values_preserve_host_priority_and_takeover_suspension
+PASS host_values_unbound_and_invalid_identity_memory_have_distinct_outcomes
+PASS host_values_revision_exhaustion_rejects_without_mutation
+PASS host_values_apply_after_same_rig_commit_to_new_actual_mapping
+PASS host_values_zero_invalid_and_stopped_blocks_never_consume
+PASS host_values_bounded_excess_disabled_unbound_and_invalid_accounting
+PASS host_values_legacy_and_empty_graph_reject_and_count_all
+PASS audio_applied_tracks_actual_identity_revision_latency_and_tail
+10 cases, 0 failures
+<end of output>
+Test time =   0.01 sec
+----------------------------------------------------------
+Test Passed.
+"core_host_control" end time: Nov 10 23:59 CST
+"core_host_control" time elapsed: 00:00:00
+----------------------------------------------------------
+
+17/34 Testing: core_cab
+17/34 Test: core_cab
+Command: "/Users/fc/Documents/bessel audio/bessel-main/build/desktop-macos-release/bin/bessel_core_tests" "--group" "cab"
+Directory: /Users/fc/Documents/bessel audio/bessel-main/build/desktop-macos-release
+"core_cab" start time: Nov 10 23:59 CST
+Output:
+----------------------------------------------------------
+PASS cab_direct_reference_variable_blocks_and_boundaries
+PASS cab_maximum_ir_impulse_last_sample_and_zero_ir
+PASS cab_reset_mono_copy_stereo_and_instances_are_independent
+PASS cab_rejects_invalid_assets_and_specs
+PASS cab_process_and_reset_do_not_allocate_or_deallocate
+5 cases, 0 failures
+<end of output>
+Test time =   0.31 sec
+----------------------------------------------------------
+Test Passed.
+"core_cab" end time: Nov 10 23:59 CST
+"core_cab" time elapsed: 00:00:00
+----------------------------------------------------------
+
+18/34 Testing: core_assets
+18/34 Test: core_assets
+Command: "/Users/fc/Documents/bessel audio/bessel-main/build/desktop-macos-release/bin/bessel_core_tests" "--group" "assets"
+Directory: /Users/fc/Documents/bessel audio/bessel-main/build/desktop-macos-release
+"core_assets" start time: Nov 10 23:59 CST
+Output:
+----------------------------------------------------------
+PASS asset_service_publishes_cab_restores_and_preserves_old_audio_on_failure
+PASS assets_wav_pcm_and_float_literal_values
+PASS assets_wav_rejects_malformed_chunks_and_formats
+PASS assets_hash_owned_factories_and_failed_recompile_preserve_engine
+PASS assets_manifest_missing_multiple_and_utility_compatibility
+PASS assets_rates_channel_layout_and_file_budget_are_rejected
+PASS assets_total_budget_counts_every_manifest_file
+PASS assets_disabled_nam_is_explicit_and_cab_still_prepares
+PASS assets_large_cab_state_obeys_device_budget
+PASS assets_state_budget_precedes_all_factories_and_checks_overflow
+PASS assets_two_cabs_fit_sufficient_budget
+11 cases, 0 failures
+<end of output>
+Test time =   0.60 sec
+----------------------------------------------------------
+Test Passed.
+"core_assets" end time: Nov 10 23:59 CST
+"core_assets" time elapsed: 00:00:00
+----------------------------------------------------------
+
+19/34 Testing: core_preset_bank
+19/34 Test: core_preset_bank
+Command: "/Users/fc/Documents/bessel audio/bessel-main/build/desktop-macos-release/bin/bessel_core_tests" "--group" "preset_bank"
+Directory: /Users/fc/Documents/bessel audio/bessel-main/build/desktop-macos-release
+"core_preset_bank" start time: Nov 10 23:59 CST
+Output:
+----------------------------------------------------------
+PASS preset_bank_120_slots_and_roundtrip_001_041_120
+PASS preset_bank_names_are_bounded_valid_utf8_metadata
+PASS preset_bank_requires_explicit_occupied_replacement_and_target_token
+PASS preset_bank_same_content_replacement_changes_token_and_blocks_aba
+PASS preset_bank_two_objects_merge_changes_to_other_slots
+PASS preset_bank_two_processes_merge_different_slots
+PASS preset_bank_two_processes_same_slot_conflict
+PASS preset_bank_lock_is_bounded_and_reports_busy
+PASS preset_bank_index_corruption_and_unknown_version_never_become_empty
+PASS preset_bank_missing_index_in_existing_library_is_damage
+PASS preset_bank_missing_corrupt_oversized_blob_preserves_index
+PASS preset_bank_blob_and_index_failures_preserve_previous_commit
+PASS preset_bank_duplicate_payload_has_one_blob_and_independent_names
+PASS preset_bank_invalid_preset_is_rejected_before_any_commit
+PASS preset_bank_all_120_positions_accept_maximum_length_names
+PASS preset_bank_checks_index_structure_after_a_valid_checksum
+PASS preset_bank_payload_must_decode_even_when_content_hash_matches
+PASS preset_bank_first_save_failure_retains_readable_empty_library
+PASS preset_bank_nonregular_blob_is_rejected_without_waiting_for_a_writer
+PASS preset_bank_revision_exhaustion_preserves_index_and_blob_set
+20 cases, 0 failures
+<end of output>
+Test time =   0.57 sec
+----------------------------------------------------------
+Test Passed.
+"core_preset_bank" end time: Nov 10 23:59 CST
+"core_preset_bank" time elapsed: 00:00:00
+----------------------------------------------------------
+
+20/34 Testing: desktop_contract
+20/34 Test: desktop_contract
+Command: "/Users/fc/Documents/bessel audio/bessel-main/build/desktop-macos-release/bin/bessel_host_contract_tests" "--group" "host_contract"
+Directory: /Users/fc/Documents/bessel audio/bessel-main/build/desktop-macos-release
+"desktop_contract" start time: Nov 10 23:59 CST
+Output:
+----------------------------------------------------------
+PASS host_contract_layout_matrix
+PASS host_contract_maps_values_and_missing_inputs
+PASS host_contract_rejects_bad_spans_without_output_writes
+PASS host_contract_snapshots_inplace_permuted_pointers
+PASS host_contract_external_clock_retains_valid_metadata
+PASS host_contract_internal_clock_tap_zero_and_saturation
+PASS host_contract_operations_allocate_and_free_nothing
+PASS host_contract_aux_mapping_and_permuted_inplace_actual_core
+PASS host_contract_mono_stereo_explicit_rig_conversion_actual_core
+9 cases, 0 failures
+<end of output>
+Test time =   0.17 sec
+----------------------------------------------------------
+Test Passed.
+"desktop_contract" end time: Nov 10 23:59 CST
+"desktop_contract" time elapsed: 00:00:00
+----------------------------------------------------------
+
+21/34 Testing: desktop_state
+21/34 Test: desktop_state
+Command: "/Users/fc/Documents/bessel audio/bessel-main/build/desktop-macos-release/bin/bessel_host_state_tests" "--group" "host_state"
+Directory: /Users/fc/Documents/bessel audio/bessel-main/build/desktop-macos-release
+"desktop_state" start time: Nov 10 23:59 CST
+Output:
+----------------------------------------------------------
+PASS host_state_identity_defaults_and_capacity
+PASS host_state_configured_roundtrip_exact_native_and_canonical_values
+PASS host_state_applied_roundtrip_preserves_generation_and_recovery
+PASS host_state_sticky_invalid_aliases_remain_independent
+PASS host_state_invalid_host_floats_reject_even_bound_and_preserve_input
+PASS host_state_adapter_capacity_rejects_occupied_and_unoccupied_core_slots
+PASS host_state_rechecksummed_bound_value_contradictions_reject
+PASS host_state_envelope_header_integrity_truncation_and_trailing_reject
+PASS host_state_core_length_and_envelope_size_bounds_reject
+PASS host_state_native_schema_utf8_duplicates_and_daw_coherence_reject
+PASS host_state_rechecksummed_native_version_schema_and_count_reject
+PASS host_state_invalid_checksum_and_length_do_not_allocate_core_payload
+12 cases, 0 failures
+<end of output>
+Test time =   0.17 sec
+----------------------------------------------------------
+Test Passed.
+"desktop_state" end time: Nov 10 23:59 CST
+"desktop_state" time elapsed: 00:00:00
+----------------------------------------------------------
+
+22/34 Testing: desktop_device_session
+22/34 Test: desktop_device_session
+Command: "/Users/fc/Documents/bessel audio/bessel-main/build/desktop-macos-release/bin/bessel_device_session_tests" "--group" "device_session"
+Directory: /Users/fc/Documents/bessel audio/bessel-main/build/desktop-macos-release
+"desktop_device_session" start time: Nov 10 23:59 CST
+Output:
+----------------------------------------------------------
+PASS device_session_default_closed_and_unconfigured
+PASS device_session_configuration_boundaries
+PASS device_session_enable_disable_order_and_reentry_gate
+PASS device_session_failure_cleanup_diagnostics_and_retry
+PASS device_session_failed_attempt_disable_and_reconfigure
+PASS device_session_destructor_only_cleans_owned_attempt
+6 cases, 0 failures
+<end of output>
+Test time =   0.00 sec
+----------------------------------------------------------
+Test Passed.
+"desktop_device_session" end time: Nov 10 23:59 CST
+"desktop_device_session" time elapsed: 00:00:00
+----------------------------------------------------------
+
+23/34 Testing: model_render_cli
+23/34 Test: model_render_cli
+Command: "/opt/homebrew/Frameworks/Python.framework/Versions/3.14/bin/python3.14" "/Users/fc/Documents/bessel audio/bessel-main/tests/integration/test_model_render.py" "/Users/fc/Documents/bessel audio/bessel-main/build/desktop-macos-release/bin/bessel_model_render"
+Directory: /Users/fc/Documents/bessel audio/bessel-main/build/desktop-macos-release
+"model_render_cli" start time: Nov 10 23:59 CST
+Output:
+----------------------------------------------------------
+PASS asset-render CLI: literal convolution, report, no clobber, wrong rate, invalid block
+<end of output>
+Test time =   0.48 sec
+----------------------------------------------------------
+Test Passed.
+"model_render_cli" end time: Nov 10 23:59 CST
+"model_render_cli" time elapsed: 00:00:00
+----------------------------------------------------------
+
+24/34 Testing: offline_tools
+24/34 Test: offline_tools
+Command: "/opt/homebrew/Frameworks/Python.framework/Versions/3.14/bin/python3.14" "/Users/fc/Documents/bessel audio/bessel-main/tests/integration/test_render.py" "/Users/fc/Documents/bessel audio/bessel-main/build/desktop-macos-release/bin/bessel_render" "/Users/fc/Documents/bessel audio/bessel-main"
+Directory: /Users/fc/Documents/bessel audio/bessel-main/build/desktop-macos-release
+"offline_tools" start time: Nov 10 23:59 CST
+Output:
+----------------------------------------------------------
+test_compare (__main__.Tools.test_compare) ... ok
+test_generators (__main__.Tools.test_generators) ... ok
+test_help_and_usage (__main__.Tools.test_help_and_usage) ... ok
+test_identity_float_pcm_and_metadata (__main__.Tools.test_identity_float_pcm_and_metadata) ... ok
+test_immutable_report_preserves_both_old_files (__main__.Tools.test_immutable_report_preserves_both_old_files) ... ok
+test_invalid_utf8_rig_preserves_old_files (__main__.Tools.test_invalid_utf8_rig_preserves_old_files) ... ok
+test_json_paths_and_zero_frames (__main__.Tools.test_json_paths_and_zero_frames) ... ok
+test_nonfinite_output_preserves_files (__main__.Tools.test_nonfinite_output_preserves_files) ... ok
+test_numeric_limits_and_duplicate_options (__main__.Tools.test_numeric_limits_and_duplicate_options) ... ok
+test_rejections_preserve_outputs (__main__.Tools.test_rejections_preserve_outputs) ... ok
+test_report_write_failure_preserves_output (__main__.Tools.test_report_write_failure_preserves_output) ... ok
+test_routing_order_parallel_and_delay (__main__.Tools.test_routing_order_parallel_and_delay) ... ok
+test_sanitize_and_test_module_gate (__main__.Tools.test_sanitize_and_test_module_gate) ... ok
+test_unicode_text_and_invalid_utf8_path (__main__.Tools.test_unicode_text_and_invalid_utf8_path) ... ok
+test_wav_validation_without_core (__main__.Tools.test_wav_validation_without_core) ... ok
+
+----------------------------------------------------------------------
+Ran 15 tests in 0.817s
+
+OK
+<end of output>
+Test time =   0.94 sec
+----------------------------------------------------------
+Test Passed.
+"offline_tools" end time: Nov 10 23:59 CST
+"offline_tools" time elapsed: 00:00:00
+----------------------------------------------------------
+
+25/34 Testing: state_process
+25/34 Test: state_process
+Command: "/opt/homebrew/Frameworks/Python.framework/Versions/3.14/bin/python3.14" "/Users/fc/Documents/bessel audio/bessel-main/tests/integration/test_state_process.py" "/Users/fc/Documents/bessel audio/bessel-main/build/desktop-macos-release/bin/bessel_state_probe"
+Directory: /Users/fc/Documents/bessel audio/bessel-main/build/desktop-macos-release
+"state_process" start time: Nov 10 23:59 CST
+Output:
+----------------------------------------------------------
+....
+----------------------------------------------------------------------
+Ran 4 tests in 0.504s
+
+OK
+<end of output>
+Test time =   0.58 sec
+----------------------------------------------------------
+Test Passed.
+"state_process" end time: Nov 10 23:59 CST
+"state_process" time elapsed: 00:00:00
+----------------------------------------------------------
+
+26/34 Testing: desktop_editor
+26/34 Test: desktop_editor
+Command: "/Users/fc/Documents/bessel audio/bessel-main/build/desktop-macos-release/bin/bessel_editor_tests" "--group" "editor"
+Directory: /Users/fc/Documents/bessel audio/bessel-main/build/desktop-macos-release/adapters/juce
+"desktop_editor" start time: Nov 10 23:59 CST
+Output:
+----------------------------------------------------------
+PASS editor_controls_real_audio_and_reopens
+PASS editor_host_refresh_gestures_meters_and_restore
+PASS editor_unsupported_rig_or_host_binding_cannot_control_wrong_target
+PASS editor_reopen_does_not_revive_stale_audio_meters
+PASS editor_pending_rig_restore_pauses_gain_without_corrupting_host_value
+PASS editor_asset_buttons_read_paths_and_remove_real_cab
+PASS editor_exposes_real_preset_library_and_selector
+PASS editor_save_as_headless_session_keeps_a_safe_configured_library
+8 cases, 0 failures
+<end of output>
+Test time =   1.33 sec
+----------------------------------------------------------
+Test Passed.
+"desktop_editor" end time: Nov 10 23:59 CST
+"desktop_editor" time elapsed: 00:00:01
+----------------------------------------------------------
+
+27/34 Testing: desktop_editor_assets
+27/34 Test: desktop_editor_assets
+Command: "/Users/fc/Documents/bessel audio/bessel-main/build/desktop-macos-release/bin/bessel_editor_tests" "--group" "editor_assets"
+Directory: /Users/fc/Documents/bessel audio/bessel-main/build/desktop-macos-release/adapters/juce
+"desktop_editor_assets" start time: Nov 10 23:59 CST
+Output:
+----------------------------------------------------------
+PASS editor_assets_configure_while_device_off_and_restore
+PASS editor_assets_live_cab_migrates_gain_pending_and_bad_file_keeps_voice
+PASS editor_assets_reject_noncanonical_graph_or_other_host_slot
+PASS editor_assets_picker_owned_layout_adapts_but_host_restored_rig_is_explicit
+PASS editor_assets_newer_preset_and_release_own_the_final_state
+PASS editor_assets_external_pending_paths_describe_the_new_request
+PASS editor_assets_special_paths_rejected_and_newer_restore_wins
+7 cases, 0 failures
+<end of output>
+Test time =   0.03 sec
+----------------------------------------------------------
+Test Passed.
+"desktop_editor_assets" end time: Nov 10 23:59 CST
+"desktop_editor_assets" time elapsed: 00:00:00
+----------------------------------------------------------
+
+28/34 Testing: desktop_editor_presets
+28/34 Test: desktop_editor_presets
+Command: "/Users/fc/Documents/bessel audio/bessel-main/build/desktop-macos-release/bin/bessel_editor_tests" "--group" "editor_presets"
+Directory: /Users/fc/Documents/bessel audio/bessel-main/build/desktop-macos-release/adapters/juce
+"desktop_editor_presets" start time: Nov 10 23:59 CST
+Output:
+----------------------------------------------------------
+PASS editor_presets_off_gain_snapshot_save_and_recall
+PASS editor_presets_snapshot_rejects_unapplied_gain_and_graph
+PASS editor_presets_live_recall_replaces_old_unconsumed_gain_and_binds_on_apply
+PASS editor_presets_post_request_gain_wins_even_after_old_graph_consumes_it
+PASS editor_presets_stale_save_conflicts_and_refresh_never_rebinds_disk_change
+PASS editor_presets_missing_asset_keeps_applied_voice_and_position
+PASS editor_presets_native_layout_follows_host_but_external_state_remains_explicit
+PASS editor_presets_reject_scene_macro_stomp_and_other_host_maps
+PASS editor_presets_committed_save_keeps_snapshot_but_does_not_bind_new_gain
+PASS editor_presets_save_io_and_host_restore_do_not_deadlock_or_rebind_new_sound
+PASS editor_presets_off_daw_frame_uses_new_requested_gain_in_snapshot
+PASS editor_presets_bad_library_selection_keeps_original_bank_sound_and_binding
+PASS editor_presets_bound_save_advances_own_token_after_gain_changes_during_io
+PASS editor_presets_stopped_unapplied_native_load_restores_owned_cache_and_binding
+PASS editor_presets_delayed_save_as_uses_off_dialog_capture_without_rebinding_new_gain
+PASS editor_presets_delayed_save_as_preserves_captured_live_graph_across_gain_and_host_restore
+PASS editor_presets_opaque_capture_rejects_changed_library_and_null
+PASS editor_presets_unchanged_captured_save_binds_and_own_delayed_update_advances_token
+PASS editor_presets_captured_save_rejects_foreign_processor_same_library
+PASS editor_presets_exported_payload_mutation_cannot_change_opaque_capture
+20 cases, 0 failures
+<end of output>
+Test time =   0.17 sec
+----------------------------------------------------------
+Test Passed.
+"desktop_editor_presets" end time: Nov 10 23:59 CST
+"desktop_editor_presets" time elapsed: 00:00:00
+----------------------------------------------------------
+
+29/34 Testing: desktop_preset_save_form
+29/34 Test: desktop_preset_save_form
+Command: "/Users/fc/Documents/bessel audio/bessel-main/build/desktop-macos-release/bin/bessel_editor_tests" "--group" "preset_save_form"
+Directory: /Users/fc/Documents/bessel audio/bessel-main/build/desktop-macos-release/adapters/juce
+"desktop_preset_save_form" start time: Nov 10 23:59 CST
+Output:
+----------------------------------------------------------
+PASS preset_save_form_lists_and_selects_every_position
+PASS preset_save_form_returns_trimmed_edited_unicode_name
+PASS preset_save_form_requires_fresh_consent_for_each_occupied_position
+PASS preset_save_form_empty_positions_never_approve_replacement
+PASS preset_save_form_invalid_inputs_fall_back_to_first_position
+PASS preset_save_form_resizing_keeps_visible_controls_inside_and_separate
+6 cases, 0 failures
+<end of output>
+Test time =   0.06 sec
+----------------------------------------------------------
+Test Passed.
+"desktop_preset_save_form" end time: Nov 10 23:59 CST
+"desktop_preset_save_form" time elapsed: 00:00:00
+----------------------------------------------------------
+
+30/34 Testing: desktop_processor
+30/34 Test: desktop_processor
+Command: "/Users/fc/Documents/bessel audio/bessel-main/build/desktop-macos-release/bin/bessel_juce_processor_tests" "--group" "juce_processor"
+Directory: /Users/fc/Documents/bessel audio/bessel-main/build/desktop-macos-release/adapters/juce
+"desktop_processor" start time: Nov 10 23:59 CST
+Output:
+----------------------------------------------------------
+PASS juce_processor_editor_real_main_bus_meters
+PASS juce_processor_meters_ignore_aux_and_nonfinite
+PASS juce_processor_meter_snapshot_coherent_during_audio
+PASS juce_processor_editor_rejects_wrong_host_mapping
+PASS juce_processor_editor_disables_gain_during_pending_mapping_restore
+PASS juce_processor_layouts_aux_and_reprepare
+PASS juce_processor_running_restore_and_post_restore_host_wins
+PASS juce_processor_preprepare_automation_after_restore_wins
+PASS juce_processor_scene_macro_stomp_and_recovery_are_exact
+PASS juce_processor_latency_and_runtime_change_rejection
+PASS juce_processor_live_tail_tracks_actual_applied_plan
+PASS juce_processor_corruption_and_bad_assets_keep_old_audio
+PASS juce_processor_zero_frame_does_not_consume_host_automation
+PASS juce_processor_identity_and_default_audio
+PASS juce_processor_pending_preset_saves_committed_sound_and_draft
+PASS juce_processor_pending_explicit_restore_survives_reprepare
+PASS juce_processor_preset_supersedes_restore_without_stranding_gate
+PASS juce_processor_adopted_slot_cache_matches_core_and_new_host_wins
+PASS juce_processor_default_layout_change_preserves_gain_and_explicit_rig_rejects
+PASS juce_processor_concurrent_audio_state_and_restore_join_before_release
+PASS juce_processor_parameter_invalid_values_are_safe_and_bounded
+PASS juce_processor_parameter_text_unlimited_length_is_not_empty
+PASS juce_processor_parameter_text_round_trip_preserves_gain
+PASS juce_processor_offline_late_restore_preserves_first_input_block
+PASS juce_processor_configured_and_editorless_restore
+PASS juce_processor_callback_is_realtime_safe
+26 cases, 0 failures
+<end of output>
+Test time =   0.51 sec
+----------------------------------------------------------
+Test Passed.
+"desktop_processor" end time: Nov 10 23:59 CST
+"desktop_processor" time elapsed: 00:00:00
+----------------------------------------------------------
+
+31/34 Testing: desktop_standalone_bridge
+31/34 Test: desktop_standalone_bridge
+Command: "/Users/fc/Documents/bessel audio/bessel-main/build/desktop-macos-release/bin/bessel_juce_processor_tests" "--group" "standalone"
+Directory: /Users/fc/Documents/bessel audio/bessel-main/build/desktop-macos-release/adapters/juce
+"desktop_standalone_bridge" start time: Nov 10 23:59 CST
+Output:
+----------------------------------------------------------
+PASS standalone_real_backend_construction_and_configuration_leave_device_closed
+PASS standalone_callback_actual_audio_permuted_inplace_and_oversize_without_allocation
+PASS standalone_callback_mono_stereo_missing_input_and_zero_frame
+PASS standalone_bridge_invalid_prepare_and_wrong_channel_callback_are_safe
+4 cases, 0 failures
+<end of output>
+Test time =   0.01 sec
+----------------------------------------------------------
+Test Passed.
+"desktop_standalone_bridge" end time: Nov 10 23:59 CST
+"desktop_standalone_bridge" time elapsed: 00:00:00
+----------------------------------------------------------
+
+32/34 Testing: desktop_standalone_closed
+32/34 Test: desktop_standalone_closed
+Command: "/var/folders/5n/pyt44xr55q33mrpqygcscc7c0000gn/T/bessel-desktop-bba1173360e6/BESSEL Development.app/Contents/MacOS/BESSEL Development" "--verify-closed"
+Directory: /Users/fc/Documents/bessel audio/bessel-main/build/desktop-macos-release/adapters/juce
+"desktop_standalone_closed" start time: Nov 10 23:59 CST
+Output:
+----------------------------------------------------------
+{"deviceClosed":true,"streaming":false}
+<end of output>
+Test time =   0.48 sec
+----------------------------------------------------------
+Test Passed.
+"desktop_standalone_closed" end time: Nov 10 23:59 CST
+"desktop_standalone_closed" time elapsed: 00:00:00
+----------------------------------------------------------
+
+33/34 Testing: desktop_vst3_offline
+33/34 Test: desktop_vst3_offline
+Command: "/Users/fc/Documents/bessel audio/bessel-main/build/desktop-macos-release/bin/bessel_format_tests" "--group" "format_vst3"
+Directory: /Users/fc/Documents/bessel audio/bessel-main/build/desktop-macos-release/adapters/juce
+"desktop_vst3_offline" start time: Nov 10 23:59 CST
+Output:
+----------------------------------------------------------
+stage: runtime
+stage: discover
+stage: discovered 1
+stage: create source
+stage: prepare source
+stage: create restored
+stage: set state
+stage: release
+stage: complete
+PASS vst3_actual_bundle_editorless_audio_and_state_roundtrip
+PASS vst3_actual_bus_layouts_variable_blocks_and_reprepare
+PASS vst3_actual_instances_do_not_share_parameters_or_restore_state
+3 cases, 0 failures
+<end of output>
+Test time =   0.49 sec
+----------------------------------------------------------
+Test Passed.
+"desktop_vst3_offline" end time: Nov 10 23:59 CST
+"desktop_vst3_offline" time elapsed: 00:00:00
+----------------------------------------------------------
+
+34/34 Testing: desktop_dependency
+34/34 Test: desktop_dependency
+Command: "/opt/homebrew/Frameworks/Python.framework/Versions/3.14/bin/python3.14" "/Users/fc/Documents/bessel audio/bessel-main/tests/desktop/test_dependency.py" "/Users/fc/Documents/bessel audio/bessel-main/build/dependencies/JUCE-d60b7a78030661574a615b586d9325ba7a7fa7dd"
+Directory: /Users/fc/Documents/bessel audio/bessel-main/build/desktop-macos-release/adapters/juce
+"desktop_dependency" start time: Nov 10 23:59 CST
+Output:
+----------------------------------------------------------
+...
+----------------------------------------------------------------------
+Ran 3 tests in 0.582s
+
+OK
+<end of output>
+Test time =   0.64 sec
+----------------------------------------------------------
+Test Passed.
+"desktop_dependency" end time: Nov 10 23:59 CST
+"desktop_dependency" time elapsed: 00:00:00
+----------------------------------------------------------
+
+End testing: Nov 10 23:59 CST
+
+assets =   1.11 sec*proc
+
+blocks =   0.01 sec*proc
+
+cab =   0.31 sec*proc
+
+control =   0.02 sec*proc
+
+control_integration =   0.01 sec*proc
+
+dependency =   0.64 sec*proc
+
+desktop =   3.73 sec*proc
+
+desktop_contract =   0.17 sec*proc
+
+desktop_state =   0.17 sec*proc
+
+device_session =   0.00 sec*proc
+
+editor =   1.59 sec*proc
+
+format =   0.49 sec*proc
+
+graph =   0.01 sec*proc
+
+guard =   0.01 sec*proc
+
+host_control =   0.01 sec*proc
+
+latency =   0.00 sec*proc
+
+parameters =   0.01 sec*proc
+
+preset_bank =   0.57 sec*proc
+
+presets =   0.23 sec*proc
+
+process =   0.58 sec*proc
+
+processor =   0.51 sec*proc
+
+queue =   0.02 sec*proc
+
+service =   0.01 sec*proc
+
+smoke =   1.34 sec*proc
+
+standalone =   0.50 sec*proc
+
+state =   0.63 sec*proc
+
+stress =   0.16 sec*proc
+
+tools =   1.42 sec*proc
+
+transaction =   0.01 sec*proc
+
+version =   0.01 sec*proc
+
+vst3 =   0.49 sec*proc
+

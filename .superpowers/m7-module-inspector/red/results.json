@@ -1,0 +1,83 @@
+{
+  "commands": 4,
+  "allExpected": false,
+  "records": [
+    {
+      "label": "build",
+      "command": [
+        "cmake",
+        "--build",
+        "--preset",
+        "desktop-amp-release",
+        "--target",
+        "bessel_editor_tests"
+      ],
+      "cwd": "/Users/fc/Documents/bessel audio/bessel-main",
+      "startedAt": "2026-11-11T07:10:10.124462+08:00",
+      "durationSeconds": 2.999332,
+      "exitCode": 2,
+      "expectedExitCode": 0,
+      "matchedExpectedExit": false,
+      "log": "build-20261111T071010124462.log",
+      "logSha256": "c738feae058baffe3b727785b0220dfda9947b2dae35b819210b08e29b00dd84"
+    },
+    {
+      "label": "build-public-events",
+      "command": [
+        "cmake",
+        "--build",
+        "--preset",
+        "desktop-amp-release",
+        "--target",
+        "bessel_editor_tests"
+      ],
+      "cwd": "/Users/fc/Documents/bessel audio/bessel-main",
+      "startedAt": "2026-11-11T07:10:53.155061+08:00",
+      "durationSeconds": 3.670727,
+      "exitCode": 0,
+      "expectedExitCode": 0,
+      "matchedExpectedExit": true,
+      "log": "build-public-events-20261111T071053155061.log",
+      "logSha256": "7e2f6c362d331b3e0d3b4636f30f90a21d0678c6f0a71dae42cdda9ba905be1e"
+    },
+    {
+      "label": "build-amp-coverage",
+      "command": [
+        "cmake",
+        "--build",
+        "--preset",
+        "desktop-amp-release",
+        "--target",
+        "bessel_editor_tests"
+      ],
+      "cwd": "/Users/fc/Documents/bessel audio/bessel-main",
+      "startedAt": "2026-11-11T07:11:51.177423+08:00",
+      "durationSeconds": 3.651348,
+      "exitCode": 0,
+      "expectedExitCode": 0,
+      "matchedExpectedExit": true,
+      "log": "build-amp-coverage-20261111T071151177423.log",
+      "logSha256": "a840ca70c8f02d879758f92ccdbf234a636634eec59c216199975e5755f4c93d"
+    },
+    {
+      "label": "missing-modules",
+      "command": [
+        "ctest",
+        "--test-dir",
+        "build/desktop-amp-release",
+        "-R",
+        "^desktop_editor$",
+        "--output-on-failure",
+        "-V"
+      ],
+      "cwd": "/Users/fc/Documents/bessel audio/bessel-main",
+      "startedAt": "2026-11-11T07:12:20.228589+08:00",
+      "durationSeconds": 1.461629,
+      "exitCode": 8,
+      "expectedExitCode": 8,
+      "matchedExpectedExit": true,
+      "log": "missing-modules-20261111T071220228589.log",
+      "logSha256": "f92b202e53360376fe1c69f437bbece321dadf1a185ac785fd7b5914b380060a"
+    }
+  ]
+}

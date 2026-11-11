@@ -75,6 +75,90 @@
       "cacheVariables": {
         "BESSEL_SANITIZER": "thread"
       }
+    },
+    {
+      "name": "amp-debug",
+      "inherits": "core-debug",
+      "binaryDir": "${sourceDir}/build/amp-debug",
+      "cacheVariables": {
+        "BESSEL_ENABLE_NAM": "ON",
+        "BESSEL_NAM_SOURCE_DIR": "${sourceDir}/build/dependencies/NAM-0b3d3c97b0859a3a8c92a8628c4dd89a25eb5842",
+        "BESSEL_EIGEN_SOURCE_DIR": "${sourceDir}/build/dependencies/eigen-bc3b39870ecb690a623a3f49149a358b95c5781d"
+      }
+    },
+    {
+      "name": "amp-release",
+      "inherits": "core-release",
+      "binaryDir": "${sourceDir}/build/amp-release",
+      "cacheVariables": {
+        "BESSEL_ENABLE_NAM": "ON",
+        "BESSEL_NAM_SOURCE_DIR": "${sourceDir}/build/dependencies/NAM-0b3d3c97b0859a3a8c92a8628c4dd89a25eb5842",
+        "BESSEL_EIGEN_SOURCE_DIR": "${sourceDir}/build/dependencies/eigen-bc3b39870ecb690a623a3f49149a358b95c5781d"
+      }
+    },
+    {
+      "name": "amp-asan",
+      "inherits": "core-asan",
+      "binaryDir": "${sourceDir}/build/amp-asan",
+      "cacheVariables": {
+        "BESSEL_ENABLE_NAM": "ON",
+        "BESSEL_NAM_SOURCE_DIR": "${sourceDir}/build/dependencies/NAM-0b3d3c97b0859a3a8c92a8628c4dd89a25eb5842",
+        "BESSEL_EIGEN_SOURCE_DIR": "${sourceDir}/build/dependencies/eigen-bc3b39870ecb690a623a3f49149a358b95c5781d"
+      }
+    },
+    {
+      "name": "amp-tsan",
+      "inherits": "core-tsan",
+      "binaryDir": "${sourceDir}/build/amp-tsan",
+      "cacheVariables": {
+        "BESSEL_ENABLE_NAM": "ON",
+        "BESSEL_NAM_SOURCE_DIR": "${sourceDir}/build/dependencies/NAM-0b3d3c97b0859a3a8c92a8628c4dd89a25eb5842",
+        "BESSEL_EIGEN_SOURCE_DIR": "${sourceDir}/build/dependencies/eigen-bc3b39870ecb690a623a3f49149a358b95c5781d"
+      }
+    },
+    {
+      "name": "desktop-amp-debug",
+      "inherits": "desktop-macos-debug",
+      "binaryDir": "${sourceDir}/build/desktop-amp-debug",
+      "cacheVariables": {
+        "BESSEL_ENABLE_NAM": "ON",
+        "BESSEL_TEST_USER_ASSETS": "OFF",
+        "BESSEL_NAM_SOURCE_DIR": "${sourceDir}/build/dependencies/NAM-0b3d3c97b0859a3a8c92a8628c4dd89a25eb5842",
+        "BESSEL_EIGEN_SOURCE_DIR": "${sourceDir}/build/dependencies/eigen-bc3b39870ecb690a623a3f49149a358b95c5781d"
+      }
+    },
+    {
+      "name": "desktop-amp-release",
+      "inherits": "desktop-macos-release",
+      "binaryDir": "${sourceDir}/build/desktop-amp-release",
+      "cacheVariables": {
+        "BESSEL_ENABLE_NAM": "ON",
+        "BESSEL_TEST_USER_ASSETS": "OFF",
+        "BESSEL_NAM_SOURCE_DIR": "${sourceDir}/build/dependencies/NAM-0b3d3c97b0859a3a8c92a8628c4dd89a25eb5842",
+        "BESSEL_EIGEN_SOURCE_DIR": "${sourceDir}/build/dependencies/eigen-bc3b39870ecb690a623a3f49149a358b95c5781d"
+      }
+    },
+    {
+      "name": "desktop-amp-asan",
+      "inherits": "desktop-macos-asan",
+      "binaryDir": "${sourceDir}/build/desktop-amp-asan",
+      "cacheVariables": {
+        "BESSEL_ENABLE_NAM": "ON",
+        "BESSEL_TEST_USER_ASSETS": "OFF",
+        "BESSEL_NAM_SOURCE_DIR": "${sourceDir}/build/dependencies/NAM-0b3d3c97b0859a3a8c92a8628c4dd89a25eb5842",
+        "BESSEL_EIGEN_SOURCE_DIR": "${sourceDir}/build/dependencies/eigen-bc3b39870ecb690a623a3f49149a358b95c5781d"
+      }
+    },
+    {
+      "name": "desktop-amp-tsan",
+      "inherits": "desktop-macos-tsan",
+      "binaryDir": "${sourceDir}/build/desktop-amp-tsan",
+      "cacheVariables": {
+        "BESSEL_ENABLE_NAM": "ON",
+        "BESSEL_TEST_USER_ASSETS": "OFF",
+        "BESSEL_NAM_SOURCE_DIR": "${sourceDir}/build/dependencies/NAM-0b3d3c97b0859a3a8c92a8628c4dd89a25eb5842",
+        "BESSEL_EIGEN_SOURCE_DIR": "${sourceDir}/build/dependencies/eigen-bc3b39870ecb690a623a3f49149a358b95c5781d"
+      }
     }
   ],
   "buildPresets": [
@@ -117,6 +201,42 @@
       "name": "desktop-macos-tsan",
       "configurePreset": "desktop-macos-tsan",
       "jobs": 4
+    },
+    {
+      "name": "amp-debug",
+      "configurePreset": "amp-debug"
+    },
+    {
+      "name": "amp-release",
+      "configurePreset": "amp-release"
+    },
+    {
+      "name": "amp-asan",
+      "configurePreset": "amp-asan"
+    },
+    {
+      "name": "amp-tsan",
+      "configurePreset": "amp-tsan"
+    },
+    {
+      "name": "desktop-amp-debug",
+      "configurePreset": "desktop-amp-debug",
+      "jobs": 2
+    },
+    {
+      "name": "desktop-amp-release",
+      "configurePreset": "desktop-amp-release",
+      "jobs": 2
+    },
+    {
+      "name": "desktop-amp-asan",
+      "configurePreset": "desktop-amp-asan",
+      "jobs": 2
+    },
+    {
+      "name": "desktop-amp-tsan",
+      "configurePreset": "desktop-amp-tsan",
+      "jobs": 2
     }
   ],
   "testPresets": [
@@ -193,6 +313,86 @@
     {
       "name": "desktop-macos-tsan",
       "configurePreset": "desktop-macos-tsan",
+      "output": {
+        "outputOnFailure": true
+      },
+      "execution": {
+        "noTestsAction": "error"
+      }
+    },
+    {
+      "name": "amp-debug",
+      "configurePreset": "amp-debug",
+      "output": {
+        "outputOnFailure": true
+      },
+      "execution": {
+        "noTestsAction": "error"
+      }
+    },
+    {
+      "name": "amp-release",
+      "configurePreset": "amp-release",
+      "output": {
+        "outputOnFailure": true
+      },
+      "execution": {
+        "noTestsAction": "error"
+      }
+    },
+    {
+      "name": "amp-asan",
+      "configurePreset": "amp-asan",
+      "output": {
+        "outputOnFailure": true
+      },
+      "execution": {
+        "noTestsAction": "error"
+      }
+    },
+    {
+      "name": "amp-tsan",
+      "configurePreset": "amp-tsan",
+      "output": {
+        "outputOnFailure": true
+      },
+      "execution": {
+        "noTestsAction": "error"
+      }
+    },
+    {
+      "name": "desktop-amp-debug",
+      "configurePreset": "desktop-amp-debug",
+      "output": {
+        "outputOnFailure": true
+      },
+      "execution": {
+        "noTestsAction": "error"
+      }
+    },
+    {
+      "name": "desktop-amp-release",
+      "configurePreset": "desktop-amp-release",
+      "output": {
+        "outputOnFailure": true
+      },
+      "execution": {
+        "noTestsAction": "error"
+      }
+    },
+    {
+      "name": "desktop-amp-asan",
+      "configurePreset": "desktop-amp-asan",
+      "output": {
+        "outputOnFailure": true
+      },
+      "execution": {
+        "noTestsAction": "error"
+      }
+    },
+    {
+      "name": "desktop-amp-tsan",
+      "configurePreset": "desktop-amp-tsan",
       "output": {
         "outputOnFailure": true
       },

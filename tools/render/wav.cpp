@@ -5,6 +5,7 @@
 #include <fstream>
 #include <limits>
 #include <stdexcept>
+#include <sstream>
 #include <string>
 namespace offline {
 namespace {
@@ -22,11 +23,7 @@ void exact(std::istream &in, unsigned char *p, std::size_t n) {
         throw std::runtime_error("truncated WAV");
 }
 } // namespace
-Wav readWav(const std::filesystem::path &path) {
-    std::ifstream in(path, std::ios::binary);
-    if (!in)
-        throw std::runtime_error("cannot open WAV: " + path.string());
-    const auto size = std::filesystem::file_size(path);
+static Wav readStream(std::istream &in, std::uint64_t size) {
     if (size < 12 || size > 512 * 1024 * 1024ULL)
         throw std::runtime_error("WAV size outside supported limit (512 MiB)");
     std::array<unsigned char, 16> h{};
@@ -94,6 +91,17 @@ Wav readWav(const std::filesystem::path &path) {
                      : static_cast<float>(std::bit_cast<std::int16_t>(u16(h.data()))) / 32768.0f;
     }
     return wav;
+}
+Wav readWav(const std::filesystem::path &path) {
+    std::ifstream in(path, std::ios::binary);
+    if (!in) throw std::runtime_error("cannot open WAV: " + path.string());
+    return readStream(in, std::filesystem::file_size(path));
+}
+Wav decodeWav(std::string_view bytes) {
+    if (bytes.size() > 512 * 1024 * 1024ULL)
+        throw std::runtime_error("WAV size outside supported limit (512 MiB)");
+    std::istringstream in(std::string(bytes), std::ios::in | std::ios::binary);
+    return readStream(in, bytes.size());
 }
 void writeWav(const std::filesystem::path &path, const Wav &wav) {
     if (wav.channels < 1 || wav.channels > 8 || wav.samples.size() % wav.channels ||

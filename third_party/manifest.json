@@ -1,6 +1,6 @@
 {
   "schemaVersion": 1,
-  "stage": "M0-M4",
+  "stage": "M0-M5 and first M7 editor",
   "dependencies": [
     {
       "name": "JUCE",
@@ -10,7 +10,33 @@
       "lock": "juce.lock.json",
       "licence": "AGPL-3.0-only OR commercial JUCE licence",
       "distributionDecision": "unconfirmed; internal development artifacts only"
+    },
+    {
+      "name": "NeuralAmpModelerCore",
+      "version": "0.6.0",
+      "commit": "0b3d3c97b0859a3a8c92a8628c4dd89a25eb5842",
+      "optional": true,
+      "usedBy": "BESSEL_ENABLE_NAM LSTM and vetted full WaveNet backend",
+      "lock": "nam.lock.json",
+      "licence": "MIT",
+      "localModification": "generated LSTM reset-state compatibility only; original source unchanged"
+    },
+    {
+      "name": "Eigen",
+      "commit": "bc3b39870ecb690a623a3f49149a358b95c5781d",
+      "optional": true,
+      "usedBy": "NAM backend only",
+      "lock": "nam.lock.json",
+      "licence": "MPL-2.0 primarily; upstream additional notices retained"
+    },
+    {
+      "name": "nlohmann/json",
+      "version": "3.12.0",
+      "optional": true,
+      "usedBy": "NAM backend parser only",
+      "lock": "nam.lock.json (NAM bundled header)",
+      "licence": "MIT"
     }
   ],
-  "notes": "Core and offline renderer remain C++20 standard-library only. Desktop builds explicitly opt into the pinned JUCE source, including its bundled VST3 SDK; default core builds never download dependencies. Tool versions and exact dependency source identity are recorded per run. No real DSP backend, model or IR is bundled."
+  "notes": "Default core remains C++20 standard-library only, including Cab convolution. NAM is explicitly enabled with locked local sources; configure never downloads. User assets and use authorization are recorded separately in assets/local/2026-11-10/manifest.json. No automatic installation, distribution or remote synchronization."
 }

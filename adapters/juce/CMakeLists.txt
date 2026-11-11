@@ -23,7 +23,7 @@ include("${PROJECT_SOURCE_DIR}/cmake/BesselAuCompatibility.cmake")
 # well as C++ symbols, so a JUCE host cannot interpose its own String/runtime.
 set_target_properties(bessel_plugin bessel_plugin_AU bessel_plugin_VST3
     PROPERTIES OBJCXX_VISIBILITY_PRESET hidden)
-target_sources(bessel_plugin PRIVATE BesselProcessor.cpp HostParameter.cpp)
+target_sources(bessel_plugin PRIVATE BesselProcessor.cpp HostParameter.cpp BesselEditor.cpp PresetSaveForm.cpp)
 target_include_directories(bessel_plugin PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}")
 target_compile_definitions(bessel_plugin PUBLIC
     JUCE_WEB_BROWSER=0 JUCE_USE_CURL=0 JUCE_VST3_CAN_REPLACE_VST2=0)
@@ -68,6 +68,44 @@ add_custom_target(bessel_desktop_stage ALL
     VERBATIM)
 
 if(BUILD_TESTING)
+    add_executable(bessel_editor_tests
+        "${PROJECT_SOURCE_DIR}/tests/test_main.cpp"
+        "${PROJECT_SOURCE_DIR}/tests/desktop/editor_test.cpp"
+        "${PROJECT_SOURCE_DIR}/tests/desktop/editor_assets_test.cpp"
+        "${PROJECT_SOURCE_DIR}/tests/desktop/editor_presets_test.cpp"
+        "${PROJECT_SOURCE_DIR}/tests/desktop/editor_routing_test.cpp"
+        "${PROJECT_SOURCE_DIR}/tests/desktop/preset_save_form_test.cpp")
+    target_include_directories(bessel_editor_tests PRIVATE "${PROJECT_SOURCE_DIR}/tests")
+    target_link_libraries(bessel_editor_tests PRIVATE bessel_standalone_support)
+    target_compile_definitions(bessel_editor_tests PRIVATE
+        BESSEL_ENABLE_NAM=$<BOOL:${BESSEL_ENABLE_NAM}>
+        BESSEL_TEST_EDITOR_USER_ASSETS=$<BOOL:${BESSEL_TEST_USER_ASSETS}>)
+    if(BESSEL_TEST_USER_ASSETS)
+        target_sources(bessel_editor_tests PRIVATE
+            "${PROJECT_SOURCE_DIR}/tests/desktop/editor_user_reference_test.cpp"
+            "${PROJECT_SOURCE_DIR}/tools/render/wav.cpp")
+        target_include_directories(bessel_editor_tests PRIVATE "${PROJECT_SOURCE_DIR}/tools/render")
+        target_compile_definitions(bessel_editor_tests PRIVATE
+            BESSEL_USER_NAM_FIXTURE_PATH="${BESSEL_USER_NAM_FIXTURE}"
+            BESSEL_USER_IR_FIXTURE_PATH="${BESSEL_USER_IR_FIXTURE}"
+            BESSEL_EDITOR_NAM_REFERENCE="$<TARGET_FILE:bessel_nam_generic_reference>"
+            BESSEL_EDITOR_CAB_REFERENCE="$<TARGET_FILE:bessel_cab_reference>")
+        add_dependencies(bessel_editor_tests bessel_nam_generic_reference bessel_cab_reference)
+    endif()
+    add_test(NAME desktop_editor COMMAND bessel_editor_tests --group editor)
+    set_tests_properties(desktop_editor PROPERTIES LABELS "desktop;editor" TIMEOUT 60)
+    add_test(NAME desktop_editor_assets COMMAND bessel_editor_tests --group editor_assets)
+    set_tests_properties(desktop_editor_assets PROPERTIES LABELS "desktop;editor;assets" TIMEOUT 180)
+    add_test(NAME desktop_editor_presets COMMAND bessel_editor_tests --group editor_presets)
+    set_tests_properties(desktop_editor_presets PROPERTIES LABELS "desktop;editor;presets" TIMEOUT 180)
+    add_test(NAME desktop_editor_routing COMMAND bessel_editor_tests --group editor_routing)
+    set_tests_properties(desktop_editor_routing PROPERTIES LABELS "desktop;editor;routing" TIMEOUT 180)
+    if(BESSEL_TEST_USER_ASSETS)
+        add_test(NAME desktop_editor_routing_reference COMMAND bessel_editor_tests --group editor_routing_reference)
+        set_tests_properties(desktop_editor_routing_reference PROPERTIES LABELS "desktop;editor;routing;assets" TIMEOUT 180)
+    endif()
+    add_test(NAME desktop_preset_save_form COMMAND bessel_editor_tests --group preset_save_form)
+    set_tests_properties(desktop_preset_save_form PROPERTIES LABELS "desktop;editor;presets" TIMEOUT 60)
     add_executable(bessel_juce_processor_tests
         "${PROJECT_SOURCE_DIR}/tests/test_main.cpp"
         "${PROJECT_SOURCE_DIR}/tests/support/allocation_probe.cpp"

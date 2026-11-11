@@ -1,6 +1,6 @@
 # Logic Pro AU 验收清单
 
-状态：已在授权范围内安装 AU、严格 auval、扫描及操作 Logic Pro 11.2／build 6306。工程恢复、48／96 kHz 左右脉冲、96 kHz 常量连续导出、双实例状态，以及真实 mono 96 kHz 和起点 Read 自动化已有逐样本证据。自动化只覆盖有限起点及 64-frame 平滑，不含任意时间点或实时回放。48 kHz 连续导出仍失败，系统 Apple AU 也能复现。非零延迟补偿、实际 aux、Cubase 和物理实时项仍待验，M4 未放行。当前身份见 [AU 布局与 Logic 续验](../../docs/validation/2026-11-09-m4-au-layout-results.md)，原失败及对照见 [此前 Logic 实测记录](../../docs/validation/2026-11-09-m4-logic-results.md)；下表继续作为完整待验标准，不能因部分通过整体勾选。
+状态：已在授权范围内安装 AU、严格 auval、扫描及操作 Logic Pro 11.2／build 6306。工程恢复、48／96 kHz 左右脉冲、96 kHz 常量连续导出、双实例状态，以及真实 mono 96 kHz 和起点 Read 自动化已有逐样本证据。自动化只覆盖有限起点及 64-frame 平滑，不含任意时间点或实时回放。48 kHz 连续导出仍失败，系统 Apple AU 也能复现。实际 aux=2main-aux 的首次与保存重开亦全样本通过，见 [侧链续验](../../docs/validation/2026-11-09-m4-logic-aux-results.md)。非零延迟补偿、Cubase 和物理实时项仍待验，M4 未放行。当前身份见 [AU 布局与 Logic 续验](../../docs/validation/2026-11-09-m4-au-layout-results.md)，原失败及对照见 [此前 Logic 实测记录](../../docs/validation/2026-11-09-m4-logic-results.md)；下表继续作为完整待验标准，不能因部分通过整体勾选。
 
 | 操作 | 可观察结果／证据 |
 | --- | --- |

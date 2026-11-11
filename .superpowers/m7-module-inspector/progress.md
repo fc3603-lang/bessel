@@ -1,0 +1,7 @@
+# Plan: docs/superpowers/plans/2026-11-10-bessel-module-inspector-plan.md
+
+2026-11-11: resumed. Bank final AU4 checks exit0, artifactDrift false, no sanitizer/assertion diagnostics. Current bank compiled inputs match archive. No Git metadata; preserved exact editor/test baseline. Review staged tests before promotion, runtime RED then implement. Source scope editor HPP/CPP and editor tests only; processor/DSP unchanged. Device/DAW/install/publish excluded.
+
+TDD: drafted test helper protected Button event compileerror fixed through public Component virtual interface. Added actual Amp/Cab identity coverage after test review. Real RED13cases5fail missingmodule buttons, old8pass; implemented native circularButton+local enum inspector selection; focused GREEN13/13. UI candidate building at new /private/tmp/bessel-inspector-release-20261111; older bank stage remains distinct. Fresh whole-feature static review underway.
+
+NativeUI: actual NAM/IR selection, clickAmp, TabSpace and TabReturn select correctdetails/Gain2; 600x600Cab path+controls readable; RemoveCab/RemoveAmp each fallbackGain2 with addactions visible. Actual Space missing reproduced; local handler fixed, focused nativeSpace then works. Optional final preview-restore GoTo sheet stopped accepting CUA keyboard input; no product hang claimed; exited via actual app menu and inventory confirms closed, CUAcompletion sent. Unit spaceRED1case1fail then14caseGREEN; extra modifier/globalshortcut assertions now included. Product source frozen, fourNAM full matrices running, default next.

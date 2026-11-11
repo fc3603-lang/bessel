@@ -4,7 +4,7 @@
 
 ## 项目方向
 
-软件综合效果器：AU（Logic Pro）、VST3（Cubase）与 Standalone，后续硬件。路线为独立音频核心＋JUCE 桌面适配。先读 `docs/design/2026-11-04-bessel-platform-design.md`。当前已有 M0／M1 独立离线核心、M2 并发准备／提交／退役、M3 参数／Scene／控制所有权／状态持久化，以及 M4 内部 Utility 桌面薄适配。实际 DAW／设备验收仍待完成；真实 Amp／Cab 和正式 UI 仍未实现，设计默认提案不视为逐项获批。
+软件综合效果器：AU（Logic Pro）、VST3（Cubase）与 Standalone，后续硬件。路线为独立音频核心＋JUCE 桌面适配。先读 `docs/design/2026-11-04-bessel-platform-design.md`。当前已有 M0／M1 独立离线核心、M2 并发准备／提交／退役、M3 参数／Scene／控制所有权／状态持久化，以及 M4 内部 Utility 桌面薄适配。2026-11-10 新增 M7 首个共用正式面板切片：默认 Gain 串行图、宿主参数与真实主总线峰值／RMS，见 `docs/validation/2026-11-10-m7-first-editor-results.md`。随后接入 M5 可选 NAM 与 Cab 离线链，实际用户模型支持范围、依赖、资产、命令与验收见 `docs/validation/2026-11-10-m5-first-audio-results.md`。模型／IR 选择已接入正式 UI，见 `docs/validation/2026-11-10-m7-editor-assets-results.md`；实际 DAW／设备及实琴听音仍待完成，设计默认提案不视为逐项获批。
 
 ## 开始工作
 
@@ -14,6 +14,8 @@
 - M2 API、线程归属、容量与停止顺序见 `docs/validation/realtime-entrypoints.md`。M1 Engine 同步加载仍不可与 process 并发；RealtimeEngine 的销毁必须在外部回调停止并 join 后，requestStop 本身不是 join。
 - M3 控制命令、迁移、快照与 Rig／DAW 区别见 `docs/validation/control-state-entrypoints.md`。受控计划的 postParameter 使用控制事务及全引擎 sequence；旧图入口保留按地址合并的 mailbox。使用一致的 readDawState，不拼接不同来源的图和控制快照。
 - M4 构建／参数／状态／生命周期与签名暂存见 `docs/validation/desktop-entrypoints.md`。默认核心不依赖 JUCE；桌面构建只消费锁定源目录、不自动安装。Objective-C++ 的 JUCE 符号须与 C++ 一样隐藏，实际格式加载回归覆盖宿主符号混用问题。prepare／release／销毁必须先停回调并 join；只允许一个音频消费者。
+- M5 NAM 默认关闭；按锁定清单预先 stage 依赖，配置不联网。用户素材验收用 `BESSEL_TEST_USER_ASSETS=ON` 或 verifier 的 `--user-assets` 明确要求；默认通用套件通过不能代替本机真实素材验收。变更支持的 NAM 架构／尺寸时重核私有 DSP 状态预算与 reset 无分配契约。
+- M7正式面板已有模型／IR选择与移除，见 `docs/validation/2026-11-10-m7-editor-assets-results.md`。后台任务由processor拥有；生命周期先失效／join再取主锁，UI快照不等大型准备。原生120位置库入口见 `docs/validation/preset-bank-entrypoints.md`，矩阵／AU／真实窗口见 `docs/validation/2026-11-10-m7-preset-bank-results.md`。最新模块选择／底部详情及键盘已接入，五配置矩阵、AU和真实窗口限定验证见 `docs/validation/2026-11-11-m7-module-inspector-results.md`；不能把组件测试或浏览器原型当作原生窗口通过。
 - 复用已有规划、调试、测试和审查技能；简单任务不叠加无意义步骤。并行仅用于独立任务并明确文件归属。
 
 ## 必须保护的边界

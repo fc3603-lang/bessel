@@ -1,15 +1,24 @@
 #include "JuceDeviceBackend.hpp"
+#include "BesselEditor.hpp"
 #include <iostream>
 #include <string_view>
 
 namespace bessel::desktop {
 namespace {
+class SettingsPanel final : public juce::Component {
+    void paint(juce::Graphics &g) override { g.fillAll(juce::Colour(0xff161b22)); }
+};
 class MainContent final : public juce::Component, private juce::Timer {
   public:
-    MainContent() : backend_(processor_), session_(backend_) {
-        title_.setText("BESSEL", juce::dontSendNotification);
-        title_.setFont(juce::FontOptions(30.0f, juce::Font::bold));
-        subtitle_.setText("Amp Modeling & Multi-Effects", juce::dontSendNotification);
+    MainContent() : editor_(processor_), backend_(processor_), session_(backend_) {
+        editor_.setResizable(false, false);
+        addAndMakeVisible(editor_);
+        addChildComponent(settingsPanel_);
+        editor_.setGlobalSetupCallback([this] {
+            settingsVisible_ = !settingsVisible_;
+            refresh();
+            resized();
+        });
         inputLabel_.setText("Input device", juce::dontSendNotification);
         outputLabel_.setText("Output device", juce::dontSendNotification);
         input_.setTextToShowWhenEmpty("Default input", juce::Colours::grey);
@@ -30,17 +39,11 @@ class MainContent final : public juce::Component, private juce::Timer {
         apply_.setButtonText("Apply settings");
         enable_.setButtonText("Enable audio");
         disable_.setButtonText("Disable audio");
-        gainLabel_.setText("Gain", juce::dontSendNotification);
-        gain_.setRange(0, 2, .01);
-        gain_.setValue(1, juce::dontSendNotification);
-        gain_.setTextValueSuffix(" x");
-        gain_.setSliderStyle(juce::Slider::LinearHorizontal);
-        gain_.setTextBoxStyle(juce::Slider::TextBoxRight, false, 70, 24);
         for (auto *component : std::initializer_list<juce::Component *>{
-                 &title_, &subtitle_, &status_, &detail_, &inputLabel_, &input_, &outputLabel_,
+                 &status_, &detail_, &inputLabel_, &input_, &outputLabel_,
                  &output_, &rateLabel_, &rate_, &blockLabel_, &block_, &routingLabel_, &routing_,
-                 &apply_, &enable_, &disable_, &gainLabel_, &gain_})
-            addAndMakeVisible(component);
+                 &apply_, &enable_, &disable_})
+            settingsPanel_.addAndMakeVisible(component);
         const auto changed = [this] {
             applied_ = false;
             uiError_.clear();
@@ -75,11 +78,7 @@ class MainContent final : public juce::Component, private juce::Timer {
             uiError_.clear();
             refresh();
         };
-        gain_.onValueChange = [this] {
-            const auto normalized = static_cast<float>((gain_.getValue() + 16) / 32);
-            processor_.getParameters()[0]->setValueNotifyingHost(normalized);
-        };
-        setSize(600, 430);
+        setSize(1000, 760);
         refresh();
         startTimer(500);
     }
@@ -89,10 +88,9 @@ class MainContent final : public juce::Component, private juce::Timer {
     }
     void paint(juce::Graphics &graphics) override { graphics.fillAll(juce::Colour(0xff161b22)); }
     void resized() override {
-        auto area = getLocalBounds().reduced(24);
-        title_.setBounds(area.removeFromTop(42));
-        subtitle_.setBounds(area.removeFromTop(24));
-        area.removeFromTop(12);
+        editor_.setBounds(getLocalBounds());
+        settingsPanel_.setBounds(getLocalBounds().removeFromBottom(300));
+        auto area = settingsPanel_.getLocalBounds().reduced(24, 12);
         status_.setBounds(area.removeFromTop(26));
         detail_.setBounds(area.removeFromTop(34));
         const auto row = [&](juce::Label &label, juce::Component &field) {
@@ -117,12 +115,17 @@ class MainContent final : public juce::Component, private juce::Timer {
         enable_.setBounds(buttons.removeFromLeft(175).reduced(0, 2));
         buttons.removeFromLeft(10);
         disable_.setBounds(buttons.reduced(0, 2));
-        area.removeFromTop(12);
-        row(gainLabel_, gain_);
+
     }
 
   private:
     void refresh() {
+        settingsPanel_.setVisible(settingsVisible_);
+        for (auto *component : std::initializer_list<juce::Component *>{
+                 &status_, &detail_, &inputLabel_, &input_, &outputLabel_, &output_,
+                 &rateLabel_, &rate_, &blockLabel_, &block_, &routingLabel_, &routing_,
+                 &apply_, &enable_, &disable_})
+            component->setVisible(settingsVisible_);
         const bool active =
             session_.state() == DeviceSessionState::active && backend_.isStreaming();
         status_.setText(active ? "Audio on" : "Audio off", juce::dontSendNotification);
@@ -148,14 +151,16 @@ class MainContent final : public juce::Component, private juce::Timer {
         refresh();
     }
     BesselProcessor processor_;
+    BesselEditor editor_;
+    SettingsPanel settingsPanel_;
     JuceDeviceBackend backend_;
     DeviceSession session_;
-    juce::Label title_, subtitle_, status_, detail_, inputLabel_, outputLabel_, rateLabel_,
-        blockLabel_, routingLabel_, gainLabel_;
+    juce::Label status_, detail_, inputLabel_, outputLabel_, rateLabel_,
+        blockLabel_, routingLabel_;
     juce::TextEditor input_, output_;
     juce::ComboBox rate_, block_, routing_;
     juce::TextButton apply_, enable_, disable_;
-    juce::Slider gain_;
+    bool settingsVisible_{};
     bool applied_{};
     juce::String uiError_;
 };
@@ -165,7 +170,8 @@ class MainWindow final : public juce::DocumentWindow {
     MainWindow() : DocumentWindow("BESSEL Development", juce::Colour(0xff161b22), allButtons) {
         setUsingNativeTitleBar(true);
         setContentOwned(new MainContent, true);
-        setResizable(false, false);
+        setResizable(true, false);
+        setResizeLimits(600, 600, 1800, 1500);
         centreWithSize(getWidth(), getHeight());
         setVisible(true);
     }

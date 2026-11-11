@@ -1,0 +1,103 @@
+#include "bessel/modules/cab.hpp"
+#include "support/test_harness.hpp"
+#include "support/allocation_probe.hpp"
+#include <algorithm>
+#include <array>
+#include <limits>
+using namespace bessel;
+using namespace bessel::test;
+namespace {
+NodeSpec cabNode(unsigned channels = 1) { NodeSpec n; n.instanceId = "cab"; n.typeId = "cab.ir"; n.channels = channels; return n; }
+using Signal = std::vector<std::vector<float>>;
+Signal render(Processor &p, const Signal &in, const std::vector<unsigned> &blocks) {
+    Signal out(in.size(), std::vector<float>(in[0].size()));
+    std::size_t offset = 0, call = 0;
+    do {
+        auto frames = std::min<std::size_t>(blocks[call++ % blocks.size()], in[0].size() - offset);
+        std::array<const float *, 2> ip{}; std::array<float *, 2> op{};
+        for (std::size_t c = 0; c < in.size(); ++c) { ip[c] = in[c].data() + offset; op[c] = out[c].data() + offset; }
+        ConstAudioPort i{std::span(ip.data(), in.size())}; AudioPort o{std::span(op.data(), in.size())};
+        p.process({&i, 1}, {&o, 1}, static_cast<unsigned>(frames)); offset += frames;
+    } while (offset < in[0].size());
+    return out;
+}
+void reference(const Signal &actual, const Signal &input, const CabImpulse &ir) {
+    for (std::size_t c = 0; c < input.size(); ++c) {
+        const auto &h = ir.channels[ir.channels.size() == 1 ? 0 : c];
+        for (std::size_t f = 0; f < input[c].size(); ++f) {
+            double expected = 0;
+            for (std::size_t k = 0; k < std::min(f + 1, h.size()); ++k) expected += double(h[k]) * input[c][f-k];
+            CHECK_NEAR(actual[c][f], expected, 1e-6);
+        }
+    }
+}
+void rejected(const NodeSpec &n, const ProcessSpec &s, const CabImpulse &h) {
+    bool threw = false;
+    try { auto ignored = makeCabModule(n,s,h); } catch (const std::invalid_argument &) { threw = true; }
+    CHECK(threw);
+}
+}
+BESSEL_TEST(cab_direct_reference_variable_blocks_and_boundaries, "cab") {
+    for (unsigned length : {1u, 63u, 64u, 65u, 127u, 128u, 129u, 257u, 4097u}) {
+        CabImpulse h; h.channels.resize(2);
+        for (unsigned c = 0; c < 2; ++c) {
+            h.channels[c].resize(length);
+            for (unsigned k=0;k<length;++k) h.channels[c][k] = float(int((k*37+c*17)%101)-50)/5000;
+            h.channels[c].front() = .25f; h.channels[c].back() = -.125f;
+        }
+        Signal x(2, std::vector<float>(length+4600));
+        for (unsigned c=0;c<2;++c) for(unsigned f=0;f<4400;++f) x[c][f]=float(int((f*29+c*31)%97)-48)/100;
+        auto m=makeCabModule(cabNode(2),{},h);
+        auto a=render(*m.processor,x,{0,1,31,127,257,4097}); reference(a,x,h);
+        auto b=makeCabModule(cabNode(2),{},h);
+        auto fixed=render(*b.processor,x,{64}); CHECK(a==fixed);
+    }
+}
+BESSEL_TEST(cab_maximum_ir_impulse_last_sample_and_zero_ir, "cab") {
+    CabImpulse h; h.channels={std::vector<float>(65536)};
+    for (unsigned i : {0u,63u,64u,127u,128u,65535u}) h.channels[0][i]=.5f;
+    auto m=makeCabModule(cabNode(),{},h);
+    CHECK(m.descriptor.latencyFrames==0); CHECK(m.descriptor.tailFrames==65535);
+    CHECK(m.descriptor.algorithmVersion==1); CHECK(m.descriptor.parameterSchemaVersion==1);
+    CHECK(m.descriptor.inputs[0].channels==1); CHECK(m.descriptor.outputs[0].channels==1);
+    CHECK(m.descriptor.parameters.empty()); CHECK(!m.processor->setParameter("gain", 1));
+    Signal x(1,std::vector<float>(65664)); x[0][0]=1;
+    auto a=render(*m.processor,x,{0,1,31,127,257,4097});
+    for (unsigned f=0;f<a[0].size();++f) CHECK_NEAR(a[0][f],f<65536?h.channels[0][f]:0,1e-6);
+    auto zero=makeCabModule(cabNode(),{},CabImpulse{48000,{{0,0,0}}});
+    reference(render(*zero.processor,{{1,2,3,0,0}},{1}),{{1,2,3,0,0}},CabImpulse{48000,{{0,0,0}}});
+}
+BESSEL_TEST(cab_reset_mono_copy_stereo_and_instances_are_independent, "cab") {
+    CabImpulse h{48000,{std::vector<float>(257,.01f)}};
+    auto a=makeCabModule(cabNode(2),{},h), b=makeCabModule(cabNode(2),{},h);
+    Signal x(2,std::vector<float>(600)); x[0][63]=1; x[0][64]=.5f;
+    reference(render(*a.processor,x,{31}),x,h);
+    Signal silence(2,std::vector<float>(600));
+    reference(render(*b.processor,silence,{127}),silence,h);
+    a.processor->reset(); reference(render(*a.processor,silence,{257}),silence,h);
+    // Preparing a module consumes coefficients; later caller edits cannot change it.
+    h.channels[0].assign(257,0);
+    a.processor->reset();
+    reference(render(*a.processor,x,{1}),x,CabImpulse{48000,{std::vector<float>(257,.01f)}});
+}
+BESSEL_TEST(cab_rejects_invalid_assets_and_specs, "cab") {
+    auto n=cabNode(); CabImpulse h{48000,{{1}}};
+    rejected(n,{},{}); rejected(n,{},CabImpulse{48000,{{}}});
+    rejected(n,{},CabImpulse{44100,{{1}}}); rejected(n,{},CabImpulse{48000,{{1},{1}}});
+    rejected(cabNode(2),{},CabImpulse{48000,{{1},{}}});
+    rejected(cabNode(2),{},CabImpulse{48000,{{1},{1},{1}}});
+    rejected(n,{},CabImpulse{48000,{std::vector<float>(65537)}});
+    for (auto value : {std::numeric_limits<float>::infinity(),std::numeric_limits<float>::quiet_NaN()}) rejected(n,{},CabImpulse{48000,{{value}}});
+    for (auto rate : {0.,-1.,768001.,std::numeric_limits<double>::infinity(),std::numeric_limits<double>::quiet_NaN()}) rejected(n,{rate,128,8},CabImpulse{rate,{{1}}});
+    rejected(cabNode(0),{},h); rejected(cabNode(3),{},h); rejected(cabNode(2),{48000,128,1},h);
+    rejected(n,{48000,0,8},h); rejected(n,{48000,1048577,8},h); rejected(n,{48000,128,65},h);
+}
+BESSEL_TEST(cab_process_and_reset_do_not_allocate_or_deallocate, "cab") {
+    auto m=makeCabModule(cabNode(2),{},CabImpulse{48000,{std::vector<float>(65536,.00001f)}});
+    std::array<float,4097> left{},right{}; left[0]=1;
+    std::array<const float*,2> ip{left.data(),right.data()}; std::array<float*,2> op{left.data(),right.data()};
+    ConstAudioPort in{ip}; AudioPort out{op};
+    std::size_t allocations,deallocations;
+    { AllocationProbe probe; m.processor->process({&in,1},{&out,1},0); m.processor->process({&in,1},{&out,1},4097); m.processor->reset(); m.processor->process({&in,1},{&out,1},4097); allocations=allocationCount; deallocations=deallocationCount; }
+    CHECK(allocations==0); CHECK(deallocations==0);
+}

@@ -2,6 +2,7 @@
 #include "bessel/engine/realtime_guard.hpp"
 #include "bessel/control/control_runtime.hpp"
 #include "bessel/persistence/state_codec.hpp"
+#include "bessel/assets/prepared_assets.hpp"
 #include <algorithm>
 
 #include <atomic>
@@ -158,10 +159,9 @@ BeginResult RigService::beginPreset(RigPreset preset, DeviceProfile profile, std
                 if (!validated)
                     diagnostics = std::move(validated.diagnostics);
                 else {
-                    diagnostics = validateAssets(*validated.value);
-                    if (diagnostics.empty()) {
-                        compiled = compileRig(validated.value->graph, profile,
-                                              state->control.processSpec());
+                    {
+                        compiled = compilePreset(*validated.value, profile,
+                                                 state->control.processSpec());
                         if (!compiled)
                             diagnostics = std::move(compiled.diagnostics);
                         else {

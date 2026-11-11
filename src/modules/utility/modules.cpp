@@ -151,10 +151,16 @@ ModuleDefinition makeUtility(const NodeSpec &node, Operation operation, bool inp
 }
 } // namespace
 
-void ModuleRegistry::add(std::string typeId, ModuleFactory factory) {
+void ModuleRegistry::add(std::string typeId, ModuleFactory factory, ModuleStateEstimator estimator) {
     if (typeId.empty() || !factory)
         throw std::invalid_argument("module registration requires ID and factory");
+    estimators_.insert_or_assign(typeId, std::move(estimator));
     factories_.insert_or_assign(std::move(typeId), std::move(factory));
+}
+
+std::uint64_t ModuleRegistry::stateSamples(const NodeSpec &node, const ProcessSpec &spec) const {
+    const auto found = estimators_.find(node.typeId);
+    return found == estimators_.end() || !found->second ? 0 : found->second(node, spec);
 }
 
 ModuleDefinition ModuleRegistry::create(const NodeSpec &node, const ProcessSpec &spec) const {
