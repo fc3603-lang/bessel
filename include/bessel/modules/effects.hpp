@@ -12,7 +12,9 @@
 namespace bessel {
 
 struct EffectTypeInfo {
-    std::string_view typeId, title, category;
+    // caption: short upper-case label for a grid cell; its lower-case form
+    // names new instances ("delay", "delay2", ...).
+    std::string_view typeId, title, category, caption;
 };
 // Effects a user can add, in menu order.
 [[nodiscard]] std::span<const EffectTypeInfo> effectTypes();
@@ -26,6 +28,14 @@ inline constexpr double eqLowShelfHz = 150.0, eqHighShelfHz = 4000.0, eqMidQ = 0
 // delay.digital: longest delay time and the frames a time change crossfades over.
 inline constexpr double delayMaximumMs = 2000.0;
 inline constexpr std::uint32_t delayCrossfadeFrames = 1024;
+
+// drive.overdrive: fixed bass cut before the clipper and its oversampling factor.
+inline constexpr double driveBassCutHz = 120.0;
+inline constexpr std::uint32_t driveOversampling = 4;
+// modulation.chorus: the delay the LFO swings around.
+inline constexpr double chorusCentreMs = 7.0;
+// reverb.room: longest pre-delay.
+inline constexpr double reverbPredelayMaximumMs = 200.0;
 
 void registerEffects(ModuleRegistry &);
 

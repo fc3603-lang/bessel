@@ -77,6 +77,8 @@ class BesselEditor final : public juce::AudioProcessorEditor, private juce::Time
     static constexpr std::size_t knobCount = 6;
     std::array<juce::Slider, knobCount> knobs_;
     std::array<std::string, knobCount> knobIds_;
+    // Per knob: assigns or releases a host automation slot ("A" / "A2").
+    std::array<juce::TextButton, knobCount> automate_;
     std::string knobsFor_;
     juce::ToggleButton bypass_{"Bypass"};
     juce::TextButton removeModule_{"Remove"};

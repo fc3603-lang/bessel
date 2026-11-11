@@ -117,6 +117,10 @@ struct Biquad {
     void normalise(double nb0, double nb1, double nb2, double a0, double na1, double na2) noexcept {
         b0 = nb0 / a0; b1 = nb1 / a0; b2 = nb2 / a0; a1 = na1 / a0; a2 = na2 / a0;
     }
+    void lowpass(double rate, double hz, double q) noexcept {
+        const double w = 2 * std::numbers::pi * hz / rate, alpha = std::sin(w) / (2 * q), c = std::cos(w);
+        normalise((1 - c) / 2, 1 - c, (1 - c) / 2, 1 + alpha, -2 * c, 1 - alpha);
+    }
     void peaking(double rate, double hz, double q, double db) noexcept {
         const double a = std::pow(10.0, db / 40.0), w = 2 * std::numbers::pi * hz / rate;
         const double alpha = std::sin(w) / (2 * q), c = std::cos(w);
@@ -297,9 +301,293 @@ class NoiseGate final : public Effect {
     bool open_{};
 };
 
-constexpr std::array<EffectTypeInfo, 3> types{{{"dynamics.gate", "Noise Gate", "Dynamics"},
-                                               {"eq.three_band", "3-Band EQ", "EQ"},
-                                               {"delay.digital", "Digital Delay", "Delay"}}};
+float dbToGain(float db) noexcept { return std::pow(10.f, db / 20.f); }
+float onePole(double hz, double rate) noexcept {
+    return 1.f - static_cast<float>(std::exp(-2 * std::numbers::pi * hz / rate));
+}
+
+// -------------------------------------------------------------- drive.overdrive
+// Bass cut -> drive -> tanh at 4x the sample rate -> tone low-pass -> level.
+// The symmetric clipper adds odd harmonics only. Up- and down-sampling use
+// 8th-order Butterworth low-passes (minimum phase, so no reported latency).
+class Overdrive final : public Effect {
+  public:
+    Overdrive(const NodeSpec &node, const ProcessSpec &spec) : Effect(node, spec), rate_(spec.sampleRate) {
+        drive_.snap(dbToGain(15)); level_.snap(dbToGain(-6));
+        tone_ = onePole(4000, rate_);
+        bassCut_ = static_cast<float>(1.0 / (1.0 + 2 * std::numbers::pi * driveBassCutHz / rate_));
+        constexpr std::array<double, 4> q{0.50979558, 0.60134489, 0.89997622, 2.56291545};
+        const double cutoff = std::min(20000.0, rate_ * 0.45);
+        for (std::size_t k = 0; k < q.size(); ++k) {
+            up_[k].lowpass(rate_ * driveOversampling, cutoff, q[k]);
+            down_[k] = up_[k];
+        }
+    }
+
+  private:
+    void render(const float *const *in, float *const *out, std::uint32_t frames) noexcept override {
+        for (std::uint32_t f = 0; f < frames; ++f) {
+            const float drive = drive_.next(), level = level_.next();
+            for (std::size_t c = 0; c < channels_; ++c) {
+                const float x = in[c][f];
+                const float cut = bassCut_ * (cutY_[c] + x - cutX_[c]);
+                cutX_[c] = x; cutY_[c] = cut;
+                float sample = 0;
+                for (std::uint32_t phase = 0; phase < driveOversampling; ++phase) {
+                    // Zero stuffing; the gain restores the passband level.
+                    sample = phase == 0 ? cut * static_cast<float>(driveOversampling) : 0.f;
+                    for (auto &stage : up_) sample = stage.tick(sample, c);
+                    sample = std::tanh(sample * drive);
+                    for (auto &stage : down_) sample = stage.tick(sample, c);
+                }
+                toneY_[c] += tone_ * (sample - toneY_[c]);
+                out[c][f] = toneY_[c] * level;
+            }
+        }
+    }
+    bool set(std::string_view id, float value, std::uint32_t frames) noexcept override {
+        if (id == "drive") { if (!inside(value, 0, 36)) return false; drive_.set(dbToGain(value), frames); }
+        else if (id == "tone") { if (!inside(value, 500, 12000)) return false; tone_ = onePole(std::min<double>(value, rate_ * 0.45), rate_); }
+        else if (id == "level") { if (!inside(value, -30, 6)) return false; level_.set(dbToGain(value), frames); }
+        else return false;
+        return true;
+    }
+    void clear() noexcept override {
+        drive_.snap(drive_.target); level_.snap(level_.target);
+        cutX_ = {}; cutY_ = {}; toneY_ = {};
+        for (auto &stage : up_) stage.clear();
+        for (auto &stage : down_) stage.clear();
+    }
+    double rate_;
+    Ramp drive_, level_;
+    float tone_{}, bassCut_{};
+    std::array<float, maxChannels> cutX_{}, cutY_{}, toneY_{};
+    std::array<Biquad, 4> up_, down_;
+};
+
+// ---------------------------------------------------------- dynamics.compressor
+// Channel-linked feed-forward compressor with a hard knee. The gain reduction
+// is computed in dB from the instantaneous peak, held by a release follower
+// and then smoothed by the attack (the "smooth decoupled" detector), so a
+// steady level settles exactly on threshold + (level - threshold) / ratio.
+class Compressor final : public Effect {
+  public:
+    Compressor(const NodeSpec &node, const ProcessSpec &spec) : Effect(node, spec), rate_(spec.sampleRate) {
+        makeup_.snap(0);
+        configure();
+    }
+
+  private:
+    float coefficient(float ms) const noexcept {
+        return static_cast<float>(std::exp(-1.0 / (ms * 0.001 * rate_)));
+    }
+    void configure() noexcept {
+        attack_ = coefficient(attackMs_);
+        release_ = coefficient(releaseMs_);
+        slope_ = 1.f - 1.f / ratio_;
+    }
+    void render(const float *const *in, float *const *out, std::uint32_t frames) noexcept override {
+        for (std::uint32_t f = 0; f < frames; ++f) {
+            float peak = 0;
+            for (std::size_t c = 0; c < channels_; ++c) peak = std::max(peak, std::abs(in[c][f]));
+            const float over = 20.f * std::log10(std::max(peak, 1e-6f)) - thresholdDb_;
+            const float wanted = over > 0 ? over * slope_ : 0.f;
+            held_ = std::max(wanted, release_ * held_ + (1.f - release_) * wanted);
+            reduction_ = attack_ * reduction_ + (1.f - attack_) * held_;
+            // Settle on exactly no reduction instead of decaying forever.
+            if (held_ < 1e-6f) held_ = 0;
+            if (reduction_ < 1e-6f) reduction_ = 0;
+            const float gain = dbToGain(makeup_.next() - reduction_);
+            for (std::size_t c = 0; c < channels_; ++c) out[c][f] = in[c][f] * gain;
+        }
+    }
+    bool set(std::string_view id, float value, std::uint32_t frames) noexcept override {
+        if (id == "threshold") { if (!inside(value, -60, 0)) return false; thresholdDb_ = value; }
+        else if (id == "ratio") { if (!inside(value, 1, 20)) return false; ratio_ = value; }
+        else if (id == "attack") { if (!inside(value, .1f, 100)) return false; attackMs_ = value; }
+        else if (id == "release") { if (!inside(value, 10, 1000)) return false; releaseMs_ = value; }
+        else if (id == "makeup") { if (!inside(value, 0, 24)) return false; makeup_.set(value, frames); return true; }
+        else return false;
+        configure();
+        return true;
+    }
+    void clear() noexcept override { held_ = reduction_ = 0; makeup_.snap(makeup_.target); }
+    double rate_;
+    float thresholdDb_{-24}, ratio_{4}, attackMs_{10}, releaseMs_{150};
+    float attack_{}, release_{}, slope_{}, held_{}, reduction_{};
+    Ramp makeup_; // dB
+};
+
+// ------------------------------------------------------------ modulation.chorus
+// One modulated delay tap per channel around a 7 ms centre, read with
+// Catmull-Rom interpolation; the second channel's LFO runs a quarter cycle
+// ahead. out = (1 - mix) * in + mix * delayed: 0.5 is a chorus, 1 a pure vibrato.
+std::uint32_t chorusLineFrames(const ProcessSpec &spec) {
+    return static_cast<std::uint32_t>(std::ceil((chorusCentreMs + 5.0) * spec.sampleRate / 1000.0)) + 4;
+}
+class Chorus final : public Effect {
+  public:
+    Chorus(const NodeSpec &node, const ProcessSpec &spec)
+        : Effect(node, spec), rate_(spec.sampleRate), length_(chorusLineFrames(spec)),
+          line_(static_cast<std::size_t>(node.channels) * length_) {
+        depth_.snap(2); mix_.snap(.5f);
+        setRate(.8f);
+    }
+
+  private:
+    void setRate(float hz) noexcept { increment_ = 2 * std::numbers::pi * hz / rate_; }
+    void render(const float *const *in, float *const *out, std::uint32_t frames) noexcept override {
+        for (std::uint32_t f = 0; f < frames; ++f) {
+            const double depth = depth_.next();
+            const float mix = mix_.next();
+            for (std::size_t c = 0; c < channels_; ++c) {
+                float *line = line_.data() + c * length_;
+                line[cursor_] = in[c][f];
+                const double swing = depth == 0 ? 0.0
+                    : depth * std::sin(phase_ + static_cast<double>(c) * std::numbers::pi / 2);
+                const double position = cursor_ + length_ - (chorusCentreMs + swing) * rate_ / 1000.0;
+                const auto whole = static_cast<std::uint32_t>(position);
+                const auto t = static_cast<float>(position - whole);
+                const auto at = [&](std::uint32_t k) { return line[(whole + length_ + k - 1) % length_]; };
+                const float a = at(0), b = at(1), d = at(2), e = at(3);
+                const float delayed = b + .5f * t * (d - a + t * (2 * a - 5 * b + 4 * d - e +
+                                                                  t * (3 * (b - d) + e - a)));
+                out[c][f] = in[c][f] * (1.f - mix) + delayed * mix;
+            }
+            if (++cursor_ == length_) cursor_ = 0;
+            phase_ += increment_;
+            if (phase_ >= 2 * std::numbers::pi) phase_ -= 2 * std::numbers::pi;
+        }
+    }
+    bool set(std::string_view id, float value, std::uint32_t frames) noexcept override {
+        if (id == "rate") { if (!inside(value, .05f, 10)) return false; setRate(value); }
+        else if (id == "depth") { if (!inside(value, 0, 5)) return false; depth_.set(value, frames); }
+        else if (id == "mix") { if (!inside(value, 0, 1)) return false; mix_.set(value, frames); }
+        else return false;
+        return true;
+    }
+    void clear() noexcept override {
+        std::fill(line_.begin(), line_.end(), 0.f);
+        cursor_ = 0; phase_ = 0;
+        depth_.snap(depth_.target); mix_.snap(mix_.target);
+    }
+    double rate_, increment_{}, phase_{};
+    std::uint32_t length_, cursor_{};
+    std::vector<float> line_;
+    Ramp depth_, mix_; // depth in ms
+};
+
+// ------------------------------------------------------------------ reverb.room
+// Pre-delay -> two Schroeder all-passes per input channel -> eight-line
+// feedback delay network with a Householder (energy preserving) mixing matrix.
+// Each line loses exactly the level that gives the requested 60 dB decay time;
+// a one-pole low-pass per line shortens the decay of high frequencies.
+// out = in + mix * wet.
+constexpr std::array<double, 8> reverbLineMs{29.7, 37.1, 41.1, 43.7, 47.3, 53.9, 59.3, 61.7};
+constexpr std::array<double, 4> reverbAllpassMs{5.1, 7.9, 5.9, 8.9}; // Two per channel.
+constexpr float reverbAllpassGain = .6f;
+std::uint32_t msFrames(double ms, double rate) {
+    return std::max<std::uint32_t>(1, static_cast<std::uint32_t>(std::lround(ms * rate / 1000.0)));
+}
+class Reverb final : public Effect {
+  public:
+    Reverb(const NodeSpec &node, const ProcessSpec &spec) : Effect(node, spec), rate_(spec.sampleRate) {
+        std::size_t total = 0;
+        const auto claim = [&](Line &line, std::uint32_t frames) {
+            line.offset = total; line.length = frames; line.cursor = 0;
+            total += frames;
+        };
+        for (std::size_t i = 0; i < lines_.size(); ++i) claim(lines_[i], msFrames(reverbLineMs[i], rate_));
+        for (std::size_t i = 0; i < allpasses_.size(); ++i) claim(allpasses_[i], msFrames(reverbAllpassMs[i], rate_));
+        for (auto &line : predelays_) claim(line, msFrames(reverbPredelayMaximumMs, rate_) + 1);
+        memory_.assign(total, 0.f);
+        mix_.snap(.25f);
+        predelay_ = msFrames(10, rate_);
+        damping_ = onePole(6000, rate_);
+        setDecay(1.8f);
+    }
+
+  private:
+    struct Line { std::size_t offset{}; std::uint32_t length{}, cursor{}; };
+    void setDecay(float seconds) noexcept {
+        for (std::size_t i = 0; i < lines_.size(); ++i)
+            gains_[i] = static_cast<float>(std::pow(10.0, -3.0 * lines_[i].length / (rate_ * seconds)));
+    }
+    void step(Line &line) noexcept { if (++line.cursor == line.length) line.cursor = 0; }
+    void render(const float *const *in, float *const *out, std::uint32_t frames) noexcept override {
+        float *memory = memory_.data();
+        for (std::uint32_t f = 0; f < frames; ++f) {
+            std::array<float, maxChannels> fed{};
+            for (std::size_t c = 0; c < channels_; ++c) {
+                auto &pre = predelays_[c];
+                memory[pre.offset + pre.cursor] = in[c][f];
+                float x = memory[pre.offset + (pre.cursor + pre.length - predelay_) % pre.length];
+                step(pre);
+                for (std::size_t k = 0; k < 2; ++k) {
+                    auto &allpass = allpasses_[c * 2 + k];
+                    float &slot = memory[allpass.offset + allpass.cursor];
+                    const float y = slot - reverbAllpassGain * x;
+                    slot = x + reverbAllpassGain * y;
+                    step(allpass);
+                    x = y;
+                }
+                fed[c] = x;
+            }
+            std::array<float, 8> tap, back;
+            float sum = 0, left = 0, right = 0;
+            for (std::size_t i = 0; i < 8; ++i) {
+                tap[i] = memory[lines_[i].offset + lines_[i].cursor];
+                damped_[i] += damping_ * (tap[i] - damped_[i]);
+                back[i] = damped_[i] * gains_[i];
+                sum += back[i];
+                left += (i & 1) ? -tap[i] : tap[i];
+                right += (i & 2) ? -tap[i] : tap[i];
+            }
+            sum *= .25f; // Householder: x - (2 / N) * sum(x).
+            for (std::size_t i = 0; i < 8; ++i) {
+                const float inject = channels_ == 2 ? fed[i & 1] * .5f : fed[0] * .35355339f;
+                memory[lines_[i].offset + lines_[i].cursor] = inject + back[i] - sum;
+                step(lines_[i]);
+            }
+            const float mix = mix_.next();
+            out[0][f] = in[0][f] + mix * left * .25f;
+            if (channels_ == 2) out[1][f] = in[1][f] + mix * right * .25f;
+        }
+    }
+    bool set(std::string_view id, float value, std::uint32_t frames) noexcept override {
+        if (id == "decay") { if (!inside(value, .2f, 10)) return false; setDecay(value); }
+        else if (id == "damping") { if (!inside(value, 1000, 16000)) return false; damping_ = onePole(std::min<double>(value, rate_ * 0.45), rate_); }
+        else if (id == "predelay") {
+            if (!inside(value, 0, static_cast<float>(reverbPredelayMaximumMs))) return false;
+            predelay_ = static_cast<std::uint32_t>(std::lround(value * rate_ / 1000.0));
+        }
+        else if (id == "mix") { if (!inside(value, 0, 1)) return false; mix_.set(value, frames); }
+        else return false;
+        return true;
+    }
+    void clear() noexcept override {
+        std::fill(memory_.begin(), memory_.end(), 0.f);
+        damped_ = {};
+        mix_.snap(mix_.target);
+    }
+    double rate_;
+    std::array<Line, 8> lines_;
+    std::array<Line, 4> allpasses_;
+    std::array<Line, maxChannels> predelays_;
+    std::vector<float> memory_;
+    std::array<float, 8> gains_{}, damped_{};
+    float damping_{};
+    std::uint32_t predelay_{};
+    Ramp mix_;
+};
+
+constexpr std::array<EffectTypeInfo, 7> types{{{"dynamics.gate", "Noise Gate", "Dynamics", "GATE"},
+                                               {"dynamics.compressor", "Compressor", "Dynamics", "COMP"},
+                                               {"drive.overdrive", "Overdrive", "Drive", "DRIVE"},
+                                               {"eq.three_band", "3-Band EQ", "EQ", "EQ"},
+                                               {"modulation.chorus", "Chorus", "Modulation", "CHORUS"},
+                                               {"delay.digital", "Digital Delay", "Delay", "DELAY"},
+                                               {"reverb.room", "Room Reverb", "Reverb", "REVERB"}}};
 
 template <class T> void add(ModuleRegistry &registry, const char *typeId, std::uint32_t tailSeconds,
                            ModuleStateEstimator estimator = {}) {
@@ -330,6 +618,20 @@ std::vector<ParameterDefinition> effectParameters(std::string_view typeId) {
         return {{"low", "dB", -15, 15, 0, 1, 64, false}, {"mid", "dB", -15, 15, 0, 1, 64, false},
                 {"mid_freq", "Hz", 200, 5000, 800, 1, 64, false},
                 {"high", "dB", -15, 15, 0, 1, 64, false}, bypass};
+    if (typeId == "dynamics.compressor")
+        return {{"threshold", "dB", -60, 0, -24, 1, 0, false}, {"ratio", "ratio", 1, 20, 4, 1, 0, false},
+                {"attack", "ms", .1f, 100, 10, 1, 0, false}, {"release", "ms", 10, 1000, 150, 1, 0, false},
+                {"makeup", "dB", 0, 24, 0, 1, 64, false}, bypass};
+    if (typeId == "drive.overdrive")
+        return {{"drive", "dB", 0, 36, 15, 1, 64, false}, {"tone", "Hz", 500, 12000, 4000, 1, 0, false},
+                {"level", "dB", -30, 6, -6, 1, 64, false}, bypass};
+    if (typeId == "modulation.chorus")
+        return {{"rate", "Hz", .05f, 10, .8f, 1, 0, false}, {"depth", "ms", 0, 5, 2, 1, 64, false},
+                {"mix", "ratio", 0, 1, .5f, 1, 64, false}, bypass};
+    if (typeId == "reverb.room")
+        return {{"decay", "s", .2f, 10, 1.8f, 1, 0, false}, {"damping", "Hz", 1000, 16000, 6000, 1, 0, false},
+                {"predelay", "ms", 0, static_cast<float>(reverbPredelayMaximumMs), 10, 1, 0, false},
+                {"mix", "ratio", 0, 1, .25f, 1, 64, false}, bypass};
     if (typeId == "delay.digital")
         return {{"time", "ms", 1, static_cast<float>(delayMaximumMs), 350, 1, 0, false},
                 {"feedback", "ratio", 0, .95f, .35f, 1, 64, false},
@@ -339,7 +641,11 @@ std::vector<ParameterDefinition> effectParameters(std::string_view typeId) {
 
 void registerEffects(ModuleRegistry &registry) {
     add<NoiseGate>(registry, "dynamics.gate", 0);
+    add<Compressor>(registry, "dynamics.compressor", 0);
+    add<Overdrive>(registry, "drive.overdrive", 0);
     add<ThreeBandEq>(registry, "eq.three_band", 0);
+    add<Chorus>(registry, "modulation.chorus", 1);
+    add<Reverb>(registry, "reverb.room", 10);
     add<DigitalDelay>(registry, "delay.digital", 10, [](const NodeSpec &node, const ProcessSpec &spec) {
         return static_cast<std::uint64_t>(node.channels) * delayLineFrames(spec);
     });

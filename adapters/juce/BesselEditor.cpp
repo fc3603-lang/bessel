@@ -1,4 +1,5 @@
 #include "BesselEditor.hpp"
+#include "bessel/modules/effects.hpp"
 #include <cctype>
 #include <cmath>
 #include <vector>
@@ -19,11 +20,10 @@ juce::String moduleComponentId(const std::string &id) {
 juce::String moduleCaption(const std::string &type) {
     if (isAmp(type)) return "AMP";
     if (isCab(type)) return "CAB";
-    // "dynamics.gate" -> GATE, "utility.gain" -> GAIN, "eq.three_band" -> EQ.
-    const auto family = juce::String(type).upToFirstOccurrenceOf(".", false, false);
-    const auto name = family == "dynamics" || family == "utility"
-        ? juce::String(type).fromFirstOccurrenceOf(".", false, false) : family;
-    return name.toUpperCase().substring(0, 5);
+    for (const auto &effect : bessel::effectTypes())
+        if (effect.typeId == type) return juce::String(std::string(effect.caption));
+    // "utility.gain" -> GAIN.
+    return juce::String(type).fromFirstOccurrenceOf(".", false, false).toUpperCase().substring(0, 6);
 }
 juce::String moduleTitle(const EditorNode &node) {
     juce::String title = node.typeId == "utility.gain" ? "Utility Gain"
@@ -208,7 +208,20 @@ BesselEditor::BesselEditor(BesselProcessor &processor)
                 processor_.requestEditorParameter(selected_, knobIds_[i],
                                                   static_cast<float>(knobs_[i].getValue()));
         };
+        knob.onDragStart = [this, i] {
+            if (!knobIds_[i].empty()) processor_.editorParameterGesture(selected_, knobIds_[i], true);
+        };
+        knob.onDragEnd = [this, i] { processor_.editorParameterGesture(selected_, knobIds_[i], false); };
         addChildComponent(knob);
+        auto &automate = automate_[i];
+        automate.setColour(juce::TextButton::buttonOnColourId, juce::Colour(0xff4f7a73));
+        automate.setColour(juce::TextButton::textColourOnId, juce::Colours::white);
+        automate.onClick = [this, i] {
+            if (knobIds_[i].empty()) return;
+            processor_.requestEditorAutomation(selected_, knobIds_[i], !automate_[i].getToggleState());
+            refreshFromProcessor();
+        };
+        addChildComponent(automate);
     }
     addChildComponent(bypass_);
     addChildComponent(removeModule_);
@@ -513,6 +526,8 @@ void BesselEditor::configureKnobs(const EditorNode *selected, bool show) {
             knobIds_[i].clear();
             knob.setComponentID({}); // An unused knob must not answer to a parameter.
             knob.setVisible(false);
+            automate_[i].setComponentID({});
+            automate_[i].setVisible(false);
             continue;
         }
         const auto &parameter = *continuous[i];
@@ -538,6 +553,16 @@ void BesselEditor::configureKnobs(const EditorNode *selected, bool show) {
             knob.setValue(parameter.value, juce::dontSendNotification);
         knob.setVisible(true);
         knob.setEnabled(enabled);
+        auto &automate = automate_[i];
+        const bool automated = parameter.hostSlot >= 0;
+        automate.setComponentID("auto:" + juce::String(parameter.id));
+        automate.setButtonText(automated ? "A" + juce::String(parameter.hostSlot + 1) : "A");
+        automate.setToggleState(automated, juce::dontSendNotification);
+        automate.setTooltip(automated
+            ? "Host automation slot " + juce::String(parameter.hostSlot + 1).paddedLeft('0', 3) + ". Click to release"
+            : "Assign a host automation slot");
+        automate.setVisible(true);
+        automate.setEnabled(enabled);
     }
     bypass_.setVisible(bypass != nullptr);
     bypass_.setEnabled(enabled);
@@ -830,8 +855,10 @@ void BesselEditor::resized() {
     else bounds(selectCab_, 757, 590, 131, 28);
     bounds(removeAmp_, 899, 590, 77, 28);
     bounds(removeCab_, 899, 590, 77, 28);
-    for (std::size_t i = 0; i < knobCount; ++i)
+    for (std::size_t i = 0; i < knobCount; ++i) {
         bounds(knobs_[i], 30 + static_cast<int>(i) * 118, 580, 108, 108);
+        bounds(automate_[i], 30 + static_cast<int>(i) * 118 + 84, 580, 26, 16);
+    }
     bounds(bypass_, 757, 590, 110, 28);
     bounds(removeModule_, 899, 590, 77, 28);
     bounds(swapPrev_, 757, 540, 106, 26);

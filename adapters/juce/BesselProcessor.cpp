@@ -9,6 +9,7 @@
 #include "bessel/desktop/host_contract.hpp"
 #include <algorithm>
 #include <array>
+#include <cctype>
 #include <cmath>
 #include <mutex>
 #include <stdexcept>
@@ -118,11 +119,13 @@ RigView inspectRig(const RigPreset &preset, const ControlDocument &controls, Bus
     if (!input || !output || !gain) return {};
     result.inputId = input->instanceId;
     result.outputId = output->instanceId;
-    // Host Slot 001 -> Utility Gain is the editor's only host mapping so far.
+    // Host Slot 001 always drives Utility Gain. Other slots automate editable
+    // module parameters (checked below); a slot whose target has gone is
+    // ignored here and released by the processor.
     bool gainSlot = false;
     for (const auto &slot : controls.hostSlots) {
-        if (!slot.occupied) continue;
-        if (slot.slot != 0 || !slot.targetValid || slot.address.instanceId != "g" ||
+        if (!slot.occupied || slot.slot != 0) continue;
+        if (!slot.targetValid || slot.address.instanceId != "g" ||
             slot.address.parameterId != "gain" || gainSlot) return {};
         gainSlot = true;
     }
@@ -141,11 +144,32 @@ RigView inspectRig(const RigPreset &preset, const ControlDocument &controls, Bus
             for (const auto &base : controls.baseValues)
                 if (base.address.instanceId == id && base.address.parameterId == definition.id)
                     value = base.value;
+            std::int32_t hostSlot = -1;
+            for (const auto &slot : controls.hostSlots)
+                if (slot.occupied && slot.targetValid && slot.slot != 0 && slot.slot < hostSlotCount &&
+                    slot.address.instanceId == id && slot.address.parameterId == definition.id) {
+                    hostSlot = static_cast<std::int32_t>(slot.slot);
+                    if (const auto mapped = denormalizeParameter(definition, slot.normalizedValue))
+                        value = *mapped;
+                }
             shown.parameters.push_back({definition.id, definition.unit, definition.minimum,
                                         definition.maximum, definition.defaultValue, value,
-                                        definition.discrete});
+                                        definition.discrete, hostSlot});
         }
         result.nodes.push_back(std::move(shown));
+    }
+    // Every live mapping must be one the editor can show and release; a map
+    // onto anything else (another Gain parameter, a second slot on one
+    // parameter) is a foreign document and stays unsupported.
+    for (const auto &slot : controls.hostSlots) {
+        if (!slot.occupied || !slot.targetValid || slot.slot == 0) continue;
+        bool shown = false;
+        for (const auto &node : result.nodes)
+            if (node.instanceId == slot.address.instanceId)
+                for (const auto &parameter : node.parameters)
+                    shown |= parameter.id == slot.address.parameterId &&
+                             parameter.hostSlot == static_cast<std::int32_t>(slot.slot);
+        if (!shown) return {};
     }
     for (const auto &asset : preset.assets) {
         const auto node = std::find_if(result.nodes.begin(), result.nodes.end(),
@@ -413,25 +437,32 @@ struct BesselProcessor::Impl {
     std::uint64_t editEpoch{}; // Guarded by mutex; advances with every accepted rig change.
     // Latest requested value per target that the bounded control queue has not
     // accepted yet. Guarded by mutex; dropped whenever the rig is replaced.
-    std::vector<ParameterValue> parameterBacklog;
+    std::vector<ControlCommand> parameterBacklog; // manual, bindHost or releaseHost, in order.
+    // Mapping changes handed to the engine that no audio block has run yet.
+    std::vector<ControlCommand> inFlight;
+    std::int32_t gestureSlot{-1}; // Message thread only: the host gesture left open.
     std::uint64_t controlSequence{};
     // Caller holds mutex. Posts as much of the backlog as the engine accepts.
     void flushParameters() {
-        if (!engine || parameterBacklog.empty() || graphPending()) return;
-        engine->collectControlReceipts();
+        if (!engine || graphPending()) return;
         const auto frame = engine->readDawState();
         if (!frame) return;
+        std::erase_if(inFlight, [&](const ControlCommand &c) {
+            return c.sequence <= frame->applied.lastSequence;
+        });
+        if (parameterBacklog.empty()) return;
+        engine->collectControlReceipts();
         controlSequence = std::max(controlSequence, frame->applied.lastSequence);
         while (!parameterBacklog.empty()) {
-            ControlCommand command;
+            ControlCommand command = parameterBacklog.front();
             command.generation = frame->applied.generation;
             command.sequence = controlSequence + 1;
-            command.kind = ControlCommandKind::manual;
-            command.address = parameterBacklog.front().address;
-            command.value = parameterBacklog.front().value;
-            const auto posted = engine->postControl(std::move(command));
+            const auto posted = engine->postControl(command);
             if (posted.outcome == ControlOutcome::busy) return; // Retried on the next read.
-            if (posted.outcome == ControlOutcome::accepted) ++controlSequence;
+            if (posted.outcome == ControlOutcome::accepted) {
+                ++controlSequence;
+                if (command.kind != ControlCommandKind::manual) inFlight.push_back(std::move(command));
+            }
             // Rejected: the target vanished or is owned elsewhere; do not retry.
             parameterBacklog.erase(parameterBacklog.begin());
         }
@@ -545,6 +576,7 @@ struct BesselProcessor::Impl {
         explicitRestore = {};
         pendingBankBinding.reset();
         parameterBacklog.clear();
+        inFlight.clear();
         controlSequence = 0;
         clearMeters();
     }
@@ -642,7 +674,7 @@ struct BesselProcessor::Impl {
         }
         if (!nativeControls(captured.preset.controls) ||
             !inspectRig(captured.preset, captured.preset.controls, buses).supported)
-            return fail("editor.unsupported", "Native presets require a main input/output rig with only Host Slot 001 Gain, without Scenes, macros or Stomps");
+            return fail("editor.unsupported", "Native presets require a main input/output rig with Host Slot 001 on Gain, without Scenes, macros or Stomps");
         if (parameters[0]->snapshot() != captured.token.hostWord)
             return fail("editor.busy", "Gain changed during the save snapshot; retry saving");
         auto normalized = validatePreset(captured.preset);
@@ -1248,6 +1280,31 @@ EditorState BesselProcessor::readEditorState() const {
         if (node.instanceId == "cab") { cabSeen = true; if (!ampSeen) state.assetOrder = SerialAssetOrder::cabThenAmp; }
     }
     state.nodes = std::move(serial.nodes);
+    // An automated parameter shows what the host parameter currently asks for.
+    for (auto &node : state.nodes)
+        for (auto &parameter : node.parameters)
+            if (parameter.hostSlot >= 0) {
+                const auto mapped = parameter.minimum +
+                    x.parameters[static_cast<std::size_t>(parameter.hostSlot)]->getValue() *
+                    (parameter.maximum - parameter.minimum);
+                parameter.value = parameter.discrete ? std::round(mapped) : mapped;
+            }
+    // A slot whose module was removed keeps occupying its number; free it.
+    if (applied && serial.supported && !x.graphPending()) {
+        for (const auto &slot : controls.hostSlots) {
+            if (!slot.occupied || slot.targetValid || slot.slot == 0) continue;
+            const bool queued = std::any_of(x.parameterBacklog.begin(), x.parameterBacklog.end(),
+                [&](const ControlCommand &c) {
+                    return c.kind == ControlCommandKind::releaseHost && c.hostSlot == slot.slot;
+                });
+            if (queued) continue;
+            ControlCommand release;
+            release.kind = ControlCommandKind::releaseHost;
+            release.hostSlot = slot.slot;
+            x.parameterBacklog.push_back(std::move(release));
+        }
+        x.flushParameters();
+    }
     if (serial.supported) {
         state.connections = preset.graph.connections;
         state.inputId = serial.inputId;
@@ -1356,12 +1413,14 @@ bool BesselProcessor::requestEditorGraphEdit(EditorGraphEdit edit, NativeEditTok
                     adopt(insertNodeOnEdge(candidate, std::move(node), target,
                                            std::move(selected.reference)), candidate);
                 });
-        // Readable identities: "dynamics.gate" -> "gate", "utility.gain" -> "gain",
-        // "eq.three_band" -> "eq", "delay.digital" -> "delay" (then "delay2", ...).
-        const auto dot = edit.typeId.find('.');
-        const auto family = edit.typeId.substr(0, dot);
-        const auto prefix = family == "dynamics" || family == "utility" ? edit.typeId.substr(dot + 1)
-                                                                        : family;
+        // Readable identities from the catalogue caption: "gate", "eq", "delay"
+        // (then "delay2", ...); "utility.gain" -> "gain".
+        std::string prefix = edit.typeId.substr(edit.typeId.find('.') + 1);
+        for (const auto &effect : effectTypes())
+            if (effect.typeId == edit.typeId) {
+                prefix.assign(effect.caption);
+                for (auto &c : prefix) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+            }
         NodeSpec node{freshInstanceId(preset.graph, prefix), edit.typeId, buses.mainInputs};
         node.layoutSlot = edit.slot;
         auto inserted = insertNodeOnEdge(preset, std::move(node), target);
@@ -1385,6 +1444,10 @@ bool BesselProcessor::requestEditorGraphEdit(EditorGraphEdit edit, NativeEditTok
         x.error = "Utility Gain carries Host Slot 001 and cannot be removed";
         return false;
     }
+    if (edit.kind == Kind::remove) // Its automation slots go with the module.
+        std::erase_if(edited.value->controls.hostSlots, [&](const HostSlot &slot) {
+            return slot.slot != 0 && slot.address.instanceId == edit.first;
+        });
     return x.startGraphJob(buses, shown, std::move(*edited.value), shown.ampPath, shown.cabPath,
                            false, [](RigPreset &) {});
 }
@@ -1396,28 +1459,110 @@ std::vector<EditorModuleType> BesselProcessor::editorModuleTypes() {
     types.push_back({"utility.gain", "Gain", "Utility", {}});
     return types;
 }
+namespace {
+// What the editor may do with one parameter right now. Caller holds the mutex.
+struct ParameterTarget {
+    ParameterDefinition definition;
+    float value{};              // Shown base or host-mapped value.
+    std::int32_t hostSlot{-1};  // Applied mapping.
+    std::vector<bool> occupied; // Applied slot occupancy, valid or not.
+    bool settling{};            // Its mapping change is with the engine but not applied yet.
+};
+}
+struct BesselProcessor::ParameterLookup {
+    static std::optional<ParameterTarget> find(BesselProcessor &p, const std::string &instanceId,
+                                               const std::string &parameterId) {
+        auto &x = *p.impl_;
+        if (x.editorBusy.load() || x.graphPending()) return {};
+        auto applied = x.engine ? x.engine->readDawState() : std::nullopt;
+        const auto &preset = applied ? applied->committed : presetOf(x.configured);
+        const auto &controls = applied ? applied->applied.document : controlsOf(x.configured);
+        const auto view = inspectRig(preset, controls, layoutOf(p.getBusesLayout()));
+        if (!view.supported) return {};
+        const auto node = std::find_if(preset.graph.nodes.begin(), preset.graph.nodes.end(),
+            [&](const NodeSpec &n) { return n.instanceId == instanceId; });
+        if (node == preset.graph.nodes.end()) return {};
+        ParameterTarget target;
+        bool found = false;
+        for (const auto &definition : editableParameters(*node))
+            if (definition.id == parameterId) { target.definition = definition; found = true; }
+        if (!found) return {};
+        for (const auto &shown : view.nodes)
+            if (shown.instanceId == instanceId)
+                for (const auto &parameter : shown.parameters)
+                    if (parameter.id == parameterId) {
+                        target.value = parameter.value;
+                        target.hostSlot = parameter.hostSlot;
+                    }
+        target.occupied.assign(hostSlotCount, false);
+        for (const auto &slot : controls.hostSlots)
+            if (slot.occupied && slot.slot < hostSlotCount) target.occupied[slot.slot] = true;
+        // Requests not applied yet count as done, so a quick second request
+        // neither doubles a mapping nor writes to a slot being released.
+        x.flushParameters();
+        const auto overlay = [&](const std::vector<ControlCommand> &commands, bool posted) {
+            for (const auto &command : commands) {
+                if (command.kind == ControlCommandKind::bindHost) {
+                    target.occupied[command.hostSlot] = true;
+                    if (command.address == ParameterAddress{instanceId, parameterId}) {
+                        target.hostSlot = static_cast<std::int32_t>(command.hostSlot);
+                        target.settling |= posted;
+                    }
+                } else if (command.kind == ControlCommandKind::releaseHost) {
+                    target.occupied[command.hostSlot] = false;
+                    if (target.hostSlot == static_cast<std::int32_t>(command.hostSlot)) {
+                        target.hostSlot = -1;
+                        target.settling |= posted;
+                    }
+                }
+            }
+        };
+        overlay(x.inFlight, true);
+        overlay(x.parameterBacklog, false);
+        if (target.hostSlot >= 0)
+            if (const auto mapped = denormalizeParameter(target.definition,
+                    x.parameters[static_cast<std::size_t>(target.hostSlot)]->getValue()))
+                target.value = *mapped;
+        return target;
+    }
+};
 bool BesselProcessor::requestEditorParameter(const std::string &instanceId,
                                             const std::string &parameterId, float value) {
     auto &x = *impl_;
     std::unique_lock lock(x.mutex, std::try_to_lock);
-    if (!lock.owns_lock() || x.editorBusy.load() || x.graphPending()) return false;
-    auto applied = x.engine ? x.engine->readDawState() : std::nullopt;
-    const auto &preset = applied ? applied->committed : presetOf(x.configured);
-    const auto &controls = applied ? applied->applied.document : controlsOf(x.configured);
-    if (!inspectRig(preset, controls, layoutOf(getBusesLayout())).supported) return false;
-    const auto node = std::find_if(preset.graph.nodes.begin(), preset.graph.nodes.end(),
-        [&](const NodeSpec &n) { return n.instanceId == instanceId; });
-    if (node == preset.graph.nodes.end()) return false;
-    const auto definitions = editableParameters(*node);
-    const auto definition = std::find_if(definitions.begin(), definitions.end(),
-        [&](const ParameterDefinition &d) { return d.id == parameterId; });
-    if (definition == definitions.end() || !acceptsValue(*definition, value)) return false;
+    if (!lock.owns_lock()) return false;
+    const auto target = ParameterLookup::find(*this, instanceId, parameterId);
+    // While a mapping change is between the queue and the audio thread, an
+    // edit would land on the wrong side of it; the caller's next request works.
+    if (!target || target->settling || !acceptsValue(target->definition, value)) return false;
     const ParameterAddress address{instanceId, parameterId};
+    if (target->hostSlot >= 0) {
+        const auto normalized = normalizeParameter(target->definition, value);
+        if (!normalized) return false;
+        // A mapping still waiting in the queue starts from the latest value.
+        for (auto &command : x.parameterBacklog)
+            if (command.kind == ControlCommandKind::bindHost && command.address == address)
+                command.value = *normalized;
+        auto *parameter = x.parameters[static_cast<std::size_t>(target->hostSlot)];
+        lock.unlock(); // Host listeners may call back into the processor.
+        parameter->setValueNotifyingHost(*normalized);
+        return true;
+    }
     if (x.engine) {
-        const auto queued = std::find_if(x.parameterBacklog.begin(), x.parameterBacklog.end(),
-            [&](const ParameterValue &v) { return v.address == address; });
+        // Coalesce with a queued edit of the same target, but never across a
+        // mapping change queued after it.
+        auto queued = x.parameterBacklog.end();
+        for (auto it = x.parameterBacklog.begin(); it != x.parameterBacklog.end(); ++it)
+            if (it->kind != ControlCommandKind::manual) queued = x.parameterBacklog.end();
+            else if (it->address == address) queued = it;
         if (queued != x.parameterBacklog.end()) queued->value = value;
-        else x.parameterBacklog.push_back({address, value});
+        else {
+            ControlCommand command;
+            command.kind = ControlCommandKind::manual;
+            command.address = address;
+            command.value = value;
+            x.parameterBacklog.push_back(std::move(command));
+        }
         x.flushParameters();
         return true;
     }
@@ -1432,6 +1577,80 @@ bool BesselProcessor::requestEditorParameter(const std::string &instanceId,
     else values.push_back({address, value});
     x.custom = true;
     return true;
+}
+bool BesselProcessor::requestEditorAutomation(const std::string &instanceId,
+                                             const std::string &parameterId, bool assign) {
+    auto &x = *impl_;
+    std::unique_lock lock(x.mutex, std::try_to_lock);
+    if (!lock.owns_lock()) return false;
+    const auto target = ParameterLookup::find(*this, instanceId, parameterId);
+    if (!target) return false;
+    if (assign == (target->hostSlot >= 0)) return true;
+    const ParameterAddress address{instanceId, parameterId};
+    std::uint32_t slot = 0;
+    float normalized = 0;
+    if (assign) {
+        slot = 1;
+        while (slot < hostSlotCount && target->occupied[slot]) ++slot;
+        const auto mapped = normalizeParameter(target->definition, target->value);
+        if (slot == hostSlotCount || !mapped) {
+            x.error = "No free host automation slot";
+            return false;
+        }
+        normalized = *mapped;
+    } else slot = static_cast<std::uint32_t>(target->hostSlot);
+    if (x.engine) {
+        ControlCommand command;
+        command.kind = assign ? ControlCommandKind::bindHost : ControlCommandKind::releaseHost;
+        command.address = address;
+        command.hostSlot = slot;
+        command.value = normalized;
+        x.parameterBacklog.push_back(command);
+        if (!assign) {
+            // Releasing falls back to the base value: make that the current one.
+            command.kind = ControlCommandKind::manual;
+            command.value = target->value;
+            x.parameterBacklog.push_back(std::move(command));
+        }
+        x.flushParameters();
+        return true;
+    }
+    if (const auto *daw = std::get_if<DawState>(&x.configured.core))
+        x.configured.core = makePresetForSave(daw->committed, daw->applied);
+    auto &controls = std::get<RigPreset>(x.configured.core).controls;
+    if (assign) {
+        controls.hostSlots.push_back({slot, address, normalized, true, true});
+        const auto before = x.parameters[slot]->snapshot();
+        x.parameters[slot]->restore(normalized, before);
+        x.consumed[slot] = static_cast<std::uint32_t>(before >> 32);
+    } else {
+        std::erase_if(controls.hostSlots, [&](const HostSlot &s) { return s.slot == slot; });
+        const auto existing = std::find_if(controls.baseValues.begin(), controls.baseValues.end(),
+            [&](const ParameterValue &v) { return v.address == address; });
+        if (existing != controls.baseValues.end()) existing->value = target->value;
+        else controls.baseValues.push_back({address, target->value});
+    }
+    x.custom = true;
+    return true;
+}
+void BesselProcessor::editorParameterGesture(const std::string &instanceId,
+                                            const std::string &parameterId, bool begin) {
+    auto &x = *impl_;
+    if (!begin) {
+        if (x.gestureSlot >= 0) x.parameters[static_cast<std::size_t>(x.gestureSlot)]->endChangeGesture();
+        x.gestureSlot = -1;
+        return;
+    }
+    if (x.gestureSlot >= 0) return;
+    std::int32_t slot = -1;
+    {
+        std::unique_lock lock(x.mutex, std::try_to_lock);
+        if (!lock.owns_lock()) return;
+        if (const auto target = ParameterLookup::find(*this, instanceId, parameterId)) slot = target->hostSlot;
+    }
+    if (slot < 0) return;
+    x.gestureSlot = slot;
+    x.parameters[static_cast<std::size_t>(slot)]->beginChangeGesture();
 }
 bool BesselProcessor::requestEditorSwapAssets(NativeEditToken expected) {
     return requestEditorGraphEdit({EditorGraphEdit::Kind::swap, "amp", "cab", -1, {}, {}}, expected);

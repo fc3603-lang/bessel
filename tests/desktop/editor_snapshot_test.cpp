@@ -66,4 +66,22 @@ BESSEL_TEST(editor_snapshot_writes_review_images, "editor_snapshot") {
     save(effectsEditor, directory, "6-effects-delay-selected");
     effectsEditor.setSize(600, 600);
     save(effectsEditor, directory, "7-effects-minimum-window");
+
+    BesselProcessor board;
+    BesselEditor boardEditor(board);
+    std::int32_t slot = 0;
+    for (const char *type : {"dynamics.gate", "dynamics.compressor", "drive.overdrive", "eq.three_band"}) {
+        CHECK(boardEditor.requestAddModule(slot, type)); wait(board);
+        slot += slot == 0 ? 2 : 1; // Slot 1 holds the default Gain.
+    }
+    for (const char *type : {"modulation.chorus", "delay.digital", "reverb.room"}) {
+        CHECK(boardEditor.requestAddModule(slot++, type)); wait(board);
+    }
+    CHECK(board.requestEditorAutomation("comp", "threshold", true));
+    CHECK(board.requestEditorAutomation("comp", "makeup", true));
+    boardEditor.refreshFromProcessor();
+    for (auto *child : boardEditor.getChildren())
+        if (child->getComponentID() == "module:comp")
+            dynamic_cast<juce::Button *>(child)->onClick();
+    save(boardEditor, directory, "8-full-board-compressor-selected");
 }

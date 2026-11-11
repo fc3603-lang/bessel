@@ -27,6 +27,7 @@ struct EditorParameter {
     std::string id, unit;
     float minimum{}, maximum{1}, defaultValue{}, value{};
     bool discrete{};
+    std::int32_t hostSlot{-1}; // Zero-based host automation slot, -1 when not automated.
     bool operator==(const EditorParameter &) const = default;
 };
 struct EditorNode {
@@ -122,6 +123,16 @@ class BesselProcessor final : public juce::AudioProcessor {
     // parameters or while the rig is changing.
     bool requestEditorParameter(const std::string &instanceId, const std::string &parameterId,
                                 float value);
+    // Non-RT: gives the parameter the lowest free host automation slot at its
+    // current value, or releases its slot keeping the current value. While a
+    // parameter is automated, requestEditorParameter writes the host parameter
+    // instead, so the host records the move. Slot 001 stays with Utility Gain.
+    bool requestEditorAutomation(const std::string &instanceId, const std::string &parameterId,
+                                 bool assign);
+    // Brackets a knob drag for the host (touch/latch automation). The end call
+    // closes whichever gesture is open; calls for unmapped parameters do nothing.
+    void editorParameterGesture(const std::string &instanceId, const std::string &parameterId,
+                                bool begin);
     bool requestEditorBank(std::string root);
     bool requestEditorSavePreset(std::uint32_t slot, std::string name, PresetSlotToken expected,
                                  bool replaceOccupied);
@@ -136,6 +147,7 @@ class BesselProcessor final : public juce::AudioProcessor {
 
   private:
     struct Impl;
+    struct ParameterLookup;
     std::unique_ptr<Impl> impl_;
 };
 } // namespace bessel::desktop
