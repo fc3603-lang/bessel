@@ -109,7 +109,7 @@ BESSEL_TEST(editor_host_refresh_gestures_meters_and_restore, "editor") {
 }
 BESSEL_TEST(editor_unsupported_rig_or_host_binding_cannot_control_wrong_target, "editor") {
     juce::ScopedJuceInitialiser_GUI gui;
-    for (int variant : {0, 1, 2}) {
+    for (int variant : {0, 1}) {
         bessel::RigPreset rig;
         rig.graph.rigId = "custom-rig";
         rig.graph.nodes = {{"in", "utility.input", 2}, {"g", "utility.gain", 2},
@@ -117,12 +117,6 @@ BESSEL_TEST(editor_unsupported_rig_or_host_binding_cannot_control_wrong_target, 
         rig.graph.connections = {{"in", "out", "g", "in"}, {"g", "out", "out", "in"}};
         rig.controls.baseValues = {{{"g", "gain"}, 1}};
         if (variant == 1) rig.controls.hostSlots = {{0, {"g", "bypass"}, 0}};
-        if (variant == 2) {
-            rig.graph.nodes.push_back({"h", "utility.gain", 2});
-            rig.graph.connections = {{"in", "out", "g", "in"}, {"g", "out", "h", "in"},
-                                     {"h", "out", "out", "in"}};
-            rig.controls.hostSlots = {{0, {"g", "gain"}, .53125f}};
-        }
         auto encoded = bessel::desktop::encodeHostState(bessel::desktop::HostState{rig});
         CHECK(encoded);
         BesselProcessor p;
@@ -140,6 +134,39 @@ BESSEL_TEST(editor_unsupported_rig_or_host_binding_cannot_control_wrong_target, 
         CHECK(!findGain(editor)->isEnabled());
         CHECK(p.readEditorState().rigName == "custom-rig");
     }
+}
+// A rig with modules beyond Gain/NAM/Cab is read from the document and stays
+// editable; the Gain control still addresses only its own stable target.
+BESSEL_TEST(editor_extra_module_rig_is_editable_and_gain_controls_its_own_target, "editor") {
+    juce::ScopedJuceInitialiser_GUI gui;
+    bessel::RigPreset rig;
+    rig.graph.rigId = "custom-rig";
+    rig.graph.nodes = {{"in", "utility.input", 2}, {"g", "utility.gain", 2},
+                       {"h", "utility.gain", 2}, {"out", "utility.output", 2}};
+    rig.graph.nodes[2].gain = .5f;
+    rig.graph.connections = {{"in", "out", "g", "in"}, {"g", "out", "h", "in"},
+                             {"h", "out", "out", "in"}};
+    rig.controls.baseValues = {{{"g", "gain"}, 1}};
+    rig.controls.hostSlots = {{0, {"g", "gain"}, .53125f}};
+    auto encoded = bessel::desktop::encodeHostState(bessel::desktop::HostState{rig});
+    CHECK(encoded);
+    BesselProcessor p;
+    p.setStateInformation(encoded.value->data(), static_cast<int>(encoded.value->size()));
+    CHECK(p.lastError().empty());
+    BesselEditor editor(p);
+    CHECK(findGain(editor)->isEnabled());
+    const auto shown = p.readEditorState();
+    CHECK(shown.nodes.size() == 2 && shown.nodes[1].instanceId == "h");
+    CHECK(findComponent(editor, "module:h") != nullptr);
+    findGain(editor)->setValue(3, juce::sendNotificationSync);
+    CHECK_NEAR(p.getParameters()[0]->getValue(), (3 + 16) / 32.f, 1e-6);
+    p.prepareToPlay(48000, 128);
+    juce::AudioBuffer<float> audio(2, 128);
+    tick(p, audio); tick(p, audio);
+    CHECK_NEAR(audio.getSample(0, 127), .25f * 3 * .5f, 1e-6);
+    editor.refreshFromProcessor();
+    CHECK(findGain(editor)->isEnabled());
+    CHECK(p.readEditorState().rigName == "custom-rig");
 }
 BESSEL_TEST(editor_reopen_does_not_revive_stale_audio_meters, "editor") {
     juce::ScopedJuceInitialiser_GUI gui;

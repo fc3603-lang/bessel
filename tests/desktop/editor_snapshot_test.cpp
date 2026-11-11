@@ -1,0 +1,55 @@
+// Manual visual aid, not an acceptance test: renders the real editor component
+// off screen to PNG files for review. Run explicitly, never from CTest:
+//   BESSEL_EDITOR_SNAPSHOT_DIR=/some/dir bessel_editor_tests --group editor_snapshot
+// A picture cannot prove sound or host behaviour.
+#include "BesselEditor.hpp"
+#include "support/test_harness.hpp"
+#include <bit>
+#include <chrono>
+#include <cstdlib>
+#include <thread>
+
+using namespace bessel::desktop;
+namespace {
+void save(BesselEditor &editor, const juce::File &directory, const char *name) {
+    editor.refreshFromProcessor();
+    const auto image = editor.createComponentSnapshot(editor.getLocalBounds(), true, 2.0f);
+    const auto file = directory.getChildFile(juce::String(name) + ".png");
+    file.deleteFile();
+    juce::FileOutputStream out(file);
+    CHECK(out.openedOk());
+    CHECK(juce::PNGImageFormat().writeImageToStream(image, out));
+}
+void wait(BesselProcessor &p) {
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(25);
+    while (p.readEditorState().editorBusy && std::chrono::steady_clock::now() < deadline)
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    CHECK(!p.readEditorState().editorBusy);
+}
+}
+BESSEL_TEST(editor_snapshot_writes_review_images, "editor_snapshot") {
+    const char *target = std::getenv("BESSEL_EDITOR_SNAPSHOT_DIR");
+    CHECK(target && *target); // Explicit output directory required.
+    const juce::File directory(juce::String::fromUTF8(target));
+    CHECK(directory.createDirectory().wasOk());
+    juce::ScopedJuceInitialiser_GUI gui;
+    juce::TemporaryFile ir(".wav");
+    juce::MemoryOutputStream wav;
+    wav.write("RIFF", 4); wav.writeInt(40); wav.write("WAVEfmt ", 8); wav.writeInt(16);
+    wav.writeShort(3); wav.writeShort(1); wav.writeInt(48000); wav.writeInt(192000);
+    wav.writeShort(4); wav.writeShort(32); wav.write("data", 4); wav.writeInt(4);
+    wav.writeInt(static_cast<int>(std::bit_cast<std::uint32_t>(.5f)));
+    CHECK(ir.getFile().replaceWithData(wav.getData(), wav.getDataSize()));
+    BesselProcessor p;
+    BesselEditor editor(p);
+    save(editor, directory, "1-default");
+    CHECK(p.requestEditorAssets({}, ir.getFile().getFullPathName().toStdString())); wait(p);
+    save(editor, directory, "2-gain-cab");
+    using Kind = EditorGraphEdit::Kind;
+    CHECK(editor.requestGraphEdit({Kind::swap, "g", "cab", -1, {}, {}})); wait(p);
+    save(editor, directory, "3-swapped");
+    CHECK(editor.requestGraphEdit({Kind::place, "g", {}, 13, {}, {}})); wait(p);
+    save(editor, directory, "4-moved-to-row-b");
+    editor.setSize(600, 600);
+    save(editor, directory, "5-minimum-window");
+}

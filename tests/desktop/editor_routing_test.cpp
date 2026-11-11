@@ -1,8 +1,12 @@
 #include "BesselProcessor.hpp"
+#include "BesselEditor.hpp"
 #include "HostState.hpp"
 #include "support/test_modules.hpp"
 #include <chrono>
+#include <bit>
 #include <filesystem>
+#include <fstream>
+#include <unistd.h>
 #include <thread>
 using namespace bessel;
 using namespace bessel::desktop;
@@ -66,3 +70,181 @@ BESSEL_TEST(editor_routing_off_swap_preserves_graph_identity_host_values_and_pos
     CHECK(p.readEditorState().assetOrder==SerialAssetOrder::ampThenCab);
 }
 #endif
+
+// Generic graph editing needs no amp model: a half-gain IR stands in for any
+// single-path module. Order-dependent audio is covered with real assets in
+// the editor_routing_reference group.
+namespace {
+struct RoutingIr {
+    std::filesystem::path directory, file;
+    RoutingIr() {
+        auto pattern = (std::filesystem::temp_directory_path() / "bessel-routing-XXXXXX").string();
+        std::vector<char> chars(pattern.begin(), pattern.end()); chars.push_back(0);
+        CHECK(::mkdtemp(chars.data())); directory = chars.data(); file = directory / "half.wav";
+        std::string bytes = "RIFF";
+        const auto little = [&](std::uint32_t v, unsigned n) {
+            for (unsigned i = 0; i < n; ++i) bytes.push_back(static_cast<char>(v >> (8 * i)));
+        };
+        little(40, 4); bytes += "WAVEfmt "; little(16, 4); little(3, 2); little(1, 2);
+        little(48000, 4); little(48000 * 4, 4); little(4, 2); little(32, 2);
+        bytes += "data"; little(4, 4); little(std::bit_cast<std::uint32_t>(.5f), 4);
+        std::ofstream out(file, std::ios::binary); out.write(bytes.data(), static_cast<std::streamsize>(bytes.size()));
+        CHECK(out);
+    }
+    ~RoutingIr() { std::error_code ignored; std::filesystem::remove_all(directory, ignored); }
+};
+std::vector<std::string> shownIds(const EditorState &state) {
+    std::vector<std::string> ids;
+    for (const auto &node : state.nodes) ids.push_back(node.instanceId);
+    return ids;
+}
+std::int32_t shownSlot(const EditorState &state, std::string_view id) {
+    for (const auto &node : state.nodes) if (node.instanceId == id) return node.slot;
+    return -99;
+}
+float settled(BesselProcessor &p) {
+    juce::AudioBuffer<float> audio(2, 128); juce::MidiBuffer midi;
+    for (int block = 0; block < 4; ++block) {
+        for (int c = 0; c < 2; ++c) std::fill_n(audio.getWritePointer(c), 128, .25f);
+        p.processBlock(audio, midi);
+    }
+    for (int n = 0; n < 128; ++n) CHECK_NEAR(audio.getSample(1, n), audio.getSample(0, 127), 1e-6);
+    return audio.getSample(0, 127);
+}
+using Kind = EditorGraphEdit::Kind;
+}
+
+BESSEL_TEST(editor_routing_generic_swap_place_remove_off_and_stale_tokens, "editor_routing") {
+    RoutingIr ir; BesselProcessor p, other;
+    p.getParameters()[0]->setValue(.5625f); // 2 x
+    CHECK(p.requestEditorAssets({}, ir.file.string())); waitRouting(p);
+    auto shown = p.readEditorState();
+    CHECK(shownIds(shown) == std::vector<std::string>({"g", "cab"}));
+    CHECK(shownSlot(shown, "g") == 1 && shownSlot(shown, "cab") == 3);
+    CHECK(shown.editToken && !shown.swapToken); // The amp/cab shortcut needs both modules.
+    CHECK(shown.inputId == "in" && shown.outputId == "out" && shown.connections.size() == 3);
+    const auto first = *shown.editToken;
+    CHECK(!p.requestEditorGraphEdit({Kind::swap, "g", "cab", -1, {}, {}}, {}));
+    CHECK(!p.requestEditorGraphEdit({Kind::swap, "g", "cab", -1, {}, {}}, *other.readEditorState().editToken));
+    CHECK(!p.requestEditorGraphEdit({Kind::swap, "g", "missing", -1, {}, {}}, first));
+    CHECK(!p.requestEditorGraphEdit({Kind::swap, "g", "in", -1, {}, {}}, first));
+    CHECK(!p.requestEditorGraphEdit({Kind::place, "cab", {}, 1, {}, {}}, first)); // Occupied by g.
+    CHECK(!p.requestEditorGraphEdit({Kind::remove, "g", {}, -1, {}, {}}, first));
+    CHECK(shownIds(p.readEditorState()) == std::vector<std::string>({"g", "cab"}));
+    CHECK(p.requestEditorGraphEdit({Kind::swap, "g", "cab", -1, {}, {}}, first)); waitRouting(p);
+    shown = p.readEditorState();
+    CHECK(shownIds(shown) == std::vector<std::string>({"cab", "g"}));
+    CHECK(shownSlot(shown, "g") == 3 && shownSlot(shown, "cab") == 1);
+    CHECK(shown.cabPath == ir.file.string());
+    CHECK(shown.editToken && !(*shown.editToken == first));
+    CHECK(!p.requestEditorGraphEdit({Kind::swap, "g", "cab", -1, {}, {}}, first)); // Stale.
+    CHECK(p.requestEditorGraphEdit({Kind::place, "cab", {}, 20, {}, {}}, *shown.editToken)); waitRouting(p);
+    shown = p.readEditorState();
+    CHECK(shownIds(shown) == std::vector<std::string>({"cab", "g"}));
+    CHECK(shownSlot(shown, "cab") == 20 && shownSlot(shown, "g") == 3);
+    CHECK_NEAR(p.getParameters()[0]->getValue(), .5625f, 1e-7);
+    // Project state keeps order, cells and the Gain host value in a new instance.
+    BesselProcessor restored; routingRestore(restored, routingSaved(p));
+    CHECK(restored.lastError().empty());
+    auto again = restored.readEditorState();
+    CHECK(shownIds(again) == std::vector<std::string>({"cab", "g"}) && shownSlot(again, "cab") == 20);
+    restored.prepareToPlay(48000, 128); CHECK(restored.lastError().empty());
+    CHECK_NEAR(settled(restored), .25f, 1e-6); // .25 x half IR x 2
+    CHECK(p.requestEditorGraphEdit({Kind::remove, "cab", {}, -1, {}, {}}, *shown.editToken)); waitRouting(p);
+    CHECK(shownIds(p.readEditorState()) == std::vector<std::string>({"g"}));
+    CHECK(p.readEditorState().cabPath.empty());
+}
+
+BESSEL_TEST(editor_routing_prepared_swap_applies_at_audio_boundary_and_follows_buses, "editor_routing") {
+    RoutingIr ir; BesselProcessor p;
+    p.getParameters()[0]->setValue(.5625f);
+    CHECK(p.requestEditorAssets({}, ir.file.string())); waitRouting(p);
+    p.prepareToPlay(48000, 128); CHECK(p.lastError().empty());
+    CHECK_NEAR(settled(p), .25f, 1e-6);
+    const auto generation = p.readAppliedState()->applied.generation;
+    auto shown = p.readEditorState(); CHECK(shown.prepared && shown.editToken);
+    CHECK(p.requestEditorGraphEdit({Kind::swap, "g", "cab", -1, {}, {}}, *shown.editToken)); waitRouting(p);
+    // Accepted is not applied: the old order stays shown until audio commits.
+    auto waiting = p.readEditorState();
+    CHECK(waiting.pending && !waiting.editToken);
+    CHECK(shownIds(waiting) == std::vector<std::string>({"g", "cab"}));
+    CHECK(p.readAppliedState()->applied.generation == generation);
+    // A host write while the new rig waits must survive its application.
+    p.getParameters()[0]->setValue(.59375f); // 3 x
+    CHECK_NEAR(settled(p), .375f, 1e-6);
+    shown = p.readEditorState();
+    CHECK(!shown.pending && shown.editToken);
+    CHECK(shownIds(shown) == std::vector<std::string>({"cab", "g"}));
+    CHECK(p.readAppliedState()->applied.generation > generation);
+    CHECK(shown.appliedGain); CHECK_NEAR(*shown.appliedGain, 3, 1e-6);
+    // Renegotiated buses keep the edited order instead of rebuilding a default chain.
+    p.releaseResources();
+    auto buses = p.getBusesLayout();
+    buses.inputBuses.set(0, juce::AudioChannelSet::mono());
+    CHECK(p.setBusesLayout(buses));
+    p.prepareToPlay(48000, 128); CHECK(p.lastError().empty());
+    shown = p.readEditorState();
+    CHECK(shownIds(shown) == std::vector<std::string>({"cab", "g"}));
+    CHECK(shownSlot(shown, "cab") == 1 && shownSlot(shown, "g") == 3);
+    // A host restore invalidates tokens captured before it.
+    const auto before = *shown.editToken;
+    routingRestore(p, routingSaved(p)); routingAudio(p, 4);
+    CHECK(!p.requestEditorGraphEdit({Kind::swap, "g", "cab", -1, {}, {}}, before));
+    CHECK(shownIds(p.readEditorState()) == std::vector<std::string>({"cab", "g"}));
+}
+
+// Pointer and keyboard paths must reach the same command; a drop is a request,
+// and the picture follows only the processor's readback.
+BESSEL_TEST(editor_routing_drag_and_move_buttons_use_the_graph_command, "editor_routing") {
+    juce::ScopedJuceInitialiser_GUI gui;
+    RoutingIr ir; BesselProcessor p;
+    CHECK(p.requestEditorAssets({}, ir.file.string())); waitRouting(p);
+    BesselEditor editor(p);
+    const auto find = [&](const juce::String &id) {
+        std::function<juce::Component *(juce::Component &)> search = [&](juce::Component &root) -> juce::Component * {
+            if (root.getComponentID() == id) return &root;
+            for (auto *child : root.getChildren()) if (auto *found = search(*child)) return found;
+            return nullptr;
+        };
+        auto *found = search(editor); CHECK(found); return found;
+    };
+    const auto drag = [&](juce::Component &from, juce::Point<float> editorTarget) {
+        const auto start = from.getLocalBounds().toFloat().getCentre();
+        const auto end = editorTarget - from.getPosition().toFloat();
+        const auto time = juce::Time::getCurrentTime();
+        const auto source = juce::Desktop::getInstance().getMainMouseSource();
+        const auto event = [&](juce::Point<float> at, bool down) {
+            return juce::MouseEvent(source, at, down ? juce::ModifierKeys::leftButtonModifier : juce::ModifierKeys{},
+                1.f, 0.f, 0.f, 0.f, 0.f, &from, &from, time, start, time, 1, at != start);
+        };
+        from.mouseDown(event(start, true));
+        if (end != start) from.mouseDrag(event(end, true));
+        from.mouseUp(event(end, false));
+    };
+    auto *gain = find("moduleGain"), *cab = find("moduleCab");
+    CHECK(gain->isVisible() && cab->isVisible() && gain->getX() < cab->getX());
+    drag(*cab, gain->getBounds().toFloat().getCentre()); waitRouting(p); editor.refreshFromProcessor();
+    CHECK(shownIds(p.readEditorState()) == std::vector<std::string>({"cab", "g"}));
+    CHECK(find("moduleCab")->getX() < find("moduleGain")->getX());
+    // Dropping on an empty cell (row C) moves the layout only.
+    const auto cellBefore = shownSlot(p.readEditorState(), "g");
+    drag(*find("moduleGain"), {find("moduleGain")->getBounds().toFloat().getCentreX(),
+                               editor.getHeight() * (252.f + 2 * 72) / 760});
+    waitRouting(p); editor.refreshFromProcessor();
+    CHECK(shownSlot(p.readEditorState(), "g") == cellBefore + 16);
+    CHECK(shownIds(p.readEditorState()) == std::vector<std::string>({"cab", "g"}));
+    // A press and release without movement only selects.
+    drag(*find("moduleCab"), find("moduleCab")->getBounds().toFloat().getCentre());
+    CHECK(!p.readEditorState().editorBusy);
+    CHECK(shownIds(p.readEditorState()) == std::vector<std::string>({"cab", "g"}));
+    auto *next = dynamic_cast<juce::Button *>(find("swapNext")); CHECK(next);
+    CHECK(next->isVisible() && next->isEnabled()); // cab is selected and first.
+    CHECK(!dynamic_cast<juce::Button *>(find("swapPrev"))->isEnabled());
+    next->onClick(); waitRouting(p); editor.refreshFromProcessor();
+    CHECK(shownIds(p.readEditorState()) == std::vector<std::string>({"g", "cab"}));
+    CHECK(dynamic_cast<juce::Button *>(find("moduleCab"))->getToggleState()); // Selection follows the module.
+    CHECK(!next->isEnabled());
+    CHECK(editor.requestGraphEdit({Kind::remove, "cab", {}, -1, {}, {}})); waitRouting(p);
+    editor.refreshFromProcessor();
+    CHECK(!find("moduleCab")->isVisible());
+}

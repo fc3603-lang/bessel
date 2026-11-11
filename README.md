@@ -28,6 +28,8 @@ M4 已建立实际 AUv2／VST3／自定义 Standalone 开发产物，使用锁�
 
 2026-11-11模块选择已接上原稿交互：点击真实Gain／NAM／Cab按钮切换下方详情，支持Tab／Space／Return，移除后安全回退。四种NAM配置各37/37、默认34/34、AU四配置及真实窗口通过，范围与限制见[模块详情记录](docs/validation/2026-11-11-m7-module-inspector-results.md)。任意图编辑、真实设备／DAW和完整M7仍待后续。
 
+2026-11-11 桌面层改为由信号图驱动：处理器和编辑器不再识别固定的 Gain→NAM→Cab 链，而是从 RigDocument 读取模块、顺序、连线和格位；对调、移动、移除、插入是按实例 ID 寻址的通用命令，编辑器支持拖放对调和拖到空格移动。真实 NAM／IR 的两种顺序分别与独立参考逐样本一致。范围、证据和限制见[通用信号图记录](docs/validation/2026-11-11-m7-generic-graph-results.md)；无交叉走线、空格添加菜单、Split／Merge 界面和撤销重做仍待后续。
+
 正式编辑器已接入模型／IR选择与移除，显示真实文件名及规范串行链，后台准备失败保留旧音色。真实窗口及独立音频对照已验证，四桌面配置各34/34，见 [模型／IR面板记录](docs/validation/2026-11-10-m7-editor-assets-results.md)。完整图编辑、120位置Preset、Tuner、MIDI和Tap仍待接入。浏览器原型继续独立保留；本轮未替换已安装AU，实琴听音与实时性能未放行。
 
 ![BESSEL 界面原型](docs/prototypes/images/bessel-main.png)

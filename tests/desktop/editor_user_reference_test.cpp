@@ -159,3 +159,127 @@ BESSEL_TEST(editor_bank_actual_assets_restore_gain_and_audio_in_new_processor, "
         CHECK(state.appliedGain); CHECK_NEAR(*state.appliedGain, 2, 1e-6);
     }
 }
+
+namespace {
+// Independent CAB -> AMP reference: direct convolution first, pristine NAM second.
+offline::Wav swappedAssetReference() {
+    offline::Wav input{48000, channels, std::vector<float>((prefix + frames) * channels)};
+    for (unsigned n = 0; n < 257; ++n)
+        input.samples[(prefix + n) * channels] = static_cast<float>(.02 * std::sin(n * .13)) * 2;
+    juce::TemporaryFile inputFile(".wav"), cabFile(".wav"), expectedFile(".wav");
+    const auto name = [](const juce::TemporaryFile &file) { return file.getFile().getFullPathName(); };
+    offline::writeWav(name(inputFile).toStdString(), input);
+    reference({BESSEL_EDITOR_CAB_REFERENCE, name(inputFile), BESSEL_USER_IR_FIXTURE_PATH,
+               name(cabFile)});
+    reference({BESSEL_EDITOR_NAM_REFERENCE, BESSEL_USER_NAM_FIXTURE_PATH,
+               name(cabFile), name(expectedFile), "128"});
+    const auto expected = offline::readWav(name(expectedFile).toStdString());
+    CHECK(expected.frames() == prefix + frames);
+    return expected;
+}
+void swapActualAssets(BesselProcessor &processor) {
+    const auto shown = processor.readEditorState();
+    CHECK(shown.swapToken);
+    CHECK(processor.requestEditorSwapAssets(*shown.swapToken));
+    waitEditor(processor);
+}
+bessel::desktop::EditorState shownOrder(BesselProcessor &processor, bool cabFirst) {
+    const auto state = processor.readEditorState();
+    CHECK(state.assetOrder == (cabFirst ? bessel::SerialAssetOrder::cabThenAmp
+                                        : bessel::SerialAssetOrder::ampThenCab));
+    CHECK(state.nodes.size() == 3 && state.nodes[0].instanceId == "g");
+    CHECK(state.nodes[1].instanceId == (cabFirst ? "cab" : "amp"));
+    CHECK(state.nodes[2].instanceId == (cabFirst ? "amp" : "cab"));
+    CHECK(state.ampPath == BESSEL_USER_NAM_FIXTURE_PATH);
+    CHECK(state.cabPath == BESSEL_USER_IR_FIXTURE_PATH);
+    return state;
+}
+}
+
+// The swap must change the sound, not the picture: each order is compared with
+// its own independent reference, and the two references must really differ.
+BESSEL_TEST(editor_routing_each_asset_order_matches_its_own_independent_reference,
+            "editor_routing_reference") {
+    const auto ampFirst = actualAssetReference(), cabFirst = swappedAssetReference();
+    float difference = 0;
+    for (std::size_t i = 0; i < ampFirst.samples.size(); ++i)
+        difference = std::max(difference, std::abs(ampFirst.samples[i] - cabFirst.samples[i]));
+    std::cout << "AMP->CAB vs CAB->AMP independent references: maxAbsDifference=" << difference << "\n";
+    CHECK(difference > 1e-3f); // Otherwise this material could not detect a wrong order.
+
+    BesselProcessor processor;
+    processor.getParameters()[0]->setValue(.5625f);
+    CHECK(processor.requestEditorAssets(BESSEL_USER_NAM_FIXTURE_PATH, BESSEL_USER_IR_FIXTURE_PATH));
+    waitEditor(processor);
+    shownOrder(processor, false);
+    swapActualAssets(processor);
+    shownOrder(processor, true);
+    CHECK_NEAR(processor.getParameters()[0]->getValue(), .5625f, 1e-7);
+    processor.prepareToPlay(48000, 128);
+    CHECK(processor.lastError().empty());
+    compareActualAssetAudio(processor, cabFirst, "Swapped CAB->AMP editor order");
+    shownOrder(processor, true);
+
+    // Swapping back restores the original sound exactly.
+    processor.releaseResources();
+    swapActualAssets(processor);
+    shownOrder(processor, false);
+    processor.prepareToPlay(48000, 128);
+    CHECK(processor.lastError().empty());
+    compareActualAssetAudio(processor, ampFirst, "Swapped back AMP->CAB editor order");
+}
+
+// Catch any rebuild path that silently returns to AMP -> CAB: host project
+// state, bus renegotiation, asset replacement and the preset bank.
+BESSEL_TEST(editor_routing_swapped_order_survives_state_bus_assets_and_bank,
+            "editor_routing_reference") {
+    const auto cabFirst = swappedAssetReference();
+    BesselProcessor source;
+    source.getParameters()[0]->setValue(.5625f);
+    CHECK(source.requestEditorAssets(BESSEL_USER_NAM_FIXTURE_PATH, BESSEL_USER_IR_FIXTURE_PATH));
+    waitEditor(source);
+    swapActualAssets(source);
+    juce::MemoryBlock project;
+    source.getStateInformation(project);
+
+    BesselProcessor restored;
+    restored.setStateInformation(project.getData(), static_cast<int>(project.getSize()));
+    CHECK(restored.lastError().empty());
+    shownOrder(restored, true);
+    restored.prepareToPlay(48000, 128);
+    CHECK(restored.lastError().empty());
+    compareActualAssetAudio(restored, cabFirst, "Swapped order after host state restore");
+
+    // Re-selecting the same files keeps each module where it is in the chain.
+    CHECK(source.requestEditorAssets(BESSEL_USER_NAM_FIXTURE_PATH, BESSEL_USER_IR_FIXTURE_PATH));
+    waitEditor(source);
+    shownOrder(source, true);
+    // The editor-owned rig follows a renegotiated bus without reordering.
+    auto buses = source.getBusesLayout();
+    buses.inputBuses.set(0, juce::AudioChannelSet::mono());
+    CHECK(source.setBusesLayout(buses));
+    source.prepareToPlay(48000, 128);
+    CHECK(source.lastError().empty());
+    shownOrder(source, true);
+    source.releaseResources();
+    buses.inputBuses.set(0, juce::AudioChannelSet::stereo());
+    CHECK(source.setBusesLayout(buses));
+    source.prepareToPlay(48000, 128);
+    CHECK(source.lastError().empty());
+    shownOrder(source, true);
+    source.releaseResources();
+
+    TemporaryBank directory;
+    const auto root = directory.root / "library";
+    CHECK(source.requestEditorBank(root.string())); waitEditor(source);
+    CHECK(source.requestEditorSavePreset(7, "Cab before amp", {}, false)); waitEditor(source);
+    const auto saved = bessel::PresetBank(root).readSlot(7); CHECK(saved);
+    BesselProcessor recalled;
+    CHECK(recalled.requestEditorBank(root.string())); waitEditor(recalled);
+    CHECK(recalled.requestEditorLoadPreset(7, saved.value->token)); waitEditor(recalled);
+    shownOrder(recalled, true);
+    recalled.prepareToPlay(48000, 128);
+    CHECK(recalled.lastError().empty());
+    compareActualAssetAudio(recalled, cabFirst, "Swapped order after bank recall");
+    CHECK(recalled.readEditorState().activePresetSlot == 7);
+}

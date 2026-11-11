@@ -11,20 +11,42 @@ class BesselEditor final : public juce::AudioProcessorEditor, private juce::Time
     void refreshFromProcessor();
     void setGlobalSetupCallback(std::function<void()> callback);
     void paint(juce::Graphics &) override;
+    void paintOverChildren(juce::Graphics &) override;
     void resized() override;
+    // Sends a graph edit for the rig currently shown. False when it was not
+    // accepted; accepted work is confirmed only by a later processor readback.
+    bool requestGraphEdit(EditorGraphEdit edit);
 
   private:
-    enum class Module { gain, amp, cab };
+    // One button per module of the shown rig, identified by instance ID.
     class ModuleButton final : public juce::Button {
       public:
-        explicit ModuleButton(const juce::String &title);
+        ModuleButton(BesselEditor &, std::string instanceId);
         bool hitTest(int x, int y) override;
+        const std::string instanceId;
       private:
         void paintButton(juce::Graphics &, bool over, bool down) override;
         bool keyPressed(const juce::KeyPress &) override;
+        void mouseDown(const juce::MouseEvent &) override;
+        void mouseDrag(const juce::MouseEvent &) override;
+        void mouseUp(const juce::MouseEvent &) override;
+        BesselEditor &owner_;
     };
     void timerCallback() override { refreshFromProcessor(); }
-    void selectModule(Module);
+    void selectModule(const std::string &instanceId);
+    ModuleButton &moduleButton(const std::string &instanceId);
+    const EditorNode *shownNode(std::string_view instanceId) const;
+    void syncModuleButtons();
+    void removeModule(bool amp);
+    void swapSelected(int direction);
+    bool sendGraphEdit(EditorGraphEdit edit, std::optional<NativeEditToken> token);
+    // Grid geometry in the 1000 x 760 design space.
+    static juce::Point<float> cellCentre(std::int32_t slot);
+    std::int32_t cellAt(juce::Point<int> position) const;
+    ModuleButton *moduleAt(juce::Point<int> position, const ModuleButton *except);
+    void beginDrag(ModuleButton &);
+    void dragTo(ModuleButton &, juce::Point<int> position);
+    void endDrag(ModuleButton &, juce::Point<int> position);
     void sendGain();
     void chooseAsset(bool amp);
     void requestAssets(std::string amp, std::string cab);
@@ -35,8 +57,15 @@ class BesselEditor final : public juce::AudioProcessorEditor, private juce::Time
     BesselProcessor &processor_;
     juce::LookAndFeel_V4 look_;
     juce::Slider gain_;
-    ModuleButton moduleGain_{"GAIN"}, moduleAmp_{"AMP"}, moduleCab_{"CAB"};
-    Module selectedModule_{Module::gain};
+    std::vector<std::unique_ptr<ModuleButton>> modules_;
+    std::string selected_{"g"};
+    // The edit token is captured when a drag starts, so a drop can never edit
+    // a rig that changed underneath the pointer.
+    std::string dragId_;
+    std::optional<NativeEditToken> dragToken_;
+    juce::Point<int> dragAt_;
+    bool dragging_{};
+    juce::TextButton swapPrev_{"< Move"}, swapNext_{"Move >"};
     juce::TextButton setup_{"Global Setup"}, tap_{"Tap"}, tuner_{"Tuner"}, midi_{"MIDI"},
         save_{"Save"}, saveAs_{"Save As"}, library_{"Library..."}, preset_{"Choose library..."};
     juce::TextButton selectAmp_{"Choose NAM..."}, selectCab_{"Choose IR..."},

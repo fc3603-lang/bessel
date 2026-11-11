@@ -74,6 +74,7 @@ if(BUILD_TESTING)
         "${PROJECT_SOURCE_DIR}/tests/desktop/editor_assets_test.cpp"
         "${PROJECT_SOURCE_DIR}/tests/desktop/editor_presets_test.cpp"
         "${PROJECT_SOURCE_DIR}/tests/desktop/editor_routing_test.cpp"
+        "${PROJECT_SOURCE_DIR}/tests/desktop/editor_snapshot_test.cpp"
         "${PROJECT_SOURCE_DIR}/tests/desktop/preset_save_form_test.cpp")
     target_include_directories(bessel_editor_tests PRIVATE "${PROJECT_SOURCE_DIR}/tests")
     target_link_libraries(bessel_editor_tests PRIVATE bessel_standalone_support)

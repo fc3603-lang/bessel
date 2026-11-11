@@ -18,9 +18,34 @@ struct NativeEditToken {
     std::uint64_t owner{}, epoch{}, editEpoch{}, generation{}, requestId{};
     bool operator==(const NativeEditToken &) const = default;
 };
+// One placeable module of the current rig, in signal order. slot is its 4x8
+// grid cell (row * 8 + column) or -1 when it does not fit; presentation only.
+struct EditorNode {
+    std::string instanceId, typeId, assetPath;
+    std::int32_t slot{-1};
+    bool operator==(const EditorNode &) const = default;
+};
+// A graph edit addressed by stable instance IDs, never by screen position.
+struct EditorGraphEdit {
+    enum class Kind {
+        swap,   // Exchange the signal roles and grid cells of first and second.
+        place,  // Move first to the empty grid cell slot; layout only.
+        remove, // Remove first and reconnect its neighbours.
+        insert  // Add a typeId module after first, at slot (or the next free cell).
+    } kind{Kind::swap};
+    std::string first, second;
+    std::int32_t slot{-1};
+    std::string typeId, assetPath; // insert: "amp" (NAM file), "cab" (IR file).
+};
 struct EditorState {
+    // Modules and audio connections of the applied (or configured) rig.
+    std::vector<EditorNode> nodes;
+    std::vector<Connection> connections;
+    std::string inputId, outputId; // Main interface endpoints, drawn beside the grid.
+    // Present only while the shown rig is editable and nothing is pending.
+    std::optional<NativeEditToken> editToken;
     SerialAssetOrder assetOrder{SerialAssetOrder::ampThenCab};
-    std::optional<NativeEditToken> swapToken;
+    std::optional<NativeEditToken> swapToken; // editToken while both amp and cab exist.
     bool prepared{}, supportedGain{}, pending{};
     bool assetEditingAvailable{}, assetLoading{}, namAvailable{}, editorBusy{};
     float requestedGain{1};
@@ -63,6 +88,10 @@ class BesselProcessor final : public juce::AudioProcessor {
     // Non-RT: empty paths remove modules. Accepted means background work only;
     // readEditorState distinguishes loading, queued, configured and applied.
     bool requestEditorAssets(std::string ampPath, std::string cabPath);
+    // Non-RT: accepted means background work only. The token must be the one
+    // shown with the rig being edited; stale or foreign tokens are rejected and
+    // a failed preparation keeps the current sound and order.
+    bool requestEditorGraphEdit(EditorGraphEdit edit, NativeEditToken expected);
     bool requestEditorSwapAssets(NativeEditToken expected);
     bool requestEditorBank(std::string root);
     bool requestEditorSavePreset(std::uint32_t slot, std::string name, PresetSlotToken expected,

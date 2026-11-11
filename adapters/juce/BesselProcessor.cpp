@@ -3,6 +3,7 @@
 #include "HostParameter.hpp"
 #include "HostState.hpp"
 #include "bessel/control/control_runtime.hpp"
+#include "bessel/application/graph_edit.hpp"
 #include "bessel/assets/prepared_assets.hpp"
 #include "bessel/desktop/host_contract.hpp"
 #include <algorithm>
@@ -70,74 +71,67 @@ RigPreset builtin(BusLayout layout) {
     p.controls.hostSlots = {{0, {"g", "gain"}, .53125f}};
     return p;
 }
-RigDocument serialGraph(BusLayout layout, const std::string &ampType, bool cab) {
-    auto graph = builtin(layout).graph;
-    std::vector<std::string> chain{"in", "g"};
-    if (!ampType.empty()) {
-        graph.nodes.push_back({"amp", ampType, layout.mainInputs});
-        chain.push_back("amp");
-    }
-    if (cab) {
-        graph.nodes.push_back({"cab", "cab.ir", layout.mainInputs});
-        chain.push_back("cab");
-    }
-    if (layout.mainInputs != layout.mainOutputs) chain.push_back("convert");
-    chain.push_back("out");
-    graph.connections.clear();
-    for (std::size_t i = 1; i < chain.size(); ++i)
-        graph.connections.push_back({chain[i - 1], "out", chain[i], "in"});
-    return graph;
+bool isAmpType(const std::string &type) {
+    return type == "amp.nam.lstm" || type == "amp.nam.wavenet";
 }
-struct SerialAssets {
+bool needsAsset(const std::string &type) { return isAmpType(type) || type == "cab.ir"; }
+// What the native editor can show and edit: any graph between one main input
+// and one main output whose modules all run at the main input width. The
+// module set, order and wiring are read from the document, never assumed.
+struct RigView {
     bool supported{};
-    std::string ampPath, cabPath;
+    std::string ampPath, cabPath; // Assets of the modules named "amp" / "cab".
+    std::vector<EditorNode> nodes;
+    std::string inputId, outputId;
 };
-SerialAssets inspectSerial(const RigPreset &preset, const ControlDocument &controls,
-                           BusLayout layout) {
-    SerialAssets result;
-    std::string ampType;
-    bool cab = false;
+RigView inspectRig(const RigPreset &preset, const ControlDocument &controls, BusLayout layout) {
+    RigView result;
+    const NodeSpec *input = nullptr, *output = nullptr, *gain = nullptr;
     for (const auto &node : preset.graph.nodes) {
-        if (node.instanceId == "amp") {
-            if (node.typeId != "amp.nam.lstm" && node.typeId != "amp.nam.wavenet") return result;
-            ampType = node.typeId;
-        }
-        if (node.instanceId == "cab") {
-            if (node.typeId != "cab.ir") return result;
-            cab = true;
-        }
+        for (const auto &other : preset.graph.nodes)
+            if (&other != &node && other.instanceId == node.instanceId) return {};
+        if (node.typeId == "utility.input") {
+            if (input || node.channels != layout.mainInputs || node.interfaceChannel != 0) return {};
+            input = &node;
+        } else if (node.typeId == "utility.output") {
+            if (output || node.channels != layout.mainOutputs || node.interfaceChannel != 0) return {};
+            output = &node;
+        } else if (isInfrastructureNode(node)) {
+            if (layout.mainInputs == layout.mainOutputs) return {};
+        } else if (node.channels != layout.mainInputs) return {};
+        if (node.instanceId == "g" && node.typeId == "utility.gain") gain = &node;
     }
-    const auto reference = serialGraph(layout, ampType, cab);
-    if (preset.graph.nodes.size() != reference.nodes.size() ||
-        preset.graph.connections.size() != reference.connections.size()) return result;
-    for (const auto &expected : reference.nodes) {
-        const auto found = std::find_if(preset.graph.nodes.begin(), preset.graph.nodes.end(),
-            [&](const NodeSpec &n) { return n.instanceId == expected.instanceId; });
-        if (found == preset.graph.nodes.end()) return result;
-        auto node = *found;
-        node.layoutSlot = expected.layoutSlot;
-        if (node.instanceId == "g") node.gain = expected.gain;
-        if (node != expected) return result;
-    }
-    for (const auto &connection : reference.connections)
-        if (std::find(preset.graph.connections.begin(), preset.graph.connections.end(), connection) ==
-            preset.graph.connections.end()) return result;
+    if (!input || !output || !gain) return {};
+    result.inputId = input->instanceId;
+    result.outputId = output->instanceId;
+    // Host Slot 001 -> Utility Gain is the editor's only host mapping so far.
     bool gainSlot = false;
     for (const auto &slot : controls.hostSlots) {
         if (!slot.occupied) continue;
         if (slot.slot != 0 || !slot.targetValid || slot.address.instanceId != "g" ||
-            slot.address.parameterId != "gain" || gainSlot) return result;
+            slot.address.parameterId != "gain" || gainSlot) return {};
         gainSlot = true;
     }
-    if (!gainSlot) return result;
-    for (const auto &asset : preset.assets) {
-        if (asset.nodeId == "amp" && !ampType.empty() && result.ampPath.empty())
-            result.ampPath = asset.path;
-        else if (asset.nodeId == "cab" && cab && result.cabPath.empty())
-            result.cabPath = asset.path;
-        else return {};
+    if (!gainSlot) return {};
+    const auto layoutSlots = resolveLayout(preset.graph);
+    for (const auto &id : signalOrder(preset.graph)) {
+        const auto node = std::find_if(preset.graph.nodes.begin(), preset.graph.nodes.end(),
+            [&](const NodeSpec &n) { return n.instanceId == id; });
+        const auto slot = layoutSlots.find(id);
+        result.nodes.push_back({id, node->typeId, {}, slot == layoutSlots.end() ? -1 : slot->second});
     }
-    if ((!ampType.empty() && result.ampPath.empty()) || (cab && result.cabPath.empty())) return {};
+    for (const auto &asset : preset.assets) {
+        const auto node = std::find_if(result.nodes.begin(), result.nodes.end(),
+            [&](const EditorNode &n) { return n.instanceId == asset.nodeId; });
+        if (node == result.nodes.end() || !needsAsset(node->typeId) || !node->assetPath.empty() ||
+            asset.path.empty()) return {};
+        node->assetPath = asset.path;
+    }
+    for (const auto &node : result.nodes) {
+        if (needsAsset(node.typeId) && node.assetPath.empty()) return {};
+        if (node.instanceId == "amp" && isAmpType(node.typeId)) result.ampPath = node.assetPath;
+        if (node.instanceId == "cab" && node.typeId == "cab.ir") result.cabPath = node.assetPath;
+    }
     result.supported = true;
     return result;
 }
@@ -153,7 +147,7 @@ std::optional<BusLayout> nativeLayout(const RigPreset &preset) {
         if (node.instanceId == "out") { layout.mainOutputs = node.channels; output = true; }
     }
     if (!input || !output || !isSupported(layout) || !nativeControls(preset.controls) ||
-        !inspectSerial(preset, preset.controls, layout).supported) return {};
+        !inspectRig(preset, preset.controls, layout).supported) return {};
     return layout;
 }
 struct SelectedAsset {
@@ -250,6 +244,55 @@ void checkInterfaces(const RigPreset &preset, BusLayout layout) {
         throw std::runtime_error(
             "Rig requires explicit available input and all main output interfaces");
 }
+NodeSpec *findNode(RigPreset &preset, std::string_view id) {
+    const auto it = std::find_if(preset.graph.nodes.begin(), preset.graph.nodes.end(),
+                                 [&](const NodeSpec &n) { return n.instanceId == id; });
+    return it == preset.graph.nodes.end() ? nullptr : &*it;
+}
+void adopt(CodecResult<RigPreset> edited, RigPreset &candidate) {
+    if (!edited) throw std::runtime_error(diagnostic(edited.diagnostics));
+    candidate = std::move(*edited.value);
+}
+// The single audio connection leaving a module: where a new module is inserted.
+Connection outgoingEdge(const RigPreset &preset, std::string_view id) {
+    const Connection *found = nullptr;
+    for (const auto &c : preset.graph.connections)
+        if (c.sourceId == id && c.kind == PortKind::audio) {
+            if (found) throw std::runtime_error("Module feeds several paths; choose a connection");
+            found = &c;
+        }
+    if (!found) throw std::runtime_error("Module is not connected to a following stage");
+    return *found;
+}
+void insertAsset(RigPreset &candidate, std::string id, bool amp, const std::string &path,
+                 std::string_view after, std::int32_t slot, std::uint32_t channels) {
+    auto selected = readSelectedAsset(path, id.c_str());
+    NodeSpec node{id, amp ? ampTypeOf(selected.bytes) : std::string("cab.ir"), channels};
+    node.layoutSlot = slot;
+    adopt(insertNodeOnEdge(candidate, std::move(node), outgoingEdge(candidate, after),
+                           std::move(selected.reference)), candidate);
+}
+// File picker contract for the modules named "amp" / "cab": an empty path
+// removes the module, a path on an existing module replaces its file in place
+// (its position in the chain is kept), otherwise the module is added after
+// Gain (amp) or after the amp (cab).
+void applyNamedAsset(RigPreset &candidate, const char *id, bool amp, const std::string &path,
+                     std::uint32_t channels) {
+    auto *node = findNode(candidate, id);
+    if (path.empty()) {
+        if (node) adopt(removeNodeBridging(candidate, id), candidate);
+        return;
+    }
+    if (!node) {
+        insertAsset(candidate, id, amp, path, !amp && findNode(candidate, "amp") ? "amp" : "g", -1,
+                    channels);
+        return;
+    }
+    auto selected = readSelectedAsset(path, id);
+    node->typeId = amp ? ampTypeOf(selected.bytes) : std::string("cab.ir");
+    std::erase_if(candidate.assets, [&](const AssetReference &a) { return a.nodeId == id; });
+    candidate.assets.push_back(std::move(selected.reference));
+}
 } // namespace
 struct BesselProcessor::Impl {
     // One audio writer; lifecycle resets require the same stopped/joined contract
@@ -340,6 +383,95 @@ struct BesselProcessor::Impl {
     BusLayout layout;
     HostClock clock;
     std::uint64_t revision{};
+    std::uint64_t editEpoch{}; // Guarded by mutex; advances with every accepted rig change.
+
+    NativeEditToken editToken() const {
+        return {saveSnapshotOwner, soundEpoch.load(), editEpoch,
+                engine ? engine->readApplied().generation : 0, latest.requestId};
+    }
+    // Caller holds assetLifecycle and mutex and has verified an editable,
+    // settled rig. prepare runs on the owned worker without any lock (file
+    // reads, pure graph commands); publication then linearizes under mutex.
+    bool startGraphJob(BusLayout buses, const EditorState &shown, RigPreset candidate,
+                       std::string ampPath, std::string cabPath, bool loadsAssets,
+                       std::function<void(RigPreset &)> prepare) {
+        if (assetWorker.joinable()) assetWorker.join();
+        const auto epoch = assetEpoch.fetch_add(1) + 1;
+        assetLoading.store(loadsAssets);
+        editorBusy.store(true); editorJob = EditorJob::assets;
+        requestedAmpPath = ampPath;
+        requestedCabPath = cabPath;
+        error.clear();
+        {
+            std::lock_guard cache(editorCacheMutex);
+            editorCache = shown;
+            editorCache.error.clear();
+            editorCache.requestedAmpPath = std::move(ampPath);
+            editorCache.requestedCabPath = std::move(cabPath);
+            editorCache.assetLoading = loadsAssets;
+            editorCache.editorBusy = true;
+            editorCache.supportedGain = false;
+            editorCache.assetEditingAvailable = false;
+            editorCache.editToken.reset();
+            editorCache.swapToken.reset();
+        }
+        const auto finish = [this] {
+            assetLoading.store(false);
+            editorBusy.store(false); editorJob = EditorJob::none;
+        };
+        try {
+            assetWorker = std::thread([this, epoch, buses, finish, candidate = std::move(candidate),
+                                       prepare = std::move(prepare)]() mutable {
+                try {
+                    prepare(candidate);
+                    std::sort(candidate.assets.begin(), candidate.assets.end(),
+                              [](const AssetReference &a, const AssetReference &b) {
+                                  return a.nodeId < b.nodeId;
+                              });
+                    candidate.modules.clear();
+                    std::lock_guard commit(mutex);
+                    if (assetEpoch.load() != epoch) return;
+                    if (!engine) {
+                        layout = buses;
+                        spec = {48000, 128, 4};
+                    }
+                    HostState state{std::move(candidate), values()};
+                    const auto mode = engine ? RigLoadMode::sameRigEdit : RigLoadMode::replaceRig;
+                    preflight(state, mode, false);
+                    if (assetEpoch.load() != epoch) return;
+                    if (engine) {
+                        // Existing publication linearizes under mutex. A host restore
+                        // waiting for this mutex commits later and owns final state.
+                        const auto result = publish(state, mode, false, false);
+                        if (result.outcome == RequestOutcome::accepted) {
+                            custom = true;
+                            explicitRestore = {};
+                            pickerLayout = buses;
+                            ++editEpoch;
+                        }
+                    } else {
+                        configured = std::move(state);
+                        custom = true;
+                        pickerLayout = buses;
+                        ++editEpoch;
+                        error.clear();
+                    }
+                    finish();
+                } catch (const std::exception &failure) {
+                    std::lock_guard failed(mutex);
+                    if (assetEpoch.load() == epoch) { error = failure.what(); finish(); }
+                } catch (...) {
+                    std::lock_guard failed(mutex);
+                    if (assetEpoch.load() == epoch) { error = "Unknown rig edit error"; finish(); }
+                }
+            });
+            return true;
+        } catch (const std::exception &failure) {
+            finish();
+            error = failure.what();
+            return false;
+        }
+    }
 
     DeviceProfile profile() const {
         DeviceProfile p;
@@ -455,8 +587,8 @@ struct BesselProcessor::Impl {
                     slot.normalizedValue = parameters[slot.slot]->getValue();
         }
         if (!nativeControls(captured.preset.controls) ||
-            !inspectSerial(captured.preset, captured.preset.controls, buses).supported)
-            return fail("editor.unsupported", "Native presets require the canonical chain and only Host Slot 001 Gain, without Scenes, macros or Stomps");
+            !inspectRig(captured.preset, captured.preset.controls, buses).supported)
+            return fail("editor.unsupported", "Native presets require a main input/output rig with only Host Slot 001 Gain, without Scenes, macros or Stomps");
         if (parameters[0]->snapshot() != captured.token.hostWord)
             return fail("editor.busy", "Gain changed during the save snapshot; retry saving");
         auto normalized = validatePreset(captured.preset);
@@ -585,10 +717,10 @@ struct BesselProcessor::Impl {
         if (engine) {
             const auto frame = engine->readDawState();
             return frame && nativeControls(frame->applied.document) &&
-                inspectSerial(frame->committed, frame->applied.document, buses).supported;
+                inspectRig(frame->committed, frame->applied.document, buses).supported;
         }
         return nativeControls(controlsOf(configured)) &&
-            inspectSerial(presetOf(configured), controlsOf(configured), buses).supported;
+            inspectRig(presetOf(configured), controlsOf(configured), buses).supported;
     }
     HostState saved() const {
         HostState result = configured;
@@ -605,6 +737,14 @@ struct BesselProcessor::Impl {
             }
         }
         result.hostValues = values();
+        // An unprepared rig has no applied control frame: its preset is the only
+        // carrier of mapped values, so it must hold the latest host values or a
+        // new instance would start from the stale ones.
+        if (!engine)
+            if (auto *preset = std::get_if<RigPreset>(&result.core))
+                for (auto &slot : preset->controls.hostSlots)
+                    if (slot.occupied && slot.slot < hostSlotCount)
+                        slot.normalizedValue = result.hostValues[slot.slot];
         return result;
     }
     HostState lifecycleState() const {
@@ -744,14 +884,13 @@ void BesselProcessor::prepareToPlay(double rate, int block) {
                 x.configured.core = builtin(x.layout);
         } else if (x.pickerLayout) {
             auto &preset = presetOf(x.configured);
-            const auto owned = inspectSerial(preset, preset.controls, *x.pickerLayout);
-            if (owned.supported) {
-                std::string ampType;
-                for (const auto &node : preset.graph.nodes)
-                    if (node.instanceId == "amp") ampType = node.typeId;
-                auto graph = serialGraph(x.layout, ampType, !owned.cabPath.empty());
-                graph.rigId = preset.graph.rigId;
-                preset.graph = std::move(graph);
+            // Follow the renegotiated buses without rebuilding: module order,
+            // wiring and grid cells of the edited rig are retained.
+            auto adapted = inspectRig(preset, preset.controls, *x.pickerLayout).supported
+                ? adaptMainBus(preset, x.layout.mainInputs, x.layout.mainOutputs)
+                : CodecResult<RigPreset>{};
+            if (adapted) {
+                preset.graph = std::move(adapted.value->graph);
                 preset.modules.clear();
                 x.pickerLayout = x.layout;
             } else x.pickerLayout.reset();
@@ -980,11 +1119,12 @@ void BesselProcessor::setStateInformation(const void *bytes, int size) {
                 x.consumed[i] = static_cast<std::uint32_t>(before >> 32);
             }
         x.configured = std::move(*decoded.value);
+        ++x.editEpoch;
         x.custom = true;
         x.pickerLayout.reset();
         x.clearBankBinding();
         x.presetStatus = "Current host sound is not linked to a bank preset";
-        const auto requested = inspectSerial(presetOf(x.configured), controlsOf(x.configured), x.layout);
+        const auto requested = inspectRig(presetOf(x.configured), controlsOf(x.configured), x.layout);
         x.requestedAmpPath = requested.ampPath;
         x.requestedCabPath = requested.cabPath;
         x.error.clear();
@@ -1020,6 +1160,8 @@ EditorState BesselProcessor::readEditorState() const {
         state.requestedGain = x.parameters[0]->getValue() * 32.f - 16.f;
         state.supportedGain = false;
         state.assetEditingAvailable = false;
+        state.editToken.reset();
+        state.swapToken.reset();
         state.assetLoading = x.assetLoading.load();
         state.editorBusy = x.editorBusy.load();
         state.pending = true;
@@ -1041,14 +1183,29 @@ EditorState BesselProcessor::readEditorState() const {
     state.namAvailable = BESSEL_ENABLE_NAM;
     const auto &preset = applied ? applied->committed : presetOf(x.configured);
     const auto &controls = applied ? applied->applied.document : preset.controls;
-    const auto serial = inspectSerial(preset, controls, layoutOf(getBusesLayout()));
+    auto serial = inspectRig(preset, controls, layoutOf(getBusesLayout()));
     state.rigName = preset.graph.rigId;
     state.ampPath = serial.ampPath;
     state.cabPath = serial.cabPath;
+    bool ampSeen = false, cabSeen = false;
+    for (const auto &node : serial.nodes) {
+        if (node.instanceId == "amp") ampSeen = true;
+        if (node.instanceId == "cab") { cabSeen = true; if (!ampSeen) state.assetOrder = SerialAssetOrder::cabThenAmp; }
+    }
+    state.nodes = std::move(serial.nodes);
+    if (serial.supported) {
+        state.connections = preset.graph.connections;
+        state.inputId = serial.inputId;
+        state.outputId = serial.outputId;
+    }
     state.requestedAmpPath = state.assetLoading || state.pending ? x.requestedAmpPath : state.ampPath;
     state.requestedCabPath = state.assetLoading || state.pending ? x.requestedCabPath : state.cabPath;
     state.supportedGain = serial.supported && !state.pending && !state.assetLoading;
     state.assetEditingAvailable = state.supportedGain && !state.editorBusy;
+    if (state.assetEditingAvailable) {
+        state.editToken = x.editToken();
+        if (ampSeen && cabSeen) state.swapToken = state.editToken;
+    }
     state.bankRoot = x.bankRoot; state.bank = x.bank;
     state.activePresetSlot = x.activePresetSlot; state.activePresetToken = x.activePresetToken;
     state.activePresetName = x.activePresetName; state.presetStatus = x.presetStatus;
@@ -1071,108 +1228,74 @@ bool BesselProcessor::requestEditorAssets(std::string ampPath, std::string cabPa
     if (!lifecycle.owns_lock()) return false;
     std::unique_lock lock(x.mutex, std::try_to_lock);
     if (!lock.owns_lock() || x.editorBusy.load()) return false;
-    const auto active = x.engine ? x.engine->readApplied() : AppliedSnapshot{};
+    const auto buses = layoutOf(getBusesLayout());
     auto applied = x.engine ? x.engine->readDawState() : std::nullopt;
-    const bool pending = x.gate.load(std::memory_order_acquire) != 0 ||
-        (x.engine && (active.ticket != x.latest || !applied ||
-                     applied->applied.generation != active.generation));
     const auto &preset = applied ? applied->committed : presetOf(x.configured);
     const auto &controls = applied ? applied->applied.document : preset.controls;
-    const auto layout = layoutOf(getBusesLayout());
-    if (pending || !inspectSerial(preset, controls, layout).supported) return false;
+    if (x.graphPending() || !inspectRig(preset, controls, buses).supported) return false;
     if (!ampPath.empty() && !BESSEL_ENABLE_NAM) {
         x.error = "NAM support is not available in this build";
         return false;
     }
-    if (x.assetWorker.joinable()) x.assetWorker.join();
-    const auto epoch = x.assetEpoch.fetch_add(1) + 1;
-    x.assetLoading.store(true);
-    x.editorBusy.store(true); x.editorJob = Impl::EditorJob::assets;
-    x.requestedAmpPath = ampPath;
-    x.requestedCabPath = cabPath;
-    x.error.clear();
-    {
-        std::lock_guard cache(x.editorCacheMutex);
-        x.editorCache = shown;
-        x.editorCache.error.clear();
-        x.editorCache.requestedAmpPath = ampPath;
-        x.editorCache.requestedCabPath = cabPath;
-        x.editorCache.assetLoading = true;
-        x.editorCache.editorBusy = true;
-        x.editorCache.supportedGain = false;
-        x.editorCache.assetEditingAvailable = false;
-    }
-    try {
-        x.assetWorker = std::thread([&x, epoch, layout, candidate = preset,
-                                    ampPath = std::move(ampPath), cabPath = std::move(cabPath)]() mutable {
-            try {
-                std::string ampType;
-                candidate.assets.clear();
-                if (!ampPath.empty()) {
-                    auto amp = readSelectedAsset(ampPath, "amp");
-                    ampType = ampTypeOf(amp.bytes);
-                    candidate.assets.push_back(std::move(amp.reference));
-                }
-                if (!cabPath.empty()) {
-                    auto cab = readSelectedAsset(cabPath, "cab");
-                    candidate.assets.push_back(std::move(cab.reference));
-                }
-                auto graph = serialGraph(layout, ampType, !cabPath.empty());
-                graph.rigId = candidate.graph.rigId;
-                candidate.graph = std::move(graph);
-                candidate.modules.clear();
-                std::lock_guard commit(x.mutex);
-                if (x.assetEpoch.load() != epoch) return;
-                if (!x.engine) {
-                    x.layout = layout;
-                    x.spec = {48000, 128, 4};
-                }
-                HostState state{std::move(candidate), x.values()};
-                const auto mode = x.engine ? RigLoadMode::sameRigEdit : RigLoadMode::replaceRig;
-                x.preflight(state, mode, false);
-                if (x.assetEpoch.load() != epoch) return;
-                if (x.engine) {
-                    // Existing publication linearizes under mutex. A host restore
-                    // waiting for this mutex commits later and owns final state.
-                    const auto result = x.publish(state, mode, false, false);
-                    if (result.outcome == RequestOutcome::accepted) {
-                        x.custom = true;
-                        x.explicitRestore = {};
-                        x.pickerLayout = layout;
-                    }
-                } else {
-                    x.configured = std::move(state);
-                    x.custom = true;
-                    x.pickerLayout = layout;
-                    x.error.clear();
-                }
-                x.assetLoading.store(false);
-                x.editorBusy.store(false); x.editorJob = Impl::EditorJob::none;
-            } catch (const std::exception &error) {
-                std::lock_guard failed(x.mutex);
-                if (x.assetEpoch.load() == epoch) {
-                    x.error = error.what();
-                    x.assetLoading.store(false);
-                    x.editorBusy.store(false); x.editorJob = Impl::EditorJob::none;
-                }
-            } catch (...) {
-                std::lock_guard failed(x.mutex);
-                if (x.assetEpoch.load() == epoch) {
-                    x.error = "Unknown asset preparation error";
-                    x.assetLoading.store(false);
-                    x.editorBusy.store(false); x.editorJob = Impl::EditorJob::none;
-                }
-            }
+    return x.startGraphJob(buses, shown, preset, ampPath, cabPath, true,
+        [ampPath, cabPath, channels = buses.mainInputs](RigPreset &candidate) {
+            applyNamedAsset(candidate, "amp", true, ampPath, channels);
+            applyNamedAsset(candidate, "cab", false, cabPath, channels);
         });
-        return true;
-    } catch (const std::exception &error) {
-        x.assetLoading.store(false);
-        x.editorBusy.store(false); x.editorJob = Impl::EditorJob::none;
-        x.error = error.what();
+}
+bool BesselProcessor::requestEditorGraphEdit(EditorGraphEdit edit, NativeEditToken expected) {
+    const auto shown = readEditorState();
+    auto &x = *impl_;
+    std::unique_lock lifecycle(x.assetLifecycle, std::try_to_lock);
+    if (!lifecycle.owns_lock()) return false;
+    std::unique_lock lock(x.mutex, std::try_to_lock);
+    if (!lock.owns_lock() || x.editorBusy.load()) return false;
+    const auto buses = layoutOf(getBusesLayout());
+    auto applied = x.engine ? x.engine->readDawState() : std::nullopt;
+    const auto &preset = applied ? applied->committed : presetOf(x.configured);
+    const auto &controls = applied ? applied->applied.document : preset.controls;
+    // The edit must target exactly the rig the caller was shown: a newer host
+    // restore, preset, edit or lifecycle change invalidates its token.
+    if (x.graphPending() || !inspectRig(preset, controls, buses).supported ||
+        expected != x.editToken()) return false;
+    using Kind = EditorGraphEdit::Kind;
+    if (edit.kind == Kind::insert) {
+        const bool amp = edit.typeId == "amp";
+        if ((!amp && edit.typeId != "cab") || edit.assetPath.empty() ||
+            std::none_of(preset.graph.nodes.begin(), preset.graph.nodes.end(),
+                         [&](const NodeSpec &n) { return n.instanceId == edit.first; })) {
+            x.error = "Choose a NAM or IR file and the module to insert after";
+            return false;
+        }
+        if (amp && !BESSEL_ENABLE_NAM) {
+            x.error = "NAM support is not available in this build";
+            return false;
+        }
+        return x.startGraphJob(buses, shown, preset, shown.ampPath, shown.cabPath, true,
+            [edit = std::move(edit), amp, channels = buses.mainInputs](RigPreset &candidate) {
+                insertAsset(candidate, freshInstanceId(candidate.graph, amp ? "amp" : "cab"), amp,
+                            edit.assetPath, edit.first, edit.slot, channels);
+            });
+    }
+    // Pure structural edits are decided now, so an impossible request is
+    // refused immediately; only compilation and publication run in background.
+    auto edited = edit.kind == Kind::swap ? swapNodes(preset, edit.first, edit.second)
+                : edit.kind == Kind::place ? placeNode(preset, edit.first, edit.slot)
+                : removeNodeBridging(preset, edit.first);
+    if (!edited) {
+        x.error = diagnostic(edited.diagnostics);
         return false;
     }
+    if (edit.kind == Kind::remove && edit.first == "g") {
+        x.error = "Utility Gain carries Host Slot 001 and cannot be removed";
+        return false;
+    }
+    return x.startGraphJob(buses, shown, std::move(*edited.value), shown.ampPath, shown.cabPath,
+                           false, [](RigPreset &) {});
 }
-bool BesselProcessor::requestEditorSwapAssets(NativeEditToken) { return false; }
+bool BesselProcessor::requestEditorSwapAssets(NativeEditToken expected) {
+    return requestEditorGraphEdit({EditorGraphEdit::Kind::swap, "amp", "cab", -1, {}, {}}, expected);
+}
 CodecResult<RigPreset> BesselProcessor::snapshotEditorPresetForSave() const {
     auto &x = *impl_;
     std::unique_lock lock(x.mutex, std::try_to_lock);
@@ -1249,7 +1372,7 @@ bool BesselProcessor::requestEditorLoadPreset(std::uint32_t slot, PresetSlotToke
     if (!lock.owns_lock() || x.editorBusy.load()) return false;
     const auto buses = layoutOf(getBusesLayout());
     if (!x.bank || x.bankRoot.empty() || slot >= presetBankSlotCount || !x.nativeCurrent(buses)) {
-        x.error = x.presetStatus = "Native preset recall requires a ready canonical Gain chain and library";
+        x.error = x.presetStatus = "Native preset recall requires a ready editable rig and library";
         return false;
     }
     const auto baseline = x.parameterWords();
@@ -1261,18 +1384,17 @@ bool BesselProcessor::requestEditorLoadPreset(std::uint32_t slot, PresetSlotToke
             auto loaded = library.readSlot(slot, expected);
             if (!loaded) throw std::runtime_error(diagnostic(loaded.diagnostics));
             if (!nativeLayout(loaded.value->preset))
-                throw std::runtime_error("Native presets require the canonical Gain chain without Scenes, macros or Stomps");
+                throw std::runtime_error("Native presets require a main input/output Gain rig without Scenes, macros or Stomps");
             auto refreshed = library.refresh();
             if (!refreshed) throw std::runtime_error(diagnostic(refreshed.diagnostics));
             auto snapshot = std::make_shared<const PresetBankSnapshot>(std::move(*refreshed.value));
             auto preset = std::move(loaded.value->preset);
-            std::string ampType;
-            for (const auto &node : preset.graph.nodes)
-                if (node.instanceId == "amp") ampType = node.typeId;
             const auto sourceLayout = *nativeLayout(preset);
-            const auto assets = inspectSerial(preset, preset.controls, sourceLayout);
-            auto graph = serialGraph(buses, ampType, !assets.cabPath.empty());
-            graph.rigId = preset.graph.rigId; preset.graph = std::move(graph); preset.modules.clear();
+            const auto assets = inspectRig(preset, preset.controls, sourceLayout);
+            // Recall onto the current buses keeping the saved order and wiring.
+            auto adapted = adaptMainBus(preset, buses.mainInputs, buses.mainOutputs);
+            if (!adapted) throw std::runtime_error(diagnostic(adapted.diagnostics));
+            preset.graph = std::move(adapted.value->graph); preset.modules.clear();
             std::lock_guard commit(x.mutex);
             if (x.assetEpoch.load() != epoch || x.bankRoot != root) return;
             x.bank = std::move(snapshot);
@@ -1310,7 +1432,7 @@ bool BesselProcessor::requestEditorLoadPreset(std::uint32_t slot, PresetSlotToke
                 x.presetStatus = "Loaded " + std::to_string(slot + 1) + ": " + binding.name +
                     " (configured; waiting for audio)";
             }
-            x.custom = true; x.pickerLayout = buses; x.error.clear();
+            x.custom = true; x.pickerLayout = buses; x.error.clear(); ++x.editEpoch;
             x.requestedAmpPath = assets.ampPath; x.requestedCabPath = assets.cabPath;
         });
 }
@@ -1326,12 +1448,13 @@ BeginResult BesselProcessor::loadPreset(RigPreset preset, RigLoadMode mode, bool
         x.preflight(state, mode, adopt);
         auto result = x.publish(state, mode, adopt, false);
         if (result.outcome == RequestOutcome::accepted) {
+            ++x.editEpoch;
             x.custom = true;
             x.explicitRestore = {};
             x.pickerLayout.reset();
             x.clearBankBinding();
             x.presetStatus = "Imported sound is not linked to a bank preset";
-            const auto requested = inspectSerial(presetOf(state), controlsOf(state), x.layout);
+            const auto requested = inspectRig(presetOf(state), controlsOf(state), x.layout);
             x.requestedAmpPath = requested.ampPath;
             x.requestedCabPath = requested.cabPath;
         }

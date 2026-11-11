@@ -11,6 +11,7 @@ namespace bessel {
 struct ParameterValue {
     ParameterAddress address;
     float value{};
+    friend bool operator==(const ParameterValue &, const ParameterValue &) = default;
 };
 enum class TakeoverPolicy { immediate, pickup, hold };
 enum class ControlSource { base, scene, physical, host, stomp };
@@ -18,21 +19,25 @@ enum class TakeoverState { inactive, waiting, acquired, offline, hostSuspended }
 struct BindingTarget {
     ParameterAddress address;
     float minimum{}, maximum{1}, curveExponent{1};
+    friend bool operator==(const BindingTarget &, const BindingTarget &) = default;
 };
 struct MacroDefinition {
     std::string id;
     std::vector<BindingTarget> targets;
+    friend bool operator==(const MacroDefinition &, const MacroDefinition &) = default;
 };
 struct ControlBinding {
     std::string id, sourceId;
     BindingTarget target;
     std::string macroId; // Nonempty expands the macro instead of target.
     TakeoverPolicy takeover{TakeoverPolicy::pickup};
+    friend bool operator==(const ControlBinding &, const ControlBinding &) = default;
 };
 struct SceneDefinition {
     std::string id;
     std::vector<ParameterValue> values;
     std::vector<ControlBinding> bindings;
+    friend bool operator==(const SceneDefinition &, const SceneDefinition &) = default;
 };
 struct HostSlot {
     std::uint32_t slot{};
@@ -40,11 +45,13 @@ struct HostSlot {
     float normalizedValue{};
     bool occupied{true};
     bool targetValid{true}; // Sticky invalid mapping; explicit release/rebind restores validity.
+    friend bool operator==(const HostSlot &, const HostSlot &) = default;
 };
 struct StompDefinition {
     std::string id;
     std::vector<ParameterValue> onValues; // Temporary discrete bypass actions.
     bool momentary{};
+    friend bool operator==(const StompDefinition &, const StompDefinition &) = default;
 };
 struct ControlDocument {
     std::vector<ParameterValue> baseValues;
@@ -53,14 +60,17 @@ struct ControlDocument {
     std::vector<MacroDefinition> macros;
     std::vector<HostSlot> hostSlots;
     std::vector<StompDefinition> stomps;
+    friend bool operator==(const ControlDocument &, const ControlDocument &) = default;
 };
 struct ModuleIdentity {
     std::string instanceId, typeId;
     std::uint32_t algorithmVersion{1}, parameterSchemaVersion{1};
     std::string qualityProfile{"standard"};
+    friend bool operator==(const ModuleIdentity &, const ModuleIdentity &) = default;
 };
 struct AssetReference {
     std::string nodeId, path, sha256;
+    friend bool operator==(const AssetReference &, const AssetReference &) = default;
 };
 struct RigPreset {
     std::uint32_t schemaVersion{1};

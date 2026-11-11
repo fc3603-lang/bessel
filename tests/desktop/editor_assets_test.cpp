@@ -81,15 +81,35 @@ BESSEL_TEST(editor_assets_live_cab_migrates_gain_pending_and_bad_file_keeps_voic
     auto wrong=makeIr(d,"wrong-rate.wav",96000);CHECK(p.requestEditorAssets("",wrong));waitLoader(p);CHECK(!p.lastError().empty());audio(p,buffer);expect(buffer,.25f);
     CHECK(p.requestEditorAssets("",""));waitLoader(p);audio(p,buffer);audio(p,buffer);expect(buffer,.5f);CHECK(p.readEditorState().cabPath.empty());
 }
-BESSEL_TEST(editor_assets_reject_noncanonical_graph_or_other_host_slot,"editor_assets") {
+// The editor follows the document: a rig with an extra module stays editable
+// and keeps that module where it is. Only a foreign Host Slot map is refused.
+BESSEL_TEST(editor_assets_keep_extra_modules_and_reject_other_host_slot,"editor_assets") {
     AssetsDirectory d;auto ir=makeIr(d);
-    for(int variant:{0,1,2}) {
+    for(int variant:{1,2}) {
         auto rig=simpleRig();
-        if(variant==0){rig.graph.nodes.push_back({"h","utility.gain",2});rig.graph.connections={{"in","out","g","in"},{"g","out","h","in"},{"h","out","out","in"}};}
         if(variant==1)rig.controls.hostSlots[0].address.parameterId="bypass";
         if(variant==2)rig.controls.hostSlots.push_back({1,{"g","bypass"},0});
         BesselProcessor p;restore(p,HostState{rig});CHECK(p.lastError().empty());CHECK(!p.readEditorState().assetEditingAvailable);CHECK(!p.requestEditorAssets("",ir));
+        CHECK(!p.readEditorState().editToken);CHECK(p.readEditorState().nodes.empty()||!p.readEditorState().supportedGain);
     }
+    auto rig=simpleRig();
+    rig.graph.nodes.push_back({"h","utility.gain",2});rig.graph.nodes.back().gain=.5f;
+    rig.graph.connections={{"in","out","g","in"},{"g","out","h","in"},{"h","out","out","in"}};
+    BesselProcessor p;restore(p,HostState{rig});CHECK(p.lastError().empty());
+    auto state=p.readEditorState();CHECK(state.assetEditingAvailable && state.editToken);
+    CHECK(state.nodes.size()==2 && state.nodes[0].instanceId=="g" && state.nodes[1].instanceId=="h");
+    CHECK(state.nodes[0].slot==1 && state.nodes[1].slot==3);
+    CHECK(p.requestEditorAssets("",ir));waitLoader(p);CHECK(p.lastError().empty());
+    state=p.readEditorState();CHECK(state.cabPath==ir);
+    CHECK(state.nodes.size()==3 && state.nodes[0].instanceId=="g" && state.nodes[1].instanceId=="cab" && state.nodes[2].instanceId=="h");
+    CHECK(state.nodes[1].typeId=="cab.ir" && state.nodes[1].assetPath==ir);
+    // g keeps cell 2 and h cell 4; the new module takes the next free cell.
+    CHECK(state.nodes[0].slot==1 && state.nodes[2].slot==3 && state.nodes[1].slot==4);
+    p.prepareToPlay(48000,128);CHECK(p.lastError().empty());
+    juce::AudioBuffer<float> buffer(2,128);audio(p,buffer);audio(p,buffer);
+    expect(buffer,.25f*.5f*.5f); // Gain 1 x, half IR, then the retained 0.5 x module.
+    CHECK(p.requestEditorAssets("",""));waitLoader(p);audio(p,buffer);audio(p,buffer);expect(buffer,.125f);
+    state=p.readEditorState();CHECK(state.nodes.size()==2 && state.nodes[1].instanceId=="h");
 }
 BESSEL_TEST(editor_assets_picker_owned_layout_adapts_but_host_restored_rig_is_explicit,"editor_assets") {
     AssetsDirectory d;auto ir=makeIr(d);BesselProcessor p;
