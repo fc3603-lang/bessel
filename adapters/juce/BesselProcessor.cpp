@@ -5,6 +5,7 @@
 #include "bessel/control/control_runtime.hpp"
 #include "bessel/application/graph_edit.hpp"
 #include "bessel/assets/prepared_assets.hpp"
+#include "bessel/modules/effects.hpp"
 #include "bessel/desktop/host_contract.hpp"
 #include <algorithm>
 #include <array>
@@ -75,6 +76,19 @@ bool isAmpType(const std::string &type) {
     return type == "amp.nam.lstm" || type == "amp.nam.wavenet";
 }
 bool needsAsset(const std::string &type) { return isAmpType(type) || type == "cab.ir"; }
+// Parameters the editor edits directly. Utility Gain "g" is driven by Host
+// Slot 001 instead, so it exposes none here.
+std::vector<ParameterDefinition> editableParameters(const NodeSpec &node) {
+    if (node.typeId == "utility.gain")
+        return node.instanceId == "g" ? std::vector<ParameterDefinition>{}
+            : std::vector<ParameterDefinition>{{"gain", "linear", -16, 16, 1, 1, 64, false},
+                                               {"bypass", "boolean", 0, 1, 0, 1, 0, true}};
+    return effectParameters(node.typeId);
+}
+bool acceptsValue(const ParameterDefinition &definition, float value) {
+    return std::isfinite(value) && value >= definition.minimum && value <= definition.maximum &&
+           (!definition.discrete || std::floor(value) == value);
+}
 // What the native editor can show and edit: any graph between one main input
 // and one main output whose modules all run at the main input width. The
 // module set, order and wiring are read from the document, never assumed.
@@ -118,7 +132,20 @@ RigView inspectRig(const RigPreset &preset, const ControlDocument &controls, Bus
         const auto node = std::find_if(preset.graph.nodes.begin(), preset.graph.nodes.end(),
             [&](const NodeSpec &n) { return n.instanceId == id; });
         const auto slot = layoutSlots.find(id);
-        result.nodes.push_back({id, node->typeId, {}, slot == layoutSlots.end() ? -1 : slot->second});
+        EditorNode shown{id, node->typeId, {}, slot == layoutSlots.end() ? -1 : slot->second, {}};
+        for (const auto &definition : editableParameters(*node)) {
+            // Base value: the document's, else the module default (a Gain
+            // module's default is the gain stored on its node).
+            float value = node->typeId == "utility.gain" && definition.id == "gain" ? node->gain
+                                                                                     : definition.defaultValue;
+            for (const auto &base : controls.baseValues)
+                if (base.address.instanceId == id && base.address.parameterId == definition.id)
+                    value = base.value;
+            shown.parameters.push_back({definition.id, definition.unit, definition.minimum,
+                                        definition.maximum, definition.defaultValue, value,
+                                        definition.discrete});
+        }
+        result.nodes.push_back(std::move(shown));
     }
     for (const auto &asset : preset.assets) {
         const auto node = std::find_if(result.nodes.begin(), result.nodes.end(),
@@ -384,6 +411,31 @@ struct BesselProcessor::Impl {
     HostClock clock;
     std::uint64_t revision{};
     std::uint64_t editEpoch{}; // Guarded by mutex; advances with every accepted rig change.
+    // Latest requested value per target that the bounded control queue has not
+    // accepted yet. Guarded by mutex; dropped whenever the rig is replaced.
+    std::vector<ParameterValue> parameterBacklog;
+    std::uint64_t controlSequence{};
+    // Caller holds mutex. Posts as much of the backlog as the engine accepts.
+    void flushParameters() {
+        if (!engine || parameterBacklog.empty() || graphPending()) return;
+        engine->collectControlReceipts();
+        const auto frame = engine->readDawState();
+        if (!frame) return;
+        controlSequence = std::max(controlSequence, frame->applied.lastSequence);
+        while (!parameterBacklog.empty()) {
+            ControlCommand command;
+            command.generation = frame->applied.generation;
+            command.sequence = controlSequence + 1;
+            command.kind = ControlCommandKind::manual;
+            command.address = parameterBacklog.front().address;
+            command.value = parameterBacklog.front().value;
+            const auto posted = engine->postControl(std::move(command));
+            if (posted.outcome == ControlOutcome::busy) return; // Retried on the next read.
+            if (posted.outcome == ControlOutcome::accepted) ++controlSequence;
+            // Rejected: the target vanished or is owned elsewhere; do not retry.
+            parameterBacklog.erase(parameterBacklog.begin());
+        }
+    }
 
     NativeEditToken editToken() const {
         return {saveSnapshotOwner, soundEpoch.load(), editEpoch,
@@ -492,6 +544,8 @@ struct BesselProcessor::Impl {
         gate.store(0, std::memory_order_release);
         explicitRestore = {};
         pendingBankBinding.reset();
+        parameterBacklog.clear();
+        controlSequence = 0;
         clearMeters();
     }
     HostValues values() const {
@@ -1169,6 +1223,7 @@ EditorState BesselProcessor::readEditorState() const {
     }
     EditorState state;
     x.resolveBankBinding();
+    x.flushParameters();
     state.error = x.error;
     state.requestedGain = x.parameters[0]->getValue() * 32.f - 16.f;
     const auto active = x.engine ? x.engine->readApplied() : AppliedSnapshot{};
@@ -1260,22 +1315,62 @@ bool BesselProcessor::requestEditorGraphEdit(EditorGraphEdit edit, NativeEditTok
         expected != x.editToken()) return false;
     using Kind = EditorGraphEdit::Kind;
     if (edit.kind == Kind::insert) {
-        const bool amp = edit.typeId == "amp";
-        if ((!amp && edit.typeId != "cab") || edit.assetPath.empty() ||
-            std::none_of(preset.graph.nodes.begin(), preset.graph.nodes.end(),
-                         [&](const NodeSpec &n) { return n.instanceId == edit.first; })) {
-            x.error = "Choose a NAM or IR file and the module to insert after";
+        const auto types = editorModuleTypes();
+        const auto type = std::find_if(types.begin(), types.end(),
+            [&](const EditorModuleType &t) { return t.typeId == edit.typeId; });
+        // The connection to split is fixed now, from the rig the caller saw.
+        Connection target;
+        try {
+            if (type == types.end()) throw std::runtime_error("Unknown module type");
+            if (type->file.empty() != edit.assetPath.empty())
+                throw std::runtime_error(type->file.empty() ? "This module takes no file"
+                                                            : "Choose a file for this module");
+            if (edit.second.empty()) target = outgoingEdge(preset, edit.first);
+            else {
+                const auto found = std::find_if(preset.graph.connections.begin(),
+                    preset.graph.connections.end(), [&](const Connection &c) {
+                        return c.sourceId == edit.first && c.destinationId == edit.second &&
+                               c.kind == PortKind::audio;
+                    });
+                if (found == preset.graph.connections.end())
+                    throw std::runtime_error("Connection to insert on was not found");
+                target = *found;
+            }
+        } catch (const std::exception &failure) {
+            x.error = failure.what();
             return false;
         }
+        const bool amp = edit.typeId == "amp";
         if (amp && !BESSEL_ENABLE_NAM) {
             x.error = "NAM support is not available in this build";
             return false;
         }
-        return x.startGraphJob(buses, shown, preset, shown.ampPath, shown.cabPath, true,
-            [edit = std::move(edit), amp, channels = buses.mainInputs](RigPreset &candidate) {
-                insertAsset(candidate, freshInstanceId(candidate.graph, amp ? "amp" : "cab"), amp,
-                            edit.assetPath, edit.first, edit.slot, channels);
-            });
+        if (!type->file.empty())
+            return x.startGraphJob(buses, shown, preset, shown.ampPath, shown.cabPath, true,
+                [edit = std::move(edit), target, amp, channels = buses.mainInputs](RigPreset &candidate) {
+                    auto selected = readSelectedAsset(edit.assetPath, "");
+                    NodeSpec node{freshInstanceId(candidate.graph, amp ? "amp" : "cab"),
+                                  amp ? ampTypeOf(selected.bytes) : std::string("cab.ir"), channels};
+                    node.layoutSlot = edit.slot;
+                    selected.reference.nodeId = node.instanceId;
+                    adopt(insertNodeOnEdge(candidate, std::move(node), target,
+                                           std::move(selected.reference)), candidate);
+                });
+        // Readable identities: "dynamics.gate" -> "gate", "utility.gain" -> "gain",
+        // "eq.three_band" -> "eq", "delay.digital" -> "delay" (then "delay2", ...).
+        const auto dot = edit.typeId.find('.');
+        const auto family = edit.typeId.substr(0, dot);
+        const auto prefix = family == "dynamics" || family == "utility" ? edit.typeId.substr(dot + 1)
+                                                                        : family;
+        NodeSpec node{freshInstanceId(preset.graph, prefix), edit.typeId, buses.mainInputs};
+        node.layoutSlot = edit.slot;
+        auto inserted = insertNodeOnEdge(preset, std::move(node), target);
+        if (!inserted) {
+            x.error = diagnostic(inserted.diagnostics);
+            return false;
+        }
+        return x.startGraphJob(buses, shown, std::move(*inserted.value), shown.ampPath,
+                               shown.cabPath, false, [](RigPreset &) {});
     }
     // Pure structural edits are decided now, so an impossible request is
     // refused immediately; only compilation and publication run in background.
@@ -1292,6 +1387,51 @@ bool BesselProcessor::requestEditorGraphEdit(EditorGraphEdit edit, NativeEditTok
     }
     return x.startGraphJob(buses, shown, std::move(*edited.value), shown.ampPath, shown.cabPath,
                            false, [](RigPreset &) {});
+}
+std::vector<EditorModuleType> BesselProcessor::editorModuleTypes() {
+    std::vector<EditorModuleType> types{{"amp", "NAM Amp", "Amp", "nam"}, {"cab", "Cab IR", "Cab", "wav"}};
+    for (const auto &effect : effectTypes())
+        types.push_back({std::string(effect.typeId), std::string(effect.title),
+                         std::string(effect.category), {}});
+    types.push_back({"utility.gain", "Gain", "Utility", {}});
+    return types;
+}
+bool BesselProcessor::requestEditorParameter(const std::string &instanceId,
+                                            const std::string &parameterId, float value) {
+    auto &x = *impl_;
+    std::unique_lock lock(x.mutex, std::try_to_lock);
+    if (!lock.owns_lock() || x.editorBusy.load() || x.graphPending()) return false;
+    auto applied = x.engine ? x.engine->readDawState() : std::nullopt;
+    const auto &preset = applied ? applied->committed : presetOf(x.configured);
+    const auto &controls = applied ? applied->applied.document : controlsOf(x.configured);
+    if (!inspectRig(preset, controls, layoutOf(getBusesLayout())).supported) return false;
+    const auto node = std::find_if(preset.graph.nodes.begin(), preset.graph.nodes.end(),
+        [&](const NodeSpec &n) { return n.instanceId == instanceId; });
+    if (node == preset.graph.nodes.end()) return false;
+    const auto definitions = editableParameters(*node);
+    const auto definition = std::find_if(definitions.begin(), definitions.end(),
+        [&](const ParameterDefinition &d) { return d.id == parameterId; });
+    if (definition == definitions.end() || !acceptsValue(*definition, value)) return false;
+    const ParameterAddress address{instanceId, parameterId};
+    if (x.engine) {
+        const auto queued = std::find_if(x.parameterBacklog.begin(), x.parameterBacklog.end(),
+            [&](const ParameterValue &v) { return v.address == address; });
+        if (queued != x.parameterBacklog.end()) queued->value = value;
+        else x.parameterBacklog.push_back({address, value});
+        x.flushParameters();
+        return true;
+    }
+    // Unprepared: the configured document is the sound. A restored project
+    // frame is first folded into a plain preset so the edit has one home.
+    if (const auto *daw = std::get_if<DawState>(&x.configured.core))
+        x.configured.core = makePresetForSave(daw->committed, daw->applied);
+    auto &values = std::get<RigPreset>(x.configured.core).controls.baseValues;
+    const auto existing = std::find_if(values.begin(), values.end(),
+        [&](const ParameterValue &v) { return v.address == address; });
+    if (existing != values.end()) existing->value = value;
+    else values.push_back({address, value});
+    x.custom = true;
+    return true;
 }
 bool BesselProcessor::requestEditorSwapAssets(NativeEditToken expected) {
     return requestEditorGraphEdit({EditorGraphEdit::Kind::swap, "amp", "cab", -1, {}, {}}, expected);

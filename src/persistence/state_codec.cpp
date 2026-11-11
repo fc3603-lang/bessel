@@ -1,3 +1,4 @@
+#include "bessel/modules/effects.hpp"
 #include "bessel/persistence/state_codec.hpp"
 #include <algorithm>
 #include <array>
@@ -399,7 +400,9 @@ void semantic(RigPreset &p) {
     for (auto &n : p.graph.nodes) {
         id(nodes, n.instanceId);
         nodeTypes.emplace(n.instanceId, n.typeId);
-        require(builtin.contains(n.typeId), "unsupported module type");
+        // Effects are identified by their own catalog, not a second list here.
+        require(builtin.contains(n.typeId) || !effectParameters(n.typeId).empty(),
+                "unsupported module type");
         require(n.channels == 1 || n.channels == 2, "invalid channels");
     }
     if (p.modules.empty())

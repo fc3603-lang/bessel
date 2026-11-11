@@ -1,4 +1,5 @@
 #include "bessel/control/control_runtime.hpp"
+#include "bessel/modules/effects.hpp"
 #include "bessel/engine/realtime_guard.hpp"
 
 #include <algorithm>
@@ -161,7 +162,12 @@ std::vector<ParameterSpec> makeBuiltinCatalog(const RigPreset &p) {
                               1,
                               {"bypass", "boolean", 0, 1, 0, 1, 0, true},
                               0});
-        }
+        } else
+            for (auto &definition : effectParameters(n.typeId)) {
+                const auto initial = definition.defaultValue;
+                result.push_back({{n.instanceId, definition.id}, n.typeId, 1, std::move(definition),
+                                  initial});
+            }
     return result;
 }
 

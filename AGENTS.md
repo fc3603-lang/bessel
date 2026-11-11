@@ -17,6 +17,7 @@
 - M5 NAM 默认关闭；按锁定清单预先 stage 依赖，配置不联网。用户素材验收用 `BESSEL_TEST_USER_ASSETS=ON` 或 verifier 的 `--user-assets` 明确要求；默认通用套件通过不能代替本机真实素材验收。变更支持的 NAM 架构／尺寸时重核私有 DSP 状态预算与 reset 无分配契约。
 - M7正式面板已有模型／IR选择与移除，见 `docs/validation/2026-11-10-m7-editor-assets-results.md`。后台任务由processor拥有；生命周期先失效／join再取主锁，UI快照不等大型准备。原生120位置库入口见 `docs/validation/preset-bank-entrypoints.md`，矩阵／AU／真实窗口见 `docs/validation/2026-11-10-m7-preset-bank-results.md`。最新模块选择／底部详情及键盘已接入，五配置矩阵、AU和真实窗口限定验证见 `docs/validation/2026-11-11-m7-module-inspector-results.md`；不能把组件测试或浏览器原型当作原生窗口通过。
 - 桌面层由信号图驱动，见 `docs/validation/2026-11-11-m7-generic-graph-results.md`。图编辑一律走 `include/bessel/application/graph_edit.hpp` 的纯值命令和处理器的 `requestEditorGraphEdit`，按实例 ID 寻址并带编辑令牌；不要再按固定链重建图或在适配层写某种模块组合的特例。界面目视检查可手动运行 `editor_snapshot` 测试组生成离屏图，它不是验收证据。
+- 无素材效果模块在 `src/modules/effects/`，见 `docs/validation/2026-11-12-effects-and-parameters-results.md`。新增效果时：参数只在 `effectParameters()` 定义一次；继承共用的旁路基类；用按设计意图推导的参考信号测试（不是复算自己的公式），并加入无分配检查。编辑器参数一律走 `requestEditorParameter`，不要为某个模块手写面板或直接触碰 DSP 对象。
 - 复用已有规划、调试、测试和审查技能；简单任务不叠加无意义步骤。并行仅用于独立任务并明确文件归属。
 
 ## 必须保护的边界

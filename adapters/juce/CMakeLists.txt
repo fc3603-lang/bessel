@@ -74,6 +74,7 @@ if(BUILD_TESTING)
         "${PROJECT_SOURCE_DIR}/tests/desktop/editor_assets_test.cpp"
         "${PROJECT_SOURCE_DIR}/tests/desktop/editor_presets_test.cpp"
         "${PROJECT_SOURCE_DIR}/tests/desktop/editor_routing_test.cpp"
+        "${PROJECT_SOURCE_DIR}/tests/desktop/editor_effects_test.cpp"
         "${PROJECT_SOURCE_DIR}/tests/desktop/editor_snapshot_test.cpp"
         "${PROJECT_SOURCE_DIR}/tests/desktop/preset_save_form_test.cpp")
     target_include_directories(bessel_editor_tests PRIVATE "${PROJECT_SOURCE_DIR}/tests")
@@ -101,6 +102,8 @@ if(BUILD_TESTING)
     set_tests_properties(desktop_editor_presets PROPERTIES LABELS "desktop;editor;presets" TIMEOUT 180)
     add_test(NAME desktop_editor_routing COMMAND bessel_editor_tests --group editor_routing)
     set_tests_properties(desktop_editor_routing PROPERTIES LABELS "desktop;editor;routing" TIMEOUT 180)
+    add_test(NAME desktop_editor_effects COMMAND bessel_editor_tests --group editor_effects)
+    set_tests_properties(desktop_editor_effects PROPERTIES LABELS "desktop;editor;effects" TIMEOUT 180)
     if(BESSEL_TEST_USER_ASSETS)
         add_test(NAME desktop_editor_routing_reference COMMAND bessel_editor_tests --group editor_routing_reference)
         set_tests_properties(desktop_editor_routing_reference PROPERTIES LABELS "desktop;editor;routing;assets" TIMEOUT 180)

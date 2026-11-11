@@ -20,10 +20,26 @@ struct NativeEditToken {
 };
 // One placeable module of the current rig, in signal order. slot is its 4x8
 // grid cell (row * 8 + column) or -1 when it does not fit; presentation only.
+// A module parameter in physical units. value is the applied base value when
+// prepared, otherwise the configured one. Edits go through
+// requestEditorParameter; they do not occupy Host Slots.
+struct EditorParameter {
+    std::string id, unit;
+    float minimum{}, maximum{1}, defaultValue{}, value{};
+    bool discrete{};
+    bool operator==(const EditorParameter &) const = default;
+};
 struct EditorNode {
     std::string instanceId, typeId, assetPath;
     std::int32_t slot{-1};
+    // Empty for the host-mapped Utility Gain "g" and for file-only modules.
+    std::vector<EditorParameter> parameters;
     bool operator==(const EditorNode &) const = default;
+};
+// A module type the editor can add. file is empty, or the file kind the
+// module needs ("nam" / "wav").
+struct EditorModuleType {
+    std::string typeId, title, category, file;
 };
 // A graph edit addressed by stable instance IDs, never by screen position.
 struct EditorGraphEdit {
@@ -35,7 +51,11 @@ struct EditorGraphEdit {
     } kind{Kind::swap};
     std::string first, second;
     std::int32_t slot{-1};
-    std::string typeId, assetPath; // insert: "amp" (NAM file), "cab" (IR file).
+    // insert: an editorModuleTypes() typeId. second, when set, names the
+    // destination of the connection first -> second to insert on; otherwise
+    // the single connection leaving first is used. Types that need a file
+    // ("amp", "cab") also need assetPath.
+    std::string typeId, assetPath;
 };
 struct EditorState {
     // Modules and audio connections of the applied (or configured) rig.
@@ -93,6 +113,15 @@ class BesselProcessor final : public juce::AudioProcessor {
     // a failed preparation keeps the current sound and order.
     bool requestEditorGraphEdit(EditorGraphEdit edit, NativeEditToken expected);
     bool requestEditorSwapAssets(NativeEditToken expected);
+    // Module types offered by the add menu, in menu order.
+    static std::vector<EditorModuleType> editorModuleTypes();
+    // Non-RT: sets one module parameter in physical units. Prepared rigs post a
+    // manual control applied at the next audio block (latest value per target
+    // wins while the bounded control queue is busy); unprepared rigs store the
+    // base value. False for unknown targets, out-of-range values, host-mapped
+    // parameters or while the rig is changing.
+    bool requestEditorParameter(const std::string &instanceId, const std::string &parameterId,
+                                float value);
     bool requestEditorBank(std::string root);
     bool requestEditorSavePreset(std::uint32_t slot, std::string name, PresetSlotToken expected,
                                  bool replaceOccupied);

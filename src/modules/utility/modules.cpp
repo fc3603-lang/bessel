@@ -1,4 +1,5 @@
 #include "bessel/engine/engine.hpp"
+#include "bessel/modules/effects.hpp"
 
 #include <algorithm>
 #include <cmath>
@@ -189,6 +190,7 @@ ModuleRegistry makeBuiltinRegistry() {
             return makeUtility(n, operation);
         });
     }
+    registerEffects(registry);
     return registry;
 }
 } // namespace bessel

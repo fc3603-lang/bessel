@@ -52,4 +52,18 @@ BESSEL_TEST(editor_snapshot_writes_review_images, "editor_snapshot") {
     save(editor, directory, "4-moved-to-row-b");
     editor.setSize(600, 600);
     save(editor, directory, "5-minimum-window");
+
+    BesselProcessor effects;
+    BesselEditor effectsEditor(effects);
+    CHECK(effectsEditor.requestAddModule(0, "dynamics.gate")); wait(effects);
+    CHECK(effectsEditor.requestAddModule(3, "eq.three_band")); wait(effects);
+    CHECK(effectsEditor.requestAddModule(5, "delay.digital")); wait(effects);
+    CHECK(effects.requestEditorParameter("delay", "mix", .45f));
+    effectsEditor.refreshFromProcessor();
+    for (auto *child : effectsEditor.getChildren())
+        if (child->getComponentID() == "module:delay")
+            dynamic_cast<juce::Button *>(child)->onClick();
+    save(effectsEditor, directory, "6-effects-delay-selected");
+    effectsEditor.setSize(600, 600);
+    save(effectsEditor, directory, "7-effects-minimum-window");
 }

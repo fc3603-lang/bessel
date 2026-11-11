@@ -1,6 +1,7 @@
 #pragma once
 #include "BesselProcessor.hpp"
 #include "PresetSaveForm.hpp"
+#include <array>
 #include <functional>
 
 namespace bessel::desktop {
@@ -16,6 +17,11 @@ class BesselEditor final : public juce::AudioProcessorEditor, private juce::Time
     // Sends a graph edit for the rig currently shown. False when it was not
     // accepted; accepted work is confirmed only by a later processor readback.
     bool requestGraphEdit(EditorGraphEdit edit);
+    // Adds a module at an empty grid cell. It is inserted on the connection
+    // drawn through that cell, or else before the output. assetPath is required
+    // for module types that need a file.
+    bool requestAddModule(std::int32_t slot, const std::string &typeId, const std::string &assetPath = {});
+    void mouseUp(const juce::MouseEvent &) override;
 
   private:
     // One button per module of the shown rig, identified by instance ID.
@@ -66,6 +72,18 @@ class BesselEditor final : public juce::AudioProcessorEditor, private juce::Time
     juce::Point<int> dragAt_;
     bool dragging_{};
     juce::TextButton swapPrev_{"< Move"}, swapNext_{"Move >"};
+    // Generic inspector: one knob per continuous parameter of the selected
+    // module (reconfigured when the selection changes) plus its bypass.
+    static constexpr std::size_t knobCount = 6;
+    std::array<juce::Slider, knobCount> knobs_;
+    std::array<std::string, knobCount> knobIds_;
+    std::string knobsFor_;
+    juce::ToggleButton bypass_{"Bypass"};
+    juce::TextButton removeModule_{"Remove"};
+    void configureKnobs(const EditorNode *selected, bool show);
+    void showAddMenu(std::int32_t slot);
+    // Design-space polyline of a drawn connection; empty when it is not drawn.
+    std::vector<juce::Point<float>> wirePoints(const Connection &) const;
     juce::TextButton setup_{"Global Setup"}, tap_{"Tap"}, tuner_{"Tuner"}, midi_{"MIDI"},
         save_{"Save"}, saveAs_{"Save As"}, library_{"Library..."}, preset_{"Choose library..."};
     juce::TextButton selectAmp_{"Choose NAM..."}, selectCab_{"Choose IR..."},
