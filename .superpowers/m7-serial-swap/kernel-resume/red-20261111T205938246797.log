@@ -1,0 +1,14 @@
+STDOUT
+PASS serial_asset_order_rejects_missing_duplicate_and_extra_nodes
+PASS serial_asset_order_rejects_wrong_node_types_and_noncanonical_ids
+PASS serial_asset_order_rejects_every_incomplete_duplicate_or_extra_edge
+PASS serial_asset_order_rejects_wrong_ports_and_sidechain_on_every_edge
+10 cases, 6 failures
+
+STDERR
+FAIL serial_asset_order_inspects_both_orders_and_optional_converter: /Users/fc/Documents/bessel audio/bessel-main/tests/unit/serial_asset_order_test.cpp:87: order
+FAIL serial_asset_order_swap_rewires_and_preserves_the_entire_preset: /Users/fc/Documents/bessel audio/bessel-main/tests/unit/serial_asset_order_test.cpp:106: swapped
+FAIL serial_asset_order_reverse_swap_keeps_converter_and_edge_storage_order: /Users/fc/Documents/bessel audio/bessel-main/tests/unit/serial_asset_order_test.cpp:125: swapped
+FAIL serial_asset_order_two_swaps_roundtrip_and_leave_zero_layout_unchanged: /Users/fc/Documents/bessel audio/bessel-main/tests/unit/serial_asset_order_test.cpp:137: once
+FAIL serial_asset_order_does_not_validate_assets_channels_or_version_metadata: /Users/fc/Documents/bessel audio/bessel-main/tests/unit/serial_asset_order_test.cpp:155: inspectSerialAssetOrder(p.graph)
+FAIL serial_asset_order_codec_roundtrip_retains_each_swapped_order: /Users/fc/Documents/bessel audio/bessel-main/tests/unit/serial_asset_order_test.cpp:258: swapped

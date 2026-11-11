@@ -51,7 +51,7 @@ RigPreset serialPreset(bool cabFirst = false, bool converter = false) {
     return p;
 }
 
-NodeSpec &node(RigPreset &p, std::string_view id) {
+template<class Preset> auto &node(Preset &p, std::string_view id) {
     const auto it = std::find_if(p.graph.nodes.begin(), p.graph.nodes.end(),
                                 [&](const auto &n) { return n.instanceId == id; });
     CHECK(it != p.graph.nodes.end());

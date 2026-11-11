@@ -1,3 +1,6 @@
 # Plan: docs/superpowers/plans/2026-11-11-bessel-serial-swap-plan.md
 
 2026-11-11 start. Inspector final source archived/5matrix+AU4+nativeUI passed. New scope bounded AMP/CAB only; source ownership split helper/processor/rootUI. No Git metadata; exact preimages retained. Ruling: no extra undo/redo in this slice; replacement preserves existing dual order, newly re-added absent node returns existing default AMP->CAB. Legacy default0 layout normalized before swap; noncanonical explicit placement not eligible. Host Gain not part of source graph token.
+
+2026-11-11 resume: drafted kernel tests initially failed compilation because const CodecResult passed to mutable-only node helper; made helper const-generic. Actual stub runtime RED then structural kernel implementation GREEN10/10 via registered core_serial_asset_order. Pure value operation preserves metadata, swaps endpoint roles/layout ints, rejects malformed serial shapes, no file/DSP I/O. Full core-debug regression running. Processor swap remains rejection stub, UI swap not implemented; do not claim end-to-end. Evidence kernel-resume/. GitHub0648e26 predates this resume, no automatic push.
+Core regression exit0: 100% tests passed, 0 tests failed out of 26

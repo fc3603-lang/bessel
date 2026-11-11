@@ -1,0 +1,40 @@
+STDOUT
+UpdateCTestConfiguration  from :/Users/fc/Documents/bessel audio/bessel-main/build/core-debug/DartConfiguration.tcl
+Parse Config file:/Users/fc/Documents/bessel audio/bessel-main/build/core-debug/DartConfiguration.tcl
+Test project /Users/fc/Documents/bessel audio/bessel-main/build/core-debug
+Constructing a list of tests
+Done constructing a list of tests
+Updating test list for fixtures
+Added 0 tests to meet fixture requirements
+Checking test dependency graph...
+Checking test dependency graph end
+test 20
+    Start 20: core_serial_asset_order
+
+20: Test command: /Users/fc/Documents/bessel\ audio/bessel-main/build/core-debug/bin/bessel_core_tests "--group" "serial_asset_order"
+20: Working Directory: /Users/fc/Documents/bessel audio/bessel-main/build/core-debug
+20: Test timeout computed to be: 60
+20: PASS serial_asset_order_inspects_both_orders_and_optional_converter
+20: PASS serial_asset_order_swap_rewires_and_preserves_the_entire_preset
+20: PASS serial_asset_order_reverse_swap_keeps_converter_and_edge_storage_order
+20: PASS serial_asset_order_two_swaps_roundtrip_and_leave_zero_layout_unchanged
+20: PASS serial_asset_order_does_not_validate_assets_channels_or_version_metadata
+20: PASS serial_asset_order_rejects_missing_duplicate_and_extra_nodes
+20: PASS serial_asset_order_rejects_wrong_node_types_and_noncanonical_ids
+20: PASS serial_asset_order_rejects_every_incomplete_duplicate_or_extra_edge
+20: PASS serial_asset_order_rejects_wrong_ports_and_sidechain_on_every_edge
+20: PASS serial_asset_order_codec_roundtrip_retains_each_swapped_order
+20: 10 cases, 0 failures
+1/1 Test #20: core_serial_asset_order ..........   Passed    0.48 sec
+
+The following tests passed:
+	core_serial_asset_order
+
+100% tests passed, 0 tests failed out of 1
+
+Label Time Summary:
+serial_asset_order    =   0.48 sec*proc (1 test)
+
+Total Test time (real) =   0.49 sec
+
+STDERR
