@@ -26,6 +26,11 @@ class UtilityProcessor final : public Processor {
                 if (--rampRemaining_ == 0)
                     gain_ = targetGain_;
             }
+            for (std::size_t side = 0; side < 2; ++side)
+                if (mixRemaining_[side]) {
+                    mix_[side] += mixStep_[side];
+                    if (--mixRemaining_[side] == 0) mix_[side] = mixTarget_[side];
+                }
             for (std::size_t c = 0; c < outputs[0].channels.size(); ++c) {
                 const auto inputChannel = operation_ == Operation::monoToStereo ? 0 : c;
                 float value = inputs.empty() ? 0.0f : inputs[0].channels[inputChannel][f];
@@ -68,6 +73,8 @@ class UtilityProcessor final : public Processor {
         cursor_ = 0;
         gain_ = targetGain_;
         rampRemaining_ = 0;
+        mix_ = mixTarget_;
+        mixRemaining_ = {};
     }
 
     bool setParameter(std::string_view id, float value) noexcept override {
@@ -75,6 +82,20 @@ class UtilityProcessor final : public Processor {
     }
     bool setParameterSmooth(std::string_view id, float value,
                             std::uint32_t frames) noexcept override {
+        if (operation_ == Operation::merge && std::isfinite(value) &&
+            (id == "level_a" || id == "level_b")) {
+            // The level of one of the two paths being summed.
+            if (value < -mergeLevelMaximum || value > mergeLevelMaximum) return false;
+            const std::size_t side = id == "level_a" ? 0 : 1;
+            if (frames && value == mixTarget_[side]) return true;
+            mixTarget_[side] = value;
+            if (frames == 0) { mix_[side] = value; mixRemaining_[side] = 0; }
+            else {
+                mixStep_[side] = (value - mix_[side]) / static_cast<float>(frames);
+                mixRemaining_[side] = frames;
+            }
+            return true;
+        }
         if (operation_ != Operation::gain || !std::isfinite(value))
             return false;
         if (id == "bypass" && (value == 0 || value == 1)) {
@@ -103,12 +124,19 @@ class UtilityProcessor final : public Processor {
     float targetGain_, gainStep_{};
     std::uint32_t rampRemaining_{};
     bool bypass_{};
-    std::array<float, 2> mix_;
+    std::array<float, 2> mix_, mixTarget_{mix_}, mixStep_{};
+    std::array<std::uint32_t, 2> mixRemaining_{};
     std::uint32_t delay_{};
     std::vector<float> history_;
     std::uint32_t cursor_{};
 };
 
+} // namespace
+std::vector<ParameterDefinition> mergeParameters() {
+    return {{"level_a", "linear", -mergeLevelMaximum, mergeLevelMaximum, 1, 1, 64, false},
+            {"level_b", "linear", -mergeLevelMaximum, mergeLevelMaximum, 1, 1, 64, false}};
+}
+namespace {
 ModuleDefinition makeUtility(const NodeSpec &node, Operation operation, bool input = false,
                              bool output = false) {
     if (node.channels != 1 && node.channels != 2)
@@ -130,9 +158,11 @@ ModuleDefinition makeUtility(const NodeSpec &node, Operation operation, bool inp
     if (operation == Operation::split)
         descriptor.outputs = {{"a", node.channels, PortKind::audio},
                               {"b", node.channels, PortKind::audio}};
-    if (operation == Operation::merge)
+    if (operation == Operation::merge) {
         descriptor.inputs = {{"a", node.channels, PortKind::audio},
                              {"b", node.channels, PortKind::audio}};
+        descriptor.parameters = mergeParameters();
+    }
     if (operation == Operation::monoToStereo) {
         descriptor.inputs[0].channels = 1;
         descriptor.outputs[0].channels = 2;

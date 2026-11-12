@@ -24,6 +24,14 @@ struct EffectTypeInfo {
 [[nodiscard]] std::vector<ParameterDefinition> effectParameters(std::string_view typeId);
 
 // Fixed design constants of eq.three_band (sound version 1).
+// Drive models: emphasis above 1.5 kHz in the hard clipper (times, +20 dB in
+// all); the fuzz stage rests at fuzzBias, close to its lower limit (-fuzzFloor)
+// and far from its upper one (1), so the lower half of a wave clips first.
+inline constexpr float hardClipEmphasis = 9.f, fuzzBias = -.2f, fuzzFloor = .35f;
+// Phaser: frames between corner updates. Flanger: longest manual delay (the
+// sweep can double it).
+inline constexpr std::uint32_t phaserUpdateFrames = 16;
+inline constexpr double flangerMaximumMs = 5.0;
 inline constexpr double eqLowShelfHz = 150.0, eqHighShelfHz = 4000.0, eqMidQ = 0.8;
 // delay.digital: longest delay time and the frames a time change crossfades over.
 inline constexpr double delayMaximumMs = 2000.0;

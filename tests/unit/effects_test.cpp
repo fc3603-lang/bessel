@@ -55,7 +55,7 @@ double gainDb(Rendered &r, double hz, double rate, std::vector<ParameterEvent> e
 // The descriptor, the static definitions and the builtin catalog must agree,
 // or an editor would show ranges the audio module does not accept.
 BESSEL_TEST(effects_catalog_matches_compiled_descriptors, "effects") {
-    CHECK(effectTypes().size() == 7);
+    CHECK(effectTypes().size() == 13);
     CHECK(effectParameters("utility.gain").empty() && effectParameters("unknown").empty());
     for (const auto &type : effectTypes()) {
         RigPreset preset;
@@ -467,4 +467,222 @@ BESSEL_TEST(effects_reverb_decay_time_damping_predelay_and_dry_path, "effects") 
     const auto stats = longest.engine.stats().invalidEvents;
     longest.run({{0, 0}, {0, 0}}, {set("decay", .1f), set("damping", 500), set("predelay", 201), set("mix", 2)});
     CHECK(longest.engine.stats().invalidEvents == stats + 4);
+}
+
+// The three drive models. Expected small-signal figures come from the circuit
+// values each model is described by (see effects.cpp), evaluated here by hand.
+BESSEL_TEST(effects_mid_boost_lifts_mids_over_clean_lows_and_clips_evenly, "effects") {
+    // drive 5: R = 301 k, gain 64.0 above 720 Hz, added to the clean signal;
+    // tone 10 is a 3.2 kHz low-pass. 60 Hz: |1 + 64.0 * 0.083 at 85 deg| = 14.8 dB.
+    // 1 kHz: |1 + 64.0 * 0.811 * 0.995 at 30 deg| = 34.4 dB, less 0.4 dB of tone.
+    for (const double rate : {44100.0, 48000.0, 96000.0}) {
+        const auto frames = static_cast<std::size_t>(rate), span = static_cast<std::size_t>(rate / 10);
+        const std::vector<ParameterEvent> clean{set("drive", 5), set("tone", 10), set("level", 0)};
+        Rendered low("drive.mid_boost", 1, rate), mid("drive.mid_boost", 1, rate);
+        const double lows = db(component(low.run({sine(60, rate, frames, 1e-5f)}, clean)[0], 60, rate, span) / 1e-5);
+        const double mids = db(component(mid.run({sine(1000, rate, frames, 1e-5f)}, clean)[0], 1000, rate, span) / 1e-5);
+        CHECK_NEAR(lows, 14.8, .5);
+        CHECK_NEAR(mids, 34.0, .5);
+        // Driven hard: the clipped part is bounded by 1 on top of the clean
+        // signal, and symmetric clipping adds no even harmonics and no DC.
+        Rendered loud("drive.mid_boost", 1, rate);
+        const auto out = loud.run({sine(1000, rate, frames, .5f)}, {set("drive", 10), set("tone", 10), set("level", 0)})[0];
+        float peak = 0;
+        for (std::size_t n = frames / 2; n < frames; ++n) peak = std::max(peak, std::abs(out[n]));
+        CHECK(peak < 1.6f && peak > .9f);
+        const double first = component(out, 1000, rate, span);
+        CHECK(component(out, 3000, rate, span) > first * .1);
+        CHECK(component(out, 2000, rate, span) < first * 1e-3);
+        CHECK(std::abs(component(out, 0, rate, span)) < 1e-3);
+    }
+    // Tone: the low-pass moves from 720 Hz to 3.2 kHz.
+    Rendered dark("drive.mid_boost"), bright("drive.mid_boost");
+    const auto a = dark.run({sine(5000, 48000, 48000, 1e-5f)}, {set("drive", 5), set("tone", 0), set("level", 0)})[0];
+    const auto b = bright.run({sine(5000, 48000, 48000, 1e-5f)}, {set("drive", 5), set("tone", 10), set("level", 0)})[0];
+    // |LP 720 Hz| against |LP 3.2 kHz| at 5 kHz: -16.9 dB against -5.4 dB.
+    CHECK_NEAR(db(component(a, 5000, 48000, 4800) / component(b, 5000, 48000, 4800)), -11.5, .8);
+    const auto invalid = dark.engine.stats().invalidEvents;
+    dark.run({{0, 0}}, {set("drive", 10.5f), set("tone", -1), set("level", 7)});
+    CHECK(dark.engine.stats().invalidEvents == invalid + 3);
+}
+BESSEL_TEST(effects_hard_clip_gain_emphasis_filter_and_square_like_clipping, "effects") {
+    const double rate = 96000; // The open filter (32 kHz) fits below Nyquist here.
+    const auto frames = static_cast<std::size_t>(rate), span = static_cast<std::size_t>(rate / 10);
+    const auto small = [&](double hz, float distortion, float filter) {
+        Rendered r("drive.hard_clip", 1, rate);
+        const auto out = r.run({sine(hz, rate, frames, 1e-6f)}, {set("distortion", distortion), set("filter", filter), set("level", 0)})[0];
+        return db(component(out, hz, rate, span) / 1e-6);
+    };
+    // Distortion 0 is unity gain: at 300 Hz only the 60 Hz cut (-0.17 dB) and
+    // the start of the 1.5 kHz emphasis (|1 + 9 * 0.191 at 79 deg| = +6.65 dB).
+    CHECK_NEAR(small(300, 0, 0), 6.5, .4);
+    // The knob spans 60 dB: half way is 30 dB more.
+    CHECK_NEAR(small(300, 5, 0) - small(300, 0, 0), 30, .2);
+    // Well above 1.5 kHz the emphasis reaches |1 + 9 * 0.969 at 14 deg| = 19.7 dB.
+    CHECK_NEAR(small(6000, 0, 0) - small(300, 0, 0), 13.1, .6);
+    // Filter is reverse-acting: 32 kHz at 0, 475 Hz at 10 (-18.6 dB at 4 kHz).
+    CHECK_NEAR(small(4000, 0, 10) - small(4000, 0, 0), -18.5, .7);
+    // Driven: a hard, symmetric clip - bounded, square-like, no even harmonics.
+    Rendered loud("drive.hard_clip", 1, 48000);
+    const auto out = loud.run({sine(500, 48000, 48000, .5f)}, {set("distortion", 8), set("filter", 0), set("level", 0)})[0];
+    float peak = 0;
+    for (std::size_t n = 24000; n < 48000; ++n) peak = std::max(peak, std::abs(out[n]));
+    CHECK(peak < 1.4f && peak > .8f);
+    const double first = component(out, 500, 48000, 4800);
+    CHECK(component(out, 1500, 48000, 4800) > first * .25); // A square has a third at 1/3.
+    CHECK(component(out, 2500, 48000, 4800) > first * .12);
+    CHECK(component(out, 1000, 48000, 4800) < first * 1e-3);
+    // 5 kHz driven hard: the 9th harmonic would fold to 3 kHz without oversampling.
+    Rendered alias("drive.hard_clip");
+    const auto folded = alias.run({sine(5000, 48000, 48000, .5f)}, {set("distortion", 6), set("filter", 0)})[0];
+    // Eight times oversampling leaves the 153rd harmonic (765 kHz) as the first
+    // to land there: about -41 dB for a clip this hard, against -31 dB at four
+    // times. Not inaudible in principle; an antialiased clipper would do better.
+    CHECK(db(component(folded, 3000, 48000, 4800) / component(folded, 5000, 48000, 4800)) < -38);
+    const auto invalid = alias.engine.stats().invalidEvents;
+    alias.run({{0, 0}}, {set("distortion", 11), set("filter", 10.1f), set("level", -31)});
+    CHECK(alias.engine.stats().invalidEvents == invalid + 3);
+}
+BESSEL_TEST(effects_fuzz_clips_one_side_first_without_offset_or_noise_of_its_own, "effects") {
+    for (const double rate : {44100.0, 48000.0, 96000.0}) {
+        const auto frames = static_cast<std::size_t>(rate), span = static_cast<std::size_t>(rate / 10);
+        // Fuzz 0 is a gain of 10. At 0.06 in, the wave swings 0.6 either side of
+        // the -0.2 resting point: the lower half runs into the -0.35 limit, the
+        // upper half stays far from 1 - a lopsided wave with a strong second harmonic.
+        Rendered fuzz("drive.fuzz", 1, rate);
+        const auto out = fuzz.run({sine(220, rate, frames, .06f)}, {set("fuzz", 0), set("tone", 10000), set("level", 0)})[0];
+        const double first = component(out, 220, rate, span);
+        CHECK(component(out, 440, rate, span) > first * .2);
+        // Far below the limits it is nearly linear: gain 10 times the slope at
+        // the resting point (0.73), 17.3 dB, with little second harmonic.
+        Rendered soft("drive.fuzz", 1, rate);
+        const auto small = soft.run({sine(220, rate, frames, .002f)}, {set("fuzz", 0), set("tone", 10000), set("level", 0)})[0];
+        CHECK(component(small, 440, rate, span) < component(small, 220, rate, span) * .02);
+        CHECK_NEAR(db(component(small, 220, rate, span) / .002), 17.3, .4);
+        // Driven hard it stays bounded.
+        Rendered hard("drive.fuzz", 1, rate);
+        const auto loud = hard.run({sine(220, rate, frames, .5f)}, {set("fuzz", 10), set("tone", 10000), set("level", 0)})[0];
+        for (std::size_t n = frames / 2; n < frames; ++n) CHECK(std::abs(loud[n]) < 1.5f);
+        // The bias offset is blocked.
+        CHECK(std::abs(component(out, 0, rate, span)) < 2e-3);
+    }
+    // Silence in, silence out: the biased stage adds nothing by itself.
+    Rendered idle("drive.fuzz");
+    const auto quiet = idle.run({std::vector<float>(48000, 0.f)}, {set("fuzz", 10), set("level", 6)})[0];
+    for (std::size_t n = 0; n < quiet.size(); ++n) CHECK(std::abs(quiet[n]) < 1e-6f);
+    // Tone is a plain low-pass in Hz.
+    Rendered dark("drive.fuzz"), open("drive.fuzz");
+    const auto a = dark.run({sine(8000, 48000, 48000, 1e-6f)}, {set("fuzz", 0), set("tone", 1000), set("level", 0)})[0];
+    const auto b = open.run({sine(8000, 48000, 48000, 1e-6f)}, {set("fuzz", 0), set("tone", 10000), set("level", 0)})[0];
+    // |LP 1 kHz| against |LP 10 kHz| at 8 kHz: -18.1 dB against -2.1 dB.
+    CHECK_NEAR(db(component(a, 8000, 48000, 4800) / component(b, 8000, 48000, 4800)), -16, 1.2);
+    // 5 kHz driven: the 10th harmonic (50 kHz) would fold to 2 kHz.
+    Rendered alias("drive.fuzz");
+    const auto folded = alias.run({sine(5000, 48000, 48000, .2f)}, {set("fuzz", 5), set("tone", 10000)})[0];
+    CHECK(db(component(folded, 2000, 48000, 4800) / component(folded, 5000, 48000, 4800)) < -45);
+    const auto invalid = alias.engine.stats().invalidEvents;
+    alias.run({{0, 0}}, {set("fuzz", -1), set("tone", 900), set("level", 6.5f)});
+    CHECK(alias.engine.stats().invalidEvents == invalid + 3);
+}
+
+BESSEL_TEST(effects_tremolo_swings_the_level_between_one_and_one_minus_depth, "effects") {
+    for (const double rate : {44100.0, 48000.0}) {
+        // A steady input shows the gain itself: 1 - depth (0.5 - 0.5 cos).
+        Rendered tremolo("modulation.tremolo", 2, rate);
+        const std::vector<float> steady(static_cast<std::size_t>(2 * rate), 1.f);
+        const auto out = tremolo.run({steady, steady}, {set("rate", 5), set("depth", .6f)});
+        float low = 2, high = 0; double mean = 0;
+        const auto from = static_cast<std::size_t>(rate);
+        for (std::size_t n = from; n < out[0].size(); ++n) {
+            low = std::min(low, out[0][n]); high = std::max(high, out[0][n]); mean += out[0][n];
+            CHECK(out[0][n] == out[1][n]); // Both channels move together.
+        }
+        CHECK_NEAR(low, .4, 2e-3); CHECK_NEAR(high, 1, 2e-3);
+        CHECK_NEAR(mean / static_cast<double>(out[0].size() - from), .7, 2e-3);
+        const auto span = static_cast<std::size_t>(rate); // Five whole cycles.
+        CHECK_NEAR(component(out[0], 5, rate, span), .3, 2e-3);  // A sine of depth / 2 ...
+        CHECK(component(out[0], 10, rate, span) < 1e-3);         // ... and nothing else.
+    }
+    Rendered flat("modulation.tremolo");
+    const auto input = sine(440, 48000, 4800);
+    CHECK(flat.run({input}, {set("depth", 0)})[0] == input);
+    const auto invalid = flat.engine.stats().invalidEvents;
+    flat.run({{0, 0}}, {set("rate", .4f), set("depth", 1.1f)});
+    CHECK(flat.engine.stats().invalidEvents == invalid + 2);
+}
+BESSEL_TEST(effects_phaser_notches_follow_the_corner_and_feedback_adds_a_peak, "effects") {
+    const double rate = 48000, corner = 600;
+    // Four all-pass stages reach 180 and 540 degrees at tan(pi/8) and
+    // tan(3 pi/8) times the corner (in the stages' own warped frequency).
+    const auto notch = [&](double factor) {
+        return rate / std::numbers::pi * std::atan(std::tan(std::numbers::pi * corner / rate) * factor);
+    };
+    const std::vector<ParameterEvent> still{set("depth", 0), set("centre", 600), set("feedback", 0)};
+    for (const double factor : {std::tan(std::numbers::pi / 8), std::tan(3 * std::numbers::pi / 8)}) {
+        Rendered phaser("modulation.phaser", 1, rate);
+        CHECK(gainDb(phaser, notch(factor), rate, still) < -35);
+    }
+    // At the corner itself the stages total 360 degrees: nothing changes. Far
+    // below it the turn is small: |1 + e^(-j 8 atan(40/600))| / 2 = -0.31 dB.
+    Rendered atCorner("modulation.phaser", 1, rate), below("modulation.phaser", 1, rate);
+    CHECK_NEAR(gainDb(atCorner, 600, rate, still), 0, .1);
+    CHECK_NEAR(gainDb(below, 40, rate, still), -.31, .1);
+    // Feedback 0.7: at the corner 0.5 (1 + 1 / (1 - 0.7)) = +6.7 dB. Where the
+    // stages invert the signal it becomes 0.5 (1 - 1 / 1.7) = -13.7 dB: feedback
+    // trades the depth of the notch for a resonant peak between notches.
+    const std::vector<ParameterEvent> sharp{set("depth", 0), set("centre", 600), set("feedback", .7f)};
+    Rendered peak("modulation.phaser", 1, rate), deep("modulation.phaser", 1, rate);
+    CHECK_NEAR(gainDb(peak, 600, rate, sharp), 6.7, .2);
+    CHECK_NEAR(gainDb(deep, notch(std::tan(std::numbers::pi / 8)), rate, sharp), -13.7, .3);
+    // Sweeping: a tone parked on the resting notch is let through and cut in turn.
+    Rendered sweep("modulation.phaser", 2, rate);
+    const auto tone = sine(notch(std::tan(std::numbers::pi / 8)), rate, 96000);
+    const auto out = sweep.run({tone, tone}, {set("rate", 1), set("depth", 1), set("centre", 600), set("feedback", 0)});
+    double quietest = 1e9, loudest = 0;
+    for (std::size_t at = 48000; at + 1200 <= 96000; at += 1200) {
+        const double level = rms(out[0], at, 1200);
+        quietest = std::min(quietest, level); loudest = std::max(loudest, level);
+    }
+    CHECK(db(loudest / quietest) > 12);
+    for (auto sample : out[1]) CHECK(std::isfinite(sample));
+    const auto invalid = sweep.engine.stats().invalidEvents;
+    sweep.run({{0, 0}, {0, 0}}, {set("centre", 150), set("feedback", .95f), set("rate", 11)});
+    CHECK(sweep.engine.stats().invalidEvents == invalid + 3);
+}
+BESSEL_TEST(effects_flanger_comb_follows_the_delay_and_feedback, "effects") {
+    const double rate = 48000;
+    // 2 ms: notches at 250, 750 Hz ...; peaks at 0, 500 Hz ...
+    const std::vector<ParameterEvent> comb{set("depth", 0), set("delay", 2), set("feedback", 0)};
+    Rendered n1("modulation.flanger", 1, rate), n2("modulation.flanger", 1, rate), p1("modulation.flanger", 1, rate);
+    CHECK(gainDb(n1, 250, rate, comb) < -40);
+    CHECK(gainDb(n2, 750, rate, comb) < -40);
+    CHECK_NEAR(gainDb(p1, 500, rate, comb), 0, .05);
+    // Feedback 0.5: peak 0.5 (1 + 1 / 0.5) = +3.52 dB, notch 0.5 (1 - 1 / 1.5) = -15.56 dB.
+    const std::vector<ParameterEvent> resonant{set("depth", 0), set("delay", 2), set("feedback", .5f)};
+    Rendered rp("modulation.flanger", 1, rate), rn("modulation.flanger", 1, rate);
+    CHECK_NEAR(gainDb(rp, 500, rate, resonant), 3.52, .1);
+    CHECK_NEAR(gainDb(rn, 250, rate, resonant), -15.56, .2);
+    // Negative feedback turns it over: 0.5 (1 + 1 / 1.5) = -1.58 dB and 0.5 (1 - 1 / 0.5) = -6.02 dB.
+    const std::vector<ParameterEvent> inverted{set("depth", 0), set("delay", 2), set("feedback", -.5f)};
+    Rendered ip("modulation.flanger", 1, rate), in("modulation.flanger", 1, rate);
+    CHECK_NEAR(gainDb(ip, 500, rate, inverted), -1.58, .1);
+    CHECK_NEAR(gainDb(in, 250, rate, inverted), -6.02, .2);
+    // A shorter delay moves the first notch up: 1 ms puts it at 500 Hz.
+    Rendered shorter("modulation.flanger", 1, rate);
+    CHECK(gainDb(shorter, 500, rate, {set("depth", 0), set("delay", 1), set("feedback", 0)}) < -40);
+    // Sweeping at depth 1 moves the delay between 1 and 4 ms: a 250 Hz tone
+    // (the 2 ms notch) is passed and cut in turn; the output stays bounded.
+    Rendered sweep("modulation.flanger", 2, rate);
+    const auto tone = sine(250, rate, 480000);
+    const auto out = sweep.run({tone, tone}, {set("rate", .5f), set("depth", 1), set("delay", 2), set("feedback", .8f)});
+    double quietest = 1e9, loudest = 0;
+    for (std::size_t at = 240000; at + 1920 <= 480000; at += 1920) {
+        const double level = rms(out[0], at, 1920);
+        quietest = std::min(quietest, level); loudest = std::max(loudest, level);
+    }
+    CHECK(db(loudest / quietest) > 12);
+    for (auto sample : out[0]) CHECK(std::isfinite(sample) && std::abs(sample) < 2);
+    const auto invalid = sweep.engine.stats().invalidEvents;
+    sweep.run({{0, 0}, {0, 0}}, {set("delay", .4f), set("feedback", .95f), set("rate", 6)});
+    CHECK(sweep.engine.stats().invalidEvents == invalid + 3);
 }

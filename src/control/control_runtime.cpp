@@ -162,6 +162,13 @@ std::vector<ParameterSpec> makeBuiltinCatalog(const RigPreset &p) {
                               1,
                               {"bypass", "boolean", 0, 1, 0, 1, 0, true},
                               0});
+        } else if (n.typeId == "utility.merge") {
+            auto definitions = mergeParameters();
+            for (std::size_t side = 0; side < definitions.size(); ++side) {
+                const auto initial = std::clamp(n.mixGains[side], -mergeLevelMaximum, mergeLevelMaximum);
+                result.push_back({{n.instanceId, definitions[side].id}, n.typeId, 1,
+                                  std::move(definitions[side]), initial});
+            }
         } else if (n.typeId == "cab.ir" || n.typeId.rfind("amp.nam.", 0) == 0) {
             // Asset modules are wrapped with a bypass when they are prepared.
             result.push_back({{n.instanceId, "bypass"},

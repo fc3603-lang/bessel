@@ -94,10 +94,13 @@ BESSEL_TEST(editor_effects_catalog_lists_addable_modules, "editor_effects") {
     std::vector<std::string> ids;
     for (const auto &type : types) ids.push_back(type.typeId);
     CHECK(ids == std::vector<std::string>({"amp", "cab", "dynamics.gate", "dynamics.compressor",
-                                           "drive.overdrive", "eq.three_band", "modulation.chorus",
+                                           "drive.overdrive", "drive.mid_boost", "drive.hard_clip",
+                                           "drive.fuzz", "eq.three_band", "modulation.chorus",
+                                           "modulation.tremolo", "modulation.phaser", "modulation.flanger",
                                            "delay.digital", "reverb.room", "utility.gain"}));
     CHECK(types[0].file == "nam" && types[1].file == "wav" && types[2].file.empty());
-    CHECK(types[7].title == "Digital Delay" && types[7].category == "Delay");
+    CHECK(types[13].title == "Digital Delay" && types[13].category == "Delay");
+    CHECK(types[5].title == "Mid Boost Overdrive" && types[5].category == "Drive");
 }
 
 // Unprepared edits live in the configured document and must reach the DSP on
@@ -795,4 +798,368 @@ BESSEL_TEST(editor_restored_project_is_shown_while_the_host_runs_no_audio, "edit
     CHECK(!shown.pending && shown.supportedGain && shown.editToken && shown.nodes.size() == 3);
     CHECK(editor.requestAddModule(7, "dynamics.gate")); waitEffects(reopened);
     reopened.releaseResources();
+}
+
+// Parallel routing from the editor: a second path beside a module, modules
+// dropped onto it, summed at unity; the levels prove the wiring.
+BESSEL_TEST(editor_parallel_path_add_fill_swap_save_and_collapse, "editor_effects") {
+    juce::ScopedJuceInitialiser_GUI gui;
+    BesselProcessor p;
+    p.prepareToPlay(48000, 128);
+    BesselEditor editor(p);
+    const auto settle = [&] { waitEffects(p); impulse(p); editor.refreshFromProcessor(); };
+    const auto level = [&] { return impulse(p)[0]; }; // Response to a unit impulse, Gain "g" at 1.
+    CHECK(editor.requestAddModule(3, "utility.gain")); settle();
+    CHECK(p.requestEditorParameter("gain", "gain", 3)); impulse(p);
+    CHECK(std::abs(level() - 3) < 1e-5f);
+    // Fork around the x3 module: x3 plus the direct path.
+    CHECK(editor.requestGraphEdit({Kind::branch, "gain", {}, -1, {}, {}})); settle();
+    CHECK(std::abs(level() - 4) < 1e-5f);
+    auto shown = p.readEditorState();
+    CHECK(shown.supportedGain && shown.junctions.size() == 2 && shown.nodes.size() == 2);
+    CHECK(shown.junctions[0].split != shown.junctions[1].split);
+    // The junctions sit in the gaps either side of the module, on its row.
+    const auto fork = editor.pointOf("split", true), join = editor.pointOf("merge", false);
+    CHECK(fork && join && fork->y == join->y && fork->x < join->x);
+    CHECK(std::abs(fork->x - (125 + 3 * 107 - 53.5f)) < 1 && std::abs(join->x - (125 + 3 * 107 + 53.5f)) < 1);
+    // The empty path is drawn along the row below; cell 11 lies on it.
+    CHECK(editor.requestAddModule(11, "utility.gain")); settle();
+    CHECK(p.requestEditorParameter("gain2", "gain", 5)); impulse(p);
+    CHECK(std::abs(level() - 8) < 1e-5f); // 3 + 5: the new module is on the second path.
+    // A further module on that path, placed left of the first, comes before it.
+    CHECK(editor.requestAddModule(19, "drive.overdrive")); settle();
+    CHECK(p.requestEditorParameter("drive", "bypass", 1)); impulse(p);
+    shown = p.readEditorState();
+    bool driveFeedsMerge = false, gain2FeedsMerge = false;
+    for (const auto &wire : shown.connections) {
+        driveFeedsMerge |= wire.sourceId == "drive" && wire.destinationId == "merge";
+        gain2FeedsMerge |= wire.sourceId == "gain2" && wire.destinationId == "merge";
+    }
+    CHECK(gain2FeedsMerge != driveFeedsMerge); // Both on the second path, in series.
+    CHECK(std::abs(level() - 8) < 1e-4f);
+    // Every wire is drawn with right-angle segments and none crosses a module
+    // it does not belong to.
+    std::size_t drawn = 0;
+    for (const auto &wire : editor.shownState().connections) {
+        const auto points = editor.wirePoints(wire);
+        if (points.empty()) continue;
+        ++drawn;
+        for (std::size_t i = 1; i < points.size(); ++i) {
+            CHECK(points[i - 1].x == points[i].x || points[i - 1].y == points[i].y);
+            for (const auto &node : editor.shownState().nodes) {
+                if (node.instanceId == wire.sourceId || node.instanceId == wire.destinationId) continue;
+                const juce::Point<float> c(125 + static_cast<float>(node.slot % 8) * 107, 252 + static_cast<float>(node.slot / 8) * 72);
+                CHECK(juce::Line<float>(points[i - 1], points[i]).findNearestPointTo(c).getDistanceFrom(c) > 22);
+            }
+        }
+    }
+    CHECK(drawn == editor.shownState().connections.size());
+    // Swapping across paths exchanges the two gain modules' places.
+    CHECK(editor.requestGraphEdit({Kind::swap, "gain", "gain2", -1, {}, {}})); settle();
+    CHECK(std::abs(level() - 8) < 1e-4f);
+    // With modules on both paths the fork cannot be removed.
+    CHECK(!editor.requestGraphEdit({Kind::unbranch, "gain", {}, -1, {}, {}}));
+    CHECK(!p.lastError().empty());
+    // The project reopens with both paths.
+    juce::MemoryBlock saved; p.getStateInformation(saved);
+    BesselProcessor reopened;
+    reopened.setStateInformation(saved.getData(), static_cast<int>(saved.getSize()));
+    reopened.prepareToPlay(48000, 128);
+    CHECK(reopened.lastError().empty());
+    const auto again = reopened.readEditorState();
+    CHECK(again.supportedGain && again.junctions.size() == 2 && again.nodes.size() == 4);
+    CHECK(std::abs(impulse(reopened)[0] - 8) < 1e-4f);
+    reopened.releaseResources();
+    // Empty one path, then collapse: the other path's modules stay in the chain.
+    CHECK(editor.requestGraphEdit({Kind::remove, "gain", {}, -1, {}, {}})); settle();
+    CHECK(std::abs(level() - (5 + 1)) < 1e-4f); // x5 plus the now direct path.
+    CHECK(editor.requestGraphEdit({Kind::unbranch, "split", {}, -1, {}, {}})); settle();
+    shown = p.readEditorState();
+    CHECK(shown.junctions.empty() && shown.nodes.size() == 3 && shown.supportedGain);
+    CHECK(std::abs(level() - 5) < 1e-4f);
+    // Moving a module onto a cell outside its own path leaves the wiring alone.
+    CHECK(editor.requestGraphEdit({Kind::branch, "gain2", {}, -1, {}, {}})); settle();
+    const auto before = p.readEditorState().connections;
+    CHECK(editor.requestGraphEdit({Kind::place, "gain2", {}, 30, {}, {}})); settle();
+    CHECK(p.readEditorState().connections == before);
+    p.releaseResources();
+}
+
+// Undo / redo of rig edits. Levels identify each rig: Gain "g" is 1, the
+// added gain modules multiply by 3 and 5.
+BESSEL_TEST(editor_undo_redo_steps_through_rig_edits_and_keeps_current_settings, "editor_effects") {
+    juce::ScopedJuceInitialiser_GUI gui;
+    for (const bool prepared : {true, false}) {
+        BesselProcessor p;
+        if (prepared) p.prepareToPlay(48000, 128);
+        BesselEditor editor(p);
+        const auto settle = [&] { waitEffects(p); if (prepared) impulse(p); editor.refreshFromProcessor(); };
+        const auto order = [&] {
+            std::vector<std::string> ids;
+            for (const auto &node : p.readEditorState().nodes) ids.push_back(node.instanceId);
+            return ids;
+        };
+        const auto button = [&](const char *id) -> juce::Button * {
+            for (auto *child : editor.getChildren())
+                if (child->getComponentID() == id) return dynamic_cast<juce::Button *>(child);
+            return nullptr;
+        };
+        editor.refreshFromProcessor();
+        CHECK(!p.readEditorState().canUndo && !p.readEditorState().canRedo);
+        CHECK(button("undo") && !button("undo")->isEnabled() && !button("redo")->isEnabled());
+        CHECK(!editor.requestUndo(false)); // Nothing yet.
+        CHECK(editor.requestAddModule(3, "utility.gain")); settle();        // g, gain
+        CHECK(p.requestEditorParameter("gain", "gain", 3)); settle();
+        CHECK(editor.requestAddModule(5, "utility.gain")); settle();        // g, gain, gain2
+        CHECK(p.requestEditorParameter("gain2", "gain", 5)); settle();
+        CHECK(editor.requestGraphEdit({Kind::branch, "gain2", {}, -1, {}, {}})); settle();
+        CHECK(order() == std::vector<std::string>({"g", "gain", "gain2"}) && p.readEditorState().junctions.size() == 2);
+        if (prepared) CHECK(std::abs(impulse(p)[0] - 3 * (5 + 1)) < 1e-4f);
+        CHECK(button("undo")->isEnabled() && !button("redo")->isEnabled());
+        // Back over the parallel path.
+        CHECK(editor.requestUndo(false)); settle();
+        CHECK(p.readEditorState().junctions.empty() && order() == std::vector<std::string>({"g", "gain", "gain2"}));
+        if (prepared) CHECK(std::abs(impulse(p)[0] - 15) < 1e-4f);
+        CHECK(button("redo")->isEnabled());
+        // A setting changed now is not an edit of the rig: it survives undo.
+        CHECK(p.requestEditorParameter("gain", "gain", 2)); settle();
+        CHECK(editor.requestUndo(false)); settle();                          // Back over adding gain2.
+        CHECK(order() == std::vector<std::string>({"g", "gain"}));
+        CHECK(shownValue(p, "gain", "gain") == 2);
+        if (prepared) CHECK(std::abs(impulse(p)[0] - 2) < 1e-4f);
+        // Forward again: the module returns with the settings it had.
+        CHECK(editor.requestUndo(true)); settle();
+        CHECK(order() == std::vector<std::string>({"g", "gain", "gain2"}));
+        CHECK(shownValue(p, "gain2", "gain") == 5 && shownValue(p, "gain", "gain") == 2);
+        if (prepared) CHECK(std::abs(impulse(p)[0] - 10) < 1e-4f);
+        CHECK(editor.requestUndo(true)); settle();
+        CHECK(p.readEditorState().junctions.size() == 2 && !p.readEditorState().canRedo);
+        CHECK(!editor.requestUndo(true));
+        // A new edit after stepping back discards the forward steps.
+        CHECK(editor.requestUndo(false)); settle();
+        CHECK(p.readEditorState().canRedo);
+        CHECK(editor.requestGraphEdit({Kind::remove, "gain", {}, -1, {}, {}})); settle();
+        CHECK(!p.readEditorState().canRedo && order() == std::vector<std::string>({"g", "gain2"}));
+        CHECK(editor.requestUndo(false)); settle();
+        CHECK(order() == std::vector<std::string>({"g", "gain", "gain2"}) && shownValue(p, "gain", "gain") == 2);
+        // Moves and swaps are steps too.
+        CHECK(editor.requestGraphEdit({Kind::swap, "gain", "gain2", -1, {}, {}})); settle();
+        CHECK(order() == std::vector<std::string>({"g", "gain2", "gain"}));
+        CHECK(editor.requestUndo(false)); settle();
+        CHECK(order() == std::vector<std::string>({"g", "gain", "gain2"}));
+        // All the way back, then the history ends.
+        CHECK(editor.requestUndo(false)); settle();
+        CHECK(editor.requestUndo(false)); settle();
+        CHECK(order() == std::vector<std::string>({"g"}) && !p.readEditorState().canUndo);
+        CHECK(!editor.requestUndo(false));
+        // A stale token is refused, and a restored project starts a new history.
+        CHECK(editor.requestUndo(true)); settle();
+        CHECK(!p.requestEditorUndo(false, {}));
+        juce::MemoryBlock saved; p.getStateInformation(saved);
+        p.setStateInformation(saved.getData(), static_cast<int>(saved.getSize()));
+        if (prepared) impulse(p);
+        CHECK(!p.readEditorState().canUndo && !p.readEditorState().canRedo);
+        CHECK(order() == std::vector<std::string>({"g", "gain"}));
+        if (prepared) p.releaseResources();
+    }
+}
+
+// The two levels of a parallel path, edited from the Merge. Gain modules of
+// x3 and x5 on the two paths make each level's effect exact.
+BESSEL_TEST(editor_parallel_mix_levels_set_polarity_automation_and_roundtrip, "editor_effects") {
+    juce::ScopedJuceInitialiser_GUI gui;
+    BesselProcessor p;
+    p.prepareToPlay(48000, 128);
+    BesselEditor editor(p);
+    const auto settle = [&] { waitEffects(p); impulse(p); editor.refreshFromProcessor(); };
+    const auto level = [&] { impulse(p); return impulse(p)[0]; };
+    const auto mix = [&](const char *id) {
+        const auto shown = p.readEditorState();
+        for (const auto &junction : shown.junctions)
+            for (const auto &parameter : junction.parameters)
+                if (parameter.id == id) return parameter;
+        CHECK(false); return EditorParameter{};
+    };
+    CHECK(editor.requestAddModule(3, "utility.gain")); settle();
+    CHECK(p.requestEditorParameter("gain", "gain", 3)); settle();
+    CHECK(editor.requestGraphEdit({Kind::branch, "gain", {}, -1, {}, {}})); settle();
+    CHECK(editor.requestAddModule(11, "utility.gain")); settle();
+    CHECK(p.requestEditorParameter("gain2", "gain", 5)); settle();
+    // Only the Merge has settings; both start at unity.
+    auto shown = p.readEditorState();
+    for (const auto &junction : shown.junctions) CHECK(junction.parameters.size() == (junction.split ? 0u : 2u));
+    CHECK(mix("level_a").value == 1 && mix("level_b").value == 1 && mix("level_a").minimum == -2 && mix("level_a").maximum == 2);
+    CHECK(std::abs(level() - 8) < 1e-4f);
+    CHECK(p.requestEditorParameter("merge", "level_a", .5f));
+    CHECK(std::abs(level() - (1.5f + 5)) < 1e-4f);
+    CHECK(p.requestEditorParameter("merge", "level_b", 0));          // Lower path muted.
+    CHECK(std::abs(level() - 1.5f) < 1e-4f);
+    CHECK(p.requestEditorParameter("merge", "level_b", -1));         // Inverted: 1.5 - 5.
+    CHECK(std::abs(level() + 3.5f) < 1e-4f);
+    CHECK(!p.requestEditorParameter("merge", "level_a", 2.5f) && !p.requestEditorParameter("split", "level_a", 1));
+    // A level change is smoothed over 64 frames, never a step.
+    CHECK(p.requestEditorParameter("merge", "level_a", 1) && p.requestEditorParameter("merge", "level_b", 1));
+    level();
+    CHECK(p.requestEditorParameter("merge", "level_b", 0));
+    juce::AudioBuffer<float> block(2, 128); juce::MidiBuffer midi;
+    for (int n = 0; n < 128; ++n) { block.setSample(0, n, .1f); block.setSample(1, n, .1f); }
+    p.processBlock(block, midi);
+    for (int n = 1; n < 128; ++n) {
+        CHECK(std::abs(block.getSample(0, n) - block.getSample(0, n - 1)) < .1f * 5 / 64 + 1e-5f);
+        if (n >= 64) CHECK(std::abs(block.getSample(0, n) - .3f) < 1e-5f);
+    }
+    CHECK(std::abs(block.getSample(0, 0) - .8f) < .1f * 5 / 64 + 1e-5f);
+    // Clicking the join selects it; its two levels become the inspector knobs.
+    const auto join = editor.pointOf("merge", false);
+    CHECK(join.has_value());
+    const auto find = [&](const juce::String &id) -> juce::Component * {
+        for (auto *child : editor.getChildren()) if (child->getComponentID() == id) return child;
+        return nullptr;
+    };
+    editor.refreshFromProcessor();
+    CHECK(!find("param:level_a"));
+    const juce::Point<float> at(join->x * editor.getWidth() / 1000.f, join->y * editor.getHeight() / 760.f);
+    const auto now = juce::Time::getCurrentTime();
+    editor.mouseUp(juce::MouseEvent(juce::Desktop::getInstance().getMainMouseSource(), at, juce::ModifierKeys::leftButtonModifier,
+                                    0, 0, 0, 0, 0, &editor, &editor, now, at, now, 1, false));
+    CHECK(find("param:level_a") && find("param:level_a")->isVisible() && find("param:level_b")->isVisible());
+    auto *knob = dynamic_cast<juce::Slider *>(find("param:level_b"));
+    CHECK(knob && knob->getValue() == 0 && knob->getMinimum() == -2 && knob->getMaximum() == 2);
+    knob->setValue(1, juce::sendNotificationSync);
+    CHECK(std::abs(level() - 8) < 1e-4f);
+    // Host automation works on a level like on any module parameter.
+    CHECK(p.requestEditorAutomation("merge", "level_a", true)); settle();
+    CHECK(mix("level_a").hostSlot == 1 && p.readEditorState().supportedGain);
+    p.getParameters()[1]->setValueNotifyingHost(.5f); // Mid-travel of -2..2 is 0.
+    CHECK(std::abs(level() - 5) < 1e-3f);
+    CHECK(p.requestEditorAutomation("merge", "level_a", false)); settle();
+    CHECK(p.requestEditorParameter("merge", "level_a", .25f));
+    CHECK(std::abs(level() - 5.75f) < 1e-4f);
+    // The levels are part of the project.
+    juce::MemoryBlock saved; p.getStateInformation(saved);
+    BesselProcessor reopened;
+    reopened.setStateInformation(saved.getData(), static_cast<int>(saved.getSize()));
+    reopened.prepareToPlay(48000, 128);
+    CHECK(reopened.lastError().empty());
+    CHECK(std::abs(impulse(reopened)[0] - 5.75f) < 1e-4f);
+    // A project saved before the levels existed reopens at unity.
+    auto state = decodeHostState({static_cast<const char *>(saved.getData()), saved.getSize()});
+    CHECK(state);
+    auto &daw = std::get<DawState>(state.value->core);
+    const auto mergeValue = [](const auto &value) { return value.address.instanceId == "merge"; };
+    CHECK(std::erase_if(daw.applied.state.parameters, mergeValue) == 2);
+    std::erase_if(daw.applied.document.baseValues, mergeValue);
+    std::erase_if(daw.committed.controls.baseValues, mergeValue);
+    const auto older = encodeHostState(*state.value);
+    CHECK(older);
+    BesselProcessor earlier;
+    earlier.setStateInformation(older.value->data(), static_cast<int>(older.value->size()));
+    earlier.prepareToPlay(48000, 128);
+    CHECK(earlier.lastError().empty() && std::abs(impulse(earlier)[0] - 8) < 1e-4f);
+    // Removing the path removes its levels with it; the rig stays valid.
+    CHECK(editor.requestGraphEdit({Kind::remove, "gain2", {}, -1, {}, {}})); settle();
+    CHECK(editor.requestGraphEdit({Kind::unbranch, "merge", {}, -1, {}, {}})); settle();
+    CHECK(p.lastError().empty() && p.readEditorState().junctions.empty() && p.readEditorState().supportedGain);
+    CHECK(std::abs(level() - 3) < 1e-4f);
+    earlier.releaseResources(); reopened.releaseResources(); p.releaseResources();
+}
+
+// Dragging a module onto a wire of another path moves it there.
+BESSEL_TEST(editor_move_module_between_parallel_paths_keeps_its_settings, "editor_effects") {
+    juce::ScopedJuceInitialiser_GUI gui;
+    BesselProcessor p;
+    p.prepareToPlay(48000, 128);
+    BesselEditor editor(p);
+    const auto settle = [&] { waitEffects(p); impulse(p); editor.refreshFromProcessor(); };
+    const auto level = [&] { impulse(p); return impulse(p)[0]; };
+    CHECK(editor.requestAddModule(3, "utility.gain")); settle();
+    CHECK(p.requestEditorParameter("gain", "gain", 3)); settle();
+    CHECK(editor.requestGraphEdit({Kind::branch, "gain", {}, -1, {}, {}})); settle();
+    CHECK(editor.requestAddModule(5, "utility.gain")); settle(); // In series, after the join.
+    CHECK(p.requestEditorParameter("gain2", "gain", 5)); settle();
+    CHECK(p.requestEditorAutomation("gain2", "gain", true)); settle();
+    CHECK(std::abs(level() - (3 + 1) * 5) < 1e-3f);
+    // Onto the empty second path (cell 11 lies on its wire): 3 + 5.
+    CHECK(editor.requestGraphEdit({Kind::move, "gain2", "merge", 11, {}, {}, "split"})); settle();
+    CHECK(std::abs(level() - 8) < 1e-3f);
+    auto shown = p.readEditorState();
+    CHECK(shownNode(shown, "gain2").slot == 11 && shown.supportedGain && shown.junctions.size() == 2);
+    bool automated = false;
+    for (const auto &parameter : shownNode(shown, "gain2").parameters) automated |= parameter.id == "gain" && parameter.hostSlot == 1;
+    CHECK(automated && std::abs(shownValue(p, "gain2", "gain") - 5) < 1e-3f); // Settings and automation came along.
+    // Back out, before the fork: 5 * (3 + 1).
+    CHECK(editor.requestGraphEdit({Kind::move, "gain2", "split", 2, {}, {}, "g"})); settle();
+    CHECK(std::abs(level() - 20) < 1e-3f);
+    // Refused: a connection that does not exist, its own connection, an occupied cell.
+    CHECK(!editor.requestGraphEdit({Kind::move, "gain2", "merge", 12, {}, {}, "g"}));
+    CHECK(!editor.requestGraphEdit({Kind::move, "gain2", "split", 12, {}, {}, "gain2"}));
+    CHECK(!editor.requestGraphEdit({Kind::move, "gain2", "merge", 3, {}, {}, "split"}));
+    CHECK(std::abs(level() - 20) < 1e-3f);
+    // It is one step of history.
+    CHECK(editor.requestUndo(false)); settle();
+    CHECK(std::abs(level() - 8) < 1e-3f);
+    p.releaseResources();
+}
+
+// The tuner listens to the main input before any processing.
+BESSEL_TEST(editor_tuner_reads_the_input_note_whatever_the_rig_does, "editor_effects") {
+    juce::ScopedJuceInitialiser_GUI gui;
+    for (const double rate : {44100.0, 48000.0}) {
+        BesselProcessor p;
+        CHECK(!p.readTuner()); // Unprepared: nothing to hear.
+        p.prepareToPlay(rate, 256);
+        BesselEditor editor(p);
+        juce::AudioBuffer<float> block(2, 256); juce::MidiBuffer midi;
+        std::uint64_t position = 0;
+        const auto play = [&](double hz, float level, int blocks) {
+            for (int b = 0; b < blocks; ++b) {
+                for (int n = 0; n < 256; ++n, ++position) {
+                    // Fundamental plus two partials, like a string.
+                    const double t = 6.28318530717958647692 * hz * static_cast<double>(position) / rate;
+                    const auto sample = static_cast<float>(level * (std::sin(t) + .5 * std::sin(2 * t) + .3 * std::sin(3 * t)));
+                    block.setSample(0, n, sample); block.setSample(1, n, sample);
+                }
+                p.processBlock(block, midi);
+            }
+        };
+        play(0, 0, 40);
+        CHECK(!p.readTuner()); // Silence.
+        // Low E, 12 cents flat.
+        const double flatE = 82.4069 * std::pow(2.0, -12.0 / 1200);
+        play(flatE, .1f, 60);
+        auto reading = p.readTuner();
+        CHECK(reading && reading->note == "E" && reading->octave == 2);
+        if (reading) { CHECK_NEAR(reading->cents, -12, 1.5); CHECK_NEAR(reading->hz, flatE, .1); }
+        // The rig does not matter: with the Gain at zero and a drive in the
+        // chain the output is silent, the reading unchanged.
+        p.getParameters()[0]->setValueNotifyingHost(.5f); // Gain 0.
+        CHECK(editor.requestAddModule(3, "drive.fuzz")); waitEffects(p);
+        play(110, .05f, 60);
+        reading = p.readTuner();
+        CHECK(reading && reading->note == "A" && reading->octave == 2);
+        if (reading) CHECK(std::abs(reading->cents) < 1.5);
+        // The editor shows it only while the Tuner button is on.
+        juce::Button *tuner = nullptr;
+        for (auto *child : editor.getChildren())
+            if (child->getComponentID() == "tuner") tuner = dynamic_cast<juce::Button *>(child);
+        CHECK(tuner && tuner->isEnabled() && !tuner->getToggleState());
+        editor.refreshFromProcessor();
+        CHECK(!editor.shownTuner());
+        tuner->triggerClick(); tuner->setToggleState(true, juce::sendNotificationSync);
+        editor.refreshFromProcessor();
+        CHECK(editor.shownTuner() && editor.shownTuner()->note == "A");
+        // When the note stops, so does the reading.
+        play(0, 0, 60);
+        editor.refreshFromProcessor();
+        CHECK(!editor.shownTuner());
+        tuner->setToggleState(false, juce::sendNotificationSync);
+        play(196, .1f, 60);
+        editor.refreshFromProcessor();
+        CHECK(!editor.shownTuner() && p.readTuner() && p.readTuner()->note == "G");
+        // A new sample rate starts from nothing.
+        p.releaseResources();
+        p.prepareToPlay(96000, 256);
+        CHECK(!p.readTuner());
+        p.releaseResources();
+    }
 }

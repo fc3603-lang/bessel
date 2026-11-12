@@ -21,6 +21,10 @@
 - 模块参数的宿主自动化见 `docs/validation/2026-11-12-host-automation-results.md`：用 `requestEditorAutomation` 分配／释放 Host Slot（001 固定给 Gain），被自动化的参数由宿主参数驱动；调用宿主通知前必须先放开处理器主锁。
 - 首次 Logic 试用反馈与修正见 `docs/validation/2026-11-12-first-logic-feedback-results.md`。信号方向为从左到右（同列从上到下）：拖到空位或在指定格子添加时，用 `orderByLayout` 把该模块移到格子对应的链路位置；这是显式图编辑，加载预设不重排。素材模块（Cab／NAM）在 `prepared_assets.cpp` 里统一包上采样率适配（`makeRateAdaptedModule`）和旁路（`makeBypassable`），模块自身仍只接受自己的采样率；NAM WaveNet 仍只支持已验证的那一种网络结构（`head_scale` 字段除外）。
 - 宿主可能长期不送音频块（Logic 停止状态下的非活动轨）：已发布未应用的 Rig 会一直等待。编辑器状态与工程保存都必须在这种状态下正确，测试里要有“恢复后不调用 processBlock”的用例；不要假设 pending 是瞬时的。
+- 并联路由见 `docs/validation/2026-11-12-parallel-routing-results.md`。Split／Merge 是不占格子的分叉点（`isJunctionNode`），位置由连接推出、不存储；用 `addParallelPath`／`removeParallelPath` 创建和折叠，折叠从不隐式丢弃模块。
+- 链路编辑的撤销／重做见 `docs/validation/2026-11-12-undo-redo-results.md`：凡经 `startGraphJob` 的编辑自动进历史；新增的编辑入口不要绕开它。撤销只回退链路，共有模块保留当前参数。
+- 具体单块型号见 `docs/validation/2026-11-12-drive-models-results.md`：每个型号是独立的模块类型，按电路家族的公开拓扑做行为模型，测试参考值由电路取值手算；文档和界面不得把它们说成对某个实物的仿真或已与实物对比，名称不指向具体产品。
+- 调音表见 `docs/validation/2026-11-13-tuner-results.md`：音频线程只把主输入拷进固定的无锁环形缓冲，音高分析（`detectPitch`）在读取方线程上做；不要把分析挪进 process。
 - 复用已有规划、调试、测试和审查技能；简单任务不叠加无意义步骤。并行仅用于独立任务并明确文件归属。
 
 ## 必须保护的边界

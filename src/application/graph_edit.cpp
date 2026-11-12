@@ -49,6 +49,14 @@ bool isInfrastructureNode(const NodeSpec &n) {
            (n.instanceId == "convert" && n.typeId == "utility.mono_to_stereo");
 }
 
+bool isJunctionNode(const NodeSpec &n) {
+    return n.typeId == "utility.split" || n.typeId == "utility.merge";
+}
+namespace {
+// Neither endpoints nor junctions take a grid cell.
+bool unplaced(const NodeSpec &n) { return isInfrastructureNode(n) || isJunctionNode(n); }
+}
+
 std::vector<std::string> signalOrder(const RigDocument &g) {
     // Kahn's algorithm; the ready list is scanned in document order so equal
     // ranks are deterministic. Nodes on a (invalid) cycle follow in document order.
@@ -65,7 +73,7 @@ std::vector<std::string> signalOrder(const RigDocument &g) {
             if (done.contains(n.instanceId) || pending[n.instanceId] != 0) continue;
             done.insert(n.instanceId);
             progressed = true;
-            if (!isInfrastructureNode(n)) order.push_back(n.instanceId);
+            if (!unplaced(n)) order.push_back(n.instanceId);
             for (const auto &c : g.connections)
                 if (c.sourceId == n.instanceId && pending.contains(c.destinationId) &&
                     pending[c.destinationId] > 0)
@@ -74,7 +82,7 @@ std::vector<std::string> signalOrder(const RigDocument &g) {
         }
     }
     for (const auto &n : g.nodes)
-        if (!done.contains(n.instanceId) && !isInfrastructureNode(n))
+        if (!done.contains(n.instanceId) && !unplaced(n))
             order.push_back(n.instanceId);
     return order;
 }
@@ -85,7 +93,7 @@ std::map<std::string, std::int32_t> resolveLayout(const RigDocument &g) {
     bool stored = true, anyNonZero = false;
     std::size_t count = 0;
     for (const auto &n : g.nodes) {
-        if (isInfrastructureNode(n)) continue;
+        if (unplaced(n)) continue;
         ++count;
         anyNonZero = anyNonZero || n.layoutSlot != 0;
         if (!validSlot(n.layoutSlot) || !used.insert(n.layoutSlot).second) stored = false;
@@ -93,7 +101,7 @@ std::map<std::string, std::int32_t> resolveLayout(const RigDocument &g) {
     // Presets written before grid placement existed carry zero everywhere.
     if (stored && anyNonZero) {
         for (const auto &n : g.nodes)
-            if (!isInfrastructureNode(n)) layout[n.instanceId] = n.layoutSlot;
+            if (!unplaced(n)) layout[n.instanceId] = n.layoutSlot;
         return layout;
     }
     const auto order = signalOrder(g);
@@ -164,11 +172,11 @@ CodecResult<RigPreset> insertNodeOnEdge(const RigPreset &p, NodeSpec node, const
     auto out = normalizeLayout(p);
     std::set<std::int32_t> used;
     for (const auto &n : out.graph.nodes)
-        if (!isInfrastructureNode(n)) used.insert(n.layoutSlot);
+        if (!unplaced(n)) used.insert(n.layoutSlot);
     if (!validSlot(node.layoutSlot)) {
         const auto *source = find(out.graph, edge.sourceId);
         // Leave one empty column after the source so the wire stays visible.
-        const auto preferred = source && !isInfrastructureNode(*source) && validSlot(source->layoutSlot)
+        const auto preferred = source && !unplaced(*source) && validSlot(source->layoutSlot)
             ? std::min(source->layoutSlot + 2, (source->layoutSlot / gridColumns + 1) * gridColumns - 1)
             : 1;
         node.layoutSlot = firstFree(used, preferred);
@@ -185,6 +193,25 @@ CodecResult<RigPreset> insertNodeOnEdge(const RigPreset &p, NodeSpec node, const
     if (asset) out.assets.push_back(std::move(*asset));
     out.graph.nodes.push_back(std::move(node));
     return {std::move(out), {}};
+}
+
+namespace {
+// Same ownership rules as deleteNode: parameter values and direct bindings go
+// with the module; Host Slots keep their identity as invalid mappings.
+void forgetControls(RigPreset &out, std::string_view id) {
+    const auto erase = [&](auto &values) {
+        std::erase_if(values, [&](const auto &v) { return v.address.instanceId == id; });
+    };
+    erase(out.controls.baseValues);
+    for (auto &scene : out.controls.scenes) {
+        erase(scene.values);
+        std::erase_if(scene.bindings, [&](const ControlBinding &b) {
+            return b.macroId.empty() && b.target.address.instanceId == id;
+        });
+    }
+    for (auto &macro : out.controls.macros) erase(macro.targets);
+    for (auto &stomp : out.controls.stomps) erase(stomp.onValues);
+}
 }
 
 CodecResult<RigPreset> removeNodeBridging(const RigPreset &p, std::string_view id) {
@@ -218,20 +245,7 @@ CodecResult<RigPreset> removeNodeBridging(const RigPreset &p, std::string_view i
     std::erase_if(out.graph.nodes, [&](const NodeSpec &n) { return n.instanceId == id; });
     std::erase_if(out.modules, [&](const ModuleIdentity &m) { return m.instanceId == id; });
     std::erase_if(out.assets, [&](const AssetReference &a) { return a.nodeId == id; });
-    const auto erase = [&](auto &values) {
-        std::erase_if(values, [&](const auto &v) { return v.address.instanceId == id; });
-    };
-    // Same ownership rules as deleteNode: parameter values and direct bindings
-    // go with the module; Host Slots keep their identity as invalid mappings.
-    erase(out.controls.baseValues);
-    for (auto &scene : out.controls.scenes) {
-        erase(scene.values);
-        std::erase_if(scene.bindings, [&](const ControlBinding &b) {
-            return b.macroId.empty() && b.target.address.instanceId == id;
-        });
-    }
-    for (auto &macro : out.controls.macros) erase(macro.targets);
-    for (auto &stomp : out.controls.stomps) erase(stomp.onValues);
+    forgetControls(out, id);
     return {std::move(out), {}};
 }
 
@@ -240,52 +254,72 @@ CodecResult<RigPreset> placeNode(const RigPreset &p, std::string_view id, std::i
     if (!node) return fail<RigPreset>(std::string(id), "Module not found");
     if (isInfrastructureNode(*node))
         return fail<RigPreset>(std::string(id), "Interface endpoints are not placed on the grid");
+    if (isJunctionNode(*node))
+        return fail<RigPreset>(std::string(id), "Split and Merge are not placed on the grid");
     if (!validSlot(slot)) return fail<RigPreset>(std::string(id), "Grid position out of range");
     auto out = normalizeLayout(p);
     for (const auto &n : out.graph.nodes)
-        if (!isInfrastructureNode(n) && n.instanceId != id && n.layoutSlot == slot)
+        if (!unplaced(n) && n.instanceId != id && n.layoutSlot == slot)
             return fail<RigPreset>(std::string(id), "Grid position is occupied; swap instead");
     find(out.graph, id)->layoutSlot = slot;
     return {std::move(out), {}};
+}
+
+namespace {
+// The single audio connection into / out of a node, or null when it has none
+// or several (or a non-audio one).
+struct Links {
+    const Connection *into{}, *from{};
+    bool plain{true};
+};
+Links linksOf(const RigDocument &g, std::string_view id) {
+    Links links;
+    for (const auto &c : g.connections) {
+        if (c.destinationId == id) {
+            if (links.into || c.kind != PortKind::audio) links.plain = false;
+            links.into = &c;
+        }
+        if (c.sourceId == id) {
+            if (links.from || c.kind != PortKind::audio) links.plain = false;
+            links.from = &c;
+        }
+    }
+    if (!links.into || !links.from) links.plain = false;
+    return links;
+}
+// The serial run holding a module: consecutive plain modules between two
+// junctions or endpoints, in signal order. Empty when the module is not in one.
+std::vector<std::string> runOf(const RigDocument &g, std::string_view id) {
+    const auto plainModule = [&](std::string_view node) {
+        const auto *n = find(g, node);
+        return n && !unplaced(*n) && linksOf(g, node).plain;
+    };
+    if (!plainModule(id)) return {};
+    std::string head(id);
+    for (std::size_t guard = 0; guard < g.nodes.size(); ++guard) {
+        const auto &previous = linksOf(g, head).into->sourceId;
+        if (!plainModule(previous) || previous == id) break;
+        head = previous;
+    }
+    std::vector<std::string> run{head};
+    while (run.size() <= g.nodes.size()) {
+        const auto &next = linksOf(g, run.back()).from->destinationId;
+        if (!plainModule(next) || std::find(run.begin(), run.end(), next) != run.end()) break;
+        run.push_back(next);
+    }
+    return run;
+}
 }
 
 CodecResult<RigPreset> orderByLayout(const RigPreset &p, std::string_view id) {
     if (!uniqueIds(p.graph)) return fail<RigPreset>({}, "Duplicate module identity");
     const auto *moved = find(p.graph, id);
     if (!moved) return fail<RigPreset>(std::string(id), "Module not found");
-    if (isInfrastructureNode(*moved))
+    if (unplaced(*moved))
         return fail<RigPreset>(std::string(id), "Interface endpoints are not placed on the grid");
     auto out = normalizeLayout(p);
-    // One audio connection into and out of every placeable module, or it is
-    // not a serial chain and nothing is rewired.
-    std::map<std::string, std::size_t, std::less<>> into, from;
-    std::size_t placeable = 0;
-    for (const auto &n : out.graph.nodes)
-        if (!isInfrastructureNode(n)) ++placeable;
-    for (std::size_t i = 0; i < out.graph.connections.size(); ++i) {
-        const auto &c = out.graph.connections[i];
-        const auto *source = find(out.graph, c.sourceId), *destination = find(out.graph, c.destinationId);
-        if (!source || !destination) return {std::move(out), {}};
-        if (!isInfrastructureNode(*destination) &&
-            (c.kind != PortKind::audio || !into.emplace(c.destinationId, i).second)) return {std::move(out), {}};
-        if (!isInfrastructureNode(*source) &&
-            (c.kind != PortKind::audio || !from.emplace(c.sourceId, i).second)) return {std::move(out), {}};
-    }
-    if (into.size() != placeable || from.size() != placeable) return {std::move(out), {}};
-    // Walk back to the head of the chain, then forward through all of it.
-    std::string head(id);
-    for (std::size_t guard = 0; guard <= placeable; ++guard) {
-        const auto &previous = out.graph.connections[into.at(head)].sourceId;
-        if (isInfrastructureNode(*find(out.graph, previous))) break;
-        head = previous;
-    }
-    std::vector<std::string> chain{head};
-    while (chain.size() <= placeable) {
-        const auto &next = out.graph.connections[from.at(chain.back())].destinationId;
-        if (isInfrastructureNode(*find(out.graph, next))) break;
-        chain.push_back(next);
-    }
-    if (chain.size() != placeable) return {std::move(out), {}};
+    const auto chain = runOf(out.graph, id);
+    if (chain.empty()) return {std::move(out), {}};
     const auto key = [&](std::string_view node) {
         const auto slot = find(out.graph, node)->layoutSlot;
         return validSlot(slot) ? std::pair{slot % gridColumns, slot / gridColumns}
@@ -298,15 +332,16 @@ CodecResult<RigPreset> orderByLayout(const RigPreset &p, std::string_view id) {
     while (position != order.end() && !(key(id) < key(*position))) ++position;
     order.insert(position, std::string(id));
     if (order == chain) return {std::move(out), {}};
-    // Rewire: the chain's outer ends stay, each module keeps its own ports.
-    const auto first = out.graph.connections[into.at(chain.front())];
-    const auto last = out.graph.connections[from.at(chain.back())];
+    // Rewire: the run's outer ends stay, each module keeps its own ports.
+    const auto first = *linksOf(out.graph, chain.front()).into;
+    const auto last = *linksOf(out.graph, chain.back()).from;
     std::map<std::string, std::pair<std::string, std::string>, std::less<>> ports; // in, out
-    for (const auto &node : chain)
-        ports[node] = {out.graph.connections[into.at(node)].destinationPort,
-                       out.graph.connections[from.at(node)].sourcePort};
+    for (const auto &node : chain) {
+        const auto links = linksOf(out.graph, node);
+        ports[node] = {links.into->destinationPort, links.from->sourcePort};
+    }
     std::erase_if(out.graph.connections, [&](const Connection &c) {
-        return into.contains(c.destinationId) || from.contains(c.sourceId);
+        return ports.contains(c.destinationId) || ports.contains(c.sourceId);
     });
     out.graph.connections.push_back({first.sourceId, first.sourcePort, order.front(),
                                      ports[order.front()].first, PortKind::audio});
@@ -315,6 +350,150 @@ CodecResult<RigPreset> orderByLayout(const RigPreset &p, std::string_view id) {
                                          ports[order[i]].first, PortKind::audio});
     out.graph.connections.push_back({order.back(), ports[order.back()].second, last.destinationId,
                                      last.destinationPort, PortKind::audio});
+    return {std::move(out), {}};
+}
+
+CodecResult<RigPreset> moveNodeToEdge(const RigPreset &p, std::string_view id, const Connection &edge,
+                                      std::int32_t slot) {
+    if (!uniqueIds(p.graph)) return fail<RigPreset>({}, "Duplicate module identity");
+    const auto *module = find(p.graph, id);
+    if (!module) return fail<RigPreset>(std::string(id), "Module not found");
+    const auto links = linksOf(p.graph, id);
+    if (unplaced(*module) || !links.plain)
+        return fail<RigPreset>(std::string(id), "Only a module inside a signal path can be moved to another");
+    if (edge.kind != PortKind::audio ||
+        std::count(p.graph.connections.begin(), p.graph.connections.end(), edge) != 1)
+        return fail<RigPreset>(std::string(id), "Connection to move onto was not found");
+    if (edge.sourceId == id || edge.destinationId == id)
+        return fail<RigPreset>(std::string(id), "The module is already on that connection");
+    auto placed = placeNode(p, id, slot); // Validates the cell; layout only.
+    if (!placed) return placed;
+    auto out = std::move(*placed.value);
+    const Connection into = *links.into, from = *links.from;
+    std::erase_if(out.graph.connections, [&](const Connection &c) { return c == into || c == from; });
+    out.graph.connections.push_back({into.sourceId, into.sourcePort, from.destinationId,
+                                     from.destinationPort, PortKind::audio});
+    std::erase_if(out.graph.connections, [&](const Connection &c) { return c == edge; });
+    out.graph.connections.push_back({edge.sourceId, edge.sourcePort, std::string(id),
+                                     into.destinationPort, PortKind::audio});
+    out.graph.connections.push_back({std::string(id), from.sourcePort, edge.destinationId,
+                                     edge.destinationPort, PortKind::audio});
+    return {std::move(out), {}};
+}
+
+CodecResult<RigPreset> addParallelPath(const RigPreset &p, std::string_view id) {
+    if (!uniqueIds(p.graph)) return fail<RigPreset>({}, "Duplicate module identity");
+    const auto *module = find(p.graph, id);
+    if (!module) return fail<RigPreset>(std::string(id), "Module not found");
+    auto out = normalizeLayout(p);
+    const auto run = runOf(out.graph, id);
+    if (run.empty())
+        return fail<RigPreset>(std::string(id), "A parallel path needs a module inside a signal path");
+    if (out.graph.nodes.size() + 2 > maxStateItems) return fail<RigPreset>(std::string(id), "Rig is full");
+    // Around the one module: the rest of its run stays in series.
+    const auto into = *linksOf(out.graph, id).into, from = *linksOf(out.graph, id).from;
+    NodeSpec split{freshInstanceId(out.graph, "split"), "utility.split", module->channels};
+    NodeSpec merge{freshInstanceId(out.graph, "merge"), "utility.merge", module->channels};
+    split.layoutSlot = merge.layoutSlot = -1;
+    std::erase_if(out.graph.connections, [&](const Connection &c) { return c == into || c == from; });
+    out.graph.connections.push_back({into.sourceId, into.sourcePort, split.instanceId, "in", PortKind::audio});
+    out.graph.connections.push_back({split.instanceId, "a", std::string(id), into.destinationPort, PortKind::audio});
+    out.graph.connections.push_back({split.instanceId, "b", merge.instanceId, "b", PortKind::audio});
+    out.graph.connections.push_back({std::string(id), from.sourcePort, merge.instanceId, "a", PortKind::audio});
+    out.graph.connections.push_back({merge.instanceId, "out", from.destinationId, from.destinationPort, PortKind::audio});
+    if (!out.modules.empty()) {
+        out.modules.push_back({split.instanceId, split.typeId});
+        out.modules.push_back({merge.instanceId, merge.typeId});
+    }
+    out.graph.nodes.push_back(std::move(split));
+    out.graph.nodes.push_back(std::move(merge));
+    return {std::move(out), {}};
+}
+
+CodecResult<RigPreset> removeParallelPath(const RigPreset &p, std::string_view id) {
+    if (!uniqueIds(p.graph)) return fail<RigPreset>({}, "Duplicate module identity");
+    const auto *start = find(p.graph, id);
+    if (!start) return fail<RigPreset>(std::string(id), "Module not found");
+    auto out = normalizeLayout(p);
+    const auto &g = out.graph;
+    // Follows one output of a split through plain modules to the merge it
+    // reaches; null when the path forks again or ends elsewhere.
+    struct Path {
+        const NodeSpec *merge{};
+        std::vector<std::string> modules;
+        Connection first, last; // Leaving the split; entering the merge.
+    };
+    const auto follow = [&](const Connection &leaving) {
+        Path path;
+        path.first = path.last = leaving;
+        for (std::size_t guard = 0; guard <= g.nodes.size(); ++guard) {
+            const auto *node = find(g, path.last.destinationId);
+            if (!node) return Path{};
+            if (node->typeId == "utility.merge") { path.merge = node; return path; }
+            const auto links = linksOf(g, node->instanceId);
+            if (unplaced(*node) || !links.plain) return Path{};
+            path.modules.push_back(node->instanceId);
+            path.last = *links.from;
+        }
+        return Path{};
+    };
+    // The split in question: the junction named, the split feeding the merge
+    // named, or the nearest split upstream of the module named.
+    const NodeSpec *split = nullptr;
+    if (start->typeId == "utility.split") split = start;
+    else {
+        std::string at(id);
+        for (std::size_t guard = 0; guard <= g.nodes.size() && !split; ++guard) {
+            const Connection *into = nullptr;
+            for (const auto &c : g.connections)
+                if (c.destinationId == at && c.kind == PortKind::audio && (!into || c.destinationPort == "a"))
+                    into = &c;
+            if (!into) break;
+            const auto *source = find(g, into->sourceId);
+            if (!source || isInfrastructureNode(*source)) break;
+            if (source->typeId == "utility.split") split = source;
+            at = into->sourceId;
+        }
+    }
+    if (!split) return fail<RigPreset>(std::string(id), "No parallel path here");
+    const Connection *into = nullptr, *a = nullptr, *b = nullptr;
+    for (const auto &c : g.connections) {
+        if (c.destinationId == split->instanceId) into = &c;
+        if (c.sourceId == split->instanceId && c.sourcePort == "a") a = &c;
+        if (c.sourceId == split->instanceId && c.sourcePort == "b") b = &c;
+    }
+    if (!into || !a || !b) return fail<RigPreset>(split->instanceId, "Split is not fully connected");
+    const auto pathA = follow(*a), pathB = follow(*b);
+    if (!pathA.merge || pathA.merge != pathB.merge)
+        return fail<RigPreset>(split->instanceId, "The two paths do not meet in one Merge");
+    if (!pathA.modules.empty() && !pathB.modules.empty())
+        return fail<RigPreset>(split->instanceId, "Remove the modules of one path first");
+    const auto &kept = pathA.modules.empty() ? pathB : pathA;
+    const Connection *leaving = nullptr;
+    for (const auto &c : g.connections)
+        if (c.sourceId == kept.merge->instanceId) leaving = &c;
+    if (!leaving) return fail<RigPreset>(kept.merge->instanceId, "Merge is not connected onward");
+    const std::string splitId = split->instanceId, mergeId = kept.merge->instanceId;
+    const Connection entering = *into, onward = *leaving, first = kept.first, last = kept.last;
+    const bool direct = kept.modules.empty();
+    std::erase_if(out.graph.connections, [&](const Connection &c) {
+        return c.sourceId == splitId || c.destinationId == splitId || c.sourceId == mergeId ||
+               c.destinationId == mergeId;
+    });
+    if (direct)
+        out.graph.connections.push_back({entering.sourceId, entering.sourcePort, onward.destinationId,
+                                         onward.destinationPort, PortKind::audio});
+    else {
+        out.graph.connections.push_back({entering.sourceId, entering.sourcePort, first.destinationId,
+                                         first.destinationPort, PortKind::audio});
+        out.graph.connections.push_back({last.sourceId, last.sourcePort, onward.destinationId,
+                                         onward.destinationPort, PortKind::audio});
+    }
+    const auto gone = [&](const auto &n) { return n.instanceId == splitId || n.instanceId == mergeId; };
+    std::erase_if(out.graph.nodes, gone);
+    std::erase_if(out.modules, gone);
+    forgetControls(out, splitId); // The Merge's two levels go with it.
+    forgetControls(out, mergeId);
     return {std::move(out), {}};
 }
 

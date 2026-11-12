@@ -26,6 +26,7 @@ juce::String moduleCaption(const std::string &type) {
     return juce::String(type).fromFirstOccurrenceOf(".", false, false).toUpperCase().substring(0, 6);
 }
 juce::String moduleTitle(const EditorNode &node) {
+    if (node.typeId == "utility.merge") return "Parallel Mix";
     juce::String title = node.typeId == "utility.gain" ? "Utility Gain"
         : isAmp(node.typeId) ? "NAM Amp" : isCab(node.typeId) ? "Cab IR" : juce::String(node.typeId);
     bool catalogued = false;
@@ -43,6 +44,8 @@ juce::String moduleTitle(const EditorNode &node) {
     return title;
 }
 juce::String parameterCaption(const std::string &id) {
+    if (id == "level_a") return "Upper path";
+    if (id == "level_b") return "Lower path";
     auto words = juce::String(id).replaceCharacter('_', ' ');
     return words.substring(0, 1).toUpperCase() + words.substring(1);
 }
@@ -166,6 +169,12 @@ BesselEditor::BesselEditor(BesselProcessor &processor)
     swapNext_.setComponentID("swapNext");
     swapPrev_.setTooltip("Swap this module with the one before it in the signal path");
     swapNext_.setTooltip("Swap this module with the one after it in the signal path");
+    undo_.setComponentID("undo");
+    redo_.setComponentID("redo");
+    undo_.setTooltip("Undo the last change to the signal routing (Cmd/Ctrl+Z)");
+    redo_.setTooltip("Redo the change that was undone (Shift+Cmd/Ctrl+Z)");
+    undo_.onClick = [this] { requestUndo(false); };
+    redo_.onClick = [this] { requestUndo(true); };
     swapPrev_.onClick = [this] { swapSelected(-1); };
     swapNext_.onClick = [this] { swapSelected(1); };
     setup_.setComponentID("globalSetup");
@@ -177,10 +186,14 @@ BesselEditor::BesselEditor(BesselProcessor &processor)
             setupNote_.setVisible(!setupNote_.isVisible());
         }
     };
-    for (auto *button : {&tap_, &tuner_, &midi_}) {
+    for (auto *button : {&tap_, &midi_}) {
         button->setEnabled(false);
         button->setTooltip("Available in a future editor update");
     }
+    tuner_.setComponentID("tuner");
+    tuner_.setClickingTogglesState(true);
+    tuner_.setTooltip("Show the tuner: the pitch of the main input, before any processing");
+    tuner_.onClick = [this] { refreshFromProcessor(); };
     library_.setComponentID("presetLibrary");
     preset_.setComponentID("presetSelector");
     save_.setComponentID("presetSave");
@@ -206,7 +219,10 @@ BesselEditor::BesselEditor(BesselProcessor &processor)
     };
     removeModule_.setComponentID("removeModule");
     removeModule_.onClick = [this] {
-        requestGraphEdit({EditorGraphEdit::Kind::remove, selected_, {}, -1, {}, {}});
+        // A selected Merge stands for its parallel path.
+        const bool junction = !shownNode(selected_) && inspected(selected_);
+        requestGraphEdit({junction ? EditorGraphEdit::Kind::unbranch : EditorGraphEdit::Kind::remove,
+                          selected_, {}, -1, {}, {}});
     };
     for (std::size_t i = 0; i < knobCount; ++i) {
         auto &knob = knobs_[i];
@@ -247,7 +263,8 @@ BesselEditor::BesselEditor(BesselProcessor &processor)
              &gain_, &setup_, &tap_, &tuner_, &midi_, &save_, &saveAs_,
              &stateLabel_, &meterIn_, &meterOut_, &setupNote_,
              &selectAmp_, &selectCab_, &removeAmp_, &removeCab_, &ampFile_, &cabFile_, &assetState_,
-             &library_, &preset_, &presetState_, &inspectorTitle_, &swapPrev_, &swapNext_})
+             &library_, &preset_, &presetState_, &inspectorTitle_, &swapPrev_, &swapNext_,
+             &undo_, &redo_})
         addAndMakeVisible(component);
     for (auto *label : {&stateLabel_, &meterIn_, &meterOut_, &setupNote_, &ampFile_, &cabFile_, &assetState_, &presetState_}) {
         label->setColour(juce::Label::textColourId, ink);
@@ -456,6 +473,13 @@ const EditorNode *BesselEditor::shownNode(std::string_view id) const {
         if (node.instanceId == id) return &node;
     return nullptr;
 }
+const EditorNode *BesselEditor::inspected(std::string_view id) const {
+    if (const auto *node = shownNode(id)) return node;
+    // A Merge is inspected like a module (its two levels) without being one.
+    for (const auto &node : junctionNodes_)
+        if (node.instanceId == id) return &node;
+    return nullptr;
+}
 BesselEditor::ModuleButton &BesselEditor::moduleButton(const std::string &id) {
     for (auto &button : modules_)
         if (button->instanceId == id) return *button;
@@ -477,7 +501,9 @@ void BesselEditor::syncModuleButtons() {
 void BesselEditor::selectModule(const std::string &id) {
     const auto current = processor_.readEditorState();
     const bool exists = std::any_of(current.nodes.begin(), current.nodes.end(),
-        [&](const EditorNode &node) { return node.instanceId == id; });
+        [&](const EditorNode &node) { return node.instanceId == id; }) ||
+        std::any_of(current.junctions.begin(), current.junctions.end(),
+        [&](const EditorJunction &junction) { return junction.instanceId == id && !junction.parameters.empty(); });
     if (!current.supportedGain || current.editorBusy || current.pending || chooserActive_ ||
         presetDialogOpen_ || !exists) return;
     selected_ = id;
@@ -502,6 +528,10 @@ void BesselEditor::removeModule(bool amp) {
     // Acts on the selected module of that kind, else on the picker-managed
     // "amp" / "cab". Those two keep their file-based contract; any other
     // module is removed through the generic graph command.
+    if (!shownNode(selected_) && inspected(selected_)) { // A selected Merge: remove its parallel path.
+        requestGraphEdit({EditorGraphEdit::Kind::unbranch, selected_, {}, -1, {}, {}});
+        return;
+    }
     const auto *selected = shownNode(selected_);
     const bool own = selected && (amp ? isAmp(selected->typeId) : isCab(selected->typeId));
     const std::string target = own ? selected_ : amp ? "amp" : "cab";
@@ -581,17 +611,76 @@ void BesselEditor::configureKnobs(const EditorNode *selected, bool show) {
     bypass_.setEnabled(enabled);
     if (bypass) bypass_.setToggleState(bypass->value != 0, juce::dontSendNotification);
 }
+std::optional<juce::Point<float>> BesselEditor::pointOf(const std::string &id, bool source, int depth) const {
+    if (const auto *node = shownNode(id))
+        return node->slot >= 0 ? std::optional(cellCentre(node->slot)) : std::nullopt;
+    if (id == state_.inputId) return inputPoint;
+    for (const auto &junction : state_.junctions) {
+        if (junction.instanceId != id) continue;
+        if (depth > 8) return std::nullopt;
+        // A junction sits in the gap beside the module its main ("a") path
+        // touches; with nothing on that path, beside its other neighbour.
+        const Connection *main = nullptr, *other = nullptr;
+        for (const auto &wire : state_.connections) {
+            if (wire.kind != PortKind::audio) continue;
+            if (junction.split) {
+                if (wire.sourceId == id && wire.sourcePort == "a") main = &wire;
+                if (wire.destinationId == id) other = &wire;
+            } else {
+                if (wire.destinationId == id && wire.destinationPort == "a") main = &wire;
+                if (wire.sourceId == id) other = &wire;
+            }
+        }
+        const auto beside = [&](const Connection *wire, bool ahead) -> std::optional<juce::Point<float>> {
+            if (!wire) return std::nullopt;
+            const auto &neighbour = ahead ? wire->destinationId : wire->sourceId;
+            for (const auto &j : state_.junctions)
+                if (j.instanceId == neighbour) return std::nullopt; // Not anchored on another junction.
+            const auto point = pointOf(neighbour, !ahead, depth + 1);
+            if (!point) return std::nullopt;
+            return juce::Point<float>(point->x + (ahead ? -gridStepX / 2 : gridStepX / 2), point->y);
+        };
+        if (const auto point = beside(main, junction.split)) return point;
+        if (const auto point = beside(other, !junction.split)) return point;
+        // Between two junctions on both sides: fall back to the far neighbour.
+        if (main) {
+            const auto point = pointOf(junction.split ? main->destinationId : main->sourceId, !junction.split, depth + 1);
+            if (point) return juce::Point<float>(point->x + (junction.split ? -gridStepX / 4 : gridStepX / 4), point->y);
+        }
+        return std::nullopt;
+    }
+    // The output endpoint and its bus adaptor share the output marker.
+    return source && id != state_.outputId ? std::optional<juce::Point<float>>{} : outputPoint;
+}
 std::vector<juce::Point<float>> BesselEditor::wirePoints(const Connection &wire) const {
-    const auto pointOf = [&](const std::string &id, bool source) -> std::optional<juce::Point<float>> {
-        if (const auto *node = shownNode(id))
-            return node->slot >= 0 ? std::optional(cellCentre(node->slot)) : std::nullopt;
-        if (id == state_.inputId) return inputPoint;
-        // The output endpoint and its bus adaptor share the output marker.
-        return source && id != state_.outputId ? std::optional<juce::Point<float>>{} : outputPoint;
-    };
     if (wire.kind != PortKind::audio) return {};
     const auto from = pointOf(wire.sourceId, true), to = pointOf(wire.destinationId, false);
     if (!from || !to || *from == *to) return {};
+    const auto junction = [&](const std::string &id) {
+        return std::any_of(state_.junctions.begin(), state_.junctions.end(),
+                           [&](const EditorJunction &j) { return j.instanceId == id; });
+    };
+    const bool fromJunction = junction(wire.sourceId), toJunction = junction(wire.destinationId);
+    std::vector<juce::Point<float>> points;
+    if (fromJunction && toJunction && wire.sourcePort == "b") {
+        // An empty second path runs along the next row, where modules can be
+        // dropped onto it.
+        const auto row = from->y + gridStepY <= gridTop + 3 * gridStepY + 1 ? from->y + gridStepY
+                                                                            : from->y - gridStepY;
+        points = {*from, {from->x, row}, {to->x, row}, *to};
+    } else if (fromJunction || toJunction) {
+        // Out of a fork: down (or up) in its gap, then along the row. Into a
+        // join: along the row, then up (or down) in its gap.
+        if (from->y == to->y) points = {*from, *to};
+        else if (fromJunction) points = {*from, {from->x, to->y}, *to};
+        else points = {*from, {to->x, from->y}, *to};
+    }
+    if (!points.empty()) {
+        std::vector<juce::Point<float>> distinct;
+        for (const auto &point : points)
+            if (distinct.empty() || distinct.back() != point) distinct.push_back(point);
+        return distinct.size() < 2 ? std::vector<juce::Point<float>>{} : distinct;
+    }
     // Straight along a row while no module sits in between.
     if (from->y == to->y && to->x > from->x) {
         bool blocked = false;
@@ -615,6 +704,21 @@ std::vector<juce::Point<float>> BesselEditor::wirePoints(const Connection &wire)
     const auto gap = from->y + (to->y < from->y ? -gridStepY / 2 : gridStepY / 2) + apart;
     return {*from, {leave, from->y}, {leave, gap}, {enter, gap}, {enter, to->y}, *to};
 }
+const Connection *BesselEditor::wireThrough(std::int32_t slot) const {
+    const auto cell = cellCentre(slot);
+    for (const auto &wire : state_.connections) {
+        const auto points = wirePoints(wire);
+        for (std::size_t i = 1; i < points.size(); ++i) {
+            const auto a = points[i - 1], b = points[i];
+            const bool onHorizontal = a.y == b.y && std::abs(cell.y - a.y) < 1 &&
+                cell.x > std::min(a.x, b.x) && cell.x < std::max(a.x, b.x);
+            const bool onVertical = a.x == b.x && std::abs(cell.x - a.x) < 1 &&
+                cell.y >= std::min(a.y, b.y) && cell.y <= std::max(a.y, b.y);
+            if (onHorizontal || onVertical) return &wire;
+        }
+    }
+    return nullptr;
+}
 bool BesselEditor::requestAddModule(std::int32_t slot, const std::string &typeId,
                                     const std::string &assetPath) {
     refreshFromProcessor();
@@ -623,20 +727,10 @@ bool BesselEditor::requestAddModule(std::int32_t slot, const std::string &typeId
         if (node.slot == slot) return false;
     // Prefer the connection drawn through this cell; otherwise add at the end
     // of the chain, on the connection that reaches the output marker.
-    const auto cell = cellCentre(slot);
-    const Connection *through = nullptr, *last = nullptr;
+    const Connection *through = wireThrough(slot), *last = nullptr;
     for (const auto &wire : state_.connections) {
         const auto points = wirePoints(wire);
-        if (points.empty()) continue;
-        if (points.back() == outputPoint) last = &wire;
-        for (std::size_t i = 1; i < points.size() && !through; ++i) {
-            const auto a = points[i - 1], b = points[i];
-            const bool onHorizontal = a.y == b.y && std::abs(cell.y - a.y) < 1 &&
-                cell.x > std::min(a.x, b.x) && cell.x < std::max(a.x, b.x);
-            const bool onVertical = a.x == b.x && std::abs(cell.x - a.x) < 1 &&
-                cell.y >= std::min(a.y, b.y) && cell.y <= std::max(a.y, b.y);
-            if (onHorizontal || onVertical) through = &wire;
-        }
+        if (!points.empty() && points.back() == outputPoint) last = &wire;
     }
     const auto *target = through ? through : last;
     if (!target) {
@@ -708,6 +802,29 @@ bool BesselEditor::requestReplaceModule(const std::string &id, const std::string
                                         const std::string &assetPath) {
     return requestGraphEdit({EditorGraphEdit::Kind::replace, id, {}, -1, typeId, assetPath});
 }
+bool BesselEditor::requestUndo(bool redo) {
+    bool accepted = false;
+    const auto token = processor_.readEditorState().editToken;
+    if (chooserActive_ || presetDialogOpen_ || !token)
+        assetNote_ = "Processor busy or rig changed. Try again when ready.";
+    else {
+        accepted = processor_.requestEditorUndo(redo, *token);
+        assetNote_ = accepted ? juce::String{}
+                              : juce::String(redo ? "Nothing to redo." : "Nothing to undo.");
+    }
+    refreshFromProcessor();
+    return accepted;
+}
+bool BesselEditor::keyPressed(const juce::KeyPress &key) {
+    // Only when the editor itself has the key: a host that takes Cmd+Z for
+    // its own undo never delivers it here.
+    const auto mods = key.getModifiers();
+    if (mods.isCommandDown() && !mods.isAltDown() && (key.getKeyCode() == 'z' || key.getKeyCode() == 'Z')) {
+        requestUndo(mods.isShiftDown());
+        return true;
+    }
+    return false;
+}
 void BesselEditor::showModuleMenu(const std::string &id) {
     selectModule(id);
     const auto *node = shownNode(id);
@@ -724,12 +841,19 @@ void BesselEditor::showModuleMenu(const std::string &id) {
     addModuleTypes(replace, types, state_.namAvailable, node->typeId);
     menu.addSubMenu("Replace with", replace, id != "g");
     menu.addSeparator();
+    // A second path beside this module; modules are then added on it by
+    // clicking a cell on its wire.
+    menu.addItem(1002, "Add parallel path");
+    menu.addItem(1003, "Remove parallel path", !state_.junctions.empty());
+    menu.addSeparator();
     menu.addItem(removeItem, "Remove", id != "g");
     auto &button = moduleButton(id);
     menu.showMenuAsync(juce::PopupMenu::Options().withTargetComponent(&button),
         [safe = juce::Component::SafePointer<BesselEditor>(this), id, types](int result) {
             if (!safe || safe->closing_ || result < 1) return;
             if (result == 1000) { safe->toggleBypass(id); return; }
+            if (result == 1002) { safe->requestGraphEdit({EditorGraphEdit::Kind::branch, id, {}, -1, {}, {}}); return; }
+            if (result == 1003) { safe->requestGraphEdit({EditorGraphEdit::Kind::unbranch, id, {}, -1, {}, {}}); return; }
             if (result == 1001) {
                 // "amp" / "cab" keep their file-picker contract.
                 if (id == "amp") safe->requestAssets({}, safe->state_.cabPath);
@@ -748,6 +872,29 @@ void BesselEditor::mouseUp(const juce::MouseEvent &event) {
     // A plain click on an empty cell opens the add menu for that cell.
     if (event.eventComponent != this || !event.mouseWasClicked() || !state_.editToken ||
         chooserActive_ || presetDialogOpen_) return;
+    // A click on a fork or join offers to remove that parallel path.
+    const auto sx = getWidth() / 1000.0f, sy = getHeight() / 760.0f;
+    const juce::Point<float> design(event.getPosition().x / sx, event.getPosition().y / sy);
+    for (const auto &junction : state_.junctions)
+        if (const auto point = pointOf(junction.instanceId, junction.split);
+            point && point->getDistanceFrom(design) <= 9) {
+            // A plain click on a join opens its two levels; the menu is on the
+            // context click, and on a fork (which has no settings).
+            if (!junction.parameters.empty() && !event.mods.isPopupMenu()) {
+                selectModule(junction.instanceId);
+                return;
+            }
+            juce::PopupMenu menu;
+            menu.addSectionHeader(junction.split ? "Split" : "Merge");
+            menu.addItem(1, "Remove parallel path");
+            menu.showMenuAsync(juce::PopupMenu::Options().withTargetComponent(this).withTargetScreenArea(
+                    localAreaToGlobal(juce::Rectangle<int>(event.getPosition().x - 6, event.getPosition().y - 6, 12, 12))),
+                [safe = juce::Component::SafePointer<BesselEditor>(this), id = junction.instanceId](int result) {
+                    if (safe && !safe->closing_ && result == 1)
+                        safe->requestGraphEdit({EditorGraphEdit::Kind::unbranch, id, {}, -1, {}, {}});
+                });
+            return;
+        }
     const auto slot = cellAt(event.getPosition());
     if (slot < 0) return;
     for (const auto &node : state_.nodes)
@@ -800,8 +947,16 @@ void BesselEditor::endDrag(ModuleButton &button, juce::Point<int> position) {
     // cells; an empty cell only moves the layout. Nothing else shifts.
     if (auto *target = moduleAt(position, &button))
         sendGraphEdit({EditorGraphEdit::Kind::swap, id, target->instanceId, -1, {}, {}}, token);
-    else if (const auto slot = cellAt(position); slot >= 0)
-        sendGraphEdit({EditorGraphEdit::Kind::place, id, {}, slot, {}, {}}, token);
+    else if (const auto slot = cellAt(position); slot >= 0) {
+        // Dropped on a wire that is not its own: the module moves onto that
+        // connection (another path, or elsewhere on its own). Otherwise the
+        // cell only repositions it within its run.
+        const auto *wire = wireThrough(slot);
+        if (wire && wire->sourceId != id && wire->destinationId != id)
+            sendGraphEdit({EditorGraphEdit::Kind::move, id, wire->destinationId, slot, {}, {}, wire->sourceId}, token);
+        else
+            sendGraphEdit({EditorGraphEdit::Kind::place, id, {}, slot, {}, {}}, token);
+    }
 }
 void BesselEditor::refreshFromProcessor() {
     state_ = processor_.readEditorState();
@@ -835,8 +990,12 @@ void BesselEditor::refreshFromProcessor() {
     const bool changing = state_.pending || state_.assetLoading;
     const bool showChain = state_.supportedGain || changing;
     syncModuleButtons();
-    if (!changing && (!shownNode(selected_) || !showChain)) selected_ = "g";
-    const auto *selected = shownNode(selected_);
+    junctionNodes_.clear();
+    for (const auto &junction : state_.junctions)
+        if (!junction.parameters.empty())
+            junctionNodes_.push_back({junction.instanceId, "utility.merge", {}, -1, junction.parameters});
+    if (!changing && (!inspected(selected_) || !showChain)) selected_ = "g";
+    const auto *selected = inspected(selected_);
     const bool canSelect = state_.supportedGain && !state_.editorBusy && !chooserActive_ && !presetDialogOpen_;
     for (auto &button : modules_) {
         const auto *node = shownNode(button->instanceId);
@@ -873,7 +1032,11 @@ void BesselEditor::refreshFromProcessor() {
     std::ptrdiff_t index = -1;
     for (std::size_t i = 0; i < state_.nodes.size(); ++i)
         if (state_.nodes[i].instanceId == selected_) index = static_cast<std::ptrdiff_t>(i);
-    const bool canEdit = canSelect && state_.editToken && index >= 0;
+    const bool junctionSelected = selected && !shownNode(selected_);
+    const bool canEdit = canSelect && state_.editToken && (index >= 0 || junctionSelected);
+    const bool canStep = canSelect && state_.editToken.has_value();
+    undo_.setEnabled(canStep && state_.canUndo);
+    redo_.setEnabled(canStep && state_.canRedo);
     swapPrev_.setVisible(showChain && state_.nodes.size() > 1);
     swapNext_.setVisible(showChain && state_.nodes.size() > 1);
     swapPrev_.setEnabled(canEdit && index > 0);
@@ -916,6 +1079,7 @@ void BesselEditor::refreshFromProcessor() {
         if (std::abs(state_.requestedGain - *state_.appliedGain) > .0001f) status += "  |  Pending";
     }
     stateLabel_.setText(status, juce::dontSendNotification);
+    tunerReading_ = tuner_.getToggleState() ? processor_.readTuner() : std::nullopt;
     auto next = processor_.readMeters();
     const auto now = juce::Time::getMillisecondCounterHiRes();
     if (next.sequence == 0) { lastSequence_ = 0; observedCallback_ = false; }
@@ -968,6 +1132,8 @@ void BesselEditor::resized() {
     // Under the file buttons for AMP / CAB, in their place otherwise.
     bounds(bypass_, 757, ampFile_.isVisible() || cabFile_.isVisible() ? 626 : 590, 110, 28);
     bounds(removeModule_, 899, 590, 77, 28);
+    bounds(undo_, 440, 22, 56, 32);
+    bounds(redo_, 502, 22, 56, 32);
     bounds(swapPrev_, 757, 540, 106, 26);
     bounds(swapNext_, 870, 540, 106, 26);
     const int side = juce::jmax(36, juce::roundToInt(56 * juce::jmin(sx, sy)));
@@ -1039,7 +1205,9 @@ void BesselEditor::paint(juce::Graphics &g) {
             // Arrowhead where the wire meets its destination: direction is explicit.
             const auto end = points.back(), before = points[points.size() - 2];
             const auto length = end.getDistanceFrom(before);
-            if (length > 1) {
+            const bool intoJunction = std::any_of(state_.junctions.begin(), state_.junctions.end(),
+                [&](const EditorJunction &j) { return j.instanceId == wire.destinationId; });
+            if (length > 1 && !intoJunction) {
                 const auto unit = (end - before) / length;
                 const auto tip = end - unit * (end == outputPoint ? 21.f : 28.f);
                 const juce::Point<float> normal{-unit.y, unit.x};
@@ -1048,6 +1216,12 @@ void BesselEditor::paint(juce::Graphics &g) {
                 g.fillPath(head);
             }
         }
+        // Forks and joins: a dot where the paths part and meet.
+        for (const auto &junction : state_.junctions)
+            if (const auto point = pointOf(junction.instanceId, junction.split)) {
+                g.setColour(waiting ? accent.withAlpha(.55f) : accent);
+                g.fillEllipse(point->x - 5, point->y - 5, 10, 10);
+            }
         for (const auto &[point, title] : {std::pair{inputPoint, "IN"}, std::pair{outputPoint, "OUT"}}) {
             g.setColour(accent); g.fillEllipse(point.x - 20, point.y - 20, 40, 40);
             g.setColour(juce::Colours::white); g.setFont(juce::FontOptions(10, juce::Font::bold));
@@ -1078,9 +1252,47 @@ void BesselEditor::paint(juce::Graphics &g) {
                        juce::Justification::centred, true);
     if (ampFile_.isVisible()) text("Model file", 26, 590, 180, 28, 13);
     if (cabFile_.isVisible()) text("Impulse response", 26, 590, 180, 28, 13);
-    text("Preset library: 120 positions     |     Tap, Tuner and MIDI coming later", 24, 740, 950, 18, 10);
+    text("Preset library: 120 positions     |     Tap and MIDI coming later", 24, 740, 950, 18, 10);
 }
 void BesselEditor::paintOverChildren(juce::Graphics &g) {
+    if (tuner_.getToggleState()) {
+        // Over the routing grid: the note, how far off it is, and a needle.
+        const auto sx = getWidth() / 1000.0f, sy = getHeight() / 760.0f;
+        const juce::Rectangle<float> panel(250 * sx, 232 * sy, 500 * sx, 270 * sy);
+        g.setColour(juce::Colour(0xf2f8f6f0));
+        g.fillRoundedRectangle(panel, 10);
+        g.setColour(line);
+        g.drawRoundedRectangle(panel, 10, 1);
+        const auto centre = panel.getCentreX();
+        const bool heard = tunerReading_.has_value();
+        const double cents = heard ? tunerReading_->cents : 0;
+        const bool inTune = heard && std::abs(cents) <= tunerInTuneCents;
+        g.setColour(heard ? (inTune ? accent : ink) : line);
+        g.setFont(juce::FontOptions(64 * sy, juce::Font::bold));
+        g.drawText(heard ? juce::String(tunerReading_->note) + juce::String(tunerReading_->octave) : juce::String("--"),
+                   panel.withHeight(110 * sy).translated(0, 14 * sy), juce::Justification::centred);
+        g.setFont(juce::FontOptions(juce::jmax(11.f, 14 * sy)));
+        g.setColour(ink);
+        g.drawText(!heard ? juce::String(state_.prepared ? "Play a single string" : "Tuner needs the host to run audio")
+                          : juce::String(cents >= 0 ? "+" : "") + juce::String(cents, 1) + " cents   " +
+                                juce::String(tunerReading_->hz, 2) + " Hz",
+                   panel.withY(panel.getY() + 130 * sy).withHeight(24 * sy), juce::Justification::centred);
+        // Scale: 50 cents either side, a tick every 10, the middle marked.
+        const float scaleY = panel.getY() + 200 * sy, half = 200 * sx;
+        g.setColour(line);
+        g.fillRect(centre - half, scaleY, 2 * half, 2 * sy);
+        for (int tick = -5; tick <= 5; ++tick)
+            g.fillRect(centre + half * static_cast<float>(tick) / 5 - 1, scaleY - (tick == 0 ? 14 : 7) * sy, 2.f, (tick == 0 ? 28 : 14) * sy);
+        if (heard) {
+            const float x = centre + half * static_cast<float>(juce::jlimit(-50.0, 50.0, cents) / 50);
+            g.setColour(inTune ? accent : juce::Colour(0xffb3261e));
+            g.fillRoundedRectangle(x - 4 * sx, scaleY - 22 * sy, 8 * sx, 46 * sy, 3);
+        }
+        g.setColour(ink);
+        g.setFont(juce::FontOptions(juce::jmax(10.f, 11 * sy)));
+        g.drawText("flat", juce::Rectangle<float>(centre - half, scaleY + 22 * sy, 60 * sx, 16 * sy), juce::Justification::centredLeft);
+        g.drawText("sharp", juce::Rectangle<float>(centre + half - 60 * sx, scaleY + 22 * sy, 60 * sx, 16 * sy), juce::Justification::centredRight);
+    }
     if (!dragging_) return;
     // Preview only: the rig changes when the processor reports the edit applied.
     const auto *target = moduleAt(dragAt_, nullptr);

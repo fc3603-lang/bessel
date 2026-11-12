@@ -286,3 +286,89 @@ BESSEL_TEST(graph_edit_order_by_layout_moves_one_module_and_keeps_everything_els
     const auto untouched = orderByLayout(parallel, "s");
     CHECK(untouched && untouched.value->graph.connections == parallel.graph.connections);
 }
+
+// chain(): in -> g(x2) -> s(x^2) -> d(x3) -> out. A parallel path around s
+// adds the unprocessed signal to it: 3((2x)^2 + 2x).
+BESSEL_TEST(graph_edit_parallel_path_adds_a_dry_branch_takes_modules_and_collapses, "graph_edit") {
+    const auto base = normalizeLayout(chain());
+    CHECK(render(base, {1, .5f}) == std::vector<float>({12, 3}));
+    const auto forked = addParallelPath(base, "s");
+    CHECK(forked);
+    const auto &p = *forked.value;
+    CHECK(render(p, {1, .5f}) == std::vector<float>({3 * (4 + 2), 3 * (1 + 1)}));
+    CHECK(at(p, "split").typeId == "utility.split" && at(p, "merge").typeId == "utility.merge");
+    CHECK(isJunctionNode(at(p, "split")) && !isJunctionNode(at(p, "s")));
+    // Junctions take no cell and are not listed as modules; the layout stays.
+    CHECK(signalOrder(p.graph) == std::vector<std::string>({"g", "s", "d"}));
+    CHECK(resolveLayout(p.graph) == resolveLayout(base.graph));
+    CHECK(p.controls.baseValues == base.controls.baseValues && p.assets == base.assets);
+    rejectedUnchanged(placeNode(p, "split", 9), p, p);
+    // A module on the new path: 3((2x)^2 + 5(2x)).
+    NodeSpec five = node("five", "gain"); five.gain = 5; five.layoutSlot = 20;
+    const auto filled = insertNodeOnEdge(p, five, {"split", "b", "merge", "b"});
+    CHECK(filled && render(*filled.value, {1, .5f}) == std::vector<float>({3 * (4 + 10), 3 * (1 + 5)}));
+    // Its cell orders it within its own path only: nothing else is rewired.
+    const auto ordered = orderByLayout(*filled.value, "five");
+    CHECK(ordered && ordered.value->graph.connections == filled.value->graph.connections);
+    // Two modules on one path reorder among themselves: (5(2x))^2 against 5(2x)^2.
+    NodeSpec square = node("sq", "gain"); square.typeId = "test.square"; square.layoutSlot = 22;
+    const auto two = insertNodeOnEdge(*filled.value, square, {"five", "out", "merge", "b"});
+    CHECK(two && render(*two.value, {1}) == std::vector<float>({3 * (4 + 100)}));
+    auto moved = *two.value;
+    for (auto &n : moved.graph.nodes) if (n.instanceId == "sq") n.layoutSlot = 17;
+    const auto swapped = orderByLayout(moved, "sq");
+    CHECK(swapped && render(*swapped.value, {1}) == std::vector<float>({3 * (4 + 20)}));
+    // A second fork nests inside the first path.
+    const auto nested = addParallelPath(p, "s");
+    CHECK(nested && at(*nested.value, "split2").typeId == "utility.split");
+    CHECK(render(*nested.value, {1}) == std::vector<float>({3 * (4 + 2 + 2)}));
+    // Collapsing: allowed while one path is direct, from any handle.
+    for (const auto *handle : {"s", "split", "merge"}) {
+        const auto collapsed = removeParallelPath(p, handle);
+        CHECK(collapsed && collapsed.value->graph.connections.size() == base.graph.connections.size());
+        CHECK(render(*collapsed.value, {1, .5f}) == std::vector<float>({12, 3}));
+        CHECK(collapsed.value->graph.nodes.size() == base.graph.nodes.size());
+    }
+    // The emptied main path gives way to the other one: 3 * 5(2x).
+    const auto emptied = removeNodeBridging(*filled.value, "s");
+    CHECK(emptied && render(*emptied.value, {1}) == std::vector<float>({3 * (2 + 10)}));
+    const auto keptOther = removeParallelPath(*emptied.value, "five");
+    CHECK(keptOther && render(*keptOther.value, {1}) == std::vector<float>({30}));
+    CHECK(signalOrder(keptOther.value->graph) == std::vector<std::string>({"g", "five", "d"}));
+    // Nothing is discarded implicitly, and there must be a fork to remove.
+    rejectedUnchanged(removeParallelPath(*filled.value, "s"), *filled.value, *filled.value);
+    rejectedUnchanged(removeParallelPath(base, "s"), base, base);
+    rejectedUnchanged(addParallelPath(base, "i"), base, base);
+    rejectedUnchanged(addParallelPath(base, "missing"), base, base);
+}
+
+// chain(): in -> g(x2) -> s(x^2) -> d(x3) -> out.
+BESSEL_TEST(graph_edit_move_to_edge_changes_path_and_keeps_the_module, "graph_edit") {
+    const auto forked = addParallelPath(normalizeLayout(chain()), "s");
+    CHECK(forked);
+    const auto &p = *forked.value;
+    CHECK(render(p, {1}) == std::vector<float>({3 * (4 + 2)}));
+    // d from behind the join onto the empty second path: (2x)^2 + 3(2x).
+    const auto moved = moveNodeToEdge(p, "d", {"split", "b", "merge", "b"}, 20);
+    CHECK(moved && render(*moved.value, {1, .5f}) == std::vector<float>({4 + 6, 1 + 3}));
+    const auto &m = *moved.value;
+    CHECK(at(m, "d").layoutSlot == 20 && at(m, "d").gain == 3);
+    CHECK(m.controls.baseValues == p.controls.baseValues && m.controls.hostSlots.size() == p.controls.hostSlots.size());
+    CHECK(m.assets == p.assets && m.graph.nodes.size() == p.graph.nodes.size());
+    CHECK(m.graph.connections.size() == p.graph.connections.size());
+    // And back out in front of the fork: ((3 * 2x)^2 + 3 * 2x) ... d before g: 2(3x), then squared plus dry.
+    const auto back = moveNodeToEdge(m, "d", {"i", "out", "g", "in"}, 21);
+    CHECK(back && render(*back.value, {1}) == std::vector<float>({36 + 6}));
+    // Within one serial chain it is a reorder: s to the front gives 3 * 2 * x^2.
+    const auto serial = normalizeLayout(chain());
+    const auto reordered = moveNodeToEdge(serial, "s", {"i", "out", "g", "in"}, 22);
+    CHECK(reordered && render(*reordered.value, {1, .5f}) == std::vector<float>({6, 1.5f}));
+    // Refused: its own connections, junctions and endpoints, unknown
+    // connections, an occupied cell.
+    rejectedUnchanged(moveNodeToEdge(p, "s", {"split", "a", "s", "in"}, 20), p, p);
+    rejectedUnchanged(moveNodeToEdge(p, "split", {"d", "out", "o", "in"}, 20), p, p);
+    rejectedUnchanged(moveNodeToEdge(p, "i", {"d", "out", "o", "in"}, 20), p, p);
+    rejectedUnchanged(moveNodeToEdge(p, "d", {"g", "out", "s", "in"}, 20), p, p);
+    rejectedUnchanged(moveNodeToEdge(p, "d", {"split", "b", "merge", "b"}, at(p, "g").layoutSlot), p, p);
+    rejectedUnchanged(moveNodeToEdge(p, "missing", {"split", "b", "merge", "b"}, 20), p, p);
+}

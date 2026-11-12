@@ -21,6 +21,10 @@ inline constexpr std::int32_t gridSlots = gridColumns * gridRows;
 // placed on the grid and cannot be targeted by swap/remove/place.
 bool isInfrastructureNode(const NodeSpec &);
 
+// Split and Merge are junctions: part of the graph, drawn where wires fork
+// and join, but never placed on the grid.
+bool isJunctionNode(const NodeSpec &);
+
 // Grid slot of every placeable node. Stored slots are used when they are all
 // distinct, in range and not the legacy all-zero layout; otherwise every node
 // is placed in signal order. Presentation only: never determines signal order.
@@ -52,12 +56,32 @@ CodecResult<RigPreset> removeNodeBridging(const RigPreset &, std::string_view in
 CodecResult<RigPreset> placeNode(const RigPreset &, std::string_view instanceId,
                                  std::int32_t slot);
 
-// Moves one module along a serial chain to where its grid cell puts it: before
-// the first other module that lies in a later column (or lower in the same
-// column), else at the end. The other modules keep their order. Only wiring
-// changes; identities, parameters, assets and controls stay with the module.
-// A graph that is not one serial chain of plain modules is returned unchanged.
+// Moves one module along its serial run (the modules between two junctions or
+// endpoints) to where its grid cell puts it: before the first other module of
+// the run that lies in a later column (or lower in the same column), else at
+// the end. The other modules keep their order. Only wiring changes;
+// identities, parameters, assets and controls stay with the module. A module
+// that is not in a plain serial run is left where it is.
 CodecResult<RigPreset> orderByLayout(const RigPreset &, std::string_view instanceId);
+
+// Takes a plain module out of its place (its neighbours are reconnected) and
+// inserts it on another existing audio connection, at an empty grid cell.
+// Identity, parameters, assets and controls stay with the module. The
+// connection must not be one of the module's own.
+CodecResult<RigPreset> moveNodeToEdge(const RigPreset &, std::string_view instanceId,
+                                      const Connection &edge, std::int32_t slot);
+
+// Gives the serial run that holds a module a second, parallel path: a Split
+// before the module and a Merge after it, with the new path a direct
+// connection between them (modules are then inserted on it). Both paths are
+// summed at unity.
+CodecResult<RigPreset> addParallelPath(const RigPreset &, std::string_view instanceId);
+
+// Removes the Split / Merge pair around a module, or the pair a junction
+// belongs to, when at least one of its two paths is a direct connection; the
+// modules of the other path stay in the chain. With modules on both paths the
+// request is refused: nothing is discarded implicitly.
+CodecResult<RigPreset> removeParallelPath(const RigPreset &, std::string_view instanceId);
 
 // Follows a renegotiated main bus: every node takes the input width, the output
 // endpoint takes the output width, and the "convert" mono->stereo adaptor is

@@ -22,6 +22,9 @@ class BesselEditor final : public juce::AudioProcessorEditor, private juce::Time
     // for module types that need a file.
     bool requestAddModule(std::int32_t slot, const std::string &typeId, const std::string &assetPath = {});
     void mouseUp(const juce::MouseEvent &) override;
+    bool keyPressed(const juce::KeyPress &) override;
+    // Steps back or forward through this session's rig edits.
+    bool requestUndo(bool redo);
     // Toggles the module's own bypass. False when it has none or the rig is busy.
     bool toggleBypass(const std::string &instanceId);
     // Puts another module type in this module's cell and place in the chain.
@@ -31,6 +34,10 @@ class BesselEditor final : public juce::AudioProcessorEditor, private juce::Time
     // when it is not drawn. Pass a connection of the shown rig.
     std::vector<juce::Point<float>> wirePoints(const Connection &) const;
     const EditorState &shownState() const { return state_; }
+    const std::optional<TunerReading> &shownTuner() const { return tunerReading_; }
+    // Where a module, endpoint or junction is drawn (design space); empty
+    // when it is not drawn.
+    std::optional<juce::Point<float>> pointOf(const std::string &id, bool source, int depth = 0) const;
 
   private:
     // One button per module of the shown rig, identified by instance ID.
@@ -54,6 +61,9 @@ class BesselEditor final : public juce::AudioProcessorEditor, private juce::Time
     void selectModule(const std::string &instanceId);
     ModuleButton &moduleButton(const std::string &instanceId);
     const EditorNode *shownNode(std::string_view instanceId) const;
+    // The module, or the Merge standing in as one, shown in the inspector.
+    const EditorNode *inspected(std::string_view instanceId) const;
+    std::vector<EditorNode> junctionNodes_;
     void syncModuleButtons();
     void removeModule(bool amp);
     void swapSelected(int direction);
@@ -84,6 +94,10 @@ class BesselEditor final : public juce::AudioProcessorEditor, private juce::Time
     juce::Point<int> dragAt_;
     bool dragging_{};
     juce::TextButton swapPrev_{"< Move"}, swapNext_{"Move >"};
+    juce::TextButton undo_{"Undo"}, redo_{"Redo"};
+    // Tuner overlay: shown while the Tuner button is on.
+    static constexpr double tunerInTuneCents = 3.0;
+    std::optional<TunerReading> tunerReading_;
     // Generic inspector: one knob per continuous parameter of the selected
     // module (reconfigured when the selection changes) plus its bypass.
     static constexpr std::size_t knobCount = 6;
@@ -96,6 +110,8 @@ class BesselEditor final : public juce::AudioProcessorEditor, private juce::Time
     juce::TextButton removeModule_{"Remove"};
     void configureKnobs(const EditorNode *selected, bool show);
     void showAddMenu(std::int32_t slot);
+    // The drawn connection that passes through an empty cell, if any.
+    const Connection *wireThrough(std::int32_t slot) const;
     void showModuleMenu(const std::string &instanceId);
     // Calls then with a chosen file, or at once with "" for types that need none.
     void withModuleFile(const EditorModuleType &, std::function<void(std::string)> then);

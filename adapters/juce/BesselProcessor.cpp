@@ -6,6 +6,7 @@
 #include "bessel/application/graph_edit.hpp"
 #include "bessel/assets/prepared_assets.hpp"
 #include "bessel/modules/effects.hpp"
+#include "bessel/engine/pitch.hpp"
 #include "bessel/desktop/host_contract.hpp"
 #include <algorithm>
 #include <array>
@@ -85,6 +86,7 @@ std::vector<ParameterDefinition> editableParameters(const NodeSpec &node) {
             : std::vector<ParameterDefinition>{{"gain", "linear", -16, 16, 1, 1, 64, false},
                                                {"bypass", "boolean", 0, 1, 0, 1, 0, true}};
     if (needsAsset(node.typeId)) return {{"bypass", "boolean", 0, 1, 0, 1, 0, true}};
+    if (node.typeId == "utility.merge") return mergeParameters();
     return effectParameters(node.typeId);
 }
 bool acceptsValue(const ParameterDefinition &definition, float value) {
@@ -98,6 +100,7 @@ struct RigView {
     bool supported{};
     std::string ampPath, cabPath; // Assets of the modules named "amp" / "cab".
     std::vector<EditorNode> nodes;
+    std::vector<EditorJunction> junctions;
     std::string inputId, outputId;
 };
 RigView inspectRig(const RigPreset &preset, const ControlDocument &controls, BusLayout layout) {
@@ -116,6 +119,8 @@ RigView inspectRig(const RigPreset &preset, const ControlDocument &controls, Bus
             if (layout.mainInputs == layout.mainOutputs) return {};
         } else if (node.channels != layout.mainInputs) return {};
         if (node.instanceId == "g" && node.typeId == "utility.gain") gain = &node;
+        if (isJunctionNode(node))
+            result.junctions.push_back({node.instanceId, node.typeId == "utility.split"});
     }
     if (!input || !output || !gain) return {};
     result.inputId = input->instanceId;
@@ -131,17 +136,17 @@ RigView inspectRig(const RigPreset &preset, const ControlDocument &controls, Bus
         gainSlot = true;
     }
     if (!gainSlot) return {};
-    const auto layoutSlots = resolveLayout(preset.graph);
-    for (const auto &id : signalOrder(preset.graph)) {
-        const auto node = std::find_if(preset.graph.nodes.begin(), preset.graph.nodes.end(),
-            [&](const NodeSpec &n) { return n.instanceId == id; });
-        const auto slot = layoutSlots.find(id);
-        EditorNode shown{id, node->typeId, {}, slot == layoutSlots.end() ? -1 : slot->second, {}};
-        for (const auto &definition : editableParameters(*node)) {
+    const auto parametersOf = [&](const NodeSpec &node) {
+        std::vector<EditorParameter> parameters;
+        const auto &id = node.instanceId;
+        for (const auto &definition : editableParameters(node)) {
             // Base value: the document's, else the module default (a Gain
-            // module's default is the gain stored on its node).
-            float value = node->typeId == "utility.gain" && definition.id == "gain" ? node->gain
-                                                                                     : definition.defaultValue;
+            // module's default is the gain stored on its node, a Merge's levels
+            // its stored mix gains).
+            float value = definition.defaultValue;
+            if (node.typeId == "utility.gain" && definition.id == "gain") value = node.gain;
+            if (node.typeId == "utility.merge")
+                value = node.mixGains[definition.id == "level_a" ? 0 : 1];
             for (const auto &base : controls.baseValues)
                 if (base.address.instanceId == id && base.address.parameterId == definition.id)
                     value = base.value;
@@ -153,10 +158,21 @@ RigView inspectRig(const RigPreset &preset, const ControlDocument &controls, Bus
                     if (const auto mapped = denormalizeParameter(definition, slot.normalizedValue))
                         value = *mapped;
                 }
-            shown.parameters.push_back({definition.id, definition.unit, definition.minimum,
-                                        definition.maximum, definition.defaultValue, value,
-                                        definition.discrete, hostSlot});
+            parameters.push_back({definition.id, definition.unit, definition.minimum, definition.maximum,
+                                  definition.defaultValue, value, definition.discrete, hostSlot});
         }
+        return parameters;
+    };
+    for (auto &junction : result.junctions)
+        for (const auto &node : preset.graph.nodes)
+            if (node.instanceId == junction.instanceId) junction.parameters = parametersOf(node);
+    const auto layoutSlots = resolveLayout(preset.graph);
+    for (const auto &id : signalOrder(preset.graph)) {
+        const auto node = std::find_if(preset.graph.nodes.begin(), preset.graph.nodes.end(),
+            [&](const NodeSpec &n) { return n.instanceId == id; });
+        const auto slot = layoutSlots.find(id);
+        EditorNode shown{id, node->typeId, {}, slot == layoutSlots.end() ? -1 : slot->second, {}};
+        shown.parameters = parametersOf(*node);
         result.nodes.push_back(std::move(shown));
     }
     // Every live mapping must be one the editor can show and release; a map
@@ -165,11 +181,14 @@ RigView inspectRig(const RigPreset &preset, const ControlDocument &controls, Bus
     for (const auto &slot : controls.hostSlots) {
         if (!slot.occupied || !slot.targetValid || slot.slot == 0) continue;
         bool shown = false;
-        for (const auto &node : result.nodes)
-            if (node.instanceId == slot.address.instanceId)
-                for (const auto &parameter : node.parameters)
+        const auto matches = [&](const std::string &id, const std::vector<EditorParameter> &parameters) {
+            if (id == slot.address.instanceId)
+                for (const auto &parameter : parameters)
                     shown |= parameter.id == slot.address.parameterId &&
                              parameter.hostSlot == static_cast<std::int32_t>(slot.slot);
+        };
+        for (const auto &node : result.nodes) matches(node.instanceId, node.parameters);
+        for (const auto &junction : result.junctions) matches(junction.instanceId, junction.parameters);
         if (!shown) return {};
     }
     for (const auto &asset : preset.assets) {
@@ -350,6 +369,26 @@ struct BesselProcessor::Impl {
     // One audio writer; lifecycle resets require the same stopped/joined contract
     // as prepare/release. All fields are SC atomics, so a bounded reader either
     // observes one entire publication or returns the unavailable sequence 0.
+    // Recent main input for the tuner: one audio writer, any reader. A reader
+    // may see a block half written, which a pitch estimate over thousands of
+    // samples does not notice.
+    static constexpr std::uint32_t tunerFrames = 1u << 15;
+    std::unique_ptr<std::atomic<float>[]> tunerRing{new std::atomic<float>[tunerFrames]()};
+    std::atomic<std::uint32_t> tunerCursor{};
+    std::atomic<double> tunerRate{};
+    void captureTuner(const juce::AudioBuffer<float> &input) noexcept {
+        const int channels = input.getNumChannels(), frames = input.getNumSamples();
+        if (channels == 0) return;
+        auto cursor = tunerCursor.load(std::memory_order_relaxed);
+        const float scale = 1.f / static_cast<float>(channels);
+        for (int f = 0; f < frames; ++f) {
+            float sum = 0;
+            for (int c = 0; c < channels; ++c) sum += input.getSample(c, f);
+            tunerRing[cursor].store(std::isfinite(sum) ? sum * scale : 0.f, std::memory_order_relaxed);
+            cursor = (cursor + 1) & (tunerFrames - 1);
+        }
+        tunerCursor.store(cursor, std::memory_order_release);
+    }
     std::array<std::atomic<float>, 4> meterValues{};
     std::atomic<std::uint64_t> meterSequence{};
     std::atomic<bool> metersAvailable{};
@@ -476,10 +515,37 @@ struct BesselProcessor::Impl {
     // Caller holds assetLifecycle and mutex and has verified an editable,
     // settled rig. prepare runs on the owned worker without any lock (file
     // reads, pure graph commands); publication then linearizes under mutex.
+    // Rig edits of this editor session, as complete presets. An entry is the
+    // rig as it was before an edit; undoing publishes it through the same job.
+    enum class History { record, undo, redo };
+    static constexpr std::size_t historyLimit = 32;
+    std::vector<RigPreset> undoStack, redoStack;
+    History nextHistory{History::record};
+    void clearHistory() { undoStack.clear(); redoStack.clear(); }
+    RigPreset historyPoint() const {
+        if (engine)
+            if (const auto frame = engine->readDawState())
+                return makePresetForSave(frame->committed, frame->applied);
+        if (const auto *daw = std::get_if<DawState>(&configured.core))
+            return makePresetForSave(daw->committed, daw->applied);
+        return presetOf(configured);
+    }
+    // Caller holds mutex; the job that moved through history succeeded or not.
+    void settleHistory(History kind, RigPreset before, bool succeeded) {
+        auto &taken = kind == History::undo ? undoStack : redoStack;
+        if (kind != History::record && !taken.empty()) taken.pop_back(); // Used, or unusable.
+        if (!succeeded) return;
+        auto &kept = kind == History::undo ? redoStack : undoStack;
+        if (kind == History::record) redoStack.clear();
+        kept.push_back(std::move(before));
+        if (kept.size() > historyLimit) kept.erase(kept.begin());
+    }
     bool startGraphJob(BusLayout buses, const EditorState &shown, RigPreset candidate,
                        std::string ampPath, std::string cabPath, bool loadsAssets,
                        std::function<void(RigPreset &)> prepare) {
         if (assetWorker.joinable()) assetWorker.join();
+        const auto history = std::exchange(nextHistory, History::record);
+        auto before = historyPoint();
         const auto epoch = assetEpoch.fetch_add(1) + 1;
         assetLoading.store(loadsAssets);
         editorBusy.store(true); editorJob = EditorJob::assets;
@@ -504,7 +570,8 @@ struct BesselProcessor::Impl {
             editorBusy.store(false); editorJob = EditorJob::none;
         };
         try {
-            assetWorker = std::thread([this, epoch, buses, finish, candidate = std::move(candidate),
+            assetWorker = std::thread([this, epoch, buses, finish, history, before = std::move(before),
+                                       candidate = std::move(candidate),
                                        prepare = std::move(prepare)]() mutable {
                 try {
                     prepare(candidate);
@@ -533,20 +600,31 @@ struct BesselProcessor::Impl {
                             pickerLayout = buses;
                             ++editEpoch;
                         }
+                        settleHistory(history, std::move(before),
+                                      result.outcome == RequestOutcome::accepted);
                     } else {
                         configured = std::move(state);
                         custom = true;
                         pickerLayout = buses;
                         ++editEpoch;
                         error.clear();
+                        settleHistory(history, std::move(before), true);
                     }
                     finish();
                 } catch (const std::exception &failure) {
                     std::lock_guard failed(mutex);
-                    if (assetEpoch.load() == epoch) { error = failure.what(); finish(); }
+                    if (assetEpoch.load() == epoch) {
+                        error = failure.what();
+                        settleHistory(history, {}, false);
+                        finish();
+                    }
                 } catch (...) {
                     std::lock_guard failed(mutex);
-                    if (assetEpoch.load() == epoch) { error = "Unknown rig edit error"; finish(); }
+                    if (assetEpoch.load() == epoch) {
+                        error = "Unknown rig edit error";
+                        settleHistory(history, {}, false);
+                        finish();
+                    }
                 }
             });
             return true;
@@ -964,6 +1042,10 @@ bool BesselProcessor::isBusesLayoutSupported(const BusesLayout &buses) const {
            isSupported(layoutOf(buses));
 }
 void BesselProcessor::prepareToPlay(double rate, int block) {
+    impl_->tunerRate.store(0, std::memory_order_release); // No reading across a rate change.
+    for (std::uint32_t n = 0; n < Impl::tunerFrames; ++n)
+        impl_->tunerRing[n].store(0.f, std::memory_order_relaxed);
+
     auto &x = *impl_;
     std::lock_guard lifecycle(x.assetLifecycle);
     x.cancelAndJoinAssetWork();
@@ -1038,6 +1120,7 @@ void BesselProcessor::prepareToPlay(double rate, int block) {
         if (applied.ticket != result.ticket)
             throw std::runtime_error("Initial Rig did not apply");
         setLatencySamples(static_cast<int>(applied.latencyFrames));
+        x.tunerRate.store(rate, std::memory_order_release);
         x.tailSeconds.store(applied.tailFrames / rate, std::memory_order_release);
         x.gate.store(0, std::memory_order_release);
         x.settlingRequest = 0;
@@ -1075,6 +1158,7 @@ void BesselProcessor::processBlock(juce::AudioBuffer<float> &buffer, juce::MidiB
         const juce::AudioBuffer<float> &output;
         ~MeterPublication() { impl.publishMeters(input, measure(output)); }
     } meterPublication{x, measure(meterInput), meterOutput};
+    x.captureTuner(meterInput);
     if (!x.engine) {
         buffer.clear();
         return;
@@ -1205,6 +1289,7 @@ void BesselProcessor::setStateInformation(const void *bytes, int size) {
             decodeHostState({static_cast<const char *>(bytes), static_cast<std::size_t>(size)});
         if (!decoded)
             throw std::runtime_error(diagnostic(decoded.diagnostics));
+        x.clearHistory(); // Another document: its past is not this session's.
         if (!x.engine)
             x.layout = layoutOf(getBusesLayout());
         auto mode = std::holds_alternative<DawState>(decoded.value->core) ? RigLoadMode::restoreDaw
@@ -1316,6 +1401,12 @@ EditorState BesselProcessor::readEditorState() const {
                     (parameter.maximum - parameter.minimum);
                 parameter.value = parameter.discrete ? std::round(mapped) : mapped;
             }
+    for (auto &junction : serial.junctions)
+        for (auto &parameter : junction.parameters)
+            if (parameter.hostSlot >= 0)
+                parameter.value = parameter.minimum +
+                    x.parameters[static_cast<std::size_t>(parameter.hostSlot)]->getValue() *
+                    (parameter.maximum - parameter.minimum);
     // A slot whose module was removed keeps occupying its number; free it.
     if (applied && serial.supported && !x.graphPending()) {
         x.flushParameters(); // Drops posted commands the audio thread has applied.
@@ -1338,6 +1429,7 @@ EditorState BesselProcessor::readEditorState() const {
     }
     if (serial.supported) {
         state.connections = preset.graph.connections;
+        state.junctions = std::move(serial.junctions);
         state.inputId = serial.inputId;
         state.outputId = serial.outputId;
     }
@@ -1346,6 +1438,8 @@ EditorState BesselProcessor::readEditorState() const {
     state.supportedGain = serial.supported && !state.pending && !state.assetLoading;
     state.assetEditingAvailable = state.supportedGain && !state.editorBusy;
     if (state.assetEditingAvailable) {
+        state.canUndo = !x.undoStack.empty();
+        state.canRedo = !x.redoStack.empty();
         state.editToken = x.editToken();
         if (ampSeen && cabSeen) state.swapToken = state.editToken;
     }
@@ -1509,8 +1603,25 @@ bool BesselProcessor::requestEditorGraphEdit(EditorGraphEdit edit, NativeEditTok
     }
     // Pure structural edits are decided now, so an impossible request is
     // refused immediately; only compilation and publication run in background.
-    auto edited = edit.kind == Kind::swap ? swapNodes(preset, edit.first, edit.second)
+    CodecResult<RigPreset> moved;
+    if (edit.kind == Kind::move) {
+        const auto found = std::find_if(preset.graph.connections.begin(), preset.graph.connections.end(),
+            [&](const Connection &c) {
+                return c.sourceId == edit.source && c.destinationId == edit.second && c.kind == PortKind::audio;
+            });
+        if (found == preset.graph.connections.end()) {
+            x.error = "Connection to move onto was not found";
+            return false;
+        }
+        moved = moveNodeToEdge(preset, edit.first, *found, edit.slot);
+        // Within its new run the cell decides the order, as for any move.
+        if (moved) moved = orderByLayout(*moved.value, edit.first);
+    }
+    auto edited = edit.kind == Kind::move ? std::move(moved)
+                : edit.kind == Kind::swap ? swapNodes(preset, edit.first, edit.second)
                 : edit.kind == Kind::place ? placeNode(preset, edit.first, edit.slot)
+                : edit.kind == Kind::branch ? addParallelPath(preset, edit.first)
+                : edit.kind == Kind::unbranch ? removeParallelPath(preset, edit.first)
                 : removeNodeBridging(preset, edit.first);
     if (!edited) {
         x.error = diagnostic(edited.diagnostics);
@@ -1569,13 +1680,16 @@ struct BesselProcessor::ParameterLookup {
         for (const auto &definition : editableParameters(*node))
             if (definition.id == parameterId) { target.definition = definition; found = true; }
         if (!found) return {};
-        for (const auto &shown : view.nodes)
-            if (shown.instanceId == instanceId)
-                for (const auto &parameter : shown.parameters)
+        const auto take = [&](const std::string &id, const std::vector<EditorParameter> &parameters) {
+            if (id == instanceId)
+                for (const auto &parameter : parameters)
                     if (parameter.id == parameterId) {
                         target.value = parameter.value;
                         target.hostSlot = parameter.hostSlot;
                     }
+        };
+        for (const auto &shown : view.nodes) take(shown.instanceId, shown.parameters);
+        for (const auto &junction : view.junctions) take(junction.instanceId, junction.parameters);
         target.occupied.assign(hostSlotCount, false);
         for (const auto &slot : controls.hostSlots)
             if (slot.occupied && slot.slot < hostSlotCount) target.occupied[slot.slot] = true;
@@ -1734,6 +1848,65 @@ void BesselProcessor::editorParameterGesture(const std::string &instanceId,
     x.gestureSlot = slot;
     x.parameters[static_cast<std::size_t>(slot)]->beginChangeGesture();
 }
+bool BesselProcessor::requestEditorUndo(bool redo, NativeEditToken expected) {
+    const auto shown = readEditorState();
+    auto &x = *impl_;
+    std::unique_lock lifecycle(x.assetLifecycle, std::try_to_lock);
+    if (!lifecycle.owns_lock()) return false;
+    std::unique_lock lock(x.mutex, std::try_to_lock);
+    if (!lock.owns_lock() || x.editorBusy.load()) return false;
+    const auto buses = layoutOf(getBusesLayout());
+    auto applied = x.engine ? x.engine->readDawState() : std::nullopt;
+    const auto &preset = applied ? applied->committed : presetOf(x.configured);
+    const auto &controls = applied ? applied->applied.document : preset.controls;
+    auto &stack = redo ? x.redoStack : x.undoStack;
+    if (stack.empty() || x.graphPending() || !inspectRig(preset, controls, buses).supported ||
+        expected != x.editToken()) return false;
+    auto target = stack.back();
+    // The rig is what steps back, not the settings: every module present on
+    // both sides keeps its current values and automation.
+    const auto current = x.historyPoint();
+    const auto survives = [&](const ParameterAddress &address) {
+        const auto same = [&](const RigPreset &rig) -> const NodeSpec * {
+            for (const auto &node : rig.graph.nodes)
+                if (node.instanceId == address.instanceId) return &node;
+            return nullptr;
+        };
+        const auto *now = same(current), *then = same(target);
+        return now && then && now->typeId == then->typeId;
+    };
+    for (const auto &value : current.controls.baseValues) {
+        if (!survives(value.address)) continue;
+        const auto existing = std::find_if(target.controls.baseValues.begin(), target.controls.baseValues.end(),
+            [&](const ParameterValue &v) { return v.address == value.address; });
+        if (existing != target.controls.baseValues.end()) existing->value = value.value;
+        else target.controls.baseValues.push_back(value);
+    }
+    target.controls.hostSlots.clear();
+    for (const auto &slot : current.controls.hostSlots)
+        if (slot.occupied && slot.targetValid && survives(slot.address)) target.controls.hostSlots.push_back(slot);
+    for (auto &node : target.graph.nodes) // The host-mapped Gain keeps its present value too.
+        for (const auto &now : current.graph.nodes)
+            if (now.instanceId == node.instanceId && now.typeId == node.typeId) node.gain = now.gain;
+    x.nextHistory = redo ? Impl::History::redo : Impl::History::undo;
+    return x.startGraphJob(buses, shown, std::move(target), shown.ampPath, shown.cabPath, true,
+                           [](RigPreset &) {});
+}
+std::optional<TunerReading> BesselProcessor::readTuner() const {
+    auto &x = *impl_;
+    const double rate = x.tunerRate.load(std::memory_order_acquire);
+    const auto window = pitchWindowFrames(rate);
+    if (window == 0 || window > Impl::tunerFrames) return std::nullopt;
+    std::vector<float> recent(window);
+    const auto end = x.tunerCursor.load(std::memory_order_acquire);
+    for (std::uint32_t n = 0; n < window; ++n)
+        recent[n] = x.tunerRing[(end + Impl::tunerFrames - window + n) & (Impl::tunerFrames - 1)]
+                        .load(std::memory_order_relaxed);
+    const auto pitch = detectPitch(recent, rate);
+    if (!pitch) return std::nullopt;
+    const auto note = noteOf(pitch->hz);
+    return TunerReading{pitch->hz, note.cents, std::string(note.name), note.octave};
+}
 bool BesselProcessor::requestEditorSwapAssets(NativeEditToken expected) {
     return requestEditorGraphEdit({EditorGraphEdit::Kind::swap, "amp", "cab", -1, {}, {}}, expected);
 }
@@ -1812,6 +1985,7 @@ bool BesselProcessor::requestEditorLoadPreset(std::uint32_t slot, PresetSlotToke
     std::unique_lock lock(x.mutex, std::try_to_lock);
     if (!lock.owns_lock() || x.editorBusy.load()) return false;
     const auto buses = layoutOf(getBusesLayout());
+    x.clearHistory();
     if (!x.bank || x.bankRoot.empty() || slot >= presetBankSlotCount || !x.nativeCurrent(buses)) {
         x.error = x.presetStatus = "Native preset recall requires a ready editable rig and library";
         return false;

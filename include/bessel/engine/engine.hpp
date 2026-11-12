@@ -121,6 +121,11 @@ class ModuleRegistry {
 // utility.input/output/gain/split/merge/mono_to_stereo/stereo_to_mono/delay/latency.
 // Test nonlinear processors are injected from tests/support, not built-ins.
 [[nodiscard]] ModuleRegistry makeBuiltinRegistry();
+// Live parameters of utility.merge: the level of each of the two paths it sums
+// (-2..2: 1 is unity, 0 mutes the path, a negative level inverts its polarity).
+// Their starting values are the node's mixGains.
+inline constexpr float mergeLevelMaximum = 2.f;
+[[nodiscard]] std::vector<ParameterDefinition> mergeParameters();
 
 struct Diagnostic {
     std::string code;

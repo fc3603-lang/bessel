@@ -3,6 +3,7 @@
 //   BESSEL_EDITOR_SNAPSHOT_DIR=/some/dir bessel_editor_tests --group editor_snapshot
 // A picture cannot prove sound or host behaviour.
 #include "BesselEditor.hpp"
+#include <cmath>
 #include "support/test_harness.hpp"
 #include <bit>
 #include <chrono>
@@ -84,4 +85,39 @@ BESSEL_TEST(editor_snapshot_writes_review_images, "editor_snapshot") {
         if (child->getComponentID() == "module:comp")
             dynamic_cast<juce::Button *>(child)->onClick();
     save(boardEditor, directory, "8-full-board-compressor-selected");
+
+    // Parallel routing: delay and reverb side by side after the drive, and an
+    // empty second path beside the gate.
+    BesselProcessor parallel;
+    BesselEditor parallelEditor(parallel);
+    using Kind = EditorGraphEdit::Kind;
+    CHECK(parallelEditor.requestAddModule(2, "drive.overdrive")); wait(parallel);
+    CHECK(parallelEditor.requestAddModule(4, "delay.digital")); wait(parallel);
+    CHECK(parallelEditor.requestAddModule(6, "eq.three_band")); wait(parallel);
+    CHECK(parallelEditor.requestGraphEdit({Kind::branch, "delay", {}, -1, {}, {}})); wait(parallel);
+    parallelEditor.refreshFromProcessor();
+    CHECK(parallelEditor.requestAddModule(12, "reverb.room")); wait(parallel);
+    CHECK(parallelEditor.requestAddModule(0, "dynamics.gate")); wait(parallel);
+    CHECK(parallelEditor.requestGraphEdit({Kind::branch, "gate", {}, -1, {}, {}})); wait(parallel);
+    parallelEditor.refreshFromProcessor();
+    save(parallelEditor, directory, "9-parallel-paths");
+
+    // The tuner over the grid, hearing a slightly sharp A.
+    BesselProcessor tuned;
+    tuned.prepareToPlay(48000, 256);
+    BesselEditor tunerEditor(tuned);
+    juce::AudioBuffer<float> block(2, 256); juce::MidiBuffer midi;
+    std::uint64_t position = 0;
+    for (int b = 0; b < 60; ++b) {
+        for (int n = 0; n < 256; ++n, ++position) {
+            const auto sample = static_cast<float>(.1 * std::sin(6.28318530717958647692 * 110.5 * static_cast<double>(position) / 48000));
+            block.setSample(0, n, sample); block.setSample(1, n, sample);
+        }
+        tuned.processBlock(block, midi);
+    }
+    for (auto *child : tunerEditor.getChildren())
+        if (child->getComponentID() == "tuner") dynamic_cast<juce::Button *>(child)->setToggleState(true, juce::sendNotificationSync);
+    tunerEditor.refreshFromProcessor();
+    save(tunerEditor, directory, "10-tuner");
+    tuned.releaseResources();
 }

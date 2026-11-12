@@ -52,7 +52,12 @@ struct EditorGraphEdit {
         insert, // Add a typeId module. With a slot, in a serial chain, the cell
                 // decides its place in the signal order; with slot -1 it goes
                 // after first, in the next free cell.
-        replace // Put a typeId module in first's cell and place in the chain.
+        replace, // Put a typeId module in first's cell and place in the chain.
+        move,    // Take first out of its place and insert it on the connection
+                 // source -> second, at the empty cell slot.
+        branch,  // Give first a parallel path: Split before it, Merge after it.
+        unbranch // Remove the Split / Merge pair around first (a module or a
+                 // junction) while one of its two paths holds no module.
     } kind{Kind::swap};
     std::string first, second;
     std::int32_t slot{-1};
@@ -61,17 +66,36 @@ struct EditorGraphEdit {
     // the single connection leaving first is used. Types that need a file
     // ("amp", "cab") also need assetPath.
     std::string typeId, assetPath;
+    std::string source; // move: the source of the connection to move onto.
+};
+// A Split or Merge of the current rig. Junctions take no grid cell: the editor
+// draws them where the wires fork and join.
+struct EditorJunction {
+    std::string instanceId;
+    bool split{};
+    // A Merge exposes the level of each of its two paths ("level_a", "level_b").
+    std::vector<EditorParameter> parameters;
+    bool operator==(const EditorJunction &) const = default;
+};
+// What the tuner hears on the main input: the note nearest the detected pitch
+// and how far the pitch is from it.
+struct TunerReading {
+    double hz{}, cents{};
+    std::string note; // "E", "F#", ...
+    int octave{};
 };
 struct EditorState {
     // Modules and audio connections of the applied (or configured) rig.
     std::vector<EditorNode> nodes;
     std::vector<Connection> connections;
+    std::vector<EditorJunction> junctions;
     std::string inputId, outputId; // Main interface endpoints, drawn beside the grid.
     // Present only while the shown rig is editable and nothing is pending.
     std::optional<NativeEditToken> editToken;
     SerialAssetOrder assetOrder{SerialAssetOrder::ampThenCab};
     std::optional<NativeEditToken> swapToken; // editToken while both amp and cab exist.
     bool prepared{}, supportedGain{}, pending{};
+    bool canUndo{}, canRedo{}; // History is available for the shown, editable rig.
     bool assetEditingAvailable{}, assetLoading{}, namAvailable{}, editorBusy{};
     float requestedGain{1};
     std::optional<float> appliedGain;
@@ -118,6 +142,17 @@ class BesselProcessor final : public juce::AudioProcessor {
     // a failed preparation keeps the current sound and order.
     bool requestEditorGraphEdit(EditorGraphEdit edit, NativeEditToken expected);
     bool requestEditorSwapAssets(NativeEditToken expected);
+    // Non-RT: the pitch of the most recent main input (channels summed), read
+    // before any processing. Empty when unprepared, or when the input is too
+    // quiet or not clearly pitched. The audio thread only copies samples into
+    // a fixed lock-free buffer; the analysis runs in this call.
+    std::optional<TunerReading> readTuner() const;
+    // Steps back (or forward again) through the rig edits made in this editor
+    // session: add, remove, replace, move, swap, parallel paths and file
+    // choices. Parameter values and automation of modules that exist on both
+    // sides keep their current state. Loading a preset or a host state clears
+    // the history. Same token and acceptance rules as a graph edit.
+    bool requestEditorUndo(bool redo, NativeEditToken expected);
     // Module types offered by the add menu, in menu order.
     static std::vector<EditorModuleType> editorModuleTypes();
     // Non-RT: sets one module parameter in physical units. Prepared rigs post a

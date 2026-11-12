@@ -181,7 +181,11 @@ std::vector<ParameterSpec> RuntimePlan::parameterCatalog() const {
         return result;
     for (const auto &node : impl_->nodes) {
         for (const auto &parameter : node.definition.descriptor.parameters) {
-            const float initial = parameter.id == "gain" ? node.spec.gain : parameter.defaultValue;
+            // Parameters that start from a value stored on the node itself.
+            float initial = parameter.id == "gain" ? node.spec.gain : parameter.defaultValue;
+            if (node.spec.typeId == "utility.merge" && (parameter.id == "level_a" || parameter.id == "level_b"))
+                initial = std::clamp(node.spec.mixGains[parameter.id == "level_a" ? 0 : 1],
+                                     parameter.minimum, parameter.maximum);
             result.push_back({{node.spec.instanceId, parameter.id},
                               node.spec.typeId,
                               node.definition.descriptor.algorithmVersion,
@@ -200,7 +204,11 @@ bool RuntimePlan::matchesParameterCatalog(std::span<const ParameterSpec> catalog
             if (index == catalog.size())
                 return false;
             const auto &entry = catalog[index++];
-            const float initial = parameter.id == "gain" ? node.spec.gain : parameter.defaultValue;
+            // Parameters that start from a value stored on the node itself.
+            float initial = parameter.id == "gain" ? node.spec.gain : parameter.defaultValue;
+            if (node.spec.typeId == "utility.merge" && (parameter.id == "level_a" || parameter.id == "level_b"))
+                initial = std::clamp(node.spec.mixGains[parameter.id == "level_a" ? 0 : 1],
+                                     parameter.minimum, parameter.maximum);
             if (entry.address.instanceId != node.spec.instanceId ||
                 entry.address.parameterId != parameter.id || entry.typeId != node.spec.typeId ||
                 entry.algorithmVersion != node.definition.descriptor.algorithmVersion ||
