@@ -249,6 +249,75 @@ CodecResult<RigPreset> placeNode(const RigPreset &p, std::string_view id, std::i
     return {std::move(out), {}};
 }
 
+CodecResult<RigPreset> orderByLayout(const RigPreset &p, std::string_view id) {
+    if (!uniqueIds(p.graph)) return fail<RigPreset>({}, "Duplicate module identity");
+    const auto *moved = find(p.graph, id);
+    if (!moved) return fail<RigPreset>(std::string(id), "Module not found");
+    if (isInfrastructureNode(*moved))
+        return fail<RigPreset>(std::string(id), "Interface endpoints are not placed on the grid");
+    auto out = normalizeLayout(p);
+    // One audio connection into and out of every placeable module, or it is
+    // not a serial chain and nothing is rewired.
+    std::map<std::string, std::size_t, std::less<>> into, from;
+    std::size_t placeable = 0;
+    for (const auto &n : out.graph.nodes)
+        if (!isInfrastructureNode(n)) ++placeable;
+    for (std::size_t i = 0; i < out.graph.connections.size(); ++i) {
+        const auto &c = out.graph.connections[i];
+        const auto *source = find(out.graph, c.sourceId), *destination = find(out.graph, c.destinationId);
+        if (!source || !destination) return {std::move(out), {}};
+        if (!isInfrastructureNode(*destination) &&
+            (c.kind != PortKind::audio || !into.emplace(c.destinationId, i).second)) return {std::move(out), {}};
+        if (!isInfrastructureNode(*source) &&
+            (c.kind != PortKind::audio || !from.emplace(c.sourceId, i).second)) return {std::move(out), {}};
+    }
+    if (into.size() != placeable || from.size() != placeable) return {std::move(out), {}};
+    // Walk back to the head of the chain, then forward through all of it.
+    std::string head(id);
+    for (std::size_t guard = 0; guard <= placeable; ++guard) {
+        const auto &previous = out.graph.connections[into.at(head)].sourceId;
+        if (isInfrastructureNode(*find(out.graph, previous))) break;
+        head = previous;
+    }
+    std::vector<std::string> chain{head};
+    while (chain.size() <= placeable) {
+        const auto &next = out.graph.connections[from.at(chain.back())].destinationId;
+        if (isInfrastructureNode(*find(out.graph, next))) break;
+        chain.push_back(next);
+    }
+    if (chain.size() != placeable) return {std::move(out), {}};
+    const auto key = [&](std::string_view node) {
+        const auto slot = find(out.graph, node)->layoutSlot;
+        return validSlot(slot) ? std::pair{slot % gridColumns, slot / gridColumns}
+                               : std::pair{gridColumns, gridRows}; // Unplaced: last.
+    };
+    std::vector<std::string> order;
+    for (const auto &node : chain)
+        if (node != id) order.push_back(node);
+    auto position = order.begin();
+    while (position != order.end() && !(key(id) < key(*position))) ++position;
+    order.insert(position, std::string(id));
+    if (order == chain) return {std::move(out), {}};
+    // Rewire: the chain's outer ends stay, each module keeps its own ports.
+    const auto first = out.graph.connections[into.at(chain.front())];
+    const auto last = out.graph.connections[from.at(chain.back())];
+    std::map<std::string, std::pair<std::string, std::string>, std::less<>> ports; // in, out
+    for (const auto &node : chain)
+        ports[node] = {out.graph.connections[into.at(node)].destinationPort,
+                       out.graph.connections[from.at(node)].sourcePort};
+    std::erase_if(out.graph.connections, [&](const Connection &c) {
+        return into.contains(c.destinationId) || from.contains(c.sourceId);
+    });
+    out.graph.connections.push_back({first.sourceId, first.sourcePort, order.front(),
+                                     ports[order.front()].first, PortKind::audio});
+    for (std::size_t i = 1; i < order.size(); ++i)
+        out.graph.connections.push_back({order[i - 1], ports[order[i - 1]].second, order[i],
+                                         ports[order[i]].first, PortKind::audio});
+    out.graph.connections.push_back({order.back(), ports[order.back()].second, last.destinationId,
+                                     last.destinationPort, PortKind::audio});
+    return {std::move(out), {}};
+}
+
 CodecResult<RigPreset> adaptMainBus(const RigPreset &p, std::uint32_t inputs,
                                     std::uint32_t outputs) {
     if (!uniqueIds(p.graph)) return fail<RigPreset>({}, "Duplicate module identity");

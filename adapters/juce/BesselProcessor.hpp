@@ -33,7 +33,7 @@ struct EditorParameter {
 struct EditorNode {
     std::string instanceId, typeId, assetPath;
     std::int32_t slot{-1};
-    // Empty for the host-mapped Utility Gain "g" and for file-only modules.
+    // Empty for the host-mapped Utility Gain "g"; file modules expose "bypass".
     std::vector<EditorParameter> parameters;
     bool operator==(const EditorNode &) const = default;
 };
@@ -46,9 +46,13 @@ struct EditorModuleType {
 struct EditorGraphEdit {
     enum class Kind {
         swap,   // Exchange the signal roles and grid cells of first and second.
-        place,  // Move first to the empty grid cell slot; layout only.
+        place,  // Move first to the empty grid cell slot; in a serial chain it
+                // also takes the place in the signal order that the cell implies.
         remove, // Remove first and reconnect its neighbours.
-        insert  // Add a typeId module after first, at slot (or the next free cell).
+        insert, // Add a typeId module. With a slot, in a serial chain, the cell
+                // decides its place in the signal order; with slot -1 it goes
+                // after first, in the next free cell.
+        replace // Put a typeId module in first's cell and place in the chain.
     } kind{Kind::swap};
     std::string first, second;
     std::int32_t slot{-1};

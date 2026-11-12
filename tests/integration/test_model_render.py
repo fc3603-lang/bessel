@@ -38,7 +38,12 @@ with tempfile.TemporaryDirectory(prefix='bessel-model-cli-') as folder:
     prior = out.read_bytes()
     result = subprocess.run(base + ['--output', str(out), '--report', str(root / 'new.json')], capture_output=True)
     assert result.returncode != 0 and out.read_bytes() == prior
+    # An IR at another rate is converted and renders; an unreadable one
+    # fails and leaves no output.
     wav(ir, [.5], rate=44100)
+    result = subprocess.run(base + ['--output', str(root / 'rate.wav'), '--report', str(root / 'rate.json')], capture_output=True)
+    assert result.returncode == 0 and (root / 'rate.wav').exists(), result.stderr
+    ir.write_bytes(b'not a wave file')
     result = subprocess.run(base + ['--output', str(root / 'bad.wav'), '--report', str(root / 'bad.json')], capture_output=True)
     assert result.returncode != 0 and not (root / 'bad.wav').exists()
     result = subprocess.run(base + ['--output', str(root / 'zero.wav'), '--report', str(root / 'zero.json'), '--block-size', '0'], capture_output=True)

@@ -80,7 +80,7 @@ BESSEL_TEST(assets_manifest_missing_multiple_and_utility_compatibility, "assets"
 }
 BESSEL_TEST(assets_rates_channel_layout_and_file_budget_are_rejected, "assets") {
     auto bytes=floatWave(); File file(bytes); auto p=preset(file,bytes);
-    CHECK(!compilePreset(p,{},ProcessSpec{44100,128,8}));
+    CHECK(compilePreset(p,{},ProcessSpec{44100,128,8})); // Converted to the processing rate.
     std::string stereo; le(stereo,0,4); le(stereo,0,4); bytes=wave(3,32,2,stereo); file.write(bytes); p.assets[0].sha256=sha256(bytes);
     CHECK(!compilePreset(p,{},{}));
     file.write(std::string(16*1024*1024+1,'x')); p.assets[0].sha256=std::string(64,'0');

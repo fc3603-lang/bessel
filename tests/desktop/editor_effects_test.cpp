@@ -4,7 +4,9 @@
 #include "support/test_harness.hpp"
 #include <chrono>
 #include <cmath>
+#include <cstring>
 #include <filesystem>
+#include <fstream>
 #include <thread>
 #include <unistd.h>
 using namespace bessel;
@@ -27,6 +29,28 @@ bool insert(BesselProcessor &p, const char *type, const char *after, std::int32_
     if (accepted) waitEffects(p);
     return accepted;
 }
+// A one-sample 0.5 impulse response WAV (mono float) in a private directory.
+struct IrFile {
+    std::filesystem::path directory, path;
+    explicit IrFile(unsigned rate = 48000) {
+        std::string name = (std::filesystem::temp_directory_path() / "bessel-editor-add-XXXXXX").string();
+        CHECK(mkdtemp(name.data()));
+        directory = name;
+        path = directory / "half.wav";
+        std::string bytes;
+        const auto little = [&](std::uint32_t v, unsigned n) {
+            for (unsigned i = 0; i < n; ++i) bytes.push_back(static_cast<char>(v >> (8 * i)));
+        };
+        const float half = .5f;
+        std::uint32_t sample;
+        std::memcpy(&sample, &half, 4);
+        bytes += "RIFF"; little(40, 4); bytes += "WAVEfmt "; little(16, 4);
+        little(3, 2); little(1, 2); little(rate, 4); little(rate * 4, 4); little(4, 2); little(32, 2);
+        bytes += "data"; little(4, 4); little(sample, 4);
+        std::ofstream(path, std::ios::binary).write(bytes.data(), static_cast<std::streamsize>(bytes.size()));
+    }
+    ~IrFile() { std::error_code ignored; std::filesystem::remove_all(directory, ignored); }
+};
 const EditorNode &shownNode(const EditorState &state, std::string_view id) {
     for (const auto &node : state.nodes) if (node.instanceId == id) return node;
     CHECK(false); return state.nodes.front();
@@ -474,4 +498,301 @@ BESSEL_TEST(editor_automation_unprepared_remove_and_bank_roundtrip, "editor_effe
     CHECK_NEAR(impulse(recalled)[96], .8f, 1e-5);
     recalled.getParameters()[1]->setValue(.3f);
     CHECK_NEAR(impulse(recalled)[96], .3f, 1e-5);
+}
+
+BESSEL_TEST(editor_add_cab_from_the_grid_prepared_and_unprepared, "editor_effects") {
+    juce::ScopedJuceInitialiser_GUI gui;
+    IrFile ir;
+    for (const bool prepared : {false, true}) {
+        BesselProcessor p;
+        if (prepared) p.prepareToPlay(48000, 128);
+        BesselEditor editor(p);
+        const auto settle = [&] { if (prepared) impulse(p); }; // Audio blocks apply the edit.
+        // Two cabs from the add menu: neither is the picker's first choice.
+        CHECK(editor.requestAddModule(4, "cab", ir.path.string())); waitEffects(p);
+        settle();
+        CHECK(editor.requestAddModule(12, "cab", ir.path.string())); waitEffects(p);
+        settle();
+        const auto shown = p.readEditorState();
+        std::vector<std::string> order;
+        for (const auto &node : shown.nodes) order.push_back(node.instanceId);
+        CHECK(order == std::vector<std::string>({"g", "cab", "cab2"}));
+        CHECK(shownNode(shown, "cab").slot == 4 && shownNode(shown, "cab2").slot == 12);
+        CHECK(shownNode(shown, "cab").assetPath == std::filesystem::absolute(ir.path).lexically_normal().string());
+        CHECK(shown.supportedGain && shown.editToken);
+        if (prepared) {
+            const auto response = impulse(p);
+            CHECK(std::abs(response[0] - .25f) < 1e-5f); // Two 0.5 impulse responses in series.
+            p.releaseResources();
+        }
+    }
+}
+
+BESSEL_TEST(editor_module_replace_keeps_cell_and_chain_position, "editor_effects") {
+    juce::ScopedJuceInitialiser_GUI gui;
+    IrFile ir;
+    for (const bool prepared : {false, true}) {
+        BesselProcessor p;
+        if (prepared) p.prepareToPlay(48000, 128);
+        BesselEditor editor(p);
+        const auto settle = [&] { waitEffects(p); if (prepared) impulse(p); };
+        CHECK(editor.requestAddModule(0, "dynamics.gate")); settle();
+        CHECK(editor.requestAddModule(12, "delay.digital")); settle();
+        CHECK(editor.requestAddModule(5, "eq.three_band")); settle();
+        CHECK(p.requestEditorAutomation("delay", "time", true)); settle();
+        {
+            const auto automated = p.readEditorState();
+            bool mapped = false;
+            for (const auto &parameter : shownNode(automated, "delay").parameters)
+                mapped = mapped || (parameter.id == "time" && parameter.hostSlot == 1);
+            CHECK(mapped);
+        }
+        // Cell 12 and then cell 5 lie on no wire, so both were appended:
+        // gate -> g -> delay (cell 12) -> eq (cell 5).
+        CHECK(!editor.requestReplaceModule("g", "modulation.chorus"));  // Carries Host Slot 001.
+        CHECK(!editor.requestReplaceModule("missing", "modulation.chorus"));
+        CHECK(!editor.requestReplaceModule("eq", "cab"));               // Needs a file.
+        CHECK(editor.requestReplaceModule("eq", "modulation.chorus")); settle();
+        auto shown = p.readEditorState();
+        std::vector<std::string> order;
+        for (const auto &node : shown.nodes) order.push_back(node.instanceId);
+        CHECK(order == std::vector<std::string>({"gate", "g", "delay", "chorus"}));
+        CHECK(shownNode(shown, "chorus").slot == 5 && shownNode(shown, "chorus").typeId == "modulation.chorus");
+        // A module with an automated parameter takes its slot with it.
+        CHECK(editor.requestReplaceModule("delay", "cab", ir.path.string())); settle();
+        shown = p.readEditorState();
+        order.clear();
+        for (const auto &node : shown.nodes) order.push_back(node.instanceId);
+        CHECK(order == std::vector<std::string>({"gate", "g", "cab", "chorus"}));
+        CHECK(shownNode(shown, "cab").slot == 12 && shownNode(shown, "cab").typeId == "cab.ir");
+        CHECK(shown.supportedGain && shown.editToken);
+        for (const auto &node : shown.nodes)
+            for (const auto &parameter : node.parameters) CHECK(parameter.hostSlot < 0);
+        // The freed slot is handed out again and the new mapping stays, even
+        // though the old one is released asynchronously.
+        CHECK(p.requestEditorAutomation("chorus", "rate", true)); settle();
+        shown = p.readEditorState();
+        for (const auto &parameter : shownNode(shown, "chorus").parameters)
+            CHECK((parameter.hostSlot == 1) == (parameter.id == "rate"));
+        if (prepared) {
+            // Gate open at unity, chorus fully dry, 0.5 cab: the impulse comes out halved.
+            CHECK(p.requestEditorParameter("gate", "bypass", 1)); impulse(p);
+            CHECK(p.requestEditorParameter("chorus", "mix", 0)); impulse(p);
+            impulse(p, 8);
+            CHECK(std::abs(impulse(p)[0] - .5f) < 1e-4f);
+            p.releaseResources();
+        }
+    }
+}
+BESSEL_TEST(editor_double_click_bypass_dims_module_and_wires_avoid_modules, "editor_effects") {
+    juce::ScopedJuceInitialiser_GUI gui;
+    BesselProcessor p;
+    p.prepareToPlay(48000, 128);
+    BesselEditor editor(p);
+    const auto settle = [&] { waitEffects(p); impulse(p); };
+    const auto button = [&](const juce::String &id) -> juce::Button * {
+        for (auto *child : editor.getChildren())
+            if (child->getComponentID() == id) return dynamic_cast<juce::Button *>(child);
+        return nullptr;
+    };
+    CHECK(editor.requestAddModule(4, "delay.digital")); settle();
+    CHECK(editor.requestAddModule(6, "reverb.room")); settle();
+    editor.refreshFromProcessor();
+    auto *delay = button("module:delay");
+    CHECK(delay && !delay->getTooltip().contains("(bypassed)"));
+    CHECK(shownValue(p, "delay", "bypass") == 0);
+    // The same call a double-click makes.
+    CHECK(editor.toggleBypass("delay")); impulse(p);
+    editor.refreshFromProcessor();
+    CHECK(shownValue(p, "delay", "bypass") == 1 && button("module:delay")->getTooltip().contains("(bypassed)"));
+    CHECK(shownValue(p, "reverb", "bypass") == 0);
+    CHECK(editor.toggleBypass("delay")); impulse(p);
+    editor.refreshFromProcessor();
+    CHECK(shownValue(p, "delay", "bypass") == 0 && !button("module:delay")->getTooltip().contains("(bypassed)"));
+    CHECK(!editor.toggleBypass("g")); // No bypass of its own here.
+    CHECK(!editor.toggleBypass("missing"));
+    // Scatter the chain over the grid, including backwards and across rows.
+    using Kind = EditorGraphEdit::Kind;
+    CHECK(editor.requestGraphEdit({Kind::place, "delay", {}, 16, {}, {}})); settle();
+    CHECK(editor.requestGraphEdit({Kind::place, "reverb", {}, 2, {}, {}})); settle();
+    CHECK(editor.requestGraphEdit({Kind::place, "g", {}, 29, {}, {}})); settle();
+    CHECK(editor.requestAddModule(18, "eq.three_band")); settle();
+    CHECK(editor.requestAddModule(10, "dynamics.gate")); settle();
+    editor.refreshFromProcessor();
+    const auto &shown = editor.shownState();
+    const auto centre = [](std::int32_t slot) {
+        return juce::Point<float>(125 + static_cast<float>(slot % 8) * 107, 252 + static_cast<float>(slot / 8) * 72);
+    };
+    std::size_t drawn = 0;
+    for (const auto &wire : shown.connections) {
+        const auto points = editor.wirePoints(wire);
+        if (points.empty()) continue;
+        ++drawn;
+        // Right-angle segments only, entering the destination from the left.
+        for (std::size_t i = 1; i < points.size(); ++i)
+            CHECK(points[i - 1].x == points[i].x || points[i - 1].y == points[i].y);
+        CHECK(points[points.size() - 2].x < points.back().x);
+        // No segment comes within a module's circle, except at its own ends.
+        for (const auto &node : shown.nodes) {
+            if (node.instanceId == wire.sourceId || node.instanceId == wire.destinationId) continue;
+            const auto c = centre(node.slot);
+            for (std::size_t i = 1; i < points.size(); ++i)
+                CHECK(juce::Line<float>(points[i - 1], points[i]).findNearestPointTo(c).getDistanceFrom(c) > 28);
+        }
+    }
+    CHECK(drawn == shown.nodes.size() + 1); // A serial chain: one wire more than modules.
+    p.releaseResources();
+}
+
+// The reported session: a cab, a drive added behind it, then the drive dragged
+// to a cell in front of the cab; and the cab bypassed by double-click.
+BESSEL_TEST(editor_move_to_a_cell_reorders_the_chain_and_cab_bypass_passes_dry, "editor_effects") {
+    juce::ScopedJuceInitialiser_GUI gui;
+    IrFile ir;
+    BesselProcessor p;
+    p.prepareToPlay(48000, 128);
+    BesselEditor editor(p);
+    const auto settle = [&] { waitEffects(p); impulse(p); };
+    const auto order = [&] {
+        std::vector<std::string> ids;
+        for (const auto &node : p.readEditorState().nodes) ids.push_back(node.instanceId);
+        return ids;
+    };
+    CHECK(editor.requestAddModule(3, "cab", ir.path.string())); settle();
+    CHECK(editor.requestAddModule(5, "drive.overdrive")); settle();
+    CHECK(order() == std::vector<std::string>({"g", "cab", "drive"}));
+    // Drop the drive on cell 2, between Gain (cell 1) and the cab (cell 3).
+    CHECK(editor.requestGraphEdit({Kind::place, "drive", {}, 2, {}, {}})); settle();
+    CHECK(order() == std::vector<std::string>({"g", "drive", "cab"}));
+    // A cell in a lower row of an earlier column also comes earlier.
+    CHECK(editor.requestGraphEdit({Kind::place, "drive", {}, 8, {}, {}})); settle();
+    CHECK(order() == std::vector<std::string>({"drive", "g", "cab"}));
+    // Adding at a cell puts the module where the cell is, wherever wires run.
+    CHECK(editor.requestAddModule(18, "delay.digital")); settle();
+    CHECK(order() == std::vector<std::string>({"drive", "g", "delay", "cab"}));
+    editor.refreshFromProcessor();
+    // Every wire now runs to the right: none doubles back.
+    for (const auto &wire : editor.shownState().connections) {
+        const auto points = editor.wirePoints(wire);
+        if (!points.empty()) CHECK(points.back().x > points.front().x);
+    }
+    // Cab bypass: 0.5 impulse response engaged, the dry signal when bypassed.
+    CHECK(p.requestEditorParameter("drive", "bypass", 1) ); impulse(p);
+    CHECK(p.requestEditorParameter("delay", "bypass", 1)); impulse(p);
+    impulse(p, 8);
+    CHECK(std::abs(impulse(p)[0] - .5f) < 1e-5f);
+    CHECK(shownValue(p, "cab", "bypass") == 0);
+    CHECK(editor.toggleBypass("cab")); impulse(p); impulse(p);
+    CHECK(shownValue(p, "cab", "bypass") == 1);
+    CHECK(std::abs(impulse(p)[0] - 1) < 1e-5f);
+    CHECK(editor.toggleBypass("cab")); impulse(p); impulse(p);
+    CHECK(std::abs(impulse(p)[0] - .5f) < 1e-5f);
+    // The state survives a project reload.
+    CHECK(editor.toggleBypass("cab")); impulse(p); impulse(p);
+    juce::MemoryBlock saved; p.getStateInformation(saved);
+    BesselProcessor restored;
+    restored.setStateInformation(saved.getData(), static_cast<int>(saved.getSize()));
+    restored.prepareToPlay(48000, 128);
+    CHECK(shownValue(restored, "cab", "bypass") == 1);
+    CHECK(std::abs(impulse(restored)[0] - 1) < 1e-5f);
+    restored.releaseResources();
+    p.releaseResources();
+}
+
+// A project saved before Cab / NAM modules had a bypass holds no value for it.
+// It must reopen with its modules, not fall back to the default rig.
+BESSEL_TEST(editor_project_saved_before_asset_bypass_existed_still_restores, "editor_effects") {
+    juce::ScopedJuceInitialiser_GUI gui;
+    IrFile ir;
+    BesselProcessor p;
+    p.prepareToPlay(48000, 128);
+    BesselEditor editor(p);
+    CHECK(editor.requestAddModule(5, "cab", ir.path.string())); waitEffects(p); impulse(p);
+    juce::MemoryBlock bytes; p.getStateInformation(bytes);
+    auto state = decodeHostState({static_cast<const char *>(bytes.getData()), bytes.getSize()});
+    CHECK(state);
+    auto &daw = std::get<DawState>(state.value->core);
+    const auto cabValue = [](const auto &value) { return value.address.instanceId == "cab"; };
+    CHECK(std::erase_if(daw.applied.state.parameters, cabValue) == 1); // As the older build wrote it.
+    std::erase_if(daw.applied.document.baseValues, cabValue);
+    std::erase_if(daw.committed.controls.baseValues, cabValue);
+    const auto older = encodeHostState(*state.value);
+    CHECK(older);
+    for (const bool preparedFirst : {false, true}) {
+        BesselProcessor reopened;
+        if (preparedFirst) reopened.prepareToPlay(48000, 128);
+        reopened.setStateInformation(older.value->data(), static_cast<int>(older.value->size()));
+        if (!preparedFirst) reopened.prepareToPlay(48000, 128);
+        CHECK(reopened.lastError().empty());
+        impulse(reopened);
+        const auto shown = reopened.readEditorState();
+        CHECK(shown.supportedGain && shown.nodes.size() == 2 && shownNode(shown, "cab").slot == 5);
+        CHECK(shownValue(reopened, "cab", "bypass") == 0);   // The new parameter starts at its default,
+        CHECK(std::abs(impulse(reopened)[0] - .5f) < 1e-5f); // so the cab is heard as saved.
+        reopened.releaseResources();
+    }
+    // A state naming a parameter the module does not have is still refused.
+    state = decodeHostState({static_cast<const char *>(bytes.getData()), bytes.getSize()});
+    auto &broken = std::get<DawState>(state.value->core);
+    for (auto &value : broken.applied.state.parameters) if (cabValue(value)) value.address.parameterId = "nonsense";
+    const auto refused = encodeHostState(*state.value);
+    CHECK(refused);
+    BesselProcessor fresh;
+    fresh.setStateInformation(refused.value->data(), static_cast<int>(refused.value->size()));
+    CHECK(!fresh.lastError().empty());
+    p.releaseResources();
+}
+
+// Reported from Logic: after reopening a project the chain was missing and the
+// editor said the rig could not be edited. A host that has not yet run audio
+// on the track leaves the restored rig waiting; it must be shown meanwhile.
+BESSEL_TEST(editor_restored_project_is_shown_while_the_host_runs_no_audio, "editor_effects") {
+    juce::ScopedJuceInitialiser_GUI gui;
+    IrFile ir;
+    juce::MemoryBlock saved;
+    {
+        BesselProcessor p;
+        p.prepareToPlay(48000, 128);
+        BesselEditor editor(p);
+        CHECK(editor.requestAddModule(5, "cab", ir.path.string())); waitEffects(p); impulse(p);
+        CHECK(editor.requestAddModule(6, "delay.digital")); waitEffects(p); impulse(p);
+        CHECK(p.requestEditorParameter("delay", "time", 123)); impulse(p);
+        p.getStateInformation(saved);
+        p.releaseResources();
+    }
+    BesselProcessor reopened;
+    reopened.prepareToPlay(48000, 128);
+    reopened.setStateInformation(saved.getData(), static_cast<int>(saved.getSize()));
+    CHECK(reopened.lastError().empty());
+    BesselEditor editor(reopened);
+    // No audio block yet: the saved chain is visible, read only.
+    auto shown = reopened.readEditorState();
+    CHECK(shown.pending && !shown.supportedGain && !shown.editToken);
+    std::vector<std::string> order;
+    for (const auto &node : shown.nodes) order.push_back(node.instanceId);
+    CHECK(order == std::vector<std::string>({"g", "cab", "delay"}));
+    CHECK(shownNode(shown, "cab").slot == 5 && shown.connections.size() >= 4);
+    CHECK(shownValue(reopened, "delay", "time") == 123);
+    editor.refreshFromProcessor();
+    juce::Button *cab = nullptr;
+    for (auto *child : editor.getChildren())
+        if (child->getComponentID() == "moduleCab" || child->getComponentID() == "module:cab")
+            cab = dynamic_cast<juce::Button *>(child);
+    CHECK(cab && cab->isVisible() && !cab->isEnabled());
+    CHECK(!editor.requestAddModule(7, "dynamics.gate")); // Nothing can be edited yet.
+    CHECK(!reopened.requestEditorParameter("delay", "time", 200));
+    // Saving in this state keeps the chain.
+    juce::MemoryBlock again;
+    reopened.getStateInformation(again);
+    BesselProcessor third;
+    third.setStateInformation(again.getData(), static_cast<int>(again.getSize()));
+    order.clear();
+    for (const auto &node : third.readEditorState().nodes) order.push_back(node.instanceId);
+    CHECK(order == std::vector<std::string>({"g", "cab", "delay"}));
+    // The first audio block applies it and editing opens.
+    impulse(reopened);
+    shown = reopened.readEditorState();
+    CHECK(!shown.pending && shown.supportedGain && shown.editToken && shown.nodes.size() == 3);
+    CHECK(editor.requestAddModule(7, "dynamics.gate")); waitEffects(reopened);
+    reopened.releaseResources();
 }

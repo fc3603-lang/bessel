@@ -138,16 +138,17 @@ BESSEL_TEST(editor_routing_generic_swap_place_remove_off_and_stale_tokens, "edit
     CHECK(shown.cabPath == ir.file.string());
     CHECK(shown.editToken && !(*shown.editToken == first));
     CHECK(!p.requestEditorGraphEdit({Kind::swap, "g", "cab", -1, {}, {}}, first)); // Stale.
+    // Cell 20 is in a later column than g (cell 3): cab moves behind it.
     CHECK(p.requestEditorGraphEdit({Kind::place, "cab", {}, 20, {}, {}}, *shown.editToken)); waitRouting(p);
     shown = p.readEditorState();
-    CHECK(shownIds(shown) == std::vector<std::string>({"cab", "g"}));
+    CHECK(shownIds(shown) == std::vector<std::string>({"g", "cab"}));
     CHECK(shownSlot(shown, "cab") == 20 && shownSlot(shown, "g") == 3);
     CHECK_NEAR(p.getParameters()[0]->getValue(), .5625f, 1e-7);
     // Project state keeps order, cells and the Gain host value in a new instance.
     BesselProcessor restored; routingRestore(restored, routingSaved(p));
     CHECK(restored.lastError().empty());
     auto again = restored.readEditorState();
-    CHECK(shownIds(again) == std::vector<std::string>({"cab", "g"}) && shownSlot(again, "cab") == 20);
+    CHECK(shownIds(again) == std::vector<std::string>({"g", "cab"}) && shownSlot(again, "cab") == 20);
     restored.prepareToPlay(48000, 128); CHECK(restored.lastError().empty());
     CHECK_NEAR(settled(restored), .25f, 1e-6); // .25 x half IR x 2
     CHECK(p.requestEditorGraphEdit({Kind::remove, "cab", {}, -1, {}, {}}, *shown.editToken)); waitRouting(p);

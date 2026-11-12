@@ -3,6 +3,7 @@
 #include "support/allocation_probe.hpp"
 #include <algorithm>
 #include <array>
+#include <cmath>
 #include <limits>
 using namespace bessel;
 using namespace bessel::test;
@@ -100,4 +101,63 @@ BESSEL_TEST(cab_process_and_reset_do_not_allocate_or_deallocate, "cab") {
     std::size_t allocations,deallocations;
     { AllocationProbe probe; m.processor->process({&in,1},{&out,1},0); m.processor->process({&in,1},{&out,1},4097); m.processor->reset(); m.processor->process({&in,1},{&out,1},4097); allocations=allocationCount; deallocations=deallocationCount; }
     CHECK(allocations==0); CHECK(deallocations==0);
+}
+
+namespace {
+// Magnitude in dB of a response at one frequency, straight from its definition.
+double responseDb(const CabImpulse &ir, double hz) {
+    double re = 0, im = 0;
+    for (std::size_t n = 0; n < ir.channels[0].size(); ++n) {
+        const double phase = -2 * 3.14159265358979323846 * hz * static_cast<double>(n) / ir.sampleRate;
+        re += ir.channels[0][n] * std::cos(phase);
+        im += ir.channels[0][n] * std::sin(phase);
+    }
+    return 20 * std::log10(std::hypot(re, im));
+}
+}
+BESSEL_TEST(cab_resampling_keeps_response_delay_and_length_limit, "cab") {
+    // A decaying, resonant response with a known delay, recorded at 48 kHz.
+    CabImpulse source;
+    source.sampleRate = 48000;
+    source.channels.assign(1, std::vector<float>(2048));
+    for (std::size_t n = 96; n < 2048; ++n) {
+        const double t = static_cast<double>(n - 96) / 48000;
+        source.channels[0][n] = static_cast<float>(
+            std::exp(-t * 900) * (std::sin(2 * 3.14159265358979323846 * 1800 * t) + .5 * std::cos(2 * 3.14159265358979323846 * 6200 * t)));
+    }
+    CHECK(resampleCabImpulse(source, 48000).channels == source.channels);
+    for (const double rate : {44100., 88200., 96000., 192000.}) {
+        const auto converted = resampleCabImpulse(source, rate);
+        CHECK(converted.sampleRate == rate && converted.channels.size() == 1);
+        // Its duration is kept, plus under 1 ms of interpolation tail.
+        const auto frames = static_cast<double>(converted.channels[0].size());
+        CHECK(frames >= 2048 * rate / 48000 && frames < (2048 + 48) * rate / 48000);
+        // Same frequency response across the guitar band.
+        for (const double hz : {80., 400., 1800., 6200., 12000., 18000.})
+            CHECK_NEAR(responseDb(converted, hz), responseDb(source, hz), .05);
+        // The 2 ms onset stays at 2 ms: nothing precedes it beyond the
+        // interpolation kernel (under 40 source samples, 0.8 ms).
+        const auto onset = static_cast<std::size_t>(.002 * rate);
+        double early = 0, total = 0;
+        for (std::size_t n = 0; n < converted.channels[0].size(); ++n) {
+            const double energy = double(converted.channels[0][n]) * converted.channels[0][n];
+            total += energy;
+            if (static_cast<double>(n) + 40 * rate / 48000 < static_cast<double>(onset)) early += energy;
+        }
+        CHECK(early == 0);
+    }
+    // Processing at the new rate works through the ordinary module.
+    ProcessSpec spec{44100, 128, 2};
+    auto module = makeCabModule(cabNode(), spec, resampleCabImpulse(source, 44100));
+    CHECK(module.processor);
+    bool mismatch = false;
+    try { (void)makeCabModule(cabNode(), spec, source); } catch (const std::invalid_argument &) { mismatch = true; }
+    CHECK(mismatch);
+    // 40000 samples at 48 kHz would need 160000 at 192 kHz.
+    CabImpulse lengthy{48000, {std::vector<float>(40000, .001f)}};
+    bool rejected = false;
+    try { (void)resampleCabImpulse(lengthy, 192000); } catch (const std::invalid_argument &) { rejected = true; }
+    CHECK(rejected);
+    const auto shorter = resampleCabImpulse(lengthy, 44100).channels[0].size();
+    CHECK(shorter >= 36750 && shorter < 36800);
 }

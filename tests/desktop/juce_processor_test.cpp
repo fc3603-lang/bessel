@@ -356,7 +356,7 @@ BESSEL_TEST(juce_processor_scene_macro_stomp_and_recovery_are_exact, "juce_proce
         CHECK(std::get<DawState>(saved.core).committed.graph.rigId != "unapplied-recovery");
     }
 }
-BESSEL_TEST(juce_processor_latency_and_runtime_change_rejection, "juce_processor") {
+BESSEL_TEST(juce_processor_latency_follows_a_rig_changed_while_running, "juce_processor") {
     auto rig = desktopRig();
     rig.graph.nodes.push_back({"lat", "utility.latency", 2});
     rig.graph.nodes.back().algorithmLatencyFrames = 17;
@@ -376,12 +376,27 @@ BESSEL_TEST(juce_processor_latency_and_runtime_change_rejection, "juce_processor
     for (int c = 0; c < 2; ++c)
         for (int f = 0; f < 128; ++f)
             CHECK_NEAR(b.getSample(c, f), f == 17 ? 1 : 0, 1e-6);
+    // A rig with another latency is accepted while running. The host keeps
+    // the old figure until the audio thread has applied the new rig and a
+    // non-realtime read reports it.
     auto result = p.loadPreset(desktopRig());
-    CHECK(result.outcome != RequestOutcome::accepted);
-    CHECK(!p.lastError().empty());
+    CHECK(result.outcome == RequestOutcome::accepted);
+    CHECK(p.lastError().empty());
     CHECK(p.getLatencySamples() == 17);
     tick(p, b);
-    CHECK_NEAR(b.getSample(0, 127), .25f, 1e-6);
+    tick(p, b);
+    (void)p.readEditorState();
+    CHECK(p.getLatencySamples() == 0);
+    b.clear();
+    b.setSample(0, 0, 1);
+    p.processBlock(b, midi);
+    CHECK_NEAR(b.getSample(0, 0), 1, 1e-6); // No delay any more.
+    // And back to a rig with latency.
+    CHECK(p.loadPreset(rig).outcome == RequestOutcome::accepted);
+    tick(p, b);
+    tick(p, b);
+    (void)p.readEditorState();
+    CHECK(p.getLatencySamples() == 17);
 }
 BESSEL_TEST(juce_processor_live_tail_tracks_actual_applied_plan, "juce_processor") {
     BesselProcessor p;

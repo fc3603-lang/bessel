@@ -41,4 +41,69 @@ BESSEL_TEST(nam_wavenet_process_reset_isolation_and_realtime,"nam_wavenet") {
  std::array<float,512> l{},r{};std::array<const float*,2> ip{l.data(),r.data()};std::array<float*,2> op{l.data(),r.data()};ConstAudioPort in{ip};AudioPort out{op};std::size_t alloc,dealloc;
  {bessel::test::AllocationProbe probe;auto allowed=Eigen::internal::is_malloc_allowed();Eigen::internal::set_is_malloc_allowed(false);a.processor->reset();a.processor->process({&in,1},{&out,1},512);Eigen::internal::set_is_malloc_allowed(allowed);alloc=bessel::test::allocationCount;dealloc=bessel::test::deallocationCount;}CHECK(alloc==0);CHECK(dealloc==0);
 }
+BESSEL_TEST(nam_wavenet_accepts_any_trained_output_level_but_not_another_shape,"nam_wavenet") {
+ // Captures of the validated network differ in head_scale (their output level).
+ const auto accepts=[](const nlohmann::json& j){try{(void)decodeNamWaveNet(j.dump());return true;}catch(const std::invalid_argument&){return false;}};
+ auto j=nlohmann::json::parse(fixture());auto& config=j["config"]["submodels"].back()["model"]["config"];
+ const double original=config["head_scale"].get<double>();
+ for(const double scale:{0.01,0.018886195778836462,0.5,2.0}){config["head_scale"]=scale;CHECK(accepts(j));}
+ for(const double scale:{0.0,-0.01,1000.0}){config["head_scale"]=scale;CHECK(!accepts(j));}
+ config["head_scale"]="0.01";CHECK(!accepts(j));
+ config.erase("head_scale");CHECK(!accepts(j));
+ config["head_scale"]=original;config["layers"][0]["kernel_sizes"][0]=5;CHECK(!accepts(j));
+ // The field is descriptive only: the level the network applies is its last
+ // weight, so two files differing only in the field sound identical.
+ j=nlohmann::json::parse(fixture());auto& field=j["config"]["submodels"].back()["model"]["config"]["head_scale"];
+ std::vector<float> x(2048);for(unsigned i=0;i<x.size();++i)x[i]=.2f*std::sin(.05f*i);
+ auto base=makeNamWaveNetModule(node(),{48000,128,8},decodeNamWaveNet(j.dump()));
+ field=field.get<double>()*2;
+ auto other=makeNamWaveNetModule(node(),{48000,128,8},decodeNamWaveNet(j.dump()));
+ const auto a=render(*base.processor,{x},128),b=render(*other.processor,{x},128);
+ double energy=0;for(unsigned i=0;i<x.size();++i)energy+=double(a[0][i])*a[0][i];
+ CHECK(a==b);CHECK(energy>1e-6);
+ // The last weight is that level: doubling it doubles the output.
+ auto& weights=j["config"]["submodels"].back()["model"]["weights"];
+ weights[weights.size()-1]=weights[weights.size()-1].get<double>()*2;
+ auto louder=makeNamWaveNetModule(node(),{48000,128,8},decodeNamWaveNet(j.dump()));
+ const auto c=render(*louder.processor,{x},128);
+ for(unsigned i=0;i<x.size();++i)CHECK_NEAR(c[0][i],2*a[0][i],1e-5f+1e-4f*std::abs(a[0][i]));
+}
+#include "bessel/engine/rate_adapter.hpp"
+BESSEL_TEST(nam_wavenet_sounds_the_same_at_other_processing_rates,"nam_wavenet") {
+ // The same 220 Hz note played into the model at its own 48 kHz and, through
+ // the converter, at other processing rates: the first partials must agree.
+ const auto m=decodeNamWaveNet(fixture());
+ const auto partials=[&](double rate){
+  ProcessSpec spec{rate,128,8};
+  auto module=makeRateAdaptedModule(1,spec,m.sampleRate,[&](const ProcessSpec& inner){return makeNamWaveNetModule(node(),inner,m);});
+  CHECK((module.descriptor.latencyFrames==0)==(rate==48000));
+  const auto frames=static_cast<unsigned>(rate);std::vector<float> x(frames);
+  for(unsigned i=0;i<frames;++i)x[i]=static_cast<float>(.25*std::sin(6.28318530717958647692*220*i/rate));
+  const auto y=render(*module.processor,{x},128);
+  std::array<double,6> level{};
+  for(unsigned k=1;k<=6;++k){double re=0,im=0;
+   for(unsigned i=frames/2;i<frames;++i){const double phase=6.28318530717958647692*220*k*i/rate;re+=y[0][i]*std::cos(phase);im+=y[0][i]*std::sin(phase);}
+   level[k-1]=2*std::hypot(re,im)/(frames/2);}
+  return level;};
+ const auto native=partials(48000);
+ CHECK(native[0]>1e-3);
+ for(const double rate:{44100.,88200.,96000.}){
+  const auto other=partials(rate);
+  for(unsigned k=0;k<6;++k){
+   // Within 0.1 dB for every partial that is not buried (above -60 dB re the fundamental).
+   if(native[k]<native[0]*1e-3)continue;
+   CHECK(std::abs(20*std::log10(other[k]/native[k]))<.1);}
+ }
+}
+BESSEL_TEST(nam_wavenet_converted_process_and_reset_do_not_allocate,"nam_wavenet") {
+ const auto m=decodeNamWaveNet(fixture());
+ auto module=makeRateAdaptedModule(2,{44100,512,8},m.sampleRate,[&](const ProcessSpec& inner){return makeNamWaveNetModule(node(2),inner,m);});
+ std::vector<float> left(2048,.1f),right(2048,-.1f);
+ std::array<const float*,2> ip{left.data(),right.data()};std::array<float*,2> op{left.data(),right.data()};
+ ConstAudioPort in{ip};AudioPort out{op};
+ std::size_t allocations,deallocations;
+ { bessel::test::AllocationProbe probe;module.processor->process({&in,1},{&out,1},2048);module.processor->reset();module.processor->process({&in,1},{&out,1},2048);
+   allocations=bessel::test::allocationCount;deallocations=bessel::test::deallocationCount; }
+ CHECK(allocations==0);CHECK(deallocations==0);
+}
 #endif

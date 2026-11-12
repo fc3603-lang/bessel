@@ -127,6 +127,59 @@ class CabProcessor final : public Processor {
 };
 } // namespace
 
+CabImpulse resampleCabImpulse(const CabImpulse &impulse, double sampleRate) {
+    if (!std::isfinite(sampleRate) || sampleRate <= 0 || sampleRate > 768000 ||
+        !std::isfinite(impulse.sampleRate) || impulse.sampleRate <= 0 || impulse.sampleRate > 768000)
+        throw std::invalid_argument("invalid Cab IR sample rate");
+    if (impulse.sampleRate == sampleRate) return impulse;
+    // Kaiser-windowed sinc, 32 zero crossings a side, cut just below the lower
+    // Nyquist. Samples of h(t) scale with the sampling period, so the taps are
+    // multiplied by source/target rate to keep the frequency response.
+    const double ratio = sampleRate / impulse.sampleRate;
+    const double cutoff = std::min(1.0, ratio) * 0.97; // Relative to the source Nyquist.
+    const double halfWidth = 32.0 / cutoff;            // In source samples.
+    const double beta = 9.0;
+    const auto bessel0 = [](double x) {
+        double sum = 1, term = 1;
+        for (int k = 1; k < 40; ++k) {
+            term *= (x / (2.0 * k)) * (x / (2.0 * k));
+            sum += term;
+        }
+        return sum;
+    };
+    const double window0 = bessel0(beta);
+    const double pi = 3.14159265358979323846;
+    CabImpulse result;
+    result.sampleRate = sampleRate;
+    for (const auto &channel : impulse.channels) {
+        // The kernel's ringing after the last sample is kept; anything it
+        // would place before the first sample is dropped, so no delay is added.
+        const auto frames = static_cast<std::uint64_t>(
+            std::ceil((static_cast<double>(channel.size()) + halfWidth) * ratio));
+        if (channel.empty() || frames == 0 || frames > cabMaximumFrames)
+            throw std::invalid_argument("Cab IR is too long at this sample rate (limit 65536 samples)");
+        std::vector<float> out(static_cast<std::size_t>(frames));
+        for (std::size_t n = 0; n < out.size(); ++n) {
+            const double centre = static_cast<double>(n) / ratio;
+            const auto first = static_cast<std::ptrdiff_t>(std::ceil(centre - halfWidth));
+            const auto last = static_cast<std::ptrdiff_t>(std::floor(centre + halfWidth));
+            double sum = 0;
+            for (auto k = std::max<std::ptrdiff_t>(first, 0);
+                 k <= last && k < static_cast<std::ptrdiff_t>(channel.size()); ++k) {
+                const double t = centre - static_cast<double>(k);
+                const double x = pi * cutoff * t;
+                const double sinc = std::abs(x) < 1e-9 ? 1.0 : std::sin(x) / x;
+                const double u = t / halfWidth;
+                sum += channel[static_cast<std::size_t>(k)] * cutoff * sinc *
+                       bessel0(beta * std::sqrt(std::max(0.0, 1 - u * u))) / window0;
+            }
+            out[n] = static_cast<float>(sum / ratio);
+        }
+        result.channels.push_back(std::move(out));
+    }
+    return result;
+}
+
 std::uint64_t cabStateSamples(const NodeSpec &node, const CabImpulse &impulse) {
     if (impulse.channels.empty()) return 0;
     std::uint64_t bytes = sizeof(CabProcessor) + node.channels * sizeof(Convolver);

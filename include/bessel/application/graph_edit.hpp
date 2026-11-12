@@ -52,6 +52,13 @@ CodecResult<RigPreset> removeNodeBridging(const RigPreset &, std::string_view in
 CodecResult<RigPreset> placeNode(const RigPreset &, std::string_view instanceId,
                                  std::int32_t slot);
 
+// Moves one module along a serial chain to where its grid cell puts it: before
+// the first other module that lies in a later column (or lower in the same
+// column), else at the end. The other modules keep their order. Only wiring
+// changes; identities, parameters, assets and controls stay with the module.
+// A graph that is not one serial chain of plain modules is returned unchanged.
+CodecResult<RigPreset> orderByLayout(const RigPreset &, std::string_view instanceId);
+
 // Follows a renegotiated main bus: every node takes the input width, the output
 // endpoint takes the output width, and the "convert" mono->stereo adaptor is
 // inserted or removed on the connections feeding the output. Signal order,

@@ -162,6 +162,13 @@ std::vector<ParameterSpec> makeBuiltinCatalog(const RigPreset &p) {
                               1,
                               {"bypass", "boolean", 0, 1, 0, 1, 0, true},
                               0});
+        } else if (n.typeId == "cab.ir" || n.typeId.rfind("amp.nam.", 0) == 0) {
+            // Asset modules are wrapped with a bypass when they are prepared.
+            result.push_back({{n.instanceId, "bypass"},
+                              n.typeId,
+                              1,
+                              {"bypass", "boolean", 0, 1, 0, 1, 0, true},
+                              0});
         } else
             for (auto &definition : effectParameters(n.typeId)) {
                 const auto initial = definition.defaultValue;
@@ -1251,7 +1258,10 @@ ControlCompileResult compileControl(const RigPreset &input,
         auto selected =
             saved.sceneId.empty() ? none : PreparedControl::Impl::named(x->scenes, saved.sceneId);
         if ((!saved.sceneId.empty() && selected == none) ||
-            saved.parameters.size() != catalog.size() ||
+            // A state saved before a module gained a parameter has fewer
+            // entries; those parameters keep the document's value. Unknown
+            // or repeated entries are still rejected below.
+            saved.parameters.size() > catalog.size() ||
             saved.sources.size() > x->sourceIds.size() || saved.stomps.size() > x->stomps.size() ||
             saved.bindings.size() > x->bindings.size() || saved.macros.size() > x->macros.size()) {
             fail("restoration state identities/counts do not match control document");

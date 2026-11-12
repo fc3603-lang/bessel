@@ -22,6 +22,15 @@ class BesselEditor final : public juce::AudioProcessorEditor, private juce::Time
     // for module types that need a file.
     bool requestAddModule(std::int32_t slot, const std::string &typeId, const std::string &assetPath = {});
     void mouseUp(const juce::MouseEvent &) override;
+    // Toggles the module's own bypass. False when it has none or the rig is busy.
+    bool toggleBypass(const std::string &instanceId);
+    // Puts another module type in this module's cell and place in the chain.
+    bool requestReplaceModule(const std::string &instanceId, const std::string &typeId,
+                              const std::string &assetPath = {});
+    // Polyline of a drawn connection in the 1000 x 760 design space; empty
+    // when it is not drawn. Pass a connection of the shown rig.
+    std::vector<juce::Point<float>> wirePoints(const Connection &) const;
+    const EditorState &shownState() const { return state_; }
 
   private:
     // One button per module of the shown rig, identified by instance ID.
@@ -30,13 +39,16 @@ class BesselEditor final : public juce::AudioProcessorEditor, private juce::Time
         ModuleButton(BesselEditor &, std::string instanceId);
         bool hitTest(int x, int y) override;
         const std::string instanceId;
+        bool bypassed{};
       private:
         void paintButton(juce::Graphics &, bool over, bool down) override;
         bool keyPressed(const juce::KeyPress &) override;
         void mouseDown(const juce::MouseEvent &) override;
         void mouseDrag(const juce::MouseEvent &) override;
         void mouseUp(const juce::MouseEvent &) override;
+        void mouseDoubleClick(const juce::MouseEvent &) override;
         BesselEditor &owner_;
+        bool menuClick_{};
     };
     void timerCallback() override { refreshFromProcessor(); }
     void selectModule(const std::string &instanceId);
@@ -84,8 +96,9 @@ class BesselEditor final : public juce::AudioProcessorEditor, private juce::Time
     juce::TextButton removeModule_{"Remove"};
     void configureKnobs(const EditorNode *selected, bool show);
     void showAddMenu(std::int32_t slot);
-    // Design-space polyline of a drawn connection; empty when it is not drawn.
-    std::vector<juce::Point<float>> wirePoints(const Connection &) const;
+    void showModuleMenu(const std::string &instanceId);
+    // Calls then with a chosen file, or at once with "" for types that need none.
+    void withModuleFile(const EditorModuleType &, std::function<void(std::string)> then);
     juce::TextButton setup_{"Global Setup"}, tap_{"Tap"}, tuner_{"Tuner"}, midi_{"MIDI"},
         save_{"Save"}, saveAs_{"Save As"}, library_{"Library..."}, preset_{"Choose library..."};
     juce::TextButton selectAmp_{"Choose NAM..."}, selectCab_{"Choose IR..."},

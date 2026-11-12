@@ -2,6 +2,7 @@
 #include "HostState.hpp"
 #include "support/test_modules.hpp"
 #include <chrono>
+#include <cmath>
 #include <filesystem>
 #include <fstream>
 #include <thread>
@@ -31,6 +32,14 @@ std::string impulseBytes(unsigned rate=48000) {
     std::string bytes="RIFF";little(bytes,40,4);bytes+="WAVEfmt ";little(bytes,16,4);
     little(bytes,3,2);little(bytes,1,2);little(bytes,rate,4);little(bytes,rate*4,4);little(bytes,4,2);little(bytes,32,2);
     bytes+="data";little(bytes,4,4);little(bytes,std::bit_cast<std::uint32_t>(.5f),4);return bytes;
+}
+// A mono float WAV holding exactly these samples.
+std::string makeIrOf(AssetsDirectory &d,std::string name,const std::vector<float> &samples,unsigned rate=48000) {
+    const auto size=static_cast<std::uint32_t>(samples.size()*4);
+    std::string bytes="RIFF";little(bytes,36+size,4);bytes+="WAVEfmt ";little(bytes,16,4);
+    little(bytes,3,2);little(bytes,1,2);little(bytes,rate,4);little(bytes,rate*4,4);little(bytes,4,2);little(bytes,32,2);
+    bytes+="data";little(bytes,size,4);for(float v:samples)little(bytes,std::bit_cast<std::uint32_t>(v),4);
+    auto path=d.path/name;std::ofstream f(path,std::ios::binary);f.write(bytes.data(),static_cast<std::streamsize>(bytes.size()));CHECK(f);return path.string();
 }
 std::string makeIr(AssetsDirectory &d,std::string name="half.wav",unsigned rate=48000) {
     auto path=d.path/name;std::ofstream f(path,std::ios::binary);auto data=impulseBytes(rate);f.write(data.data(),data.size());CHECK(f);return path.string();
@@ -78,7 +87,16 @@ BESSEL_TEST(editor_assets_live_cab_migrates_gain_pending_and_bad_file_keeps_voic
     auto before=p.readAppliedState()->applied.generation;
     CHECK(p.requestEditorAssets("",(d.path/"missing.wav").string()));waitLoader(p);CHECK(!p.lastError().empty());
     audio(p,buffer);expect(buffer,.25f);CHECK(p.readEditorState().cabPath==ir);CHECK(p.readAppliedState()->applied.generation==before);
-    auto wrong=makeIr(d,"wrong-rate.wav",96000);CHECK(p.requestEditorAssets("",wrong));waitLoader(p);CHECK(!p.lastError().empty());audio(p,buffer);expect(buffer,.25f);
+    auto broken=(d.path/"broken.wav").string();{std::ofstream f(broken,std::ios::binary);f<<"not a wave file";}
+    CHECK(p.requestEditorAssets("",broken));waitLoader(p);CHECK(!p.lastError().empty());audio(p,buffer);expect(buffer,.25f);
+    // A response recorded at another rate is converted and keeps its level:
+    // a smooth 96 kHz bump whose samples add up to 0.5, like the 48 kHz file.
+    std::vector<float> bump(192);for(std::size_t n=0;n<bump.size();++n)bump[n]=static_cast<float>(.5/192*(1-std::cos(2*3.14159265358979323846*(static_cast<double>(n)+.5)/192)));
+    auto other=makeIrOf(d,"other-rate.wav",bump,96000);CHECK(p.requestEditorAssets("",other));waitLoader(p);CHECK(p.lastError().empty());
+    for(int i=0;i<4;++i)audio(p,buffer);
+    for(int n=0;n<buffer.getNumSamples();++n)CHECK_NEAR(buffer.getSample(0,n),.25f,2e-4);
+    CHECK(p.readEditorState().cabPath==other);
+    CHECK(p.requestEditorAssets("",ir));waitLoader(p);for(int i=0;i<4;++i)audio(p,buffer);expect(buffer,.25f);
     CHECK(p.requestEditorAssets("",""));waitLoader(p);audio(p,buffer);audio(p,buffer);expect(buffer,.5f);CHECK(p.readEditorState().cabPath.empty());
 }
 // The editor follows the document: a rig with an extra module stays editable
@@ -112,7 +130,10 @@ BESSEL_TEST(editor_assets_keep_extra_modules_and_reject_other_host_slot,"editor_
     state=p.readEditorState();CHECK(state.nodes.size()==2 && state.nodes[1].instanceId=="h");
 }
 BESSEL_TEST(editor_assets_picker_owned_layout_adapts_but_host_restored_rig_is_explicit,"editor_assets") {
-    AssetsDirectory d;auto ir=makeIr(d);BesselProcessor p;
+    // 0.5 followed by silence: plays like the short file at 48 kHz, but is too
+    // long to convert to 96 kHz.
+    std::vector<float> lengthy(40000);lengthy[0]=.5f;
+    AssetsDirectory d;auto ir=makeIrOf(d,"lengthy.wav",lengthy);BesselProcessor p;
     p.getParameters()[0]->setValue(.5625f);
     CHECK(p.requestEditorAssets("",ir));waitLoader(p);CHECK(p.lastError().empty());
     auto hostState=saved(p);
@@ -143,7 +164,11 @@ BESSEL_TEST(editor_assets_external_pending_paths_describe_the_new_request,"edito
     CHECK(p.requestEditorAssets("",first));waitLoader(p);juce::AudioBuffer<float> buffer(2,128);audio(p,buffer);audio(p,buffer);
     auto incoming=saved(p);auto &rig=std::get<DawState>(incoming.core).committed;CHECK(rig.assets.size()==1);rig.assets[0].path=second;
     restore(p,incoming);CHECK(p.lastError().empty());CHECK(p.readEditorState().pending);
-    CHECK(p.readEditorState().cabPath==first);CHECK(p.readEditorState().requestedCabPath==second);
+    // A restored project is shown at once, read only, while it waits for audio
+    // (a stopped host may never send a block); the applied sound is still the first.
+    CHECK(p.readEditorState().cabPath==second);CHECK(p.readEditorState().requestedCabPath==second);
+    CHECK(!p.readEditorState().supportedGain&&!p.readEditorState().editToken);
+    CHECK(std::get<DawState>(saved(p).core).committed.assets[0].path==second); // And saved as restored.
     audio(p,buffer);audio(p,buffer);CHECK(p.readEditorState().cabPath==second);
     rig.assets[0].path=first;CHECK(p.loadPreset(rig).outcome==RequestOutcome::accepted);CHECK(p.readEditorState().requestedCabPath==first);
 }
@@ -172,6 +197,32 @@ BESSEL_TEST(editor_assets_invalid_utf8_model_reports_error_and_keeps_live_voice,
 }
 #endif
 #if BESSEL_TEST_EDITOR_USER_ASSETS
+// Reported from Logic at 44.1 kHz: the model runs at 48 kHz through the rate
+// converter, which changes the rig's latency while the host is running.
+BESSEL_TEST(editor_assets_actual_user_model_loads_live_at_another_rate_and_reports_latency,"editor_assets") {
+    for(const double rate:{44100.,96000.}) {
+        BesselProcessor p;p.prepareToPlay(rate,512);CHECK(p.getLatencySamples()==0);
+        juce::AudioBuffer<float> buffer(2,512);
+        const auto settle=[&]{auto until=std::chrono::steady_clock::now()+std::chrono::seconds(25);
+            while(p.readEditorState().assetLoading&&std::chrono::steady_clock::now()<until)std::this_thread::sleep_for(std::chrono::milliseconds(1));
+            for(int i=0;i<8;++i)audio(p,buffer,.1f);};
+        CHECK(p.requestEditorAssets(BESSEL_USER_NAM_FIXTURE_PATH,""));settle();
+        CHECK(p.lastError().empty());
+        auto state=p.readEditorState();
+        CHECK(state.supportedGain&&state.ampPath==BESSEL_USER_NAM_FIXTURE_PATH&&state.nodes.size()==2);
+        const int latency=p.getLatencySamples();
+        CHECK(latency>0&&latency<rate*.004); // Told to the host; under 4 ms.
+        double energy=0;for(int n=0;n<buffer.getNumSamples();++n)energy+=double(buffer.getSample(0,n))*buffer.getSample(0,n);
+        CHECK(energy>0); // The model is producing sound.
+        // The IR joins without a further latency change; removing the model returns to none.
+        CHECK(p.requestEditorAssets(BESSEL_USER_NAM_FIXTURE_PATH,BESSEL_USER_IR_FIXTURE_PATH));settle();
+        CHECK(p.lastError().empty());(void)p.readEditorState();CHECK(p.getLatencySamples()==latency);
+        CHECK(p.requestEditorAssets("",BESSEL_USER_IR_FIXTURE_PATH));settle();
+        CHECK(p.lastError().empty());state=p.readEditorState();
+        CHECK(state.ampPath.empty()&&state.cabPath==BESSEL_USER_IR_FIXTURE_PATH&&p.getLatencySamples()==0);
+        p.releaseResources();
+    }
+}
 BESSEL_TEST(editor_assets_actual_user_model_and_ir_preserve_control_and_save,"editor_assets") {
     BesselProcessor p;CHECK(p.readEditorState().namAvailable);
     CHECK(p.requestEditorAssets(BESSEL_USER_NAM_FIXTURE_PATH,BESSEL_USER_IR_FIXTURE_PATH));

@@ -19,6 +19,8 @@
 - 桌面层由信号图驱动，见 `docs/validation/2026-11-11-m7-generic-graph-results.md`。图编辑一律走 `include/bessel/application/graph_edit.hpp` 的纯值命令和处理器的 `requestEditorGraphEdit`，按实例 ID 寻址并带编辑令牌；不要再按固定链重建图或在适配层写某种模块组合的特例。界面目视检查可手动运行 `editor_snapshot` 测试组生成离屏图，它不是验收证据。
 - 无素材效果模块在 `src/modules/effects/`，见 `docs/validation/2026-11-12-effects-and-parameters-results.md`。新增效果时：参数只在 `effectParameters()` 定义一次；继承共用的旁路基类；用按设计意图推导的参考信号测试（不是复算自己的公式），并加入无分配检查。编辑器参数一律走 `requestEditorParameter`，不要为某个模块手写面板或直接触碰 DSP 对象。
 - 模块参数的宿主自动化见 `docs/validation/2026-11-12-host-automation-results.md`：用 `requestEditorAutomation` 分配／释放 Host Slot（001 固定给 Gain），被自动化的参数由宿主参数驱动；调用宿主通知前必须先放开处理器主锁。
+- 首次 Logic 试用反馈与修正见 `docs/validation/2026-11-12-first-logic-feedback-results.md`。信号方向为从左到右（同列从上到下）：拖到空位或在指定格子添加时，用 `orderByLayout` 把该模块移到格子对应的链路位置；这是显式图编辑，加载预设不重排。素材模块（Cab／NAM）在 `prepared_assets.cpp` 里统一包上采样率适配（`makeRateAdaptedModule`）和旁路（`makeBypassable`），模块自身仍只接受自己的采样率；NAM WaveNet 仍只支持已验证的那一种网络结构（`head_scale` 字段除外）。
+- 宿主可能长期不送音频块（Logic 停止状态下的非活动轨）：已发布未应用的 Rig 会一直等待。编辑器状态与工程保存都必须在这种状态下正确，测试里要有“恢复后不调用 processBlock”的用例；不要假设 pending 是瞬时的。
 - 复用已有规划、调试、测试和审查技能；简单任务不叠加无意义步骤。并行仅用于独立任务并明确文件归属。
 
 ## 必须保护的边界

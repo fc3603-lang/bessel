@@ -84,6 +84,7 @@ std::vector<ParameterDefinition> editableParameters(const NodeSpec &node) {
         return node.instanceId == "g" ? std::vector<ParameterDefinition>{}
             : std::vector<ParameterDefinition>{{"gain", "linear", -16, 16, 1, 1, 64, false},
                                                {"bypass", "boolean", 0, 1, 0, 1, 0, true}};
+    if (needsAsset(node.typeId)) return {{"bypass", "boolean", 0, 1, 0, 1, 0, true}};
     return effectParameters(node.typeId);
 }
 bool acceptsValue(const ParameterDefinition &definition, float value) {
@@ -791,6 +792,7 @@ struct BesselProcessor::Impl {
             error = presetStatus = failure.what(); return false;
         }
     }
+    std::optional<HostState> awaited; // The rig most recently published to the engine.
     bool graphPending() const {
         if (gate.load() != 0) return true;
         if (!engine) return false;
@@ -810,6 +812,18 @@ struct BesselProcessor::Impl {
     }
     HostState saved() const {
         HostState result = configured;
+        // A project state the host restored, fully prepared and only waiting
+        // for an audio block (a stopped host may never send one), is still the
+        // project's state: saving now must write it back, not the rig it is
+        // about to replace.
+        if (engine && awaited && latest && explicitRestore == latest && graphPending()) {
+            const auto request = service->readRequest(latest);
+            if (request.state == RequestState::ready || request.state == RequestState::commitQueued) {
+                result = *awaited;
+                result.hostValues = values();
+                return result;
+            }
+        }
         if (engine) {
             if (auto applied = engine->readDawState()) {
                 if (latest && applied->committed.graph.rigId.size()) {
@@ -858,9 +872,8 @@ struct BesselProcessor::Impl {
                                       restoreOf(state), adopt);
         if (!control)
             throw std::runtime_error(diagnostic(control.diagnostics));
-        if (engine && compiled.plan->latencyFrames() != engine->readApplied().latencyFrames)
-            throw std::runtime_error(
-                "Latency change requires host reprepare; current sound preserved");
+        // A different latency is allowed while running: the host is told the
+        // new value from readEditorState() once the audio thread has applied it.
     }
     BeginResult publish(const HostState &state, RigLoadMode mode, bool adopt, bool restoring,
                         bool restoreParameters = true, const HostWords *acceptedBaseline = nullptr) {
@@ -905,6 +918,10 @@ struct BesselProcessor::Impl {
             return {RequestOutcome::rejected, result.ticket};
         }
         latest = result.ticket;
+        // Shown by the editor until the audio thread has applied it: a host
+        // that is not running audio (a stopped, unselected track) would
+        // otherwise show the previous rig indefinitely.
+        awaited = state;
         if (restoring) {
             for (std::size_t i = 0; i < hostSlotCount; ++i) {
                 restoreBaseline[i].store(static_cast<std::uint32_t>(before[i] >> 32),
@@ -1268,8 +1285,18 @@ EditorState BesselProcessor::readEditorState() const {
     state.editorBusy = x.editorBusy.load();
     if (state.editorBusy && x.editorJob.load() == Impl::EditorJob::load) state.pending = true;
     state.namAvailable = BESSEL_ENABLE_NAM;
-    const auto &preset = applied ? applied->committed : presetOf(x.configured);
-    const auto &controls = applied ? applied->applied.document : preset.controls;
+    // While a restored project state waits for an audio block, show that
+    // rig (read only: no edit token is issued while pending) rather than the
+    // one it replaces.
+    // Only for a state the host restored: an edit made here keeps showing
+    // the applied rig until it takes effect, with the request described by
+    // the requested paths.
+    const bool awaiting = x.engine && x.awaited && x.latest && x.explicitRestore == x.latest &&
+                          x.graphPending() && !state.editorBusy;
+    const auto &preset = awaiting ? presetOf(*x.awaited)
+                       : applied ? applied->committed : presetOf(x.configured);
+    const auto &controls = awaiting ? controlsOf(*x.awaited)
+                         : applied ? applied->applied.document : preset.controls;
     auto serial = inspectRig(preset, controls, layoutOf(getBusesLayout()));
     state.rigName = preset.graph.rigId;
     state.ampPath = serial.ampPath;
@@ -1291,13 +1318,17 @@ EditorState BesselProcessor::readEditorState() const {
             }
     // A slot whose module was removed keeps occupying its number; free it.
     if (applied && serial.supported && !x.graphPending()) {
+        x.flushParameters(); // Drops posted commands the audio thread has applied.
         for (const auto &slot : controls.hostSlots) {
             if (!slot.occupied || slot.targetValid || slot.slot == 0) continue;
-            const bool queued = std::any_of(x.parameterBacklog.begin(), x.parameterBacklog.end(),
-                [&](const ControlCommand &c) {
-                    return c.kind == ControlCommandKind::releaseHost && c.hostSlot == slot.slot;
-                });
-            if (queued) continue;
+            // Once only: a release already queued or posted (not applied yet)
+            // must not be repeated, or the repeat could undo a new mapping
+            // given this slot number in the meantime.
+            const auto releases = [&](const ControlCommand &c) {
+                return c.kind == ControlCommandKind::releaseHost && c.hostSlot == slot.slot;
+            };
+            if (std::any_of(x.parameterBacklog.begin(), x.parameterBacklog.end(), releases) ||
+                std::any_of(x.inFlight.begin(), x.inFlight.end(), releases)) continue;
             ControlCommand release;
             release.kind = ControlCommandKind::releaseHost;
             release.hostSlot = slot.slot;
@@ -1329,6 +1360,15 @@ EditorState BesselProcessor::readEditorState() const {
         std::lock_guard cache(x.editorCacheMutex);
         x.editorCache = state;
     }
+    // Modules may change the rig's latency (a model run at another sample
+    // rate, for one). Tell the host once it is applied, outside the lock:
+    // host listeners may call back into the processor.
+    std::optional<int> latency;
+    if (x.engine && !x.graphPending())
+        latency = static_cast<int>(x.engine->readApplied().latencyFrames);
+    lock.unlock();
+    if (latency && *latency != getLatencySamples())
+        const_cast<BesselProcessor *>(this)->setLatencySamples(*latency);
     return state;
 }
 bool BesselProcessor::requestEditorAssets(std::string ampPath, std::string cabPath) {
@@ -1371,8 +1411,9 @@ bool BesselProcessor::requestEditorGraphEdit(EditorGraphEdit edit, NativeEditTok
     if (x.graphPending() || !inspectRig(preset, controls, buses).supported ||
         expected != x.editToken()) return false;
     using Kind = EditorGraphEdit::Kind;
-    if (edit.kind == Kind::insert) {
+    if (edit.kind == Kind::insert || edit.kind == Kind::replace) {
         const auto types = editorModuleTypes();
+        RigPreset base = preset;
         const auto type = std::find_if(types.begin(), types.end(),
             [&](const EditorModuleType &t) { return t.typeId == edit.typeId; });
         // The connection to split is fixed now, from the rig the caller saw.
@@ -1382,7 +1423,32 @@ bool BesselProcessor::requestEditorGraphEdit(EditorGraphEdit edit, NativeEditTok
             if (type->file.empty() != edit.assetPath.empty())
                 throw std::runtime_error(type->file.empty() ? "This module takes no file"
                                                             : "Choose a file for this module");
-            if (edit.second.empty()) target = outgoingEdge(preset, edit.first);
+            if (edit.kind == Kind::replace) {
+                // Remove the old module, then insert on the connection that
+                // bridged its neighbours, in the same cell. Its parameters and
+                // automation slots go with it.
+                if (edit.first == "g")
+                    throw std::runtime_error("Utility Gain carries Host Slot 001 and cannot be replaced");
+                const Connection *incoming = nullptr, *outgoing = nullptr;
+                for (const auto &c : preset.graph.connections) {
+                    if (c.kind != PortKind::audio) continue;
+                    if (c.destinationId == edit.first) incoming = &c;
+                    if (c.sourceId == edit.first) outgoing = &c;
+                }
+                auto removed = removeNodeBridging(preset, edit.first);
+                if (!removed || !incoming || !outgoing)
+                    throw std::runtime_error(removed ? "Module is not in a single chain"
+                                                     : diagnostic(removed.diagnostics));
+                edit.slot = -1;
+                for (const auto &node : shown.nodes)
+                    if (node.instanceId == edit.first) edit.slot = node.slot;
+                target = {incoming->sourceId, incoming->sourcePort, outgoing->destinationId,
+                          outgoing->destinationPort};
+                base = std::move(*removed.value);
+                std::erase_if(base.controls.hostSlots, [&](const HostSlot &slot) {
+                    return slot.slot != 0 && slot.address.instanceId == edit.first;
+                });
+            } else if (edit.second.empty()) target = outgoingEdge(preset, edit.first);
             else {
                 const auto found = std::find_if(preset.graph.connections.begin(),
                     preset.graph.connections.end(), [&](const Connection &c) {
@@ -1403,15 +1469,20 @@ bool BesselProcessor::requestEditorGraphEdit(EditorGraphEdit edit, NativeEditTok
             return false;
         }
         if (!type->file.empty())
-            return x.startGraphJob(buses, shown, preset, shown.ampPath, shown.cabPath, true,
+            return x.startGraphJob(buses, shown, std::move(base), shown.ampPath, shown.cabPath, true,
                 [edit = std::move(edit), target, amp, channels = buses.mainInputs](RigPreset &candidate) {
                     auto selected = readSelectedAsset(edit.assetPath, "");
                     NodeSpec node{freshInstanceId(candidate.graph, amp ? "amp" : "cab"),
                                   amp ? ampTypeOf(selected.bytes) : std::string("cab.ir"), channels};
                     node.layoutSlot = edit.slot;
                     selected.reference.nodeId = node.instanceId;
+                    const auto id = node.instanceId;
                     adopt(insertNodeOnEdge(candidate, std::move(node), target,
                                            std::move(selected.reference)), candidate);
+                    // A chosen cell decides the place in the chain; without one
+                    // the connection named by the caller does.
+                    if (edit.kind == Kind::insert && edit.slot >= 0)
+                        adopt(orderByLayout(candidate, id), candidate);
                 });
         // Readable identities from the catalogue caption: "gate", "eq", "delay"
         // (then "delay2", ...); "utility.gain" -> "gain".
@@ -1421,9 +1492,14 @@ bool BesselProcessor::requestEditorGraphEdit(EditorGraphEdit edit, NativeEditTok
                 prefix.assign(effect.caption);
                 for (auto &c : prefix) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
             }
-        NodeSpec node{freshInstanceId(preset.graph, prefix), edit.typeId, buses.mainInputs};
+        NodeSpec node{freshInstanceId(base.graph, prefix), edit.typeId, buses.mainInputs};
         node.layoutSlot = edit.slot;
-        auto inserted = insertNodeOnEdge(preset, std::move(node), target);
+        const auto id = node.instanceId;
+        auto inserted = insertNodeOnEdge(base, std::move(node), target);
+        // A chosen cell decides the place in the chain; without one the
+        // connection named by the caller does.
+        if (inserted && edit.kind == Kind::insert && edit.slot >= 0)
+            inserted = orderByLayout(*inserted.value, id);
         if (!inserted) {
             x.error = diagnostic(inserted.diagnostics);
             return false;
@@ -1436,6 +1512,12 @@ bool BesselProcessor::requestEditorGraphEdit(EditorGraphEdit edit, NativeEditTok
     auto edited = edit.kind == Kind::swap ? swapNodes(preset, edit.first, edit.second)
                 : edit.kind == Kind::place ? placeNode(preset, edit.first, edit.slot)
                 : removeNodeBridging(preset, edit.first);
+    if (!edited) {
+        x.error = diagnostic(edited.diagnostics);
+        return false;
+    }
+    // A moved module also takes the place in the chain that its new cell implies.
+    if (edit.kind == Kind::place) edited = orderByLayout(*edited.value, edit.first);
     if (!edited) {
         x.error = diagnostic(edited.diagnostics);
         return false;

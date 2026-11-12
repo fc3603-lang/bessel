@@ -33,7 +33,13 @@ Parsed parse(std::string_view bytes) {
    }
    m=sub.back().at("model");
   }
-  if(m.at("architecture")!="WaveNet"||!version(m.at("version"))||!m.at("sample_rate").is_number()||m.at("sample_rate").get<double>()!=rate||m.at("config")!=supported())fail();
+  if(m.at("architecture")!="WaveNet"||!version(m.at("version"))||!m.at("sample_rate").is_number()||m.at("sample_rate").get<double>()!=rate)fail();
+  // The validated network shape is fixed. The head_scale field differs per
+  // capture and is descriptive only (the network takes its output level from
+  // the last weight), so any sane finite value is accepted.
+  { J shape=m.at("config"); if(!shape.is_object()||!shape.contains("head_scale")||!shape["head_scale"].is_number())fail();
+    const auto scale=shape["head_scale"].get<double>(); if(!std::isfinite(scale)||scale<=0||scale>100)fail();
+    shape["head_scale"]=supported().at("head_scale"); if(shape!=supported())fail(); }
   auto& w=m.at("weights"); if(!w.is_array()||w.size()!=12146)fail();
   for(auto& x:w) { if(!x.is_number())fail();double v=x.get<double>();if(!std::isfinite(v)||std::abs(v)>std::numeric_limits<float>::max())fail(); }
   return {std::move(m),rate};

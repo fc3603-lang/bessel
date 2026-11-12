@@ -235,3 +235,54 @@ BESSEL_TEST(graph_edit_adapt_main_bus_keeps_order_and_manages_adaptor, "graph_ed
     rejectedUnchanged(adaptMainBus(mono, 0, 1), mono, before);
     rejectedUnchanged(adaptMainBus(mono, 1, 3), mono, before);
 }
+
+// chain(): in -> g(x2) -> s(x^2) -> d(x3) -> out. With input x the order shows
+// in the result: g,s,d = 3(2x)^2; s,g,d = 6x^2; g,d,s = (6x)^2; d,g,s = (6x)^2.
+BESSEL_TEST(graph_edit_order_by_layout_moves_one_module_and_keeps_everything_else, "graph_edit") {
+    auto placed = chain();
+    const auto cell = [&](RigPreset &p, const char *id, std::int32_t slot) {
+        for (auto &n : p.graph.nodes) if (n.instanceId == id) n.layoutSlot = slot;
+    };
+    cell(placed, "g", 1); cell(placed, "s", 3); cell(placed, "d", 5);
+    CHECK(render(placed, {1, .5f}) == std::vector<float>({12, 3}));
+    // Already where its cell puts it: nothing changes.
+    const auto same = orderByLayout(placed, "s");
+    CHECK(same && same.value->graph.connections == placed.graph.connections);
+    // s to column 0: first in the chain.
+    auto early = placed; cell(early, "s", 16);
+    const auto first = orderByLayout(early, "s");
+    CHECK(first && signalOrder(first.value->graph) == std::vector<std::string>({"s", "g", "d"}));
+    CHECK(render(*first.value, {1, .5f}) == std::vector<float>({6, 1.5f}));
+    // s to column 7: last.
+    auto late = placed; cell(late, "s", 15);
+    const auto last = orderByLayout(late, "s");
+    CHECK(last && signalOrder(last.value->graph) == std::vector<std::string>({"g", "d", "s"}));
+    CHECK(render(*last.value, {1, .5f}) == std::vector<float>({36, 9}));
+    // Same column as d: the upper row comes first.
+    auto above = placed; cell(placed, "d", 13); above = placed; cell(above, "s", 5);
+    const auto upper = orderByLayout(above, "s");
+    CHECK(upper && signalOrder(upper.value->graph) == std::vector<std::string>({"g", "s", "d"}));
+    auto below = placed; cell(below, "d", 5); cell(below, "s", 29);
+    const auto lower = orderByLayout(below, "s");
+    CHECK(lower && signalOrder(lower.value->graph) == std::vector<std::string>({"g", "d", "s"}));
+    // Identity, cells, values, host slots and assets stay with their modules.
+    for (const auto *result : {&first, &last}) {
+        const auto &p = *result->value;
+        CHECK(p.controls.baseValues == placed.controls.baseValues && p.controls.hostSlots.size() == 2);
+        CHECK(p.assets == placed.assets && p.graph.nodes.size() == placed.graph.nodes.size());
+        CHECK(at(p, "g").gain == 2 && at(p, "d").gain == 3 && at(p, "s").typeId == "test.square");
+    }
+    // Only the moved module is repositioned: others keep their order even
+    // where their own cells disagree with it.
+    auto mixed = placed; cell(mixed, "g", 6); cell(mixed, "d", 2); cell(mixed, "s", 4);
+    const auto kept = orderByLayout(mixed, "s");
+    CHECK(kept && signalOrder(kept.value->graph) == std::vector<std::string>({"s", "g", "d"}));
+    // Endpoints and unknown modules are refused; a parallel graph is left alone.
+    rejectedUnchanged(orderByLayout(placed, "i"), placed, placed);
+    rejectedUnchanged(orderByLayout(placed, "missing"), placed, placed);
+    auto parallel = placed;
+    parallel.graph.connections.push_back(wire("g", "d"));
+    cell(parallel, "s", 16);
+    const auto untouched = orderByLayout(parallel, "s");
+    CHECK(untouched && untouched.value->graph.connections == parallel.graph.connections);
+}
