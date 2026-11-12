@@ -72,7 +72,7 @@ if (active.ticket) {
 
 ## 请求、取消与回收
 
-- `beginRequest` 先保留固定仓库槽，再允许编译；成功接受的 full-Rig `editRevision` 必须严格递增。可省略 `expectedGeneration`；传入时既在接收时检查，也在音频提交边界复核。仓库满返回 `busy`，不扩容。
+- `beginRequest` 先保留固定仓库槽，再允许编译；成功接受的 full-Rig `editRevision` 必须严格递增。可省略 `expectedGeneration`；传入时既在接收时检查，也在音频提交边界复核。调用方先 `readApplied` 再传值，两次调用之间音频可能已提交新 generation 而被同步 `rejected`；要表达“相对此刻已应用的图”，设 `expectAppliedGeneration=true`，由引擎在接收的临界区内只读一次并固定下来。仓库满返回 `busy`，不扩容。
 - 新请求的接收会替代旧请求意图，包括旧的已排队计划。音频线程在有效、非零帧块边界原子认领请求：B 在 A 认领前被接收，A 不得应用；B 在 A 认领后接收，则 A 可以先应用。只有应用成功才递增 generation。零帧、非法块不提交；无活动计划时输出静音。
 - 可见状态为 `preparing` → `ready` → `commitQueued` → `applied` → `retired`，也可转为 `rejected`、`superseded`、`cancelled`。`busy` 是调用结果，不是“已应用”状态；读取状态可能尚未反映音频确认的取消或替代。
 - `cancel(ticket)` 在提交认领前成功，认领后返回 `tooLate`。排队后的取消仍保留计划，直到音频确认，或调用者已停止所有回调并完成 shutdown。正在编译的请求也保留租约直到编译完成；取消不能立即腾出这些槽。
