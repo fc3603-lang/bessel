@@ -459,6 +459,145 @@ BESSEL_TEST(editor_automation_assign_drive_edit_and_release_keep_the_sound, "edi
     CHECK(shownSlot(p, "delay", "mix") == 3);
 }
 
+// The host's own parameter list names an automated slot after what it drives
+// and shows values in the parameter's units; a freed slot goes back to its
+// number. Expected texts follow from the parameter ranges (EQ mid -15..15 dB,
+// mid_freq 200..5000 Hz), not from the formatting code.
+namespace {
+struct InfoListener final : juce::AudioProcessorListener {
+    int infoChanges = 0;
+    void audioProcessorParameterChanged(juce::AudioProcessor *, int, float) override {}
+    void audioProcessorChanged(juce::AudioProcessor *, const ChangeDetails &details) override {
+        infoChanges += details.parameterInfoChanged;
+    }
+};
+}
+BESSEL_TEST(editor_automation_names_host_parameters_after_their_targets, "editor_effects") {
+    BesselProcessor p;
+    InfoListener listener; p.addListener(&listener);
+    const auto name = [](BesselProcessor &q, int slot) { return q.getParameters()[slot]->getName(64); };
+    CHECK(insert(p, "eq.three_band", "g"));
+    CHECK(insert(p, "eq.three_band", "eq"));
+    const auto second = p.readEditorState().nodes[2].instanceId;
+    CHECK(second != "eq");
+    CHECK(name(p, 0) == "Host Slot 001" && name(p, 1) == "Host Slot 002");
+    CHECK(p.getParameters()[1]->getText(.25f, 64) == "0.25");
+    listener.infoChanges = 0;
+    CHECK(p.requestEditorAutomation("eq", "mid", true));
+    CHECK(p.requestEditorAutomation("eq", "mid_freq", true));
+    CHECK(p.requestEditorAutomation("eq", "bypass", true));
+    CHECK(p.requestEditorAutomation(second, "mid", true));
+    (void)p.readEditorState();
+    CHECK(listener.infoChanges >= 1);
+    CHECK(name(p, 0) == "Host Slot 001");
+    CHECK(name(p, 1) == "3-Band EQ Mid");
+    CHECK(name(p, 2) == "3-Band EQ Mid freq");
+    CHECK(name(p, 3) == "3-Band EQ Bypass");
+    CHECK(name(p, 4) == juce::String("3-Band EQ (") + second + ") Mid");
+    CHECK(name(p, 5) == "Host Slot 006");
+    CHECK(p.getParameters()[1]->getName(6) == "3-Band");
+    // Values in units.
+    auto *mid = p.getParameters()[1], *freq = p.getParameters()[2], *bypass = p.getParameters()[3];
+    CHECK(mid->getText(.5f, 64) == "0.0 dB");
+    CHECK(mid->getText(.75f, 64) == "7.5 dB");
+    CHECK(mid->getText(0, 64) == "-15.0 dB");
+    CHECK(freq->getText(.5f, 64) == "2600 Hz");
+    CHECK(bypass->getText(0, 64) == "Off" && bypass->getText(1, 64) == "On");
+    CHECK_NEAR(mid->getValueForText("7.5 dB"), .75f, 1e-6);
+    CHECK_NEAR(mid->getValueForText("-40"), 0, 1e-6);
+    CHECK_NEAR(freq->getValueForText("2600"), .5f, 1e-6);
+    CHECK_NEAR(bypass->getValueForText("On"), 1, 1e-6);
+    CHECK_NEAR(bypass->getValueForText("off"), 0, 1e-6);
+    // Polling again reports nothing new.
+    const auto settled = listener.infoChanges;
+    (void)p.readEditorState(); (void)p.readEditorState();
+    CHECK(listener.infoChanges == settled);
+    // A restored project names its slots without a single audio block,
+    // prepared or not.
+    juce::MemoryBlock project; p.getStateInformation(project);
+    for (const bool prepared : {false, true}) {
+        BesselProcessor restored;
+        if (prepared) { restored.prepareToPlay(48000, 128); CHECK(restored.lastError().empty()); }
+        InfoListener heard; restored.addListener(&heard);
+        restored.setStateInformation(project.getData(), static_cast<int>(project.getSize()));
+        CHECK(restored.lastError().empty());
+        (void)restored.readEditorState(); // What the posted refresh does on the message thread.
+        CHECK(heard.infoChanges >= 1);
+        CHECK(name(restored, 1) == "3-Band EQ Mid" && name(restored, 3) == "3-Band EQ Bypass");
+        CHECK(name(restored, 4) == juce::String("3-Band EQ (") + second + ") Mid");
+        restored.removeListener(&heard);
+    }
+    // Released, or its module removed: the slot is a number again.
+    CHECK(p.requestEditorAutomation("eq", "mid_freq", false));
+    (void)p.readEditorState();
+    CHECK(name(p, 2) == "Host Slot 003" && name(p, 1) == "3-Band EQ Mid");
+    CHECK(p.getParameters()[2]->getText(.5f, 64) == "0.5");
+    const auto token = p.readEditorState().editToken; CHECK(token.has_value());
+    CHECK(p.requestEditorGraphEdit({Kind::remove, second, {}, -1, {}, {}}, *token)); waitEffects(p);
+    (void)p.readEditorState();
+    CHECK(name(p, 4) == "Host Slot 005" && name(p, 1) == "3-Band EQ Mid");
+    p.removeListener(&listener);
+}
+
+// A host that sends no audio (Logic with the transport stopped and another
+// track selected) must not leave the editor stuck: after the quiet period the
+// processor applies what is waiting itself, edit after edit, and the result is
+// what the host then hears and saves.
+BESSEL_TEST(editor_edits_apply_while_the_host_sends_no_audio, "editor_effects") {
+    struct Idle {
+        Idle() { BesselProcessor::idleApplyMilliseconds.store(0); }
+        ~Idle() { BesselProcessor::idleApplyMilliseconds.store(-1); }
+    };
+    BesselProcessor p;
+    p.prepareToPlay(48000, 128); CHECK(p.lastError().empty());
+    CHECK_NEAR(impulse(p)[0], 1, 1e-5);
+    // Off: an edit waits for audio (the behaviour the user was stuck in).
+    auto token = p.readEditorState().editToken; CHECK(token.has_value());
+    CHECK(p.requestEditorGraphEdit({Kind::insert, "g", {}, -1, "delay.digital", {}}, *token));
+    for (int n = 0; n < 200 && p.readEditorState().editorBusy; ++n)
+        std::this_thread::sleep_for(std::chrono::milliseconds(5));
+    CHECK(p.readEditorState().pending && !p.readEditorState().editToken);
+    {
+        Idle idle;
+        // The first poll starts the quiet period, the next one applies.
+        (void)p.readEditorState();
+        auto shown = p.readEditorState();
+        CHECK(!shown.pending && shown.editToken.has_value());
+        CHECK(shown.nodes.size() == 2 && shown.nodes[1].typeId == "delay.digital");
+        // Further edits, a parameter and an automation mapping, still without audio.
+        CHECK(p.requestEditorGraphEdit({Kind::insert, "delay", {}, -1, "eq.three_band", {}}, *shown.editToken));
+        for (int n = 0; n < 400; ++n) {
+            shown = p.readEditorState();
+            if (!shown.pending && !shown.editorBusy && shown.nodes.size() == 3) break;
+            std::this_thread::sleep_for(std::chrono::milliseconds(5));
+        }
+        CHECK(shown.nodes.size() == 3 && shown.editToken.has_value());
+        CHECK(p.requestEditorParameter("delay", "time", 2));
+        CHECK(p.requestEditorParameter("delay", "feedback", 0));
+        CHECK(p.requestEditorParameter("delay", "mix", .25f));
+        CHECK(p.requestEditorAutomation("delay", "mix", true));
+        (void)p.readEditorState(); (void)p.readEditorState();
+        CHECK(shownSlot(p, "delay", "mix") == 1);
+        CHECK(p.requestEditorParameter("delay", "mix", .5f)); // Accepted: the mapping is applied.
+        (void)p.readEditorState(); (void)p.readEditorState();
+        CHECK(p.requestEditorUndo(false, *p.readEditorState().editToken));
+        for (int n = 0; n < 400; ++n) {
+            shown = p.readEditorState();
+            if (!shown.pending && !shown.editorBusy && shown.nodes.size() == 2) break;
+            std::this_thread::sleep_for(std::chrono::milliseconds(5));
+        }
+        CHECK(shown.nodes.size() == 2 && shown.canRedo);
+        // Saved as shown, and no meter or tuner reading came from the silent blocks.
+        juce::MemoryBlock project; p.getStateInformation(project);
+        BesselProcessor restored;
+        restored.setStateInformation(project.getData(), static_cast<int>(project.getSize()));
+        CHECK(restored.readEditorState().nodes.size() == 2);
+    }
+    // Audio returns: the host hears the chain built meanwhile (2 ms = 96 frames).
+    const auto heard = impulse(p);
+    CHECK_NEAR(heard[96], .5f, 1e-4);
+}
+
 BESSEL_TEST(editor_automation_unprepared_remove_and_bank_roundtrip, "editor_effects") {
     EffectsBank bank; BesselProcessor p;
     CHECK(insert(p, "delay.digital", "g"));

@@ -25,30 +25,8 @@ juce::String moduleCaption(const std::string &type) {
     // "utility.gain" -> GAIN.
     return juce::String(type).fromFirstOccurrenceOf(".", false, false).toUpperCase().substring(0, 6);
 }
-juce::String moduleTitle(const EditorNode &node) {
-    if (node.typeId == "utility.merge") return "Parallel Mix";
-    juce::String title = node.typeId == "utility.gain" ? "Utility Gain"
-        : isAmp(node.typeId) ? "NAM Amp" : isCab(node.typeId) ? "Cab IR" : juce::String(node.typeId);
-    bool catalogued = false;
-    for (const auto &type : BesselProcessor::editorModuleTypes())
-        if (type.typeId == node.typeId && type.file.empty() && type.typeId != "utility.gain") {
-            title = type.title;
-            catalogued = true;
-        }
-    // Name the instance only where the title alone would be ambiguous: a
-    // second module of a kind ("delay2") or one without a catalogue title.
-    const bool numbered = !node.instanceId.empty() && std::isdigit(static_cast<unsigned char>(node.instanceId.back()));
-    if (node.instanceId != "g" && node.instanceId != "amp" && node.instanceId != "cab" &&
-        (numbered || !catalogued))
-        title += " (" + juce::String(node.instanceId) + ")";
-    return title;
-}
-juce::String parameterCaption(const std::string &id) {
-    if (id == "level_a") return "Upper path";
-    if (id == "level_b") return "Lower path";
-    auto words = juce::String(id).replaceCharacter('_', ' ');
-    return words.substring(0, 1).toUpperCase() + words.substring(1);
-}
+juce::String moduleTitle(const EditorNode &node) { return editorModuleTitle(node.instanceId, node.typeId); }
+juce::String parameterCaption(const std::string &id) { return editorParameterCaption(id); }
 const float gridLeft = 125, gridStepX = 107, gridTop = 252, gridStepY = 72;
 const juce::Point<float> inputPoint{46, gridTop}, outputPoint{954, gridTop};
 juce::String db(float value) {

@@ -146,6 +146,9 @@ BESSEL_TEST(juce_processor_editor_disables_gain_during_pending_mapping_restore, 
     CHECK(!p.readEditorState().appliedGain);
 }
 
+// These tests step audio blocks themselves and assert what waits for one.
+[[maybe_unused]] const int idleApplyOff =
+    (bessel::desktop::BesselProcessor::idleApplyMilliseconds.store(-1), 0);
 namespace {
 void fill(juce::AudioBuffer<float> &b, float value = .25f) {
     for (int c = 0; c < b.getNumChannels(); ++c)

@@ -3,6 +3,7 @@
 #include "bessel/application/preset_bank.hpp"
 #include "bessel/application/serial_asset_order.hpp"
 #include <juce_audio_processors/juce_audio_processors.h>
+#include <atomic>
 #include <memory>
 
 namespace bessel::desktop {
@@ -106,6 +107,10 @@ struct EditorState {
     std::optional<std::uint32_t> activePresetSlot;
     PresetSlotToken activePresetToken;
 };
+// Names shown for a module and for one of its parameters, in the editor and
+// (joined) as the host's name for an automated parameter.
+juce::String editorModuleTitle(const std::string &instanceId, const std::string &typeId);
+juce::String editorParameterCaption(const std::string &parameterId);
 // prepare/release/destruction require externally stopped and joined callbacks.
 // Non-RT application/state calls are serialized internally; process has one consumer.
 class BesselProcessor final : public juce::AudioProcessor {
@@ -116,6 +121,10 @@ class BesselProcessor final : public juce::AudioProcessor {
     void prepareToPlay(double, int) override;
     void releaseResources() override;
     void processBlock(juce::AudioBuffer<float> &, juce::MidiBuffer &) override;
+    // Milliseconds without host audio after which readEditorState() applies
+    // what is waiting for an audio block by running silent blocks itself.
+    // Negative: never. Process-wide; tests of the waiting state turn it off.
+    static inline std::atomic<int> idleApplyMilliseconds{250};
     bool isBusesLayoutSupported(const BusesLayout &) const override;
     bool acceptsMidi() const override { return false; }
     bool producesMidi() const override { return false; }
@@ -185,6 +194,7 @@ class BesselProcessor final : public juce::AudioProcessor {
                            bool adoptPresetHostBindings = false);
 
   private:
+    void render(juce::AudioBuffer<float> &, bool idle);
     struct Impl;
     struct ParameterLookup;
     std::unique_ptr<Impl> impl_;

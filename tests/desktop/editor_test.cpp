@@ -3,6 +3,9 @@
 #include <memory>
 using namespace bessel::desktop;
 using namespace bessel::test;
+// These tests step audio blocks themselves and assert what waits for one.
+[[maybe_unused]] const int idleApplyOff =
+    (bessel::desktop::BesselProcessor::idleApplyMilliseconds.store(-1), 0);
 namespace {
 juce::Slider *findGain(juce::Component &root) {
     if (root.getComponentID() == "gain") return dynamic_cast<juce::Slider *>(&root);

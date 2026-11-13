@@ -25,6 +25,7 @@
 - 链路编辑的撤销／重做见 `docs/validation/2026-11-12-undo-redo-results.md`：凡经 `startGraphJob` 的编辑自动进历史；新增的编辑入口不要绕开它。撤销只回退链路，共有模块保留当前参数。
 - 具体单块型号见 `docs/validation/2026-11-12-drive-models-results.md`：每个型号是独立的模块类型，按电路家族的公开拓扑做行为模型，测试参考值由电路取值手算；文档和界面不得把它们说成对某个实物的仿真或已与实物对比，名称不指向具体产品。
 - 调音表见 `docs/validation/2026-11-13-tuner-results.md`：音频线程只把主输入拷进固定的无锁环形缓冲，音高分析（`detectPitch`）在读取方线程上做；不要把分析挪进 process。
+- 宿主不送音频时的空闲应用与宿主参数名见 `docs/validation/2026-11-13-idle-apply-and-host-names-results.md`：引擎只能由 `processBlock` 或 `readEditorState` 的空闲应用运行，二者靠 `consumer` 互斥，音频回调抢不到时输出静音而不等待；不要新增第三个运行引擎的入口。自己逐块推进音频的测试程序把 `idleApplyMilliseconds` 设为 −1。
 - 复用已有规划、调试、测试和审查技能；简单任务不叠加无意义步骤。并行仅用于独立任务并明确文件归属。
 
 ## 必须保护的边界

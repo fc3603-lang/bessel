@@ -11,6 +11,7 @@
 #include <algorithm>
 #include <array>
 #include <cctype>
+#include <chrono>
 #include <cmath>
 #include <mutex>
 #include <stdexcept>
@@ -366,6 +367,8 @@ void applyNamedAsset(RigPreset &candidate, const char *id, bool amp, const std::
 }
 } // namespace
 struct BesselProcessor::Impl {
+    // Cleared on destruction, for work posted to the message thread.
+    std::shared_ptr<std::atomic<bool>> alive{std::make_shared<std::atomic<bool>>(true)};
     // One audio writer; lifecycle resets require the same stopped/joined contract
     // as prepare/release. All fields are SC atomics, so a bounded reader either
     // observes one entire publication or returns the unavailable sequence 0.
@@ -462,6 +465,14 @@ struct BesselProcessor::Impl {
     std::array<HostValueEvent, hostSlotCount> events{};
     std::atomic<std::uint64_t> gate{};
     std::atomic<bool> processing{};
+    // Who is running the engine: the host's audio callback or, when the host
+    // sends none, the idle apply (non-RT, under mutex).
+    enum { consumerFree, consumerAudio, consumerIdle };
+    std::atomic<int> consumer{consumerFree};
+    std::atomic<std::uint64_t> audioBlocks{};
+    std::uint64_t seenBlocks{};                       // mutex
+    std::chrono::steady_clock::time_point seenAt{};   // mutex
+    juce::AudioBuffer<float> idleBuffer;              // Sized by prepareToPlay.
     std::uint64_t settlingRequest{};
     std::uint32_t settledFrames{};
     std::atomic<double> tailSeconds{};
@@ -1031,6 +1042,7 @@ BesselProcessor::BesselProcessor()
     impl_->configured.hostValues[0] = .53125f;
 }
 BesselProcessor::~BesselProcessor() {
+    impl_->alive->store(false);
     std::lock_guard lifecycle(impl_->assetLifecycle);
     impl_->cancelAndJoinAssetWork();
     impl_->shutdown();
@@ -1061,6 +1073,7 @@ void BesselProcessor::prepareToPlay(double rate, int block) {
         if (!isSupported(x.layout))
             throw std::runtime_error("Unsupported host bus layout");
         x.spec = {rate, static_cast<std::uint32_t>(block), 4};
+        x.idleBuffer.setSize(std::max(getTotalNumInputChannels(), getTotalNumOutputChannels()), block);
         if (!x.custom) {
             if (auto *daw = std::get_if<DawState>(&x.configured.core)) {
                 daw->committed.graph = builtin(x.layout).graph;
@@ -1147,18 +1160,35 @@ double BesselProcessor::getTailLengthSeconds() const {
 }
 void BesselProcessor::processBlock(juce::AudioBuffer<float> &buffer, juce::MidiBuffer &) {
     auto &x = *impl_;
-    const auto frames = buffer.getNumSamples();
-    if (!frames)
+    if (!buffer.getNumSamples())
         return;
+    // One consumer at a time. The only other one is the idle apply in
+    // readEditorState(), which runs solely after the host has sent no audio
+    // for a while; should the host resume in that instant, this block is
+    // silent rather than waited for.
+    int free = Impl::consumerFree;
+    if (!x.consumer.compare_exchange_strong(free, Impl::consumerAudio, std::memory_order_seq_cst)) {
+        buffer.clear();
+        return;
+    }
+    x.audioBlocks.fetch_add(1, std::memory_order_relaxed);
+    render(buffer, false);
+    x.consumer.store(Impl::consumerFree, std::memory_order_seq_cst);
+}
+void BesselProcessor::render(juce::AudioBuffer<float> &buffer, bool idle) {
+    auto &x = *impl_;
+    const auto frames = buffer.getNumSamples();
     auto meterInput = getBusBuffer(buffer, true, 0);
     auto meterOutput = getBusBuffer(buffer, false, 0);
+    // An idle apply is not host audio: no meters, tuner or host clock.
     struct MeterPublication {
         Impl &impl;
+        bool active;
         std::pair<float, float> input;
         const juce::AudioBuffer<float> &output;
-        ~MeterPublication() { impl.publishMeters(input, measure(output)); }
-    } meterPublication{x, measure(meterInput), meterOutput};
-    x.captureTuner(meterInput);
+        ~MeterPublication() { if (active) impl.publishMeters(input, measure(output)); }
+    } meterPublication{x, !idle, idle ? std::pair<float, float>{} : measure(meterInput), meterOutput};
+    if (!idle) x.captureTuner(meterInput);
     if (!x.engine) {
         buffer.clear();
         return;
@@ -1186,7 +1216,7 @@ void BesselProcessor::processBlock(juce::AudioBuffer<float> &buffer, juce::MidiB
         return;
     }
     HostClockInput time;
-    if (auto *playhead = getPlayHead())
+    if (auto *playhead = idle ? nullptr : getPlayHead())
         if (auto position = playhead->getPosition()) {
             if (auto bpm = position->getBpm())
                 time.tempo = *bpm;
@@ -1279,6 +1309,18 @@ void BesselProcessor::getStateInformation(juce::MemoryBlock &destination) {
 }
 void BesselProcessor::setStateInformation(const void *bytes, int size) {
     auto &x = *impl_;
+    // The restored rig may automate other parameters: refresh the names the
+    // host shows even with no editor open. Later and outside every lock here,
+    // since the host is notified and may call straight back in.
+    struct NamesAfter {
+        BesselProcessor *self;
+        ~NamesAfter() {
+            if (juce::MessageManager::getInstanceWithoutCreating())
+                juce::MessageManager::callAsync([alive = self->impl_->alive, self = self] {
+                    if (alive->load()) (void)self->readEditorState();
+                });
+        }
+    } namesAfter{this};
     std::lock_guard lifecycle(x.assetLifecycle);
     x.cancelAndJoinAssetWork();
     std::lock_guard lock(x.mutex);
@@ -1358,6 +1400,30 @@ EditorState BesselProcessor::readEditorState() const {
     EditorState state;
     x.resolveBankBinding();
     x.flushParameters();
+    // A host may send no audio at all (Logic: transport stopped and another
+    // track selected). Whatever waits for the next audio block would then
+    // wait indefinitely, so after a quiet period run silent blocks here.
+    if (const int delay = idleApplyMilliseconds.load(); delay >= 0 && x.engine && !isNonRealtime()) {
+        const auto waiting = [&] {
+            return x.graphPending() || !x.inFlight.empty() || !x.parameterBacklog.empty();
+        };
+        const auto blocks = x.audioBlocks.load(std::memory_order_relaxed);
+        const auto now = std::chrono::steady_clock::now();
+        if (!waiting() || blocks != x.seenBlocks) {
+            x.seenBlocks = blocks;
+            x.seenAt = now;
+        } else if (now - x.seenAt >= std::chrono::milliseconds(delay)) {
+            for (int pass = 0; pass < 16 && waiting(); ++pass) {
+                int free = Impl::consumerFree;
+                if (!x.consumer.compare_exchange_strong(free, Impl::consumerIdle, std::memory_order_seq_cst))
+                    break; // Audio is back.
+                x.idleBuffer.clear();
+                const_cast<BesselProcessor *>(this)->render(x.idleBuffer, true);
+                x.consumer.store(Impl::consumerFree, std::memory_order_seq_cst);
+                x.flushParameters();
+            }
+        }
+    }
     state.error = x.error;
     state.requestedGain = x.parameters[0]->getValue() * 32.f - 16.f;
     const auto active = x.engine ? x.engine->readApplied() : AppliedSnapshot{};
@@ -1450,6 +1516,20 @@ EditorState BesselProcessor::readEditorState() const {
         for (const auto &value : applied->applied.state.parameters)
             if (value.address.instanceId == "g" && value.address.parameterId == "gain")
                 state.appliedGain = value.effectiveValue;
+    // What each Host Slot automates in the rig shown, for the host's own
+    // parameter list (applied below, outside the lock).
+    std::array<std::optional<HostParameter::Target>, hostSlotCount> targets;
+    const auto name = [&](const std::string &id, const std::string &type,
+                          const std::vector<EditorParameter> &parameters) {
+        for (const auto &parameter : parameters)
+            if (parameter.hostSlot > 0)
+                targets[static_cast<std::size_t>(parameter.hostSlot)] = HostParameter::Target{
+                    editorModuleTitle(id, type) + " " + editorParameterCaption(parameter.id),
+                    juce::String(parameter.unit), parameter.minimum, parameter.maximum, parameter.discrete};
+    };
+    for (const auto &node : state.nodes) name(node.instanceId, node.typeId, node.parameters);
+    for (const auto &junction : state.junctions)
+        name(junction.instanceId, "utility.merge", junction.parameters);
     {
         std::lock_guard cache(x.editorCacheMutex);
         x.editorCache = state;
@@ -1463,6 +1543,12 @@ EditorState BesselProcessor::readEditorState() const {
     lock.unlock();
     if (latency && *latency != getLatencySamples())
         const_cast<BesselProcessor *>(this)->setLatencySamples(*latency);
+    bool renamed = false;
+    for (std::size_t i = 1; i < hostSlotCount; ++i)
+        renamed |= x.parameters[i]->describe(std::move(targets[i]));
+    if (renamed)
+        const_cast<BesselProcessor *>(this)->updateHostDisplay(
+            ChangeDetails().withParameterInfoChanged(true));
     return state;
 }
 bool BesselProcessor::requestEditorAssets(std::string ampPath, std::string cabPath) {
@@ -1643,6 +1729,29 @@ bool BesselProcessor::requestEditorGraphEdit(EditorGraphEdit edit, NativeEditTok
         });
     return x.startGraphJob(buses, shown, std::move(*edited.value), shown.ampPath, shown.cabPath,
                            false, [](RigPreset &) {});
+}
+juce::String editorModuleTitle(const std::string &instanceId, const std::string &typeId) {
+    if (typeId == "utility.merge") return "Parallel Mix";
+    juce::String title = typeId == "utility.gain" ? "Utility Gain"
+        : isAmpType(typeId) ? "NAM Amp" : typeId == "cab.ir" ? "Cab IR" : juce::String(typeId);
+    bool catalogued = false;
+    for (const auto &type : BesselProcessor::editorModuleTypes())
+        if (type.typeId == typeId && type.file.empty() && type.typeId != "utility.gain") {
+            title = type.title;
+            catalogued = true;
+        }
+    // Name the instance only where the title alone would be ambiguous: a
+    // second module of a kind ("delay2") or one without a catalogue title.
+    const bool numbered = !instanceId.empty() && std::isdigit(static_cast<unsigned char>(instanceId.back()));
+    if (instanceId != "g" && instanceId != "amp" && instanceId != "cab" && (numbered || !catalogued))
+        title += " (" + juce::String(instanceId) + ")";
+    return title;
+}
+juce::String editorParameterCaption(const std::string &id) {
+    if (id == "level_a") return "Upper path";
+    if (id == "level_b") return "Lower path";
+    auto words = juce::String(id).replaceCharacter('_', ' ');
+    return words.substring(0, 1).toUpperCase() + words.substring(1);
 }
 std::vector<EditorModuleType> BesselProcessor::editorModuleTypes() {
     std::vector<EditorModuleType> types{{"amp", "NAM Amp", "Amp", "nam"}, {"cab", "Cab IR", "Cab", "wav"}};

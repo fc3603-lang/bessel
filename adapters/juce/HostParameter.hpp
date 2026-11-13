@@ -2,10 +2,23 @@
 #include <juce_audio_processors/juce_audio_processors.h>
 #include <atomic>
 #include <cstdint>
+#include <mutex>
+#include <optional>
 namespace bessel::desktop {
 class HostParameter final : public juce::AudioProcessorParameterWithID {
   public:
+    // What a slot currently automates, for the host's parameter list. An
+    // unmapped slot keeps its fixed "Host Slot NNN" name and 0..1 text.
+    struct Target {
+        juce::String name, unit;
+        float minimum{}, maximum{1};
+        bool discrete{};
+        bool operator==(const Target &) const = default;
+    };
     explicit HostParameter(std::uint32_t slot, float initial);
+    // Non-RT. Empty clears the mapping. True when the description changed.
+    bool describe(std::optional<Target>);
+    juce::String getName(int) const override;
     float getValue() const override;
     void setValue(float) override;
     float getDefaultValue() const override;
@@ -18,6 +31,10 @@ class HostParameter final : public juce::AudioProcessorParameterWithID {
 
   private:
     std::atomic<std::uint64_t> word_{};
+    // Host display only; never taken on the audio thread by this plug-in.
+    mutable std::mutex displayMutex_;
+    std::optional<Target> target_;
     float initial_{};
+    juce::String name_;
 };
 } // namespace bessel::desktop
