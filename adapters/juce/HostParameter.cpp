@@ -55,7 +55,9 @@ juce::String HostParameter::getText(float value, int maximum) const {
         // The same linear physical mapping the control runtime applies.
         const auto span = target->maximum - target->minimum;
         const auto physical = target->minimum + std::clamp(value, 0.f, 1.f) * span;
-        if (target->discrete && target->minimum == 0 && target->maximum == 1)
+        const auto choice = static_cast<int>(std::lround(physical - target->minimum));
+        if (choice >= 0 && choice < target->choices.size()) text = target->choices[choice];
+        else if (target->discrete && target->minimum == 0 && target->maximum == 1)
             text = physical >= .5f ? "On" : "Off";
         else if (target->discrete)
             text = juce::String(static_cast<int>(std::lround(physical)));
@@ -75,7 +77,9 @@ float HostParameter::getValueForText(const juce::String &text) const {
     auto value = text.getFloatValue();
     if (target) {
         const auto word = text.trim();
-        if (word.equalsIgnoreCase("on")) value = target->maximum;
+        if (const auto choice = target->choices.indexOf(word, true); choice >= 0)
+            value = target->minimum + static_cast<float>(choice);
+        else if (word.equalsIgnoreCase("on")) value = target->maximum;
         else if (word.equalsIgnoreCase("off")) value = target->minimum;
         if (target->discrete) value = std::round(value);
         value = (value - target->minimum) / (target->maximum - target->minimum);

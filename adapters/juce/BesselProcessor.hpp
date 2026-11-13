@@ -29,6 +29,9 @@ struct EditorParameter {
     float minimum{}, maximum{1}, defaultValue{}, value{};
     bool discrete{};
     std::int32_t hostSlot{-1}; // Zero-based host automation slot, -1 when not automated.
+    // Names of the values minimum, minimum + 1, ... when the parameter is a
+    // choice; empty for numbers and switches.
+    std::vector<std::string> choices;
     bool operator==(const EditorParameter &) const = default;
 };
 struct EditorNode {

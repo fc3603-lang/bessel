@@ -535,7 +535,9 @@ void BesselEditor::configureKnobs(const EditorNode *selected, bool show) {
     if (selected && show)
         for (const auto &parameter : selected->parameters) {
             if (parameter.id == "bypass") bypass = &parameter;
-            else if (!parameter.discrete && continuous.size() < knobCount) continuous.push_back(&parameter);
+            // A choice is a stepped knob that names its positions.
+            else if ((!parameter.discrete || !parameter.choices.empty()) && continuous.size() < knobCount)
+                continuous.push_back(&parameter);
         }
     std::string signature = selected && show ? selected->instanceId + "/" + selected->typeId : std::string{};
     const bool reconfigure = signature != knobsFor_;
@@ -556,12 +558,19 @@ void BesselEditor::configureKnobs(const EditorNode *selected, bool show) {
             knobIds_[i].clear(); // No request while the control is being rebuilt.
             const auto span = parameter.maximum - parameter.minimum;
             const int decimals = span >= 1000 ? 0 : span >= 20 ? 1 : 2;
+            juce::StringArray choices;
+            for (const auto &choice : parameter.choices) choices.add(choice);
             knob.textFromValueFunction = [unit = juce::String(parameter.unit == "ratio" ? "" : parameter.unit),
-                                          decimals](double value) {
+                                          decimals, choices, minimum = parameter.minimum](double value) {
+                const auto choice = static_cast<int>(std::lround(value - minimum));
+                if (choice >= 0 && choice < choices.size()) return choices[choice];
                 return juce::String(value, decimals) + (unit.isEmpty() ? juce::String{} : " " + unit);
             };
-            knob.valueFromTextFunction = [](const juce::String &text) { return text.getDoubleValue(); };
-            knob.setRange(parameter.minimum, parameter.maximum, 0);
+            knob.valueFromTextFunction = [choices, minimum = parameter.minimum](const juce::String &text) {
+                const auto choice = choices.indexOf(text.trim(), true);
+                return choice >= 0 ? static_cast<double>(minimum) + choice : text.getDoubleValue();
+            };
+            knob.setRange(parameter.minimum, parameter.maximum, choices.isEmpty() ? 0 : 1);
             knob.setDoubleClickReturnValue(true, parameter.defaultValue);
             knob.setValue(parameter.value, juce::dontSendNotification);
             knob.updateText();

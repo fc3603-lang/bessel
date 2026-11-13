@@ -105,6 +105,89 @@ BESSEL_TEST(effects_delay_impulse_taps_feedback_and_channel_isolation, "effects"
     CHECK(plain[0][16799] == 0 && plain[0][480] == 0);
 }
 
+// Tempo sync: the echo lands on the note value at the host tempo. Expected
+// frames are beats * 60 / tempo * 48000, worked out by hand:
+// 120 BPM: 1/4 = 24000, dotted 1/8 = 18000, 1/8 = 12000, 1/8 triplet = 8000,
+// 1/16 = 6000. 150 BPM: 1/4 = 19200. 20 BPM: 1/4 would be 3 s, limited to the
+// 2 s line = 96000.
+namespace {
+std::vector<float> withTempo(Engine &engine, double tempo, std::size_t frames, bool impulse,
+                             std::vector<ParameterEvent> events = {}) {
+    std::vector<float> out(frames);
+    std::array<float, 128> in{};
+    for (std::size_t done = 0; done < frames; done += 128) {
+        const auto count = static_cast<std::uint32_t>(std::min<std::size_t>(128, frames - done));
+        in.fill(0);
+        if (impulse && done == 0) in[0] = 1;
+        const float *inputs[] = {in.data()};
+        float *outputs[] = {out.data() + done};
+        engine.process({inputs, outputs, count}, done == 0 ? std::span<const ParameterEvent>(events)
+                                                             : std::span<const ParameterEvent>{},
+                       {done, tempo, true});
+    }
+    return out;
+}
+std::size_t echoAt(const std::vector<float> &out) {
+    for (std::size_t n = 1; n < out.size(); ++n) if (out[n] != 0) return n;
+    return 0;
+}
+}
+BESSEL_TEST(effects_delay_sync_follows_the_host_tempo, "effects") {
+    const std::array<std::size_t, 6> at120{0, 24000, 18000, 12000, 8000, 6000};
+    for (std::size_t choice = 1; choice < at120.size(); ++choice) {
+        Rendered r("delay.digital");
+        const auto out = withTempo(r.engine, 120, 30000, true,
+            {set("sync", static_cast<float>(choice)), set("feedback", 0), set("mix", .5f), set("time", 10)});
+        CHECK(echoAt(out) == at120[choice]);
+        CHECK_NEAR(out[at120[choice]], .5f, 1e-7);
+    }
+    {
+        Rendered r("delay.digital");
+        CHECK(echoAt(withTempo(r.engine, 150, 30000, true, {set("sync", 1), set("feedback", 0), set("mix", .5f)})) == 19200);
+    }
+    {
+        Rendered r("delay.digital");
+        CHECK(echoAt(withTempo(r.engine, 20, 100000, true, {set("sync", 1), set("feedback", 0), set("mix", .5f)})) == 96000);
+    }
+    {
+        // Off: "time" decides whatever the tempo; switching sync off returns to it.
+        Rendered r("delay.digital");
+        CHECK(echoAt(withTempo(r.engine, 90, 2000, true, {set("sync", 0), set("feedback", 0), set("mix", .5f), set("time", 10)})) == 480);
+        r.engine.reset();
+        CHECK(echoAt(withTempo(r.engine, 90, 40000, true, {set("sync", 3)})) == 16000); // 1/8 at 90 BPM.
+        r.engine.reset();
+        CHECK(echoAt(withTempo(r.engine, 90, 2000, true, {set("sync", 0)})) == 480);
+    }
+    {
+        // A tempo change while audio runs moves the tap without an event and
+        // without a dropout: settled DC stays settled across the crossfade.
+        Rendered r("delay.digital");
+        const std::vector<ParameterEvent> setup{set("sync", 5), set("feedback", 0), set("mix", 1)};
+        std::vector<float> out(48000);
+        std::array<float, 128> in; in.fill(.5f);
+        double tempo = 120;
+        for (std::size_t done = 0; done < out.size(); done += 128) {
+            if (done >= 24000 - 64) tempo = 60; // 1/16: 6000 -> 12000 frames.
+            const float *inputs[] = {in.data()};
+            float *outputs[] = {out.data() + done};
+            r.engine.process({inputs, outputs, 128}, done == 0 ? std::span<const ParameterEvent>(setup)
+                                                               : std::span<const ParameterEvent>{},
+                             {done, tempo, true});
+        }
+        CHECK_NEAR(out[5999], .5f, 1e-7);
+        for (std::size_t n = 6000; n < out.size(); ++n) CHECK_NEAR(out[n], 1, 1e-6);
+        r.engine.reset();
+        CHECK(echoAt(withTempo(r.engine, 60, 20000, true)) == 12000);
+    }
+    // Refused, not rounded or clamped.
+    Rendered r("delay.digital");
+    const auto before = r.engine.stats().invalidEvents;
+    r.run({std::vector<float>(128, 0.f)}, {set("sync", 6), set("sync", 1.5f), set("sync", -1)});
+    CHECK(r.engine.stats().invalidEvents == before + 3);
+    CHECK(effectParameterChoices("delay.digital", "sync").size() == delaySyncBeats.size());
+    CHECK(effectParameterChoices("delay.digital", "time").empty());
+}
+
 // A time change while audio is running crossfades between taps: a settled DC
 // signal must stay settled instead of dropping out or repeating old material.
 BESSEL_TEST(effects_delay_time_change_crossfades_and_bypass_is_click_free, "effects") {

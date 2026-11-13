@@ -138,6 +138,7 @@ class RateAdapter final : public Processor {
             at += n;
         }
     }
+    void setTempo(double beatsPerMinute) noexcept override { inner_->setTempo(beatsPerMinute); }
     void reset() noexcept override {
         std::fill(inHistory_.begin(), inHistory_.end(), 0.f);
         std::fill(innerInput_.begin(), innerInput_.end(), 0.f);

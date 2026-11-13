@@ -159,8 +159,12 @@ RigView inspectRig(const RigPreset &preset, const ControlDocument &controls, Bus
                     if (const auto mapped = denormalizeParameter(definition, slot.normalizedValue))
                         value = *mapped;
                 }
+            std::vector<std::string> choices;
+            for (const auto choice : effectParameterChoices(node.typeId, definition.id))
+                choices.emplace_back(choice);
             parameters.push_back({definition.id, definition.unit, definition.minimum, definition.maximum,
-                                  definition.defaultValue, value, definition.discrete, hostSlot});
+                                  definition.defaultValue, value, definition.discrete, hostSlot,
+                                  std::move(choices)});
         }
         return parameters;
     };
@@ -1522,10 +1526,14 @@ EditorState BesselProcessor::readEditorState() const {
     const auto name = [&](const std::string &id, const std::string &type,
                           const std::vector<EditorParameter> &parameters) {
         for (const auto &parameter : parameters)
-            if (parameter.hostSlot > 0)
+            if (parameter.hostSlot > 0) {
+                juce::StringArray choices;
+                for (const auto &choice : parameter.choices) choices.add(choice);
                 targets[static_cast<std::size_t>(parameter.hostSlot)] = HostParameter::Target{
                     editorModuleTitle(id, type) + " " + editorParameterCaption(parameter.id),
-                    juce::String(parameter.unit), parameter.minimum, parameter.maximum, parameter.discrete};
+                    juce::String(parameter.unit), parameter.minimum, parameter.maximum, parameter.discrete,
+                    std::move(choices)};
+            }
     };
     for (const auto &node : state.nodes) name(node.instanceId, node.typeId, node.parameters);
     for (const auto &junction : state.junctions)

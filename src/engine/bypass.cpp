@@ -58,6 +58,7 @@ class Bypassable final : public Processor {
             done += count;
         }
     }
+    void setTempo(double beatsPerMinute) noexcept override { inner_->setTempo(beatsPerMinute); }
     void reset() noexcept override {
         std::fill(line_.begin(), line_.end(), 0.f);
         at_ = 0;

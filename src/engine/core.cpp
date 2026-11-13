@@ -106,6 +106,7 @@ struct RuntimePlan::Impl {
     std::unique_ptr<Buffer> inputScratch;
     std::uint32_t latency{};
     std::uint32_t tail{};
+    double tempo{}; // 0: none delivered yet.
 
     void render(AudioBlockView block, std::uint32_t offset, std::uint32_t frames,
                 EngineStats &stats) noexcept {
@@ -223,6 +224,13 @@ ProcessSpec RuntimePlan::processSpec() const noexcept {
 }
 std::uint32_t RuntimePlan::latencyFrames() const noexcept { return impl_ ? impl_->latency : 0; }
 std::uint32_t RuntimePlan::tailFrames() const noexcept { return impl_ ? impl_->tail : 0; }
+
+void RuntimePlan::setTempo(double beatsPerMinute) noexcept {
+    if (!impl_ || !(beatsPerMinute > 0) || beatsPerMinute == impl_->tempo) return;
+    impl_->tempo = beatsPerMinute;
+    for (auto &node : impl_->nodes)
+        if (node.definition.processor) node.definition.processor->setTempo(beatsPerMinute);
+}
 
 void RuntimePlan::reset() noexcept {
     if (!impl_)
@@ -615,7 +623,7 @@ std::vector<Diagnostic> Engine::loadRig(const RigDocument &document, const Devic
 }
 
 void Engine::process(AudioBlockView block, std::span<const ParameterEvent> events,
-                     const ProcessContext &) noexcept {
+                     const ProcessContext &context) noexcept {
     if (block.frames == 0)
         return;
     bool valid = prepared_ && block.inputs.size() <= spec_.maxChannels &&
@@ -627,8 +635,10 @@ void Engine::process(AudioBlockView block, std::span<const ParameterEvent> event
         ++stats_.invalidBlocks;
         return;
     }
-    if (plan_)
+    if (plan_) {
+        plan_->setTempo(context.tempo);
         plan_->process(block, events, stats_);
+    }
     else {
         silence(block);
         stats_.processedFrames += block.frames;

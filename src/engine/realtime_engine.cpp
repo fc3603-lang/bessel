@@ -663,7 +663,7 @@ RequestOutcome RealtimeEngine::postParameter(std::uint64_t g, std::string_view i
 }
 
 void RealtimeEngine::process(AudioBlockView block, std::span<const ParameterEvent> events,
-                             const ProcessContext &,
+                             const ProcessContext &context,
                              std::span<const HostValueEvent> hostValues) noexcept {
     realtime::Scope scope;
     auto &p = *impl_;
@@ -787,6 +787,7 @@ void RealtimeEngine::process(AudioBlockView block, std::span<const ParameterEven
             else
                 ++delta.invalidEvents;
         }
+        s.plan->setTempo(context.tempo);
         s.plan->process(block, {s.events.get(), count}, delta);
         if (s.controls)
             s.controls->publish();

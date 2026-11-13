@@ -96,6 +96,9 @@ class Processor {
     virtual bool setParameterSmooth(std::string_view id, float value, std::uint32_t) noexcept {
         return setParameter(id, value);
     }
+    // Host tempo in beats per minute, on the audio thread before the first
+    // block and whenever it changes. A module wrapping another forwards it.
+    virtual void setTempo(double) noexcept {}
 };
 
 struct ModuleDefinition {
@@ -150,6 +153,7 @@ class RuntimePlan {
     [[nodiscard]] ProcessSpec processSpec() const noexcept;
     [[nodiscard]] std::uint32_t latencyFrames() const noexcept;
     [[nodiscard]] std::uint32_t tailFrames() const noexcept;
+    void setTempo(double beatsPerMinute) noexcept; // Audio thread; cheap when unchanged.
     void reset() noexcept;
 
   private:

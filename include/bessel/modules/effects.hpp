@@ -1,4 +1,5 @@
 #pragma once
+#include <array>
 #include "bessel/engine/engine.hpp"
 
 #include <span>
@@ -22,6 +23,15 @@ struct EffectTypeInfo {
 // Parameter definitions of a built-in effect type in display order; empty for
 // any other type. The single source for module descriptors and editors.
 [[nodiscard]] std::vector<ParameterDefinition> effectParameters(std::string_view typeId);
+
+// Names of the values 0, 1, ... of a discrete parameter that is a choice
+// rather than a number or a switch; empty for every other parameter.
+[[nodiscard]] std::span<const std::string_view> effectParameterChoices(std::string_view typeId,
+                                                                      std::string_view parameterId);
+
+// delay.digital "sync": 0 uses "time"; otherwise the delay is this many beats
+// of the host tempo (quarter note = 1 beat), limited to delayMaximumMs.
+inline constexpr std::array<double, 6> delaySyncBeats{0.0, 1.0, 0.75, 0.5, 1.0 / 3.0, 0.25};
 
 // Fixed design constants of eq.three_band (sound version 1).
 // Drive models: emphasis above 1.5 kHz in the hard clipper (times, +20 dB in

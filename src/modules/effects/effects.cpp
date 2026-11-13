@@ -202,6 +202,12 @@ class DigitalDelay final : public Effect {
         tap_ = pending_ = framesFor(350);
     }
 
+    void setTempo(double beatsPerMinute) noexcept override {
+        if (!(beatsPerMinute > 0) || beatsPerMinute == tempo_) return;
+        tempo_ = beatsPerMinute;
+        if (sync_) retarget();
+    }
+
   private:
     std::uint32_t framesFor(float ms) const noexcept {
         const auto frames = static_cast<std::uint32_t>(std::lround(ms * rate_ / 1000.0));
@@ -230,8 +236,15 @@ class DigitalDelay final : public Effect {
     bool set(std::string_view id, float value, std::uint32_t frames) noexcept override {
         if (id == "time") {
             if (!inside(value, 1, static_cast<float>(delayMaximumMs))) return false;
-            pending_ = framesFor(value);
-            if (untouched_) tap_ = pending_; // Before any audio there is nothing to crossfade.
+            manualMs_ = value;
+            retarget();
+            return true;
+        }
+        if (id == "sync") {
+            if (!inside(value, 0, static_cast<float>(delaySyncBeats.size() - 1)) || value != std::floor(value))
+                return false;
+            sync_ = static_cast<std::size_t>(value);
+            retarget();
             return true;
         }
         if (id == "feedback") { if (!inside(value, 0, .95f)) return false; feedback_.set(value, frames); return true; }
@@ -243,9 +256,19 @@ class DigitalDelay final : public Effect {
         cursor_ = 0; fade_ = 0; tap_ = pending_; untouched_ = true;
         feedback_.snap(feedback_.target); mix_.snap(mix_.target);
     }
+    // The delay asked for: "time", or a note value at the host tempo. A change
+    // while audio runs crossfades to the new tap like any time change.
+    void retarget() noexcept {
+        const double ms = sync_ ? delaySyncBeats[sync_] * 60000.0 / tempo_ : manualMs_;
+        pending_ = framesFor(static_cast<float>(std::min(ms, delayMaximumMs)));
+        if (untouched_) tap_ = pending_; // Before any audio there is nothing to crossfade.
+    }
     double rate_;
     std::uint32_t length_;
     std::vector<float> line_;
+    float manualMs_{350};
+    double tempo_{120};
+    std::size_t sync_{};
     std::uint32_t cursor_{}, tap_{}, next_{}, pending_{}, fade_{};
     bool untouched_{true}; // Until audio has passed, a time change applies at once.
     Ramp feedback_, mix_;
@@ -937,7 +960,16 @@ std::vector<ParameterDefinition> effectParameters(std::string_view typeId) {
     if (typeId == "delay.digital")
         return {{"time", "ms", 1, static_cast<float>(delayMaximumMs), 350, 1, 0, false},
                 {"feedback", "ratio", 0, .95f, .35f, 1, 64, false},
-                {"mix", "ratio", 0, 1, .3f, 1, 64, false}, bypass};
+                {"mix", "ratio", 0, 1, .3f, 1, 64, false},
+                {"sync", "choice", 0, static_cast<float>(delaySyncBeats.size() - 1), 0, 1, 0, true}, bypass};
+    return {};
+}
+
+std::span<const std::string_view> effectParameterChoices(std::string_view typeId,
+                                                         std::string_view parameterId) {
+    static constexpr std::array<std::string_view, delaySyncBeats.size()> delaySync{
+        "Off", "1/4", "1/8 dotted", "1/8", "1/8 triplet", "1/16"};
+    if (typeId == "delay.digital" && parameterId == "sync") return delaySync;
     return {};
 }
 

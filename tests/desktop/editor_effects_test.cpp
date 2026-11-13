@@ -117,10 +117,11 @@ BESSEL_TEST(editor_effects_insert_and_parameters_while_unprepared_reach_audio, "
     CHECK(shownNode(shown, "delay").slot == 12 && shownNode(shown, "g").slot == 1);
     CHECK(shownNode(shown, "g").parameters.empty()); // Host Slot 001 owns it.
     const auto &delay = shownNode(shown, "delay");
-    CHECK(delay.typeId == "delay.digital" && delay.parameters.size() == 4);
+    CHECK(delay.typeId == "delay.digital" && delay.parameters.size() == 5);
     CHECK(delay.parameters[0].id == "time" && delay.parameters[0].unit == "ms");
     CHECK(delay.parameters[0].value == 350 && delay.parameters[0].maximum == 2000);
-    CHECK(delay.parameters[3].id == "bypass" && delay.parameters[3].discrete);
+    CHECK(delay.parameters[3].id == "sync" && delay.parameters[3].choices.size() == 6);
+    CHECK(delay.parameters[4].id == "bypass" && delay.parameters[4].discrete && delay.parameters[4].choices.empty());
     CHECK(!insert(p, "delay.digital", "missing"));
     CHECK(!insert(p, "reverb.none", "g"));
     CHECK(!insert(p, "delay.digital", "g", -1, "delay")); // No such connection.
@@ -596,6 +597,94 @@ BESSEL_TEST(editor_edits_apply_while_the_host_sends_no_audio, "editor_effects") 
     // Audio returns: the host hears the chain built meanwhile (2 ms = 96 frames).
     const auto heard = impulse(p);
     CHECK_NEAR(heard[96], .5f, 1e-4);
+}
+
+// Delay tempo sync end to end: the host's tempo reaches the module through
+// processBlock, the choice is a stepped knob that names its positions, the
+// host sees those names, and a project saved before "sync" existed reopens.
+// Frames by hand at 48 kHz: 1/8 at 120 BPM = 12000, at 150 BPM = 9600.
+namespace {
+struct Tempo final : juce::AudioPlayHead {
+    double bpm = 120;
+    juce::Optional<PositionInfo> getPosition() const override {
+        PositionInfo info; info.setBpm(bpm); info.setIsPlaying(true); info.setTimeInSamples(0);
+        return info;
+    }
+};
+std::size_t firstEcho(BesselProcessor &p, std::size_t frames) {
+    juce::AudioBuffer<float> audio(2, 128); juce::MidiBuffer midi;
+    for (int settle = 0; settle < 1200; ++settle) { audio.clear(); p.processBlock(audio, midi); } // Empty the line.
+    for (std::size_t done = 0; done < frames; done += 128) {
+        audio.clear();
+        if (done == 0) { audio.setSample(0, 0, 1); audio.setSample(1, 0, 1); }
+        p.processBlock(audio, midi);
+        for (int n = done == 0 ? 1 : 0; n < 128; ++n)
+            if (std::abs(audio.getSample(0, n)) > 1e-6f) return done + static_cast<std::size_t>(n);
+    }
+    return 0;
+}
+}
+BESSEL_TEST(editor_delay_sync_follows_host_tempo_with_a_named_choice_knob, "editor_effects") {
+    juce::ScopedJuceInitialiser_GUI gui;
+    BesselProcessor p; Tempo tempo; p.setPlayHead(&tempo);
+    p.prepareToPlay(48000, 128); CHECK(p.lastError().empty());
+    BesselEditor editor(p);
+    CHECK(insert(p, "delay.digital", "g"));
+    impulse(p); setDelay(p, 10, 0, .5f); impulse(p);
+    CHECK(firstEcho(p, 2000) == 480);
+    juce::MemoryBlock unsynced; p.getStateInformation(unsynced);
+    CHECK(!p.requestEditorParameter("delay", "sync", 6) && !p.requestEditorParameter("delay", "sync", 1.5f));
+    CHECK(p.requestEditorParameter("delay", "sync", 3)); impulse(p);
+    CHECK(firstEcho(p, 20000) == 12000);
+    tempo.bpm = 150;
+    CHECK(firstEcho(p, 20000) == 9600);
+    // The knob: stepped, named.
+    const auto find = [&](const juce::String &id) -> juce::Component * {
+        for (auto *child : editor.getChildren()) if (child->getComponentID() == id) return child;
+        return nullptr;
+    };
+    editor.refreshFromProcessor();
+    auto *module = dynamic_cast<juce::Button *>(find("module:delay"));
+    CHECK(module != nullptr);
+    module->onClick(); editor.refreshFromProcessor();
+    auto *knob = dynamic_cast<juce::Slider *>(find("param:sync"));
+    CHECK(knob && knob->isVisible() && knob->getInterval() == 1 && knob->getMaximum() == 5);
+    CHECK(knob->getValue() == 3 && knob->getTextFromValue(3) == "1/8" && knob->getTextFromValue(0) == "Off");
+    CHECK(knob->getValueFromText("1/8 dotted") == 2);
+    knob->setValue(1, juce::sendNotificationSync); impulse(p);
+    CHECK(shownValue(p, "delay", "sync") == 1);
+    CHECK(firstEcho(p, 30000) == 19200); // 1/4 at 150 BPM.
+    // Automated: the host parameter names the positions and steps between them.
+    CHECK(p.requestEditorAutomation("delay", "sync", true)); settle(p);
+    auto *host = p.getParameters()[1];
+    CHECK(host->getName(64) == "Digital Delay Sync");
+    CHECK(host->getText(host->getValue(), 64) == "1/4" && host->getText(0, 64) == "Off" && host->getText(1, 64) == "1/16");
+    CHECK_NEAR(host->getValueForText("1/8 triplet"), .8f, 1e-6);
+    host->setValue(.6f); settle(p);                 // 3 of 5: 1/8.
+    CHECK(shownValue(p, "delay", "sync") == 3);
+    CHECK(firstEcho(p, 20000) == 9600);
+    // Saved and reopened with the choice; and a project from before the
+    // parameter existed opens with sync off and its own time.
+    juce::MemoryBlock synced; p.getStateInformation(synced);
+    BesselProcessor again; Tempo slow; slow.bpm = 120; again.setPlayHead(&slow);
+    again.setStateInformation(synced.getData(), static_cast<int>(synced.getSize()));
+    again.prepareToPlay(48000, 128); CHECK(again.lastError().empty()); impulse(again);
+    CHECK(shownValue(again, "delay", "sync") == 3 && firstEcho(again, 20000) == 12000);
+    auto state = decodeHostState({static_cast<const char *>(unsynced.getData()), unsynced.getSize()});
+    CHECK(state);
+    auto &daw = std::get<DawState>(state.value->core);
+    const auto sync = [](const auto &value) { return value.address.parameterId == "sync"; };
+    CHECK(std::erase_if(daw.applied.state.parameters, sync) == 1);
+    std::erase_if(daw.applied.document.baseValues, sync);
+    std::erase_if(daw.committed.controls.baseValues, sync);
+    const auto older = encodeHostState(*state.value);
+    CHECK(older);
+    BesselProcessor old; old.setPlayHead(&slow);
+    old.setStateInformation(older.value->data(), static_cast<int>(older.value->size()));
+    old.prepareToPlay(48000, 128); CHECK(old.lastError().empty()); impulse(old);
+    CHECK(old.readEditorState().nodes.size() == 2 && shownValue(old, "delay", "sync") == 0);
+    CHECK(firstEcho(old, 2000) == 480);
+    old.releaseResources(); again.releaseResources(); p.releaseResources();
 }
 
 BESSEL_TEST(editor_automation_unprepared_remove_and_bank_roundtrip, "editor_effects") {
