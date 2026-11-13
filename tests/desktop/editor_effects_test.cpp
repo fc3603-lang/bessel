@@ -687,6 +687,192 @@ BESSEL_TEST(editor_delay_sync_follows_host_tempo_with_a_named_choice_knob, "edit
     old.releaseResources(); again.releaseResources(); p.releaseResources();
 }
 
+// Scenes hold their own value of every module parameter. Levels are read off
+// a delay with 2 ms time and no feedback: the echo at frame 96 equals "mix".
+namespace {
+bool scene(BesselProcessor &p, std::uint32_t index) {
+    const auto shown = p.readEditorState();
+    if (!shown.editToken || !p.requestEditorScene(index, *shown.editToken)) return false;
+    waitEffects(p); settle(p); settle(p);
+    return true;
+}
+float echo(BesselProcessor &p) { return impulse(p)[96]; }
+}
+BESSEL_TEST(editor_scenes_keep_their_own_switches_and_knobs, "editor_effects") {
+    BesselProcessor p;
+    p.prepareToPlay(48000, 128); CHECK(p.lastError().empty());
+    CHECK(insert(p, "delay.digital", "g")); impulse(p);
+    setDelay(p, 2, 0, .25f); impulse(p, 40); // Let the time change finish its crossfade.
+    CHECK_NEAR(echo(p), .25f, 1e-5);
+    CHECK(!p.readEditorState().scenesEnabled && p.readEditorState().scene == 0);
+    CHECK(scene(p, 0));                                   // Nothing to turn on yet.
+    CHECK(!p.readEditorState().scenesEnabled);
+    CHECK(!p.requestEditorScene(4, *p.readEditorState().editToken));
+    // Turning Scenes on copies the current sound into each of them.
+    CHECK(scene(p, 1));
+    auto shown = p.readEditorState();
+    CHECK(shown.scenesEnabled && shown.scene == 1 && shown.supportedGain);
+    CHECK_NEAR(echo(p), .25f, 1e-5);
+    // An edit belongs to the Scene it is made in: a knob and a switch.
+    CHECK(p.requestEditorParameter("delay", "mix", .75f));
+    CHECK_NEAR(echo(p), .75f, 1e-5);
+    CHECK(scene(p, 0));
+    CHECK(p.readEditorState().scene == 0);
+    CHECK_NEAR(echo(p), .25f, 1e-5);
+    CHECK_NEAR(shownValue(p, "delay", "mix"), .25f, 1e-6);
+    CHECK(p.requestEditorParameter("delay", "bypass", 1));
+    CHECK_NEAR(echo(p), 0, 1e-5);
+    CHECK(scene(p, 1));
+    CHECK_NEAR(echo(p), .75f, 1e-5);
+    CHECK(shownValue(p, "delay", "bypass") == 0 && shownValue(p, "delay", "mix") == .75f);
+    CHECK(scene(p, 2));                                   // Untouched copy of the start.
+    CHECK_NEAR(echo(p), .25f, 1e-5);
+    // Selecting a Scene does not rebuild the rig.
+    const auto generation = p.readAppliedState()->applied.generation;
+    CHECK(scene(p, 1) && scene(p, 3) && scene(p, 1));
+    CHECK(p.readAppliedState()->applied.generation == generation);
+    // A module added in one Scene exists, with its start values, in all;
+    // the Scene in force and every Scene's values survive the edit.
+    CHECK(insert(p, "utility.gain", "delay")); settle(p);
+    shown = p.readEditorState();
+    CHECK(shown.scene == 1 && shown.nodes.size() == 3);
+    const auto added = shown.nodes[2].instanceId;
+    CHECK(p.requestEditorParameter(added, "gain", 2));
+    CHECK_NEAR(echo(p), 1.5f, 1e-4);
+    CHECK(scene(p, 2));
+    CHECK_NEAR(echo(p), .25f, 1e-5);                      // Gain 1 here.
+    CHECK(scene(p, 0));
+    CHECK_NEAR(echo(p), 0, 1e-5);                         // Still bypassed here.
+    CHECK(scene(p, 1));
+    CHECK_NEAR(echo(p), 1.5f, 1e-4);
+    // Automation outranks Scenes for its parameter and can be released.
+    CHECK(p.requestEditorAutomation("delay", "mix", true)); settle(p);
+    CHECK(shownSlot(p, "delay", "mix") == 1);
+    p.getParameters()[1]->setValue(.5f);
+    CHECK_NEAR(echo(p), 1, 1e-4);
+    CHECK(scene(p, 2));
+    CHECK_NEAR(echo(p), .5f, 1e-4);                       // Host value, this Scene's gain.
+    CHECK(scene(p, 1));
+    CHECK(p.requestEditorAutomation("delay", "mix", false)); settle(p);
+    CHECK_NEAR(echo(p), 1, 1e-4);                         // Released: keeps .5 in this Scene.
+    CHECK(scene(p, 2));
+    CHECK_NEAR(echo(p), .25f, 1e-5);
+    CHECK(scene(p, 1));
+    // Removing the module and undoing brings back its per-Scene values.
+    auto token = p.readEditorState().editToken;
+    CHECK(p.requestEditorGraphEdit({Kind::remove, added, {}, -1, {}, {}}, *token)); waitEffects(p); settle(p);
+    CHECK_NEAR(echo(p), .5f, 1e-4);
+    CHECK(p.readEditorState().scene == 1 && p.readEditorState().canUndo);
+    CHECK(p.requestEditorUndo(false, *p.readEditorState().editToken)); waitEffects(p); settle(p);
+    CHECK(p.readEditorState().scene == 1);
+    CHECK_NEAR(echo(p), 1, 1e-4);
+    // Undoing past the point where Scenes were turned on keeps the Scenes.
+    while (p.readEditorState().canUndo) {
+        CHECK(p.requestEditorUndo(false, *p.readEditorState().editToken)); waitEffects(p); settle(p);
+        CHECK(p.lastError().empty() && p.readEditorState().scenesEnabled && p.readEditorState().supportedGain);
+    }
+    while (p.readEditorState().canRedo) {
+        CHECK(p.requestEditorUndo(true, *p.readEditorState().editToken)); waitEffects(p); settle(p);
+    }
+    // Everything redone includes the removal; step back once to the full rig.
+    CHECK(p.readEditorState().nodes.size() == 2 && p.readEditorState().scene == 1);
+    CHECK_NEAR(echo(p), .5f, 1e-4);
+    CHECK(p.requestEditorUndo(false, *p.readEditorState().editToken)); waitEffects(p); settle(p);
+    CHECK(p.readEditorState().nodes.size() == 3 && p.readEditorState().scene == 1);
+    CHECK_NEAR(echo(p), 1, 1e-4);
+    // The project reopens in the same Scene with every Scene intact, with or
+    // without audio first; unprepared, Scenes still select and edit.
+    juce::MemoryBlock project; p.getStateInformation(project);
+    BesselProcessor cold;
+    cold.setStateInformation(project.getData(), static_cast<int>(project.getSize()));
+    CHECK(cold.lastError().empty());
+    shown = cold.readEditorState();
+    CHECK(shown.scenesEnabled && shown.scene == 1 && shownValue(cold, "delay", "mix") == .5f);
+    CHECK(cold.requestEditorScene(0, *shown.editToken));
+    CHECK(cold.readEditorState().scene == 0 && shownValue(cold, "delay", "bypass") == 1);
+    CHECK(cold.requestEditorParameter("delay", "bypass", 0));
+    CHECK(cold.requestEditorScene(2, *cold.readEditorState().editToken));
+    CHECK(shownValue(cold, "delay", "mix") == .25f && shownValue(cold, "delay", "bypass") == 0);
+    CHECK(cold.requestEditorParameter("delay", "mix", .125f));
+    cold.prepareToPlay(48000, 128); CHECK(cold.lastError().empty());
+    CHECK(cold.readEditorState().scene == 2);
+    CHECK_NEAR(echo(cold), .125f, 1e-5);
+    CHECK(scene(cold, 0));
+    CHECK_NEAR(echo(cold), .25f, 1e-5);                   // Bypass taken off above; mix as first set.
+    CHECK(scene(cold, 1));
+    CHECK_NEAR(echo(cold), 1, 1e-4);
+    BesselProcessor warm;
+    warm.prepareToPlay(48000, 128);
+    warm.setStateInformation(project.getData(), static_cast<int>(project.getSize()));
+    CHECK(warm.lastError().empty());
+    CHECK_NEAR(echo(warm), 1, 1e-4);
+    CHECK(warm.readEditorState().scene == 1);
+    CHECK(scene(warm, 0));
+    CHECK_NEAR(echo(warm), 0, 1e-5);
+    // A bank preset carries the Scenes and opens in the one it was saved in,
+    // prepared or not.
+    EffectsBank bank;
+    CHECK(scene(p, 2));
+    CHECK(p.requestEditorBank((bank.root / "library").string())); waitEffects(p);
+    CHECK(p.requestEditorSavePreset(7, "Scenes", {}, false)); waitEffects(p);
+    CHECK(p.lastError().empty());
+    const auto saved = PresetBank(bank.root / "library").readSlot(7); CHECK(saved);
+    for (const bool prepared : {true, false}) {
+        BesselProcessor recalled;
+        if (prepared) recalled.prepareToPlay(48000, 128);
+        CHECK(recalled.requestEditorBank((bank.root / "library").string())); waitEffects(recalled);
+        CHECK(recalled.requestEditorLoadPreset(7, saved.value->token)); waitEffects(recalled);
+        if (!prepared) recalled.prepareToPlay(48000, 128);
+        CHECK(recalled.lastError().empty());
+        settle(recalled); settle(recalled);
+        CHECK(recalled.readEditorState().scenesEnabled && recalled.readEditorState().scene == 2);
+        CHECK_NEAR(echo(recalled), .25f, 1e-5);
+        CHECK(scene(recalled, 1));
+        CHECK_NEAR(echo(recalled), 1, 1e-4);
+        recalled.releaseResources();
+    }
+    warm.releaseResources(); cold.releaseResources(); p.releaseResources();
+}
+
+// The Scene buttons: the one in force is lit, a click selects, and the
+// inspector knobs follow the Scene.
+BESSEL_TEST(editor_scene_buttons_select_and_knobs_follow, "editor_effects") {
+    juce::ScopedJuceInitialiser_GUI gui;
+    BesselProcessor p;
+    p.prepareToPlay(48000, 128); CHECK(p.lastError().empty());
+    BesselEditor editor(p);
+    CHECK(insert(p, "delay.digital", "g")); impulse(p);
+    const auto find = [&](const juce::String &id) -> juce::Component * {
+        for (auto *child : editor.getChildren()) if (child->getComponentID() == id) return child;
+        return nullptr;
+    };
+    const auto button = [&](int n) { return dynamic_cast<juce::Button *>(find("scene" + juce::String(n))); };
+    const auto lit = [&] {
+        int which = 0, count = 0;
+        for (int n = 1; n <= 4; ++n) if (button(n)->getToggleState()) { which = n; ++count; }
+        return count == 1 ? which : -count;
+    };
+    const auto step = [&] { waitEffects(p); settle(p); settle(p); editor.refreshFromProcessor(); };
+    editor.refreshFromProcessor();
+    for (int n = 1; n <= 4; ++n) CHECK(button(n) && button(n)->isVisible() && button(n)->isEnabled());
+    CHECK(find("scene5") == nullptr && lit() == 1);
+    dynamic_cast<juce::Button *>(find("module:delay"))->onClick(); editor.refreshFromProcessor();
+    auto *mix = dynamic_cast<juce::Slider *>(find("param:mix"));
+    CHECK(mix && mix->getValue() == .3f);
+    button(3)->onClick(); step();
+    CHECK(lit() == 3 && p.readEditorState().scenesEnabled);
+    mix = dynamic_cast<juce::Slider *>(find("param:mix"));
+    mix->setValue(.8, juce::sendNotificationSync); step();
+    button(1)->onClick(); step();
+    CHECK(lit() == 1);
+    CHECK_NEAR(dynamic_cast<juce::Slider *>(find("param:mix"))->getValue(), .3, 1e-6);
+    button(3)->onClick(); step();
+    CHECK(lit() == 3);
+    CHECK_NEAR(dynamic_cast<juce::Slider *>(find("param:mix"))->getValue(), .8, 1e-6);
+    CHECK(find("module:delay") && find("module:delay")->isVisible());
+    p.releaseResources();
+}
+
 BESSEL_TEST(editor_automation_unprepared_remove_and_bank_roundtrip, "editor_effects") {
     EffectsBank bank; BesselProcessor p;
     CHECK(insert(p, "delay.digital", "g"));

@@ -88,7 +88,11 @@ struct TunerReading {
     std::string note; // "E", "F#", ...
     int octave{};
 };
+inline constexpr std::size_t editorSceneCount = 4;
 struct EditorState {
+    // Scenes: off until one is first selected; scene is the one in force.
+    bool scenesEnabled{};
+    std::int32_t scene{0};
     // Modules and audio connections of the applied (or configured) rig.
     std::vector<EditorNode> nodes;
     std::vector<Connection> connections;
@@ -165,6 +169,12 @@ class BesselProcessor final : public juce::AudioProcessor {
     // sides keep their current state. Loading a preset or a host state clears
     // the history. Same token and acceptance rules as a graph edit.
     bool requestEditorUndo(bool redo, NativeEditToken expected);
+    // Selects one of the editorSceneCount Scenes. A Scene holds its own value
+    // of every module parameter (switches and knobs); an edit belongs to the
+    // Scene it is made in. The first selection of a Scene other than the
+    // first turns Scenes on: all start as copies of the current sound.
+    // Selecting never rebuilds the rig. Same token rules as a graph edit.
+    bool requestEditorScene(std::uint32_t index, NativeEditToken expected);
     // Module types offered by the add menu, in menu order.
     static std::vector<EditorModuleType> editorModuleTypes();
     // Non-RT: sets one module parameter in physical units. Prepared rigs post a

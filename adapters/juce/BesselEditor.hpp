@@ -25,6 +25,7 @@ class BesselEditor final : public juce::AudioProcessorEditor, private juce::Time
     bool keyPressed(const juce::KeyPress &) override;
     // Steps back or forward through this session's rig edits.
     bool requestUndo(bool redo);
+    bool requestScene(std::uint32_t index); // One of the editorSceneCount Scenes.
     // Toggles the module's own bypass. False when it has none or the rig is busy.
     bool toggleBypass(const std::string &instanceId);
     // Puts another module type in this module's cell and place in the chain.
@@ -95,6 +96,7 @@ class BesselEditor final : public juce::AudioProcessorEditor, private juce::Time
     bool dragging_{};
     juce::TextButton swapPrev_{"< Move"}, swapNext_{"Move >"};
     juce::TextButton undo_{"Undo"}, redo_{"Redo"};
+    std::array<juce::TextButton, editorSceneCount> scenes_;
     // Tuner overlay: shown while the Tuner button is on.
     static constexpr double tunerInTuneCents = 3.0;
     std::optional<TunerReading> tunerReading_;

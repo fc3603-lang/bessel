@@ -151,6 +151,16 @@ BesselEditor::BesselEditor(BesselProcessor &processor)
     redo_.setComponentID("redo");
     undo_.setTooltip("Undo the last change to the signal routing (Cmd/Ctrl+Z)");
     redo_.setTooltip("Redo the change that was undone (Shift+Cmd/Ctrl+Z)");
+    for (std::size_t i = 0; i < scenes_.size(); ++i) {
+        auto &button = scenes_[i];
+        button.setButtonText(juce::String(static_cast<int>(i) + 1));
+        button.setComponentID("scene" + juce::String(static_cast<int>(i) + 1));
+        button.setTooltip("Scene " + juce::String(static_cast<int>(i) + 1) +
+                          ": its own setting of every switch and knob. Changes belong to the Scene they are made in.");
+        button.setColour(juce::TextButton::buttonOnColourId, accent);
+        button.onClick = [this, i] { requestScene(static_cast<std::uint32_t>(i)); };
+        addAndMakeVisible(button);
+    }
     undo_.onClick = [this] { requestUndo(false); };
     redo_.onClick = [this] { requestUndo(true); };
     swapPrev_.onClick = [this] { swapSelected(-1); };
@@ -789,6 +799,12 @@ bool BesselEditor::requestReplaceModule(const std::string &id, const std::string
                                         const std::string &assetPath) {
     return requestGraphEdit({EditorGraphEdit::Kind::replace, id, {}, -1, typeId, assetPath});
 }
+bool BesselEditor::requestScene(std::uint32_t index) {
+    const auto current = processor_.readEditorState();
+    const bool accepted = current.editToken && processor_.requestEditorScene(index, *current.editToken);
+    refreshFromProcessor();
+    return accepted;
+}
 bool BesselEditor::requestUndo(bool redo) {
     bool accepted = false;
     const auto token = processor_.readEditorState().editToken;
@@ -1022,6 +1038,10 @@ void BesselEditor::refreshFromProcessor() {
     const bool junctionSelected = selected && !shownNode(selected_);
     const bool canEdit = canSelect && state_.editToken && (index >= 0 || junctionSelected);
     const bool canStep = canSelect && state_.editToken.has_value();
+    for (std::size_t i = 0; i < scenes_.size(); ++i) {
+        scenes_[i].setEnabled(canStep);
+        scenes_[i].setToggleState(state_.scene == static_cast<std::int32_t>(i), juce::dontSendNotification);
+    }
     undo_.setEnabled(canStep && state_.canUndo);
     redo_.setEnabled(canStep && state_.canRedo);
     swapPrev_.setVisible(showChain && state_.nodes.size() > 1);
@@ -1119,6 +1139,8 @@ void BesselEditor::resized() {
     // Under the file buttons for AMP / CAB, in their place otherwise.
     bounds(bypass_, 757, ampFile_.isVisible() || cabFile_.isVisible() ? 626 : 590, 110, 28);
     bounds(removeModule_, 899, 590, 77, 28);
+    for (std::size_t i = 0; i < scenes_.size(); ++i)
+        bounds(scenes_[i], 520 + static_cast<int>(i) * 44, 178, 40, 26);
     bounds(undo_, 440, 22, 56, 32);
     bounds(redo_, 502, 22, 56, 32);
     bounds(swapPrev_, 757, 540, 106, 26);
@@ -1166,10 +1188,11 @@ void BesselEditor::paint(juce::Graphics &g) {
     const bool waiting = !state_.supportedGain && (state_.pending || state_.assetLoading) &&
                          !state_.connections.empty();
     text("SIGNAL ROUTING", 24, 181, 190, 20, 10, true);
-    text(state_.supportedGain ? "Click empty cell: add  |  double-click: bypass  |  right-click: menu  |  drag: move or swap  |  signal runs left to right"
-         : waiting ? "Waiting for audio from the host: start playback or select this track to finish loading"
+    text(state_.supportedGain ? "Click: add  |  double-click: bypass  |  right-click: menu  |  drag: move"
+         : waiting ? "Waiting for audio from the host to finish loading"
                    : "Rig controls unavailable while loading or unsupported",
-         150, 181, 545, 20, 10);
+         150, 181, 310, 20, 10);
+    text("SCENE", 470, 181, 46, 20, 10, true);
     // Four rows are spatial cells, never simulated physical input/output buses.
     // A cell's position never implies a connection: wires come from the rig.
     for (std::int32_t slot = 0; slot < 32; ++slot) {

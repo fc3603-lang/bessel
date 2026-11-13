@@ -104,7 +104,10 @@ struct RigView {
     std::vector<EditorJunction> junctions;
     std::string inputId, outputId;
 };
-RigView inspectRig(const RigPreset &preset, const ControlDocument &controls, BusLayout layout) {
+// scene: the Scene whose values are current; null means the document's default.
+RigView inspectRig(const RigPreset &preset, const ControlDocument &controls, BusLayout layout,
+                   const std::string *scene = nullptr) {
+    const auto &sceneId = scene ? *scene : controls.defaultScene;
     RigView result;
     const NodeSpec *input = nullptr, *output = nullptr, *gain = nullptr;
     for (const auto &node : preset.graph.nodes) {
@@ -151,6 +154,12 @@ RigView inspectRig(const RigPreset &preset, const ControlDocument &controls, Bus
             for (const auto &base : controls.baseValues)
                 if (base.address.instanceId == id && base.address.parameterId == definition.id)
                     value = base.value;
+            // The current Scene's own value, where it has one, is what sounds.
+            for (const auto &candidate : controls.scenes)
+                if (candidate.id == sceneId)
+                    for (const auto &own : candidate.values)
+                        if (own.address.instanceId == id && own.address.parameterId == definition.id)
+                            value = own.value;
             std::int32_t hostSlot = -1;
             for (const auto &slot : controls.hostSlots)
                 if (slot.occupied && slot.targetValid && slot.slot != 0 && slot.slot < hostSlotCount &&
@@ -211,9 +220,57 @@ RigView inspectRig(const RigPreset &preset, const ControlDocument &controls, Bus
     result.supported = true;
     return result;
 }
+// The editor's Scenes: none at all, or exactly editorSceneCount of them named
+// sceneId(0..), each holding a value for every editable parameter.
+std::string sceneId(std::size_t index) { return "scene" + std::to_string(index + 1); }
 bool nativeControls(const ControlDocument &controls) {
-    return controls.scenes.empty() && controls.macros.empty() && controls.stomps.empty() &&
-           controls.defaultScene.empty();
+    if (!controls.macros.empty() || !controls.stomps.empty()) return false;
+    if (controls.scenes.empty()) return controls.defaultScene.empty();
+    if (controls.scenes.size() != editorSceneCount) return false;
+    bool defaulted = false;
+    for (std::size_t i = 0; i < editorSceneCount; ++i) {
+        if (controls.scenes[i].id != sceneId(i) || !controls.scenes[i].bindings.empty()) return false;
+        defaulted |= controls.defaultScene == controls.scenes[i].id;
+    }
+    return defaulted;
+}
+// Keeps every Scene complete after a rig edit: values of modules that are gone
+// are dropped, and a parameter no Scene knows yet starts in each of them from
+// its base (else default) value. A document without Scenes is left alone.
+void completeScenes(RigPreset &preset) {
+    for (auto &scene : preset.controls.scenes) {
+        std::vector<ParameterValue> values;
+        for (const auto &node : preset.graph.nodes)
+            for (const auto &definition : editableParameters(node)) {
+                const ParameterAddress address{node.instanceId, definition.id};
+                float value = definition.defaultValue;
+                if (node.typeId == "utility.gain" && definition.id == "gain") value = node.gain;
+                if (node.typeId == "utility.merge") value = node.mixGains[definition.id == "level_a" ? 0 : 1];
+                for (const auto &base : preset.controls.baseValues)
+                    if (base.address == address) value = base.value;
+                for (const auto &own : scene.values)
+                    if (own.address == address) value = own.value;
+                values.push_back({address, value});
+            }
+        scene.values = std::move(values);
+    }
+}
+// A saved frame as a plain preset that opens in the Scene it was left in.
+RigPreset currentPreset(const RigPreset &committed, const ControlFrame &frame) {
+    auto preset = makePresetForSave(committed, frame);
+    if (!frame.state.sceneId.empty()) preset.controls.defaultScene = frame.state.sceneId;
+    return preset;
+}
+// Unprepared edits: a value belongs to the current Scene when it has one there.
+void storeValue(ControlDocument &controls, const ParameterAddress &address, float value) {
+    for (auto &scene : controls.scenes)
+        if (scene.id == controls.defaultScene)
+            for (auto &own : scene.values)
+                if (own.address == address) { own.value = value; return; }
+    const auto existing = std::find_if(controls.baseValues.begin(), controls.baseValues.end(),
+        [&](const ParameterValue &v) { return v.address == address; });
+    if (existing != controls.baseValues.end()) existing->value = value;
+    else controls.baseValues.push_back({address, value});
 }
 std::optional<BusLayout> nativeLayout(const RigPreset &preset) {
     BusLayout layout;
@@ -495,6 +552,7 @@ struct BesselProcessor::Impl {
     std::vector<ControlCommand> parameterBacklog; // manual, bindHost or releaseHost, in order.
     // Mapping changes handed to the engine that no audio block has run yet.
     std::vector<ControlCommand> inFlight;
+    std::optional<std::string> wantedScene; // Asked for while Scenes were being turned on.
     std::int32_t gestureSlot{-1}; // Message thread only: the host gesture left open.
     std::uint64_t controlSequence{};
     // Caller holds mutex. Posts as much of the backlog as the engine accepts.
@@ -532,7 +590,7 @@ struct BesselProcessor::Impl {
     // reads, pure graph commands); publication then linearizes under mutex.
     // Rig edits of this editor session, as complete presets. An entry is the
     // rig as it was before an edit; undoing publishes it through the same job.
-    enum class History { record, undo, redo };
+    enum class History { record, undo, redo, none }; // none: not a step (turning Scenes on).
     static constexpr std::size_t historyLimit = 32;
     std::vector<RigPreset> undoStack, redoStack;
     History nextHistory{History::record};
@@ -547,6 +605,7 @@ struct BesselProcessor::Impl {
     }
     // Caller holds mutex; the job that moved through history succeeded or not.
     void settleHistory(History kind, RigPreset before, bool succeeded) {
+        if (kind == History::none) return;
         auto &taken = kind == History::undo ? undoStack : redoStack;
         if (kind != History::record && !taken.empty()) taken.pop_back(); // Used, or unusable.
         if (!succeeded) return;
@@ -561,6 +620,10 @@ struct BesselProcessor::Impl {
         if (assetWorker.joinable()) assetWorker.join();
         const auto history = std::exchange(nextHistory, History::record);
         auto before = historyPoint();
+        // Scenes are never dropped by an edit (an older history entry has
+        // none): the candidate keeps the current ones, completed for its modules.
+        auto scenes = before.controls.scenes;
+        auto defaultScene = before.controls.defaultScene;
         const auto epoch = assetEpoch.fetch_add(1) + 1;
         assetLoading.store(loadsAssets);
         editorBusy.store(true); editorJob = EditorJob::assets;
@@ -586,10 +649,16 @@ struct BesselProcessor::Impl {
         };
         try {
             assetWorker = std::thread([this, epoch, buses, finish, history, before = std::move(before),
-                                       candidate = std::move(candidate),
+                                       candidate = std::move(candidate), scenes = std::move(scenes),
+                                       defaultScene = std::move(defaultScene),
                                        prepare = std::move(prepare)]() mutable {
                 try {
                     prepare(candidate);
+                    if (candidate.controls.scenes.empty() && !scenes.empty()) {
+                        candidate.controls.scenes = std::move(scenes);
+                        candidate.controls.defaultScene = std::move(defaultScene);
+                    }
+                    completeScenes(candidate);
                     std::sort(candidate.assets.begin(), candidate.assets.end(),
                               [](const AssetReference &a, const AssetReference &b) {
                                   return a.nodeId < b.nodeId;
@@ -753,14 +822,14 @@ struct BesselProcessor::Impl {
                 slot->normalizedValue != normalized ||
                 std::abs(gain->effectiveValue - (normalized * 32.f - 16.f)) > .0001f)
                 return fail("editor.busy", "Wait for the requested Gain to apply before saving");
-            captured.preset = makePresetForSave(frame->committed, frame->applied);
+            captured.preset = currentPreset(frame->committed, frame->applied);
             captured.token.prepared = true;
             captured.token.ticket = applied.ticket;
             captured.token.generation = frame->applied.generation;
             captured.token.controlRevision = frame->applied.controlRevision;
         } else {
             if (const auto *daw = std::get_if<DawState>(&configured.core))
-                captured.preset = makePresetForSave(daw->committed, daw->applied);
+                captured.preset = currentPreset(daw->committed, daw->applied);
             else captured.preset = std::get<RigPreset>(configured.core);
             for (auto &slot : captured.preset.controls.hostSlots)
                 if (slot.occupied && slot.slot < hostSlotCount)
@@ -1452,7 +1521,32 @@ EditorState BesselProcessor::readEditorState() const {
                        : applied ? applied->committed : presetOf(x.configured);
     const auto &controls = awaiting ? controlsOf(*x.awaited)
                          : applied ? applied->applied.document : preset.controls;
-    auto serial = inspectRig(preset, controls, layoutOf(getBusesLayout()));
+    // The Scene in force: the applied one, else the one a saved frame was left in.
+    const std::string *scene = nullptr;
+    if (awaiting) { if (const auto *daw = std::get_if<DawState>(&x.awaited->core)) scene = &daw->applied.state.sceneId; }
+    else if (applied) scene = &applied->applied.state.sceneId;
+    else if (const auto *daw = std::get_if<DawState>(&x.configured.core)) scene = &daw->applied.state.sceneId;
+    auto serial = inspectRig(preset, controls, layoutOf(getBusesLayout()), scene);
+    state.scenesEnabled = !controls.scenes.empty();
+    for (std::size_t i = 0; i < controls.scenes.size(); ++i)
+        if (controls.scenes[i].id == (scene ? *scene : controls.defaultScene))
+            state.scene = static_cast<std::int32_t>(i);
+    // Scenes exist but none is selected (they were just turned on), or the
+    // one asked for when turning them on is not in force yet: select it, once.
+    if (applied && !awaiting && state.scenesEnabled && !x.graphPending()) {
+        if (x.wantedScene && *x.wantedScene == applied->applied.state.sceneId) x.wantedScene.reset();
+        const auto wanted = x.wantedScene ? *x.wantedScene
+            : applied->applied.state.sceneId.empty() ? controls.defaultScene : std::string{};
+        const auto selects = [](const ControlCommand &c) { return c.kind == ControlCommandKind::scene; };
+        if (!wanted.empty() && std::none_of(x.parameterBacklog.begin(), x.parameterBacklog.end(), selects) &&
+            std::none_of(x.inFlight.begin(), x.inFlight.end(), selects)) {
+            ControlCommand select;
+            select.kind = ControlCommandKind::scene;
+            select.id = wanted;
+            x.parameterBacklog.push_back(std::move(select));
+            x.flushParameters();
+        }
+    }
     state.rigName = preset.graph.rigId;
     state.ampPath = serial.ampPath;
     state.cabPath = serial.cabPath;
@@ -1787,7 +1881,10 @@ struct BesselProcessor::ParameterLookup {
         auto applied = x.engine ? x.engine->readDawState() : std::nullopt;
         const auto &preset = applied ? applied->committed : presetOf(x.configured);
         const auto &controls = applied ? applied->applied.document : controlsOf(x.configured);
-        const auto view = inspectRig(preset, controls, layoutOf(p.getBusesLayout()));
+        const std::string *scene = nullptr;
+        if (applied) scene = &applied->applied.state.sceneId;
+        else if (const auto *daw = std::get_if<DawState>(&x.configured.core)) scene = &daw->applied.state.sceneId;
+        const auto view = inspectRig(preset, controls, layoutOf(p.getBusesLayout()), scene);
         if (!view.supported) return {};
         const auto node = std::find_if(preset.graph.nodes.begin(), preset.graph.nodes.end(),
             [&](const NodeSpec &n) { return n.instanceId == instanceId; });
@@ -1882,12 +1979,8 @@ bool BesselProcessor::requestEditorParameter(const std::string &instanceId,
     // Unprepared: the configured document is the sound. A restored project
     // frame is first folded into a plain preset so the edit has one home.
     if (const auto *daw = std::get_if<DawState>(&x.configured.core))
-        x.configured.core = makePresetForSave(daw->committed, daw->applied);
-    auto &values = std::get<RigPreset>(x.configured.core).controls.baseValues;
-    const auto existing = std::find_if(values.begin(), values.end(),
-        [&](const ParameterValue &v) { return v.address == address; });
-    if (existing != values.end()) existing->value = value;
-    else values.push_back({address, value});
+        x.configured.core = currentPreset(daw->committed, daw->applied);
+    storeValue(std::get<RigPreset>(x.configured.core).controls, address, value);
     x.custom = true;
     return true;
 }
@@ -1929,7 +2022,7 @@ bool BesselProcessor::requestEditorAutomation(const std::string &instanceId,
         return true;
     }
     if (const auto *daw = std::get_if<DawState>(&x.configured.core))
-        x.configured.core = makePresetForSave(daw->committed, daw->applied);
+        x.configured.core = currentPreset(daw->committed, daw->applied);
     auto &controls = std::get<RigPreset>(x.configured.core).controls;
     if (assign) {
         controls.hostSlots.push_back({slot, address, normalized, true, true});
@@ -1938,10 +2031,7 @@ bool BesselProcessor::requestEditorAutomation(const std::string &instanceId,
         x.consumed[slot] = static_cast<std::uint32_t>(before >> 32);
     } else {
         std::erase_if(controls.hostSlots, [&](const HostSlot &s) { return s.slot == slot; });
-        const auto existing = std::find_if(controls.baseValues.begin(), controls.baseValues.end(),
-            [&](const ParameterValue &v) { return v.address == address; });
-        if (existing != controls.baseValues.end()) existing->value = target->value;
-        else controls.baseValues.push_back({address, target->value});
+        storeValue(controls, address, target->value);
     }
     x.custom = true;
     return true;
@@ -1964,6 +2054,51 @@ void BesselProcessor::editorParameterGesture(const std::string &instanceId,
     if (slot < 0) return;
     x.gestureSlot = slot;
     x.parameters[static_cast<std::size_t>(slot)]->beginChangeGesture();
+}
+bool BesselProcessor::requestEditorScene(std::uint32_t index, NativeEditToken expected) {
+    const auto shown = readEditorState();
+    auto &x = *impl_;
+    std::unique_lock lifecycle(x.assetLifecycle, std::try_to_lock);
+    if (!lifecycle.owns_lock()) return false;
+    std::unique_lock lock(x.mutex, std::try_to_lock);
+    if (!lock.owns_lock() || x.editorBusy.load() || index >= editorSceneCount) return false;
+    const auto buses = layoutOf(getBusesLayout());
+    auto applied = x.engine ? x.engine->readDawState() : std::nullopt;
+    const auto &preset = applied ? applied->committed : presetOf(x.configured);
+    const auto &controls = applied ? applied->applied.document : controlsOf(x.configured);
+    if (x.graphPending() || !inspectRig(preset, controls, buses).supported ||
+        expected != x.editToken()) return false;
+    const auto id = sceneId(index);
+    if (controls.scenes.empty()) {
+        // First use: every Scene starts as a copy of the sound as it is now.
+        // This rebuilds the control program once; selecting never does.
+        if (index == 0) return true;
+        x.wantedScene = id;
+        x.nextHistory = Impl::History::none;
+        return x.startGraphJob(buses, shown, x.historyPoint(), shown.ampPath, shown.cabPath, false,
+            [](RigPreset &candidate) {
+                candidate.controls.scenes.clear();
+                for (std::size_t i = 0; i < editorSceneCount; ++i)
+                    candidate.controls.scenes.push_back({sceneId(i), {}, {}});
+                candidate.controls.defaultScene = sceneId(0);
+            });
+    }
+    if (x.engine) {
+        if (applied->applied.state.sceneId == id && !x.wantedScene) return true;
+        x.wantedScene = id;
+        std::erase_if(x.parameterBacklog, [](const ControlCommand &c) { return c.kind == ControlCommandKind::scene; });
+        ControlCommand select;
+        select.kind = ControlCommandKind::scene;
+        select.id = id;
+        x.parameterBacklog.push_back(std::move(select));
+        x.flushParameters();
+        return true;
+    }
+    if (const auto *daw = std::get_if<DawState>(&x.configured.core))
+        x.configured.core = currentPreset(daw->committed, daw->applied);
+    std::get<RigPreset>(x.configured.core).controls.defaultScene = id;
+    x.custom = true;
+    return true;
 }
 bool BesselProcessor::requestEditorUndo(bool redo, NativeEditToken expected) {
     const auto shown = readEditorState();
