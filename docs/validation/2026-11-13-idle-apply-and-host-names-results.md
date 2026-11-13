@@ -59,3 +59,7 @@ Logic 中“添加模块就会卡死”，底部显示 “Applying rig - Gain ed
 core-debug／asan／tsan 各 31/31；desktop-amp-debug／asan／tsan 各 46/46；desktop-macos-debug 42/42。desktop-amp-release 42/43：`core_stress` 的 `control_lifecycle_test.cpp:191` 偶发失败一次，单独重跑两次为一败一过——这是此前已定位、修复尚在未合并分支 `claude/focused-feistel-31790f` 上的既有竞争，与本次改动无关。AU 探针 PASS，`auval -v aufx Bssl Hnkl` SUCCEEDED，已覆盖安装到用户授权的组件目录。
 
 第一轮矩阵里 `juce_processor_meter_snapshot_coherent_during_audio` 在四个桌面配置失败：重构 `render` 时电平表发布对象被临时构造并立即析构，在处理前就发布了数值。已修正后重跑为上述结果。
+
+## 本人在 Logic 中的确认（2026-11-13）
+
+安装 `a598c57` 的 AU 后，本人回复“不卡了”：添加模块不再停在 “Applying rig”。这只确认了卡住的现象消失；宿主参数名在 Logic 中的显示、空闲应用与音频恢复重合的瞬间仍未验证。
