@@ -25,6 +25,13 @@ bool isInfrastructureNode(const NodeSpec &);
 // and join, but never placed on the grid.
 bool isJunctionNode(const NodeSpec &);
 
+// A module kept off the grid (layoutSlot == offGridSlot): part of the signal
+// path and of signalOrder(), with parameters like any module, but it takes no
+// cell, is never moved by the layout and ends a serial run. The editor shows
+// such modules its own way (the input and output level trims).
+inline constexpr std::int32_t offGridSlot = -2;
+bool isOffGridNode(const NodeSpec &);
+
 // Grid slot of every placeable node. Stored slots are used when they are all
 // distinct, in range and not the legacy all-zero layout; otherwise every node
 // is placed in signal order. Presentation only: never determines signal order.

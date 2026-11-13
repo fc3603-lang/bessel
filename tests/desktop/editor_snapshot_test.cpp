@@ -47,9 +47,13 @@ BESSEL_TEST(editor_snapshot_writes_review_images, "editor_snapshot") {
     CHECK(p.requestEditorAssets({}, ir.getFile().getFullPathName().toStdString())); wait(p);
     save(editor, directory, "2-gain-cab");
     using Kind = EditorGraphEdit::Kind;
-    CHECK(editor.requestGraphEdit({Kind::swap, "g", "cab", -1, {}, {}})); wait(p);
-    save(editor, directory, "3-swapped");
-    CHECK(editor.requestGraphEdit({Kind::place, "g", {}, 13, {}, {}})); wait(p);
+    CHECK(editor.requestAddModule(5, "drive.overdrive")); wait(p);
+    CHECK(editor.requestGraphEdit({Kind::swap, "drive", "cab", -1, {}, {}})); wait(p);
+    editor.refreshFromProcessor();
+    for (auto *child : editor.getChildren())
+        if (child->getComponentID() == "module:drive") dynamic_cast<juce::Button *>(child)->onClick();
+    save(editor, directory, "3-swapped"); // Drive selected: its model selector shows.
+    CHECK(editor.requestGraphEdit({Kind::place, "drive", {}, 13, {}, {}})); wait(p);
     save(editor, directory, "4-moved-to-row-b");
     editor.setSize(600, 600);
     save(editor, directory, "5-minimum-window");

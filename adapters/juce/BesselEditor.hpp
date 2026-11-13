@@ -60,6 +60,8 @@ class BesselEditor final : public juce::AudioProcessorEditor, private juce::Time
     };
     void timerCallback() override { refreshFromProcessor(); }
     void selectModule(const std::string &instanceId);
+    void selectOutputLevel(); // Adds the output level to the rig on first use.
+    std::string pendingSelect_;
     ModuleButton &moduleButton(const std::string &instanceId);
     const EditorNode *shownNode(std::string_view instanceId) const;
     // The module, or the Merge standing in as one, shown in the inspector.
@@ -115,6 +117,12 @@ class BesselEditor final : public juce::AudioProcessorEditor, private juce::Time
     // The drawn connection that passes through an empty cell, if any.
     const Connection *wireThrough(std::int32_t slot) const;
     void showModuleMenu(const std::string &instanceId);
+    void showReplaceMenu(const std::string &instanceId);
+    // Replaces a module and keeps its cell selected (the replacement has a new identity).
+    bool replaceAndSelect(const std::string &instanceId, const std::string &typeId, const std::string &file);
+    std::int32_t pendingSlot_{-1};
+    juce::ComboBox model_;              // Model of the selected module, for families that have several.
+    std::vector<std::string> modelTypes_;
     // Calls then with a chosen file, or at once with "" for types that need none.
     void withModuleFile(const EditorModuleType &, std::function<void(std::string)> then);
     juce::TextButton setup_{"Global Setup"}, tap_{"Tap"}, tuner_{"Tuner"}, midi_{"MIDI"},

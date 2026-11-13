@@ -7,6 +7,8 @@ using namespace bessel::test;
 [[maybe_unused]] const int idleApplyOff =
     (bessel::desktop::BesselProcessor::idleApplyMilliseconds.store(-1), 0);
 namespace {
+// The level knob works in decibels; the rig and the host parameter in linear gain.
+double dB(double linear) { return 20 * std::log10(linear); }
 juce::Slider *findGain(juce::Component &root) {
     if (root.getComponentID() == "gain") return dynamic_cast<juce::Slider *>(&root);
     for (auto *child : root.getChildren())
@@ -29,7 +31,7 @@ BESSEL_TEST(editor_controls_real_audio_and_reopens, "editor") {
     CHECK(editor);
     auto *gain = findGain(*editor);
     CHECK(gain);
-    gain->setValue(2, juce::sendNotificationSync);
+    gain->setValue(dB(2), juce::sendNotificationSync);
     juce::AudioBuffer<float> audio(2, 128);
     tick(p, audio);
     tick(p, audio);
@@ -39,7 +41,7 @@ BESSEL_TEST(editor_controls_real_audio_and_reopens, "editor") {
     CHECK_NEAR(audio.getSample(0, 127), .5f, 1e-6);
     editor.reset(p.createEditor());
     CHECK(editor);
-    CHECK_NEAR(findGain(*editor)->getValue(), 2, 1e-6);
+    CHECK_NEAR(findGain(*editor)->getValue(), dB(2), 1e-5);
 }
 
 #include "BesselEditor.hpp"
@@ -76,19 +78,19 @@ BESSEL_TEST(editor_host_refresh_gestures_meters_and_restore, "editor") {
     parameter->setValueNotifyingHost(.5625f); // host asks for 2 x
     const auto writes = events.values;
     editor.refreshFromProcessor();
-    CHECK_NEAR(findGain(editor)->getValue(), 2, 1e-6);
+    CHECK_NEAR(findGain(editor)->getValue(), dB(2), 1e-5);
     CHECK(events.values == writes); // UI refresh must never echo host automation
-    findGain(editor)->setValue(-2, juce::sendNotificationSync);
+    findGain(editor)->setValue(dB(4), juce::sendNotificationSync);
     CHECK(events.begins == 1);
     CHECK(events.ends == 1);
     p.prepareToPlay(48000, 128);
     juce::AudioBuffer<float> audio(2, 128);
     tick(p, audio); tick(p, audio);
-    CHECK_NEAR(audio.getSample(1, 127), -.5f, 1e-6);
+    CHECK_NEAR(audio.getSample(1, 127), 1, 1e-5);
     editor.refreshFromProcessor();
-    CHECK(label(editor, "gainState").getText().contains("Applied -2.000 x"));
+    CHECK(label(editor, "gainState").getText().contains("Applied 12.0 dB"));
     CHECK(label(editor, "inputMeter").getText().contains("-12.0 dBFS"));
-    CHECK(label(editor, "outputMeter").getText().contains("-6.0 dBFS"));
+    CHECK(label(editor, "outputMeter").getText().contains("0.0 dBFS"));
     std::this_thread::sleep_for(std::chrono::milliseconds(320));
     editor.refreshFromProcessor();
     CHECK(label(editor, "inputMeter").getText().contains("No audio callback"));
@@ -99,8 +101,8 @@ BESSEL_TEST(editor_host_refresh_gestures_meters_and_restore, "editor") {
     restored.prepareToPlay(48000, 128);
     BesselEditor restoredEditor(restored);
     tick(restored, audio);
-    CHECK_NEAR(audio.getSample(0, 127), -.5f, 1e-6);
-    CHECK_NEAR(findGain(restoredEditor)->getValue(), -2, 1e-6);
+    CHECK_NEAR(audio.getSample(0, 127), 1, 1e-5);
+    CHECK_NEAR(findGain(restoredEditor)->getValue(), dB(4), 1e-5);
     for (auto size : {600, 1000}) {
         restoredEditor.setSize(size, 760);
         auto *gain = findGain(restoredEditor);
@@ -128,7 +130,7 @@ BESSEL_TEST(editor_unsupported_rig_or_host_binding_cannot_control_wrong_target, 
         BesselEditor editor(p);
         CHECK(!findGain(editor)->isEnabled());
         auto previous = p.getParameters()[0]->getValue();
-        findGain(editor)->setValue(3, juce::sendNotificationSync);
+        findGain(editor)->setValue(dB(3), juce::sendNotificationSync);
         CHECK_NEAR(p.getParameters()[0]->getValue(), previous, 1e-7);
         p.prepareToPlay(48000, 128);
         juce::AudioBuffer<float> audio(2, 128);
@@ -161,7 +163,7 @@ BESSEL_TEST(editor_extra_module_rig_is_editable_and_gain_controls_its_own_target
     const auto shown = p.readEditorState();
     CHECK(shown.nodes.size() == 2 && shown.nodes[1].instanceId == "h");
     CHECK(findComponent(editor, "module:h") != nullptr);
-    findGain(editor)->setValue(3, juce::sendNotificationSync);
+    findGain(editor)->setValue(dB(3), juce::sendNotificationSync);
     CHECK_NEAR(p.getParameters()[0]->getValue(), (3 + 16) / 32.f, 1e-6);
     p.prepareToPlay(48000, 128);
     juce::AudioBuffer<float> audio(2, 128);
@@ -207,7 +209,7 @@ BESSEL_TEST(editor_pending_rig_restore_pauses_gain_without_corrupting_host_value
     CHECK(label(editor, "gainState").getText().contains("Applying rig"));
     CHECK(!findGain(editor)->isEnabled());
     const auto restoredValue = p.getParameters()[0]->getValue();
-    findGain(editor)->setValue(3, juce::sendNotificationSync);
+    findGain(editor)->setValue(dB(3), juce::sendNotificationSync);
     CHECK_NEAR(p.getParameters()[0]->getValue(), restoredValue, 1e-7);
 }
 
@@ -365,7 +367,7 @@ BESSEL_TEST(editor_module_inspector_defaults_to_real_gain_and_keeps_add_actions,
     CHECK(!moduleButton(editor, "moduleAmp").isVisible());
     CHECK(!moduleButton(editor, "moduleCab").isVisible());
     CHECK(label(editor, "moduleInspectorTitle").isVisible());
-    CHECK(label(editor, "moduleInspectorTitle").getText().containsIgnoreCase("Gain"));
+    CHECK(label(editor, "moduleInspectorTitle").getText().containsIgnoreCase("Input Level"));
     CHECK(findGain(editor)->isVisible());
     CHECK(!label(editor, "ampFile").isVisible());
     CHECK(!label(editor, "cabFile").isVisible());
@@ -377,7 +379,7 @@ BESSEL_TEST(editor_module_inspector_defaults_to_real_gain_and_keeps_add_actions,
     InspectorParameterEvents events(*processor.getParameters()[0]);
     const auto before = events.counts();
     activateEditorButton(gain);
-    CHECK(label(editor, "moduleInspectorTitle").getText().containsIgnoreCase("Gain"));
+    CHECK(label(editor, "moduleInspectorTitle").getText().containsIgnoreCase("Input Level"));
     CHECK(events.counts() == before);
     CHECK(!processor.readEditorState().editorBusy && !processor.readEditorState().pending);
 }
@@ -407,7 +409,7 @@ BESSEL_TEST(editor_module_cab_selection_reopen_and_removal_preserve_real_gain_au
     BesselProcessor processor;
     processor.prepareToPlay(48000, 128);
     auto editor = std::make_unique<BesselEditor>(processor);
-    findGain(*editor)->setValue(2, juce::sendNotificationSync);
+    findGain(*editor)->setValue(dB(2), juce::sendNotificationSync);
     juce::AudioBuffer<float> audio(2, 128);
     settleInspectorAudio(processor, audio, .5f);
     InspectorParameterEvents events(*processor.getParameters()[0]);
@@ -446,7 +448,7 @@ BESSEL_TEST(editor_module_cab_selection_reopen_and_removal_preserve_real_gain_au
     editor.reset();
     settleInspectorAudio(processor, audio, .25f);
     editor = std::make_unique<BesselEditor>(processor);
-    CHECK(label(*editor, "moduleInspectorTitle").getText().containsIgnoreCase("Gain"));
+    CHECK(label(*editor, "moduleInspectorTitle").getText().containsIgnoreCase("Input Level"));
     CHECK(moduleButton(*editor, "moduleCab").isVisible());
     CHECK(inspectorGeneration(processor) == generation && events.counts() == selectionEvents);
     activateEditorButton(moduleButton(*editor, "moduleCab"));
@@ -456,11 +458,11 @@ BESSEL_TEST(editor_module_cab_selection_reopen_and_removal_preserve_real_gain_au
     editor->refreshFromProcessor();
     CHECK(processor.readEditorState().cabPath.empty());
     CHECK(!moduleButton(*editor, "moduleCab").isVisible());
-    CHECK(label(*editor, "moduleInspectorTitle").getText().containsIgnoreCase("Gain"));
+    CHECK(label(*editor, "moduleInspectorTitle").getText().containsIgnoreCase("Input Level"));
     CHECK(findGain(*editor)->isVisible());
     CHECK(!assetButton(*editor, "removeCab").isVisible());
     CHECK(assetButton(*editor, "selectCab").isVisible() && assetButton(*editor, "selectCab").isEnabled());
-    CHECK_NEAR(findGain(*editor)->getValue(), 2, 1e-6);
+    CHECK_NEAR(findGain(*editor)->getValue(), dB(2), 1e-5);
 }
 
 BESSEL_TEST(editor_module_inspector_external_graph_cannot_keep_a_stale_editable_cab, "editor") {
@@ -573,6 +575,6 @@ BESSEL_TEST(editor_module_amp_and_cab_details_use_their_own_assets, "editor") {
     CHECK(processor.readEditorState().cabPath == BESSEL_USER_IR_FIXTURE_PATH);
     CHECK(!moduleButton(editor, "moduleAmp").isVisible());
     CHECK(moduleButton(editor, "moduleCab").isVisible());
-    CHECK(label(editor, "moduleInspectorTitle").getText().containsIgnoreCase("Gain"));
+    CHECK(label(editor, "moduleInspectorTitle").getText().containsIgnoreCase("Input Level"));
 }
 #endif

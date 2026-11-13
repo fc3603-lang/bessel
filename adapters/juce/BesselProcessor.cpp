@@ -75,6 +75,78 @@ RigPreset builtin(BusLayout layout) {
     p.controls.hostSlots = {{0, {"g", "gain"}, .53125f}};
     return p;
 }
+// The two level trims are modules of the rig that the editor shows inside the
+// IN and OUT markers instead of on the grid.
+bool isLevelNode(const NodeSpec &node) {
+    return node.typeId == "utility.gain" &&
+           (node.instanceId == inputLevelId || node.instanceId == outputLevelId);
+}
+void hideLevels(RigDocument &graph) {
+    for (auto &node : graph.nodes)
+        if (isLevelNode(node)) node.layoutSlot = offGridSlot;
+}
+// The input level belongs directly behind the main input. An older document
+// may hold it anywhere in a serial run (it used to be a grid module); the next
+// edit puts it first. Left alone when it is not a plain in-line module.
+void inputLevelFirst(RigDocument &graph) {
+    const NodeSpec *input = nullptr;
+    for (const auto &node : graph.nodes)
+        if (node.typeId == "utility.input" && node.interfaceChannel == 0) input = &node;
+    if (!input) return;
+    const Connection *fromInput = nullptr, *into = nullptr, *from = nullptr;
+    int inputs = 0, intos = 0, froms = 0;
+    for (const auto &wire : graph.connections) {
+        if (wire.kind != PortKind::audio) continue;
+        if (wire.sourceId == input->instanceId) { fromInput = &wire; ++inputs; }
+        if (wire.destinationId == inputLevelId) { into = &wire; ++intos; }
+        if (wire.sourceId == inputLevelId) { from = &wire; ++froms; }
+    }
+    if (inputs != 1 || intos != 1 || froms != 1 || into == fromInput) return;
+    const Connection bridged{into->sourceId, into->sourcePort, from->destinationId, from->destinationPort,
+                             PortKind::audio};
+    const Connection first{fromInput->sourceId, fromInput->sourcePort, inputLevelId, "in", PortKind::audio};
+    const Connection second{inputLevelId, "out", fromInput->destinationId, fromInput->destinationPort,
+                            PortKind::audio};
+    std::vector<Connection> wires;
+    for (const auto &wire : graph.connections) {
+        if (&wire == from) continue;
+        if (&wire == into) wires.push_back(bridged);
+        else if (&wire == fromInput) { wires.push_back(first); wires.push_back(second); }
+        else wires.push_back(wire);
+    }
+    graph.connections = std::move(wires);
+}
+bool hasNode(const RigDocument &graph, std::string_view id) {
+    return std::any_of(graph.nodes.begin(), graph.nodes.end(),
+                       [&](const NodeSpec &n) { return n.instanceId == id; });
+}
+// Adds the output level trim as the last module before the main output (ahead
+// of the bus adaptor, which works at the output width). No-op when present.
+void addOutputLevel(RigPreset &candidate, std::uint32_t channels) {
+    if (hasNode(candidate.graph, outputLevelId)) return;
+    const NodeSpec *output = nullptr;
+    for (const auto &node : candidate.graph.nodes)
+        if (node.typeId == "utility.output" && node.interfaceChannel == 0) output = &node;
+    if (!output) throw std::runtime_error("Rig has no main output");
+    const auto into = [&](const std::string &id) -> const Connection * {
+        for (const auto &wire : candidate.graph.connections)
+            if (wire.kind == PortKind::audio && wire.destinationId == id) return &wire;
+        return nullptr;
+    };
+    const auto *edge = into(output->instanceId);
+    if (edge)
+        for (const auto &node : candidate.graph.nodes)
+            if (node.instanceId == edge->sourceId && isInfrastructureNode(node)) {
+                edge = into(node.instanceId);
+                break;
+            }
+    if (!edge) throw std::runtime_error("Main output is not connected");
+    NodeSpec level{outputLevelId, "utility.gain", channels};
+    level.layoutSlot = offGridSlot;
+    auto inserted = insertNodeOnEdge(candidate, std::move(level), Connection{*edge});
+    if (!inserted) throw std::runtime_error("Output level could not be added");
+    candidate = std::move(*inserted.value);
+}
 bool isAmpType(const std::string &type) {
     return type == "amp.nam.lstm" || type == "amp.nam.wavenet";
 }
@@ -180,7 +252,9 @@ RigView inspectRig(const RigPreset &preset, const ControlDocument &controls, Bus
     for (auto &junction : result.junctions)
         for (const auto &node : preset.graph.nodes)
             if (node.instanceId == junction.instanceId) junction.parameters = parametersOf(node);
-    const auto layoutSlots = resolveLayout(preset.graph);
+    auto shownGraph = preset.graph;
+    hideLevels(shownGraph);
+    const auto layoutSlots = resolveLayout(shownGraph);
     for (const auto &id : signalOrder(preset.graph)) {
         const auto node = std::find_if(preset.graph.nodes.begin(), preset.graph.nodes.end(),
             [&](const NodeSpec &n) { return n.instanceId == id; });
@@ -624,6 +698,13 @@ struct BesselProcessor::Impl {
         // none): the candidate keeps the current ones, completed for its modules.
         auto scenes = before.controls.scenes;
         auto defaultScene = before.controls.defaultScene;
+        // Nor is the output level: stepping back to a rig from before it was
+        // added must not jump the volume.
+        const bool keepOutputLevel = hasNode(before.graph, outputLevelId);
+        std::vector<ParameterValue> outputLevelValues;
+        for (const auto &value : before.controls.baseValues)
+            if (value.address.instanceId == outputLevelId) outputLevelValues.push_back(value);
+        hideLevels(candidate.graph);
         const auto epoch = assetEpoch.fetch_add(1) + 1;
         assetLoading.store(loadsAssets);
         editorBusy.store(true); editorJob = EditorJob::assets;
@@ -650,10 +731,18 @@ struct BesselProcessor::Impl {
         try {
             assetWorker = std::thread([this, epoch, buses, finish, history, before = std::move(before),
                                        candidate = std::move(candidate), scenes = std::move(scenes),
+                                       keepOutputLevel, outputLevelValues = std::move(outputLevelValues),
                                        defaultScene = std::move(defaultScene),
                                        prepare = std::move(prepare)]() mutable {
                 try {
                     prepare(candidate);
+                    hideLevels(candidate.graph);
+                    inputLevelFirst(candidate.graph);
+                    if (keepOutputLevel && !hasNode(candidate.graph, outputLevelId)) {
+                        addOutputLevel(candidate, buses.mainInputs);
+                        for (auto &value : outputLevelValues)
+                            candidate.controls.baseValues.push_back(std::move(value));
+                    }
                     if (candidate.controls.scenes.empty() && !scenes.empty()) {
                         candidate.controls.scenes = std::move(scenes);
                         candidate.controls.defaultScene = std::move(defaultScene);
@@ -1686,13 +1775,25 @@ bool BesselProcessor::requestEditorGraphEdit(EditorGraphEdit edit, NativeEditTok
     if (!lock.owns_lock() || x.editorBusy.load()) return false;
     const auto buses = layoutOf(getBusesLayout());
     auto applied = x.engine ? x.engine->readDawState() : std::nullopt;
-    const auto &preset = applied ? applied->committed : presetOf(x.configured);
-    const auto &controls = applied ? applied->applied.document : preset.controls;
+    // Worked on with the level trims off the grid, whatever cell an older
+    // document gave them.
+    RigPreset tidy = applied ? applied->committed : presetOf(x.configured);
+    hideLevels(tidy.graph);
+    const RigPreset &preset = tidy;
+    const auto &controls = applied ? applied->applied.document : presetOf(x.configured).controls;
     // The edit must target exactly the rig the caller was shown: a newer host
     // restore, preset, edit or lifecycle change invalidates its token.
     if (x.graphPending() || !inspectRig(preset, controls, buses).supported ||
         expected != x.editToken()) return false;
     using Kind = EditorGraphEdit::Kind;
+    // The level trims are not grid modules: nothing moves, swaps, replaces,
+    // branches or removes them, and nothing is inserted behind the output one.
+    const auto level = [](const std::string &id) { return id == inputLevelId || id == outputLevelId; };
+    if ((edit.kind != Kind::insert && (level(edit.first) || level(edit.second))) ||
+        (edit.kind == Kind::insert && edit.first == outputLevelId)) {
+        x.error = "The input and output levels stay where they are";
+        return false;
+    }
     if (edit.kind == Kind::insert || edit.kind == Kind::replace) {
         const auto types = editorModuleTypes();
         RigPreset base = preset;
@@ -1834,6 +1935,8 @@ bool BesselProcessor::requestEditorGraphEdit(EditorGraphEdit edit, NativeEditTok
 }
 juce::String editorModuleTitle(const std::string &instanceId, const std::string &typeId) {
     if (typeId == "utility.merge") return "Parallel Mix";
+    if (typeId == "utility.gain" && instanceId == inputLevelId) return "Input Level";
+    if (typeId == "utility.gain" && instanceId == outputLevelId) return "Output Level";
     juce::String title = typeId == "utility.gain" ? "Utility Gain"
         : isAmpType(typeId) ? "NAM Amp" : typeId == "cab.ir" ? "Cab IR" : juce::String(typeId);
     bool catalogued = false;
@@ -2099,6 +2202,24 @@ bool BesselProcessor::requestEditorScene(std::uint32_t index, NativeEditToken ex
     std::get<RigPreset>(x.configured.core).controls.defaultScene = id;
     x.custom = true;
     return true;
+}
+bool BesselProcessor::requestEditorOutputLevel(NativeEditToken expected) {
+    const auto shown = readEditorState();
+    auto &x = *impl_;
+    std::unique_lock lifecycle(x.assetLifecycle, std::try_to_lock);
+    if (!lifecycle.owns_lock()) return false;
+    std::unique_lock lock(x.mutex, std::try_to_lock);
+    if (!lock.owns_lock() || x.editorBusy.load()) return false;
+    const auto buses = layoutOf(getBusesLayout());
+    auto applied = x.engine ? x.engine->readDawState() : std::nullopt;
+    const auto &preset = applied ? applied->committed : presetOf(x.configured);
+    const auto &controls = applied ? applied->applied.document : controlsOf(x.configured);
+    if (x.graphPending() || !inspectRig(preset, controls, buses).supported ||
+        expected != x.editToken()) return false;
+    if (hasNode(preset.graph, outputLevelId)) return true;
+    x.nextHistory = Impl::History::none; // Not a step: it changes nothing audible.
+    return x.startGraphJob(buses, shown, x.historyPoint(), shown.ampPath, shown.cabPath, false,
+        [channels = buses.mainInputs](RigPreset &candidate) { addOutputLevel(candidate, channels); });
 }
 bool BesselProcessor::requestEditorUndo(bool redo, NativeEditToken expected) {
     const auto shown = readEditorState();

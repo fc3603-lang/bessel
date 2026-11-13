@@ -114,7 +114,7 @@ BESSEL_TEST(editor_effects_insert_and_parameters_while_unprepared_reach_audio, "
     std::vector<std::string> order;
     for (const auto &node : shown.nodes) order.push_back(node.instanceId);
     CHECK(order == std::vector<std::string>({"g", "gate", "eq", "delay"}));
-    CHECK(shownNode(shown, "delay").slot == 12 && shownNode(shown, "g").slot == 1);
+    CHECK(shownNode(shown, "delay").slot == 12 && shownNode(shown, "g").slot == -1); // Level: no cell.
     CHECK(shownNode(shown, "g").parameters.empty()); // Host Slot 001 owns it.
     const auto &delay = shownNode(shown, "delay");
     CHECK(delay.typeId == "delay.digital" && delay.parameters.size() == 5);
@@ -170,9 +170,9 @@ BESSEL_TEST(editor_effects_prepared_parameters_apply_persist_and_coalesce, "edit
     CHECK_NEAR(doubled[0], 2, 1e-5); CHECK_NEAR(doubled[96], 1.5f, 1e-5);
     // A structural edit keeps the latest applied values.
     const auto token = p.readEditorState().editToken; CHECK(token);
-    CHECK(p.requestEditorGraphEdit({Kind::swap, "g", "delay", -1, {}, {}}, *token)); waitEffects(p);
+    CHECK(p.requestEditorGraphEdit({Kind::place, "delay", {}, 20, {}, {}}, *token)); waitEffects(p);
     CHECK_NEAR(impulse(p)[96], 1.5f, 1e-5);
-    CHECK(p.readEditorState().nodes.front().instanceId == "delay");
+    CHECK(shownNode(p.readEditorState(), "delay").slot == 20);
     CHECK_NEAR(shownValue(p, "delay", "mix"), .75f, 1e-7);
     CHECK(shownValue(p, "delay", "time") == 2);
     // Project state from the running instance restores the same sound elsewhere.
@@ -233,7 +233,7 @@ BESSEL_TEST(editor_effects_add_module_knobs_bypass_and_remove_controls, "editor_
         return search(editor);
     };
     // Default rig: in -> g(cell 1) -> out. Cell 4 lies on the g -> out wire,
-    // cell 0 on in -> g, cell 20 on no wire (appended before the output).
+    // cell 0 on the wire from the IN marker, cell 20 on no wire (appended before the output).
     CHECK(editor.requestAddModule(4, "delay.digital")); waitEffects(p);
     CHECK(editor.requestAddModule(0, "dynamics.gate")); waitEffects(p);
     CHECK(editor.requestAddModule(20, "eq.three_band")); waitEffects(p);
@@ -243,7 +243,7 @@ BESSEL_TEST(editor_effects_add_module_knobs_bypass_and_remove_controls, "editor_
     auto shown = p.readEditorState();
     std::vector<std::string> order;
     for (const auto &node : shown.nodes) order.push_back(node.instanceId);
-    CHECK(order == std::vector<std::string>({"gate", "g", "delay", "eq"}));
+    CHECK(order == std::vector<std::string>({"g", "gate", "delay", "eq"}));
     CHECK(shownNode(shown, "gate").slot == 0 && shownNode(shown, "delay").slot == 4 &&
           shownNode(shown, "eq").slot == 20);
     editor.refreshFromProcessor();
@@ -873,6 +873,180 @@ BESSEL_TEST(editor_scene_buttons_select_and_knobs_follow, "editor_effects") {
     p.releaseResources();
 }
 
+// Levels live in the IN and OUT markers, in decibels: 0 dB is unity, the
+// bottom is silence, and neither takes a grid cell. Expected samples are
+// input x 10^(dB/20): a 1.0 impulse at -6.0206 dB in and +6.0206 dB out.
+BESSEL_TEST(editor_levels_sit_in_the_markers_in_decibels, "editor_effects") {
+    juce::ScopedJuceInitialiser_GUI gui;
+    BesselProcessor p;
+    p.prepareToPlay(48000, 128); CHECK(p.lastError().empty());
+    BesselEditor editor(p);
+    const auto find = [&](const juce::String &id) -> juce::Component * {
+        for (auto *child : editor.getChildren()) if (child->getComponentID() == id) return child;
+        return nullptr;
+    };
+    const auto step = [&] { waitEffects(p); settle(p); settle(p); editor.refreshFromProcessor(); };
+    const auto halfDb = 20 * std::log10(.5), doubleDb = 20 * std::log10(2.0);
+    step();
+    // IN is the input level: selected at first, a knob in dB at 0 dB.
+    auto *in = dynamic_cast<juce::Button *>(find("moduleGain"));
+    auto *knob = dynamic_cast<juce::Slider *>(find("gain"));
+    CHECK(in && in->isVisible() && in->getButtonText() == "IN" && in->getToggleState());
+    CHECK(knob && knob->isVisible() && knob->getMinimum() == -60 && knob->getMaximum() == 24);
+    CHECK_NEAR(knob->getValue(), 0, 1e-6);
+    CHECK(knob->getTextFromValue(0) == "0.0 dB" && knob->getTextFromValue(-60) == "-inf dB");
+    CHECK(in->getBounds().getCentreX() < editor.getWidth() / 10); // At the left marker, on no cell.
+    CHECK(shownNode(p.readEditorState(), "g").slot == -1);
+    // Every knob position is a non-negative gain; the bottom is silence.
+    knob->setValue(halfDb, juce::sendNotificationSync); step();
+    CHECK_NEAR(impulse(p)[0], .5f, 1e-5);
+    CHECK_NEAR(p.getParameters()[0]->getValue(), (.5f + 16) / 32, 1e-6);
+    knob->setValue(-60, juce::sendNotificationSync); step();
+    CHECK_NEAR(impulse(p)[0], 0, 1e-7);
+    knob->setValue(halfDb, juce::sendNotificationSync); step();
+    // OUT: clicking the marker adds the output level, without an undo step.
+    CHECK(find("module:level") == nullptr || !find("module:level")->isVisible());
+    const juce::Point<float> out(954 * editor.getWidth() / 1000.f, 252 * editor.getHeight() / 760.f);
+    const auto now = juce::Time::getCurrentTime();
+    editor.mouseUp(juce::MouseEvent(juce::Desktop::getInstance().getMainMouseSource(), out, juce::ModifierKeys::leftButtonModifier,
+                                    0, 0, 0, 0, 0, &editor, &editor, now, out, now, 1, false));
+    step(); editor.refreshFromProcessor();
+    auto shown = p.readEditorState();
+    CHECK(shown.nodes.size() == 2 && shown.nodes[1].instanceId == "level" && shown.nodes[1].slot == -1);
+    CHECK(!shown.canUndo);
+    auto *outButton = dynamic_cast<juce::Button *>(find("module:level"));
+    CHECK(outButton && outButton->isVisible() && outButton->getButtonText() == "OUT" && outButton->getToggleState());
+    CHECK(outButton->getBounds().getCentreX() > editor.getWidth() * 9 / 10);
+    CHECK(dynamic_cast<juce::Label *>(find("moduleInspectorTitle"))->getText() == "Output Level");
+    CHECK_NEAR(impulse(p)[0], .5f, 1e-5);            // Added at unity: nothing audible.
+    knob = dynamic_cast<juce::Slider *>(find("gain"));
+    CHECK(knob->isVisible()); CHECK_NEAR(knob->getValue(), 0, 1e-6);
+    CHECK(find("param:gain") == nullptr || !find("param:gain")->isVisible()); // One level knob, no generic ones.
+    knob->setValue(doubleDb, juce::sendNotificationSync); step();
+    CHECK_NEAR(impulse(p)[0], 1, 1e-5);              // -6 dB in, +6 dB out.
+    CHECK_NEAR(shownValue(p, "level", "gain"), 2, 1e-5);
+    CHECK_NEAR(p.getParameters()[0]->getValue(), (.5f + 16) / 32, 1e-6); // The input level is untouched.
+    // Back on IN the knob shows the input level again.
+    in->onClick(); editor.refreshFromProcessor();
+    CHECK_NEAR(dynamic_cast<juce::Slider *>(find("gain"))->getValue(), halfDb, 1e-4);
+    // Modules go between the two: the grid holds only them, and nothing is
+    // placed behind the output level or ahead of the input level.
+    CHECK(editor.requestAddModule(0, "delay.digital")); step();
+    CHECK(editor.requestAddModule(31, "eq.three_band")); step();
+    std::vector<std::string> order;
+    for (const auto &node : p.readEditorState().nodes) order.push_back(node.instanceId);
+    CHECK(order == std::vector<std::string>({"g", "delay", "eq", "level"}));
+    const auto token = *p.readEditorState().editToken;
+    for (const auto *id : {"g", "level"}) {
+        CHECK(!p.requestEditorGraphEdit({Kind::remove, id, {}, -1, {}, {}}, token));
+        CHECK(!p.requestEditorGraphEdit({Kind::swap, id, "delay", -1, {}, {}}, token));
+        CHECK(!p.requestEditorGraphEdit({Kind::place, id, {}, 9, {}, {}}, token));
+        CHECK(!p.requestEditorGraphEdit({Kind::branch, id, {}, -1, {}, {}}, token));
+    }
+    CHECK(!p.requestEditorGraphEdit({Kind::insert, "level", {}, -1, "utility.gain", {}, {}}, token));
+    // Undoing back past the point where it was added keeps the output level
+    // and its setting: the volume never jumps.
+    while (p.readEditorState().canUndo) {
+        CHECK(p.requestEditorUndo(false, *p.readEditorState().editToken)); step();
+    }
+    order.clear();
+    for (const auto &node : p.readEditorState().nodes) order.push_back(node.instanceId);
+    CHECK(order == std::vector<std::string>({"g", "level"}));
+    CHECK_NEAR(impulse(p)[0], 1, 1e-5);
+    // The output level belongs to Scenes; the input level (Host Slot 001) does not.
+    CHECK(p.requestEditorScene(1, *p.readEditorState().editToken)); step();
+    CHECK(p.requestEditorParameter("level", "gain", 1)); step();
+    CHECK_NEAR(impulse(p)[0], .5f, 1e-5);
+    CHECK(p.requestEditorScene(0, *p.readEditorState().editToken)); step();
+    CHECK_NEAR(impulse(p)[0], 1, 1e-5);
+    // Saved and reopened, prepared or not.
+    juce::MemoryBlock project; p.getStateInformation(project);
+    BesselProcessor again;
+    again.setStateInformation(project.getData(), static_cast<int>(project.getSize()));
+    CHECK(again.lastError().empty() && again.readEditorState().supportedGain);
+    CHECK_NEAR(shownValue(again, "level", "gain"), 2, 1e-5);
+    again.prepareToPlay(48000, 128); CHECK(again.lastError().empty());
+    CHECK_NEAR(impulse(again)[0], 1, 1e-5);
+    again.releaseResources(); p.releaseResources();
+}
+
+// A document from before the levels moved into the markers may hold the
+// input level in the middle of the chain. It still opens and sounds the
+// same; the next edit puts the level first.
+BESSEL_TEST(editor_older_rig_with_gain_mid_chain_opens_and_is_tidied_by_the_next_edit, "editor_effects") {
+    BesselProcessor p;
+    CHECK(insert(p, "delay.digital", "g"));
+    juce::MemoryBlock bytes; p.getStateInformation(bytes);
+    auto state = decodeHostState({static_cast<const char *>(bytes.getData()), bytes.getSize()});
+    CHECK(state);
+    auto &rig = std::get<RigPreset>(state.value->core);
+    rig.graph.connections = {{"in", "out", "delay", "in"}, {"delay", "out", "g", "in"}, {"g", "out", "out", "in"}};
+    for (auto &node : rig.graph.nodes) {          // As the older build stored it: on grid cells.
+        if (node.instanceId == "delay") node.layoutSlot = 1;
+        if (node.instanceId == "g") node.layoutSlot = 3;
+    }
+    const auto older = encodeHostState(*state.value); CHECK(older);
+    BesselProcessor old;
+    old.setStateInformation(older.value->data(), static_cast<int>(older.value->size()));
+    CHECK(old.lastError().empty());
+    auto shown = old.readEditorState();
+    CHECK(shown.supportedGain && shown.nodes.size() == 2);
+    CHECK(shown.nodes[0].instanceId == "delay" && shown.nodes[1].instanceId == "g");
+    CHECK(shownNode(shown, "g").slot == -1 && shownNode(shown, "delay").slot == 1);
+    CHECK(insert(old, "eq.three_band", "delay", 5));
+    shown = old.readEditorState();
+    std::vector<std::string> order;
+    for (const auto &node : shown.nodes) order.push_back(node.instanceId);
+    CHECK(order == std::vector<std::string>({"g", "delay", "eq"}));
+    old.prepareToPlay(48000, 128); CHECK(old.lastError().empty());
+    CHECK_NEAR(impulse(old)[0], 1, 1e-5);
+    old.releaseResources();
+}
+
+// Drive is one entry in the add menu; which drive it is, is chosen in the
+// inspector and replaces the module in its cell.
+BESSEL_TEST(editor_drive_model_is_chosen_in_the_inspector, "editor_effects") {
+    juce::ScopedJuceInitialiser_GUI gui;
+    BesselProcessor p;
+    p.prepareToPlay(48000, 128); CHECK(p.lastError().empty());
+    BesselEditor editor(p);
+    const auto find = [&](const juce::String &id) -> juce::Component * {
+        for (auto *child : editor.getChildren()) if (child->getComponentID() == id) return child;
+        return nullptr;
+    };
+    const auto step = [&] { waitEffects(p); settle(p); settle(p); editor.refreshFromProcessor(); };
+    auto *model = dynamic_cast<juce::ComboBox *>(find("moduleModel"));
+    CHECK(model && !model->isVisible());              // The input level has no models.
+    CHECK(editor.requestAddModule(3, "drive.overdrive")); step();
+    CHECK(editor.requestAddModule(5, "delay.digital")); step();
+    dynamic_cast<juce::Button *>(find("module:delay"))->onClick(); editor.refreshFromProcessor();
+    CHECK(!model->isVisible());
+    dynamic_cast<juce::Button *>(find("module:drive"))->onClick(); editor.refreshFromProcessor();
+    CHECK(model->isVisible() && model->isEnabled() && model->getNumItems() == 4);
+    std::vector<std::string> names;
+    for (int i = 0; i < model->getNumItems(); ++i) names.push_back(model->getItemText(i).toStdString());
+    std::vector<std::string> expected;
+    for (const auto &type : BesselProcessor::editorModuleTypes())
+        if (type.category == "Drive") expected.push_back(type.title);
+    CHECK(names == expected && model->getSelectedItemIndex() == 0);
+    // Choosing another model replaces the module in place and keeps it selected.
+    for (const int choice : {3, 1, 2, 0}) {
+        model->setSelectedItemIndex(choice, juce::sendNotificationSync); step();
+        const auto shown = p.readEditorState();
+        CHECK(p.lastError().empty() && shown.nodes.size() == 3);
+        std::string type, id;
+        for (const auto &node : shown.nodes) if (node.slot == 3) { type = node.typeId; id = node.instanceId; }
+        std::vector<std::string> types;
+        for (const auto &t : BesselProcessor::editorModuleTypes()) if (t.category == "Drive") types.push_back(t.typeId);
+        CHECK(type == types[static_cast<std::size_t>(choice)]);
+        CHECK(shown.nodes[1].instanceId == id && shown.nodes[2].instanceId == "delay"); // Same place in the chain.
+        CHECK(model->isVisible() && model->getSelectedItemIndex() == choice);
+        auto *button = dynamic_cast<juce::Button *>(find("module:" + juce::String(id)));
+        CHECK(button && button->isVisible() && button->getToggleState());
+    }
+    p.releaseResources();
+}
+
 BESSEL_TEST(editor_automation_unprepared_remove_and_bank_roundtrip, "editor_effects") {
     EffectsBank bank; BesselProcessor p;
     CHECK(insert(p, "delay.digital", "g"));
@@ -965,7 +1139,7 @@ BESSEL_TEST(editor_module_replace_keeps_cell_and_chain_position, "editor_effects
             CHECK(mapped);
         }
         // Cell 12 and then cell 5 lie on no wire, so both were appended:
-        // gate -> g -> delay (cell 12) -> eq (cell 5).
+        // g -> gate -> delay (cell 12) -> eq (cell 5).
         CHECK(!editor.requestReplaceModule("g", "modulation.chorus"));  // Carries Host Slot 001.
         CHECK(!editor.requestReplaceModule("missing", "modulation.chorus"));
         CHECK(!editor.requestReplaceModule("eq", "cab"));               // Needs a file.
@@ -973,14 +1147,14 @@ BESSEL_TEST(editor_module_replace_keeps_cell_and_chain_position, "editor_effects
         auto shown = p.readEditorState();
         std::vector<std::string> order;
         for (const auto &node : shown.nodes) order.push_back(node.instanceId);
-        CHECK(order == std::vector<std::string>({"gate", "g", "delay", "chorus"}));
+        CHECK(order == std::vector<std::string>({"g", "gate", "delay", "chorus"}));
         CHECK(shownNode(shown, "chorus").slot == 5 && shownNode(shown, "chorus").typeId == "modulation.chorus");
         // A module with an automated parameter takes its slot with it.
         CHECK(editor.requestReplaceModule("delay", "cab", ir.path.string())); settle();
         shown = p.readEditorState();
         order.clear();
         for (const auto &node : shown.nodes) order.push_back(node.instanceId);
-        CHECK(order == std::vector<std::string>({"gate", "g", "cab", "chorus"}));
+        CHECK(order == std::vector<std::string>({"g", "gate", "cab", "chorus"}));
         CHECK(shownNode(shown, "cab").slot == 12 && shownNode(shown, "cab").typeId == "cab.ir");
         CHECK(shown.supportedGain && shown.editToken);
         for (const auto &node : shown.nodes)
@@ -1032,7 +1206,7 @@ BESSEL_TEST(editor_double_click_bypass_dims_module_and_wires_avoid_modules, "edi
     using Kind = EditorGraphEdit::Kind;
     CHECK(editor.requestGraphEdit({Kind::place, "delay", {}, 16, {}, {}})); settle();
     CHECK(editor.requestGraphEdit({Kind::place, "reverb", {}, 2, {}, {}})); settle();
-    CHECK(editor.requestGraphEdit({Kind::place, "g", {}, 29, {}, {}})); settle();
+    CHECK(!editor.requestGraphEdit({Kind::place, "g", {}, 29, {}, {}})); // The input level stays in the IN marker.
     CHECK(editor.requestAddModule(18, "eq.three_band")); settle();
     CHECK(editor.requestAddModule(10, "dynamics.gate")); settle();
     editor.refreshFromProcessor();
@@ -1051,13 +1225,15 @@ BESSEL_TEST(editor_double_click_bypass_dims_module_and_wires_avoid_modules, "edi
         CHECK(points[points.size() - 2].x < points.back().x);
         // No segment comes within a module's circle, except at its own ends.
         for (const auto &node : shown.nodes) {
-            if (node.instanceId == wire.sourceId || node.instanceId == wire.destinationId) continue;
+            if (node.instanceId == wire.sourceId || node.instanceId == wire.destinationId || node.slot < 0) continue;
             const auto c = centre(node.slot);
             for (std::size_t i = 1; i < points.size(); ++i)
                 CHECK(juce::Line<float>(points[i - 1], points[i]).findNearestPointTo(c).getDistanceFrom(c) > 28);
         }
     }
-    CHECK(drawn == shown.nodes.size() + 1); // A serial chain: one wire more than modules.
+    // A serial chain has one wire more than modules; the one from the main
+    // input to the input level lies inside the IN marker and is not drawn.
+    CHECK(drawn == shown.nodes.size());
     p.releaseResources();
 }
 
@@ -1078,15 +1254,15 @@ BESSEL_TEST(editor_move_to_a_cell_reorders_the_chain_and_cab_bypass_passes_dry, 
     CHECK(editor.requestAddModule(3, "cab", ir.path.string())); settle();
     CHECK(editor.requestAddModule(5, "drive.overdrive")); settle();
     CHECK(order() == std::vector<std::string>({"g", "cab", "drive"}));
-    // Drop the drive on cell 2, between Gain (cell 1) and the cab (cell 3).
+    // Drop the drive on cell 2, before the cab (cell 3).
     CHECK(editor.requestGraphEdit({Kind::place, "drive", {}, 2, {}, {}})); settle();
     CHECK(order() == std::vector<std::string>({"g", "drive", "cab"}));
     // A cell in a lower row of an earlier column also comes earlier.
     CHECK(editor.requestGraphEdit({Kind::place, "drive", {}, 8, {}, {}})); settle();
-    CHECK(order() == std::vector<std::string>({"drive", "g", "cab"}));
+    CHECK(order() == std::vector<std::string>({"g", "drive", "cab"})); // Never ahead of the input level.
     // Adding at a cell puts the module where the cell is, wherever wires run.
     CHECK(editor.requestAddModule(18, "delay.digital")); settle();
-    CHECK(order() == std::vector<std::string>({"drive", "g", "delay", "cab"}));
+    CHECK(order() == std::vector<std::string>({"g", "drive", "delay", "cab"}));
     editor.refreshFromProcessor();
     // Every wire now runs to the right: none doubles back.
     for (const auto &wire : editor.shownState().connections) {
@@ -1261,13 +1437,14 @@ BESSEL_TEST(editor_parallel_path_add_fill_swap_save_and_collapse, "editor_effect
         for (std::size_t i = 1; i < points.size(); ++i) {
             CHECK(points[i - 1].x == points[i].x || points[i - 1].y == points[i].y);
             for (const auto &node : editor.shownState().nodes) {
-                if (node.instanceId == wire.sourceId || node.instanceId == wire.destinationId) continue;
+                if (node.instanceId == wire.sourceId || node.instanceId == wire.destinationId || node.slot < 0) continue;
                 const juce::Point<float> c(125 + static_cast<float>(node.slot % 8) * 107, 252 + static_cast<float>(node.slot / 8) * 72);
                 CHECK(juce::Line<float>(points[i - 1], points[i]).findNearestPointTo(c).getDistanceFrom(c) > 22);
             }
         }
     }
-    CHECK(drawn == editor.shownState().connections.size());
+    // All but the one inside the IN marker (main input -> input level).
+    CHECK(drawn + 1 == editor.shownState().connections.size());
     // Swapping across paths exchanges the two gain modules' places.
     CHECK(editor.requestGraphEdit({Kind::swap, "gain", "gain2", -1, {}, {}})); settle();
     CHECK(std::abs(level() - 8) < 1e-4f);

@@ -116,13 +116,13 @@ BESSEL_TEST(editor_assets_keep_extra_modules_and_reject_other_host_slot,"editor_
     BesselProcessor p;restore(p,HostState{rig});CHECK(p.lastError().empty());
     auto state=p.readEditorState();CHECK(state.assetEditingAvailable && state.editToken);
     CHECK(state.nodes.size()==2 && state.nodes[0].instanceId=="g" && state.nodes[1].instanceId=="h");
-    CHECK(state.nodes[0].slot==1 && state.nodes[1].slot==3);
+    CHECK(state.nodes[0].slot==-1 && state.nodes[1].slot==1); // The input level takes no cell.
     CHECK(p.requestEditorAssets("",ir));waitLoader(p);CHECK(p.lastError().empty());
     state=p.readEditorState();CHECK(state.cabPath==ir);
     CHECK(state.nodes.size()==3 && state.nodes[0].instanceId=="g" && state.nodes[1].instanceId=="cab" && state.nodes[2].instanceId=="h");
     CHECK(state.nodes[1].typeId=="cab.ir" && state.nodes[1].assetPath==ir);
-    // g keeps cell 2 and h cell 4; the new module takes the next free cell.
-    CHECK(state.nodes[0].slot==1 && state.nodes[2].slot==3 && state.nodes[1].slot==4);
+    // The input level takes no cell, h keeps its own; the new module takes a free one.
+    CHECK(state.nodes[0].slot==-1 && state.nodes[2].slot==1 && state.nodes[1].slot>=0 && state.nodes[1].slot!=1);
     p.prepareToPlay(48000,128);CHECK(p.lastError().empty());
     juce::AudioBuffer<float> buffer(2,128);audio(p,buffer);audio(p,buffer);
     expect(buffer,.25f*.5f*.5f); // Gain 1 x, half IR, then the retained 0.5 x module.

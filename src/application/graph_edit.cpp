@@ -52,9 +52,17 @@ bool isInfrastructureNode(const NodeSpec &n) {
 bool isJunctionNode(const NodeSpec &n) {
     return n.typeId == "utility.split" || n.typeId == "utility.merge";
 }
+bool isOffGridNode(const NodeSpec &n) {
+    return n.layoutSlot == offGridSlot && !isInfrastructureNode(n) && !isJunctionNode(n);
+}
 namespace {
 // Neither endpoints nor junctions take a grid cell.
-bool unplaced(const NodeSpec &n) { return isInfrastructureNode(n) || isJunctionNode(n); }
+bool unplaced(const NodeSpec &n) {
+    return isInfrastructureNode(n) || isJunctionNode(n) || isOffGridNode(n);
+}
+// Part of the chain a user sees as modules: off-grid modules count, endpoints
+// and junctions do not.
+bool listed(const NodeSpec &n) { return !isInfrastructureNode(n) && !isJunctionNode(n); }
 }
 
 std::vector<std::string> signalOrder(const RigDocument &g) {
@@ -73,7 +81,7 @@ std::vector<std::string> signalOrder(const RigDocument &g) {
             if (done.contains(n.instanceId) || pending[n.instanceId] != 0) continue;
             done.insert(n.instanceId);
             progressed = true;
-            if (!unplaced(n)) order.push_back(n.instanceId);
+            if (listed(n)) order.push_back(n.instanceId);
             for (const auto &c : g.connections)
                 if (c.sourceId == n.instanceId && pending.contains(c.destinationId) &&
                     pending[c.destinationId] > 0)
@@ -82,7 +90,7 @@ std::vector<std::string> signalOrder(const RigDocument &g) {
         }
     }
     for (const auto &n : g.nodes)
-        if (!done.contains(n.instanceId) && !unplaced(n))
+        if (!done.contains(n.instanceId) && listed(n))
             order.push_back(n.instanceId);
     return order;
 }
@@ -104,7 +112,9 @@ std::map<std::string, std::int32_t> resolveLayout(const RigDocument &g) {
             if (!unplaced(n)) layout[n.instanceId] = n.layoutSlot;
         return layout;
     }
-    const auto order = signalOrder(g);
+    std::vector<std::string> order;
+    for (auto &id : signalOrder(g))
+        if (const auto *n = find(g, id); n && !unplaced(*n)) order.push_back(std::move(id));
     for (std::size_t i = 0; i < order.size(); ++i) {
         std::int32_t slot;
         if (count <= 4) slot = static_cast<std::int32_t>(1 + 2 * i); // Columns 2, 4, 6, 8 of row A.
@@ -173,7 +183,8 @@ CodecResult<RigPreset> insertNodeOnEdge(const RigPreset &p, NodeSpec node, const
     std::set<std::int32_t> used;
     for (const auto &n : out.graph.nodes)
         if (!unplaced(n)) used.insert(n.layoutSlot);
-    if (!validSlot(node.layoutSlot)) {
+    const bool offGrid = node.layoutSlot == offGridSlot;
+    if (!offGrid && !validSlot(node.layoutSlot)) {
         const auto *source = find(out.graph, edge.sourceId);
         // Leave one empty column after the source so the wire stays visible.
         const auto preferred = source && !unplaced(*source) && validSlot(source->layoutSlot)
@@ -181,7 +192,7 @@ CodecResult<RigPreset> insertNodeOnEdge(const RigPreset &p, NodeSpec node, const
             : 1;
         node.layoutSlot = firstFree(used, preferred);
     }
-    if (!validSlot(node.layoutSlot) || used.contains(node.layoutSlot))
+    if (!offGrid && (!validSlot(node.layoutSlot) || used.contains(node.layoutSlot)))
         return fail<RigPreset>(node.instanceId, "No free grid position for the new module");
     const auto at = std::find(out.graph.connections.begin(), out.graph.connections.end(), edge);
     const Connection into{edge.sourceId, edge.sourcePort, node.instanceId, "in", PortKind::audio};
@@ -256,6 +267,8 @@ CodecResult<RigPreset> placeNode(const RigPreset &p, std::string_view id, std::i
         return fail<RigPreset>(std::string(id), "Interface endpoints are not placed on the grid");
     if (isJunctionNode(*node))
         return fail<RigPreset>(std::string(id), "Split and Merge are not placed on the grid");
+    if (isOffGridNode(*node))
+        return fail<RigPreset>(std::string(id), "This module is not placed on the grid");
     if (!validSlot(slot)) return fail<RigPreset>(std::string(id), "Grid position out of range");
     auto out = normalizeLayout(p);
     for (const auto &n : out.graph.nodes)

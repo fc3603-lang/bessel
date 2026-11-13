@@ -89,6 +89,10 @@ struct TunerReading {
     int octave{};
 };
 inline constexpr std::size_t editorSceneCount = 4;
+// The two level trims: gain modules of the rig that take no grid cell. The
+// input one is driven by Host Slot 001; the output one is an ordinary module
+// parameter ("gain", linear) and so belongs to Scenes.
+inline constexpr const char *inputLevelId = "g", *outputLevelId = "level";
 struct EditorState {
     // Scenes: off until one is first selected; scene is the one in force.
     bool scenesEnabled{};
@@ -169,6 +173,10 @@ class BesselProcessor final : public juce::AudioProcessor {
     // sides keep their current state. Loading a preset or a host state clears
     // the history. Same token and acceptance rules as a graph edit.
     bool requestEditorUndo(bool redo, NativeEditToken expected);
+    // Adds the output level trim (outputLevelId, a gain module shown inside
+    // the OUT marker) when the rig has none yet. Not an undo step; once added
+    // it stays through later edits and undo. Same token rules as a graph edit.
+    bool requestEditorOutputLevel(NativeEditToken expected);
     // Selects one of the editorSceneCount Scenes. A Scene holds its own value
     // of every module parameter (switches and knobs); an edit belongs to the
     // Scene it is made in. The first selection of a Scene other than the

@@ -7,7 +7,19 @@
 namespace bessel::desktop {
 namespace {
 const juce::Colour paper(0xffeeeae3), ink(0xff34332f), line(0xffc9c3b9), accent(0xff4e7770);
-juce::String number(float value) { return juce::String(value, 3) + " x"; }
+// Levels are linear gains in the rig and decibels on screen. The bottom of
+// the knob is silence.
+const double levelFloorDb = -60, levelCeilingDb = 24;
+double toDb(float linear) {
+    const auto level = std::abs(static_cast<double>(linear));
+    return level < 1e-3 ? levelFloorDb : juce::jlimit(levelFloorDb, levelCeilingDb, 20 * std::log10(level));
+}
+float toLinear(double db) { return db <= levelFloorDb ? 0.f : static_cast<float>(std::pow(10.0, db / 20)); }
+juce::String levelText(double db) {
+    return db <= levelFloorDb ? juce::String("-inf dB") : juce::String(db, 1) + " dB";
+}
+juce::String number(float value) { return levelText(toDb(value)); }
+bool isLevel(const std::string &id) { return id == inputLevelId || id == outputLevelId; }
 bool isAmp(const std::string &type) { return type.rfind("amp.", 0) == 0; }
 bool isCab(const std::string &type) { return type == "cab.ir"; }
 // Stable component IDs: the three original modules keep their established IDs.
@@ -43,15 +55,18 @@ BesselEditor::ModuleButton::ModuleButton(BesselEditor &owner, std::string id)
 void BesselEditor::ModuleButton::mouseDown(const juce::MouseEvent &event) {
     // A context click opens the module menu and is never a click or a drag.
     menuClick_ = event.mods.isPopupMenu();
+    // The level trims in the IN / OUT markers are selected, nothing else:
+    // no menu, no drag.
+    const bool level = isLevel(instanceId);
     if (menuClick_) {
-        if (isEnabled()) owner_.showModuleMenu(instanceId);
+        if (isEnabled() && !level) owner_.showModuleMenu(instanceId);
         return;
     }
-    if (isEnabled()) owner_.beginDrag(*this);
+    if (isEnabled() && !level) owner_.beginDrag(*this);
     juce::Button::mouseDown(event);
 }
 void BesselEditor::ModuleButton::mouseDoubleClick(const juce::MouseEvent &event) {
-    if (isEnabled() && !event.mods.isPopupMenu()) owner_.toggleBypass(instanceId);
+    if (isEnabled() && !event.mods.isPopupMenu() && !isLevel(instanceId)) owner_.toggleBypass(instanceId);
 }
 void BesselEditor::ModuleButton::mouseDrag(const juce::MouseEvent &event) {
     if (menuClick_) return;
@@ -114,11 +129,14 @@ BesselEditor::BesselEditor(BesselProcessor &processor)
     gain_.setColour(juce::Slider::textBoxBackgroundColourId, juce::Colour(0xfffaf8f3));
     gain_.setColour(juce::Slider::textBoxOutlineColourId, line);
     gain_.setComponentID("gain");
-    gain_.setName("Utility Gain");
-    gain_.setRange(-16, 16, .001);
+    gain_.setName("Level");
+    gain_.setRange(levelFloorDb, levelCeilingDb, 0);
+    gain_.textFromValueFunction = [](double value) { return levelText(value); };
+    gain_.valueFromTextFunction = [](const juce::String &text) {
+        return text.trim().startsWithIgnoreCase("-inf") ? levelFloorDb : text.getDoubleValue();
+    };
     gain_.setSliderStyle(juce::Slider::RotaryVerticalDrag);
     gain_.setTextBoxStyle(juce::Slider::TextBoxBelow, false, 110, 26);
-    gain_.setTextValueSuffix(" x");
     for (auto *child : gain_.getChildren())
         if (auto *label = dynamic_cast<juce::Label *>(child)) {
             label->setColour(juce::Label::textColourId, ink);
@@ -126,10 +144,11 @@ BesselEditor::BesselEditor(BesselProcessor &processor)
             label->setColour(juce::TextEditor::textColourId, ink);
             label->setColour(juce::TextEditor::backgroundColourId, juce::Colour(0xfffaf8f3));
         }
-    gain_.setDoubleClickReturnValue(true, 1);
-    gain_.setTooltip("Utility Gain: -16 to 16 x. Drag, use arrow keys or enter a value.");
+    gain_.setDoubleClickReturnValue(true, 0);
+    gain_.setTooltip("Level in dB: 0 dB leaves the signal as it is, the bottom is silence. "
+                     "Drag, use arrow keys, enter a value or double-click for 0 dB.");
     gain_.onDragStart = [this] {
-        if (gain_.isEnabled() && !gesture_) {
+        if (gain_.isEnabled() && !gesture_ && selected_ == inputLevelId) {
             processor_.getParameters()[0]->beginChangeGesture();
             gesture_ = true;
         }
@@ -197,6 +216,21 @@ BesselEditor::BesselEditor(BesselProcessor &processor)
     removeCab_.setComponentID("removeCab");
     selectAmp_.onClick = [this] { chooseAsset(true); };
     selectCab_.onClick = [this] { chooseAsset(false); };
+    model_.setComponentID("moduleModel");
+    model_.setColour(juce::ComboBox::backgroundColourId, juce::Colour(0xfffaf8f3));
+    model_.setColour(juce::ComboBox::textColourId, ink);
+    model_.setColour(juce::ComboBox::outlineColourId, line);
+    model_.setColour(juce::ComboBox::arrowColourId, ink);
+    model_.setTooltip("The model of this module. Choosing another replaces it in place; "
+                      "the new model starts from its own default settings.");
+    model_.onChange = [this] {
+        const auto *node = shownNode(selected_);
+        const auto index = model_.getSelectedItemIndex();
+        if (!node || index < 0 || index >= static_cast<int>(modelTypes_.size()) ||
+            modelTypes_[static_cast<std::size_t>(index)] == node->typeId) return;
+        replaceAndSelect(selected_, modelTypes_[static_cast<std::size_t>(index)], {});
+    };
+    addChildComponent(model_);
     bypass_.setComponentID("moduleBypass");
     bypass_.setColour(juce::ToggleButton::textColourId, ink);
     bypass_.setColour(juce::ToggleButton::tickColourId, ink);
@@ -450,9 +484,15 @@ void BesselEditor::sendGain() {
         refreshFromProcessor();
         return;
     }
+    const auto linear = toLinear(gain_.getValue());
+    if (selected_ == outputLevelId) {
+        processor_.requestEditorParameter(outputLevelId, "gain", linear);
+        refreshFromProcessor();
+        return;
+    }
     auto *parameter = processor_.getParameters()[0];
     if (!gesture_) parameter->beginChangeGesture();
-    parameter->setValueNotifyingHost(static_cast<float>((gain_.getValue() + 16) / 32));
+    parameter->setValueNotifyingHost((linear + 16) / 32);
     if (!gesture_) parameter->endChangeGesture();
     refreshFromProcessor();
 }
@@ -485,6 +525,18 @@ void BesselEditor::syncModuleButtons() {
     });
     for (const auto *id : {"g", "amp", "cab"}) moduleButton(id);
     for (const auto &node : state_.nodes) moduleButton(node.instanceId);
+}
+void BesselEditor::selectOutputLevel() {
+    // The output level is added to the rig the first time it is asked for.
+    const auto current = processor_.readEditorState();
+    if (std::none_of(current.nodes.begin(), current.nodes.end(),
+                     [](const EditorNode &node) { return node.instanceId == outputLevelId; })) {
+        if (!current.editToken || !processor_.requestEditorOutputLevel(*current.editToken)) return;
+        pendingSelect_ = outputLevelId;
+        refreshFromProcessor();
+        return;
+    }
+    selectModule(outputLevelId);
 }
 void BesselEditor::selectModule(const std::string &id) {
     const auto current = processor_.readEditorState();
@@ -529,12 +581,15 @@ void BesselEditor::removeModule(bool amp) {
 }
 void BesselEditor::swapSelected(int direction) {
     const auto current = processor_.readEditorState();
-    for (std::size_t i = 0; i < current.nodes.size(); ++i) {
-        if (current.nodes[i].instanceId != selected_) continue;
+    // Among the grid modules: the level trims in the markers stay put.
+    std::vector<std::string> ids;
+    for (const auto &node : current.nodes)
+        if (!isLevel(node.instanceId)) ids.push_back(node.instanceId);
+    for (std::size_t i = 0; i < ids.size(); ++i) {
+        if (ids[i] != selected_) continue;
         const auto other = static_cast<std::ptrdiff_t>(i) + direction;
-        if (other < 0 || other >= static_cast<std::ptrdiff_t>(current.nodes.size())) return;
-        sendGraphEdit({EditorGraphEdit::Kind::swap, selected_,
-                       current.nodes[static_cast<std::size_t>(other)].instanceId, -1, {}, {}},
+        if (other < 0 || other >= static_cast<std::ptrdiff_t>(ids.size())) return;
+        sendGraphEdit({EditorGraphEdit::Kind::swap, selected_, ids[static_cast<std::size_t>(other)], -1, {}, {}},
                       current.editToken);
         return;
     }
@@ -609,6 +664,9 @@ void BesselEditor::configureKnobs(const EditorNode *selected, bool show) {
     if (bypass) bypass_.setToggleState(bypass->value != 0, juce::dontSendNotification);
 }
 std::optional<juce::Point<float>> BesselEditor::pointOf(const std::string &id, bool source, int depth) const {
+    // The level trims sit inside the IN and OUT markers.
+    if (id == inputLevelId && shownNode(id)) return inputPoint;
+    if (id == outputLevelId && shownNode(id)) return outputPoint;
     if (const auto *node = shownNode(id))
         return node->slot >= 0 ? std::optional(cellCentre(node->slot)) : std::nullopt;
     if (id == state_.inputId) return inputPoint;
@@ -755,10 +813,26 @@ void BesselEditor::withModuleFile(const EditorModuleType &type, std::function<vo
         });
 }
 namespace {
+bool isModelFamily(const std::string &category) { return category == "Drive"; }
 void addModuleTypes(juce::PopupMenu &menu, const std::vector<EditorModuleType> &types, bool nam,
                     const std::string &except = {}) {
+    // A family whose members are models of one kind of module (Drive) is one
+    // entry: the model is chosen in the inspector, not here.
+    const auto exceptFamily = [&] {
+        for (const auto &type : types)
+            if (type.typeId == except && isModelFamily(type.category)) return type.category;
+        return std::string{};
+    }();
+    std::vector<std::string> listed;
     for (std::size_t i = 0; i < types.size(); ++i) {
         if (types[i].typeId == except) continue;
+        if (isModelFamily(types[i].category)) {
+            if (types[i].category == exceptFamily ||
+                std::find(listed.begin(), listed.end(), types[i].category) != listed.end()) continue;
+            listed.push_back(types[i].category);
+            menu.addItem(static_cast<int>(i + 1), juce::String(types[i].category));
+            continue;
+        }
         menu.addItem(static_cast<int>(i + 1), juce::String(types[i].category) + "  /  " +
                      juce::String(types[i].title) + (types[i].file.empty() ? "" : "..."),
                      types[i].typeId != "amp" || nam);
@@ -837,12 +911,13 @@ void BesselEditor::showModuleMenu(const std::string &id) {
     for (const auto &parameter : node->parameters)
         if (parameter.id == "bypass") bypass = &parameter;
     const int bypassItem = 1000, removeItem = 1001;
-    juce::PopupMenu menu, replace;
+    juce::PopupMenu menu;
     menu.addSectionHeader(moduleTitle(*node));
     // Modules without a bypass of their own show the item disabled.
     menu.addItem(bypassItem, "Bypass", bypass != nullptr, bypass && bypass->value != 0);
-    addModuleTypes(replace, types, state_.namAvailable, node->typeId);
-    menu.addSubMenu("Replace with", replace, id != "g");
+    // Opens a second, flat menu: a nested submenu did not deliver its choice
+    // in Logic (reported by the user; the flat add menu does work there).
+    menu.addItem(1004, "Replace with...", id != "g");
     menu.addSeparator();
     // A second path beside this module; modules are then added on it by
     // clicking a cell on its wire.
@@ -855,6 +930,7 @@ void BesselEditor::showModuleMenu(const std::string &id) {
         [safe = juce::Component::SafePointer<BesselEditor>(this), id, types](int result) {
             if (!safe || safe->closing_ || result < 1) return;
             if (result == 1000) { safe->toggleBypass(id); return; }
+            if (result == 1004) { safe->showReplaceMenu(id); return; }
             if (result == 1002) { safe->requestGraphEdit({EditorGraphEdit::Kind::branch, id, {}, -1, {}, {}}); return; }
             if (result == 1003) { safe->requestGraphEdit({EditorGraphEdit::Kind::unbranch, id, {}, -1, {}, {}}); return; }
             if (result == 1001) {
@@ -864,20 +940,43 @@ void BesselEditor::showModuleMenu(const std::string &id) {
                 else safe->requestGraphEdit({EditorGraphEdit::Kind::remove, id, {}, -1, {}, {}});
                 return;
             }
-            if (result > static_cast<int>(types.size())) return;
+        });
+}
+void BesselEditor::showReplaceMenu(const std::string &id) {
+    const auto *node = shownNode(id);
+    if (!node || !state_.editToken || chooserActive_ || presetDialogOpen_) return;
+    const auto types = BesselProcessor::editorModuleTypes();
+    juce::PopupMenu menu;
+    menu.addSectionHeader("Replace " + moduleTitle(*node) + " with");
+    addModuleTypes(menu, types, state_.namAvailable, node->typeId);
+    menu.showMenuAsync(juce::PopupMenu::Options().withTargetComponent(&moduleButton(id)),
+        [safe = juce::Component::SafePointer<BesselEditor>(this), id, types](int result) {
+            if (!safe || safe->closing_ || result < 1 || result > static_cast<int>(types.size())) return;
             const auto &type = types[static_cast<std::size_t>(result - 1)];
             safe->withModuleFile(type, [safe, id, typeId = type.typeId](std::string file) {
-                if (safe) safe->requestReplaceModule(id, typeId, file);
+                if (safe) safe->replaceAndSelect(id, typeId, file);
             });
         });
+}
+bool BesselEditor::replaceAndSelect(const std::string &id, const std::string &typeId, const std::string &file) {
+    // The replacement is a new module with a new identity in the same cell:
+    // keep that cell selected.
+    const auto *node = shownNode(id);
+    const auto slot = node ? node->slot : -1;
+    const bool accepted = requestReplaceModule(id, typeId, file);
+    if (accepted) { pendingSlot_ = slot; refreshFromProcessor(); }
+    return accepted;
 }
 void BesselEditor::mouseUp(const juce::MouseEvent &event) {
     // A plain click on an empty cell opens the add menu for that cell.
     if (event.eventComponent != this || !event.mouseWasClicked() || !state_.editToken ||
         chooserActive_ || presetDialogOpen_) return;
-    // A click on a fork or join offers to remove that parallel path.
     const auto sx = getWidth() / 1000.0f, sy = getHeight() / 760.0f;
     const juce::Point<float> design(event.getPosition().x / sx, event.getPosition().y / sy);
+    // The IN and OUT markers hold the input and output level.
+    if (inputPoint.getDistanceFrom(design) <= 22) { selectModule(inputLevelId); return; }
+    if (outputPoint.getDistanceFrom(design) <= 22) { selectOutputLevel(); return; }
+    // A click on a fork or join offers to remove that parallel path.
     for (const auto &junction : state_.junctions)
         if (const auto point = pointOf(junction.instanceId, junction.split);
             point && point->getDistanceFrom(design) <= 9) {
@@ -997,12 +1096,21 @@ void BesselEditor::refreshFromProcessor() {
     for (const auto &junction : state_.junctions)
         if (!junction.parameters.empty())
             junctionNodes_.push_back({junction.instanceId, "utility.merge", {}, -1, junction.parameters});
+    if (pendingSlot_ >= 0 && state_.editToken) {
+        for (const auto &node : state_.nodes)
+            if (node.slot == pendingSlot_) selected_ = node.instanceId;
+        pendingSlot_ = -1;
+    }
+    if (!pendingSelect_.empty() && shownNode(pendingSelect_) && state_.editToken) {
+        selected_ = std::exchange(pendingSelect_, {});
+    }
     if (!changing && (!inspected(selected_) || !showChain)) selected_ = "g";
     const auto *selected = inspected(selected_);
     const bool canSelect = state_.supportedGain && !state_.editorBusy && !chooserActive_ && !presetDialogOpen_;
     for (auto &button : modules_) {
         const auto *node = shownNode(button->instanceId);
-        button->setVisible(showChain && node && node->slot >= 0);
+        const bool level = isLevel(button->instanceId);
+        button->setVisible(showChain && node && (node->slot >= 0 || level));
         button->setEnabled(canSelect);
         button->setToggleState(button->instanceId == selected_, juce::dontSendNotification);
         bool bypassed = false;
@@ -1010,7 +1118,11 @@ void BesselEditor::refreshFromProcessor() {
             for (const auto &parameter : node->parameters)
                 bypassed = bypassed || (parameter.id == "bypass" && parameter.value != 0);
         if (button->bypassed != bypassed) { button->bypassed = bypassed; button->repaint(); }
-        if (node) {
+        if (node && level) {
+            button->setButtonText(button->instanceId == inputLevelId ? "IN" : "OUT");
+            button->setName(moduleTitle(*node));
+            button->setTooltip(moduleTitle(*node) + ". Click to set it.");
+        } else if (node) {
             button->setButtonText(moduleCaption(node->typeId));
             button->setName(moduleTitle(*node) + " module");
             button->setTooltip(moduleTitle(*node) + (bypassed ? " (bypassed)" : "") +
@@ -1020,7 +1132,8 @@ void BesselEditor::refreshFromProcessor() {
     }
     const bool selectedAmp = showChain && selected && isAmp(selected->typeId);
     const bool selectedCab = showChain && selected && isCab(selected->typeId);
-    gain_.setVisible(showChain && selected_ == "g");
+    const bool levelSelected = isLevel(selected_);
+    gain_.setVisible(showChain && levelSelected);
     ampFile_.setVisible(selectedAmp);
     cabFile_.setVisible(selectedCab);
     if (selectedAmp) fileLabel(ampFile_, selected->assetPath);
@@ -1032,9 +1145,13 @@ void BesselEditor::refreshFromProcessor() {
     removeCab_.setVisible(selectedCab);
     removeAmp_.setEnabled(canChoose && (selectedAmp || !state_.ampPath.empty()));
     removeCab_.setEnabled(canChoose && (selectedCab || !state_.cabPath.empty()));
-    std::ptrdiff_t index = -1;
-    for (std::size_t i = 0; i < state_.nodes.size(); ++i)
-        if (state_.nodes[i].instanceId == selected_) index = static_cast<std::ptrdiff_t>(i);
+    // Position among the grid modules (the level trims are not swap partners).
+    std::ptrdiff_t index = -1, gridModules = 0;
+    for (const auto &node : state_.nodes) {
+        if (isLevel(node.instanceId)) continue;
+        if (node.instanceId == selected_) index = gridModules;
+        ++gridModules;
+    }
     const bool junctionSelected = selected && !shownNode(selected_);
     const bool canEdit = canSelect && state_.editToken && (index >= 0 || junctionSelected);
     const bool canStep = canSelect && state_.editToken.has_value();
@@ -1044,14 +1161,33 @@ void BesselEditor::refreshFromProcessor() {
     }
     undo_.setEnabled(canStep && state_.canUndo);
     redo_.setEnabled(canStep && state_.canRedo);
-    swapPrev_.setVisible(showChain && state_.nodes.size() > 1);
-    swapNext_.setVisible(showChain && state_.nodes.size() > 1);
+    swapPrev_.setVisible(showChain && gridModules > 1);
+    swapNext_.setVisible(showChain && gridModules > 1);
     swapPrev_.setEnabled(canEdit && index > 0);
-    swapNext_.setEnabled(canEdit && index + 1 < static_cast<std::ptrdiff_t>(state_.nodes.size()));
+    swapNext_.setEnabled(canEdit && index >= 0 && index + 1 < gridModules);
     inspectorTitle_.setText(!showChain || !selected ? "Rig controls unavailable"
                                                     : moduleTitle(*selected), juce::dontSendNotification);
-    configureKnobs(selected, showChain);
-    const bool generic = showChain && selected && selected_ != "g" && !selectedAmp && !selectedCab;
+    configureKnobs(levelSelected ? nullptr : selected, showChain);
+    const bool generic = showChain && selected && !levelSelected && !selectedAmp && !selectedCab;
+    // Models of the selected module's family, when it has one.
+    std::vector<std::string> models;
+    juce::StringArray modelNames;
+    if (generic)
+        for (const auto &type : BesselProcessor::editorModuleTypes())
+            if (type.typeId == selected->typeId && isModelFamily(type.category))
+                for (const auto &other : BesselProcessor::editorModuleTypes())
+                    if (other.category == type.category) { models.push_back(other.typeId); modelNames.add(other.title); }
+    model_.setVisible(!models.empty());
+    model_.setEnabled(canEdit);
+    if (!models.empty()) {
+        if (models != modelTypes_) {
+            modelTypes_ = models;
+            model_.clear(juce::dontSendNotification);
+            model_.addItemList(modelNames, 1);
+        }
+        const auto current = std::find(models.begin(), models.end(), selected->typeId);
+        model_.setSelectedItemIndex(static_cast<int>(current - models.begin()), juce::dontSendNotification);
+    } else modelTypes_.clear();
     removeModule_.setVisible(generic);
     removeModule_.setEnabled(canEdit);
     // The Gain readout line belongs to the host-mapped Gain knob.
@@ -1074,7 +1210,12 @@ void BesselEditor::refreshFromProcessor() {
         ? "Requested NAM: " + juce::String(state_.requestedAmpPath) + "\nRequested IR: " + juce::String(state_.requestedCabPath)
         : assetStatus);
     gain_.setEnabled(state_.supportedGain);
-    if (!gesture_) gain_.setValue(state_.requestedGain, juce::dontSendNotification);
+    float shownLevel = state_.requestedGain;
+    if (selected_ == outputLevelId)
+        if (const auto *node = shownNode(outputLevelId))
+            for (const auto &parameter : node->parameters)
+                if (parameter.id == "gain") shownLevel = parameter.value;
+    if (!gesture_ && !gain_.isMouseButtonDown()) gain_.setValue(toDb(shownLevel), juce::dontSendNotification);
     juce::String status = "Requested " + number(state_.requestedGain);
     if (!state_.error.empty()) status += "  |  Error: " + juce::String(state_.error);
     else if (state_.assetLoading) status = "Preparing assets - Gain editing paused";
@@ -1139,6 +1280,7 @@ void BesselEditor::resized() {
     // Under the file buttons for AMP / CAB, in their place otherwise.
     bounds(bypass_, 757, ampFile_.isVisible() || cabFile_.isVisible() ? 626 : 590, 110, 28);
     bounds(removeModule_, 899, 590, 77, 28);
+    bounds(model_, 420, 538, 240, 28);
     for (std::size_t i = 0; i < scenes_.size(); ++i)
         bounds(scenes_[i], 520 + static_cast<int>(i) * 44, 178, 40, 26);
     bounds(undo_, 440, 22, 56, 32);
@@ -1148,7 +1290,9 @@ void BesselEditor::resized() {
     const int side = juce::jmax(36, juce::roundToInt(56 * juce::jmin(sx, sy)));
     for (auto &button : modules_) {
         const auto *node = shownNode(button->instanceId);
-        const auto centre = cellCentre(node && node->slot >= 0 ? node->slot : 0);
+        const auto centre = button->instanceId == inputLevelId ? inputPoint
+                          : button->instanceId == outputLevelId ? outputPoint
+                          : cellCentre(node && node->slot >= 0 ? node->slot : 0);
         button->setBounds(juce::roundToInt(centre.x * sx) - side / 2,
                           juce::roundToInt(centre.y * sy) - side / 2, side, side);
     }
@@ -1233,6 +1377,17 @@ void BesselEditor::paint(juce::Graphics &g) {
                 g.fillEllipse(point->x - 5, point->y - 5, 10, 10);
             }
         for (const auto &[point, title] : {std::pair{inputPoint, "IN"}, std::pair{outputPoint, "OUT"}}) {
+            const auto *id = point == inputPoint ? inputLevelId : outputLevelId;
+            float level = 1;
+            if (const auto *node = shownNode(id)) {
+                level = state_.requestedGain;
+                if (id == std::string(outputLevelId))
+                    for (const auto &parameter : node->parameters)
+                        if (parameter.id == "gain") level = parameter.value;
+            }
+            g.setColour(ink); g.setFont(juce::FontOptions(10));
+            g.drawText(levelText(toDb(level)), juce::Rectangle<float>(point.x - 40, point.y + 26, 80, 14),
+                       juce::Justification::centred);
             g.setColour(accent); g.fillEllipse(point.x - 20, point.y - 20, 40, 40);
             g.setColour(juce::Colours::white); g.setFont(juce::FontOptions(10, juce::Font::bold));
             g.drawText(title, juce::Rectangle<float>(point.x - 20, point.y - 20, 40, 40),
@@ -1253,7 +1408,8 @@ void BesselEditor::paint(juce::Graphics &g) {
                        juce::Justification::centred, true);
         }
     } else text("The loaded rig cannot be edited here yet.", 30, 301, 700, 30, 16);
-    if (gain_.isVisible()) text("Gain", 82, 568, 80, 22, 13);
+    if (gain_.isVisible()) text("Level", 82, 568, 80, 22, 13);
+    if (model_.isVisible()) text("MODEL", 368, 542, 50, 20, 10, true);
     g.setColour(ink);
     g.setFont(juce::FontOptions(juce::jmax(12.0f, 10.0f * 1000 / getWidth())));
     for (std::size_t i = 0; i < knobCount; ++i)

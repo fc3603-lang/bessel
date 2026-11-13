@@ -28,6 +28,7 @@
 - 宿主不送音频时的空闲应用与宿主参数名见 `docs/validation/2026-11-13-idle-apply-and-host-names-results.md`：引擎只能由 `processBlock` 或 `readEditorState` 的空闲应用运行，二者靠 `consumer` 互斥，音频回调抢不到时输出静音而不等待；不要新增第三个运行引擎的入口。自己逐块推进音频的测试程序把 `idleApplyMilliseconds` 设为 −1。
 - 宿主速度与“选项”参数见 `docs/validation/2026-11-13-delay-tempo-sync-results.md`：模块通过 `Processor::setTempo` 得到速度，包装别的模块的类必须转发；选项型离散参数的名称只在 `effectParameterChoices` 定义，编辑器显示为步进旋钮。
 - Scene 见 `docs/validation/2026-11-13-scenes-results.md`：每个 Scene 对每个可编辑参数都有显式值（图编辑后由 `completeScenes` 保证），切换只投递 `scene` 控制命令；Scene 一旦开启不可在编辑中移除；显示值、未准备状态的编辑和保存都按“当前 Scene”取值，不要直接读写 `baseValues`。
+- 电平与型号选择见 `docs/validation/2026-11-14-levels-drive-models-replace-results.md`：输入电平 `g` 与输出电平 `level` 是不上网格的模块（`offGridSlot`），显示在 IN／OUT 圆圈里，不可移动、交换、替换或删除；界面一律用分贝，宿主参数 001 的线性映射与文字往返约定不变。同一类别下的多个型号（目前只有 Drive）在检查器的 MODEL 下拉框里切换，走 `replace` 图编辑；弹出菜单不要用嵌套子菜单。
 - 复用已有规划、调试、测试和审查技能；简单任务不叠加无意义步骤。并行仅用于独立任务并明确文件归属。
 
 ## 必须保护的边界
