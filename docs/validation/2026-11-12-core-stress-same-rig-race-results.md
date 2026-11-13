@@ -57,3 +57,7 @@ generation before 65 after 66 receipt state 0 outcome 8
 - 原失败的出现概率约为 2–36 轮一次，100 轮无失败是强证据而非证明；确定性依据是上面的排除法与新回归用例在修复前后的对比。
 - 直接使用 `beginRequest` 并自行传 `expectedGeneration` 的调用方仍有“读后再传”的固有窗口，这属于调用方显式给出的期望，按契约同步拒绝；已在 `realtime-entrypoints.md` 注明。
 - `submitControlled` 因 generation 过期而拒绝候选时不带诊断码，调用方只能看到 `rejected` 终态；是否补一个诊断码未在本次处理。
+
+## 合并到 feature/generic-graph（2026-11-13）
+
+经本人同意（“合进来”）无冲突合并。合并后：core-debug／asan／tsan 各 31/31，desktop-amp-debug／asan／tsan 各 46/46，desktop-macos-debug 42/42，desktop-amp-release 43/43；`core_stress` 在 core-debug、core-tsan、desktop-amp-release 各连续重复 60 次无失败（合并前在 Release 上约两次失败一次）。AU 探针 PASS、auval SUCCEEDED，已重装。重复次数有限，不能证明竞争绝不再现。
