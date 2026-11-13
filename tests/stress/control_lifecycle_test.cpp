@@ -9,6 +9,7 @@
 #include <cstdlib>
 #include <filesystem>
 #include <fstream>
+#include <sstream>
 #include <thread>
 #include <unordered_set>
 
@@ -182,13 +183,28 @@ BESSEL_TEST(control_10000_commands_concurrent_prepare_snapshot_save_and_retire, 
                     {"i", "out", "h", "in"}, {"h", "out", "g", "in"}, {"g", "out", "o", "in"}};
             const auto revision = n / 100 + 2;
             for (;;) {
+                const auto before = engine.readApplied().generation;
                 const auto request =
                     service.beginPreset(changed, {}, revision, RigLoadMode::sameRigEdit);
                 if (request.outcome == RequestOutcome::accepted) {
                     CHECK(graphs.insert(request.ticket.requestId).second);
                     break;
                 }
-                CHECK(request.outcome == RequestOutcome::busy);
+                if (request.outcome != RequestOutcome::busy) {
+                    const auto receipt = service.readRequest(request.ticket);
+                    std::ostringstream message;
+                    message << __FILE__ << ':' << __LINE__ << ": beginPreset outcome "
+                            << static_cast<int>(request.outcome) << " n " << n << " revision "
+                            << revision << " ticket " << request.ticket.slot << '/'
+                            << request.ticket.serial << '/' << request.ticket.requestId
+                            << " generation before " << before << " after "
+                            << engine.readApplied().generation << " receipt state "
+                            << static_cast<int>(receipt.state) << " outcome "
+                            << static_cast<int>(receipt.outcome);
+                    for (const auto &d : receipt.diagnostics)
+                        message << " [" << d.code << ": " << d.message << ']';
+                    throw std::runtime_error(message.str());
+                }
                 ++graphBusy;
                 collect();
                 checkTime();
@@ -252,4 +268,65 @@ BESSEL_TEST(control_10000_commands_concurrent_prepare_snapshot_save_and_retire, 
         CHECK(!report.fail());
     }
     realtime::resetCounters();
+}
+
+// Regression: the same-Rig edit's expected generation used to be read by the
+// service in one engine critical section and checked by beginRequest in another.
+// A queued edit applied by audio in between made the service reject a request
+// the caller could not have issued any earlier or later. An inline executor
+// queues every edit before beginPreset returns, so audio keeps applying one
+// right around the next call.
+BESSEL_TEST(control_same_rig_edit_begin_never_rejects_against_a_racing_commit, "stress") {
+    constexpr std::uint64_t iterations = 4000;
+    RealtimeEngine engine({48000, 32, 8}, {6, 2, 8, 16, 16});
+    RigService service(engine, [](RigService::Task task) { task(); });
+    const auto preset = stressPreset();
+    CHECK(service.beginPreset(preset, {}, 1).outcome == RequestOutcome::accepted);
+    std::jthread audio([&](std::stop_token stop) {
+        std::array<float, 32> input{}, output{};
+        const float *in[] = {input.data()};
+        float *out[] = {output.data()};
+        while (!stop.stop_requested())
+            engine.process({in, out, 32});
+    });
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(120);
+    while (engine.readApplied().generation == 0) {
+        CHECK(std::chrono::steady_clock::now() < deadline);
+        std::this_thread::yield();
+    }
+    std::uint64_t rejected = 0, other = 0, firstRejected = iterations;
+    for (std::uint64_t n = 0; n < iterations; ++n) {
+        auto changed = preset;
+        if (n % 2 == 0)
+            changed.graph.connections = {
+                {"i", "out", "h", "in"}, {"h", "out", "g", "in"}, {"g", "out", "o", "in"}};
+        for (;;) {
+            const auto outcome =
+                service.beginPreset(changed, {}, n + 2, RigLoadMode::sameRigEdit).outcome;
+            if (outcome == RequestOutcome::accepted)
+                break;
+            if (outcome == RequestOutcome::rejected) {
+                ++rejected;
+                firstRejected = std::min(firstRejected, n);
+            }
+            else if (outcome != RequestOutcome::busy)
+                ++other;
+            engine.collectRetired();
+            CHECK(std::chrono::steady_clock::now() < deadline);
+            std::this_thread::yield();
+        }
+        engine.collectRetired();
+    }
+    service.close();
+    engine.requestStop();
+    audio.request_stop();
+    audio.join();
+    engine.finishShutdownAfterAudioStopped();
+    if (rejected || other) {
+        std::ostringstream message;
+        message << __FILE__ << ':' << __LINE__ << ": same-Rig begin rejected " << rejected
+                << " times (first at edit " << firstRejected
+                << "), other unexpected outcomes " << other << ", of " << iterations;
+        throw std::runtime_error(message.str());
+    }
 }

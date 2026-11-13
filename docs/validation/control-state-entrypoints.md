@@ -103,7 +103,7 @@ controlled 计划上的 `postParameter` 同样走 manual 事务、engine 全局 
 | `sameRigEdit` | 要求当前 controlled Rig 身份一致。准备期建立语义兼容映射，激活时迁移最新音频已应用的配置、Scene、目标、接管、macro、Stomp 与 Host 状态；新目标采用草稿配置。 |
 | `restoreDaw` | 使用保存的 frame 与 Host 映射／值，不继承当前活动 Rig 的 Host。物理源恢复为断连，重连遵循声明的 takeover。 |
 
-same-Rig 编辑仍提交新图 generation；Scene 命令不提交新图。迁移按实例／参数身份以及类型、算法、参数定义和绑定语义判定，不能按界面位置迁移。音频先排空已有控制，再迁移该时刻最新状态；准备期间的控制不会被准备快照覆盖。紧邻切换而迟到的旧 generation 命令仅经明确兼容映射重定向，删除／不兼容目标拒绝。expectedGeneration 在接收与提交边界复核，过期候选不能覆盖更新的图。
+same-Rig 编辑仍提交新图 generation；Scene 命令不提交新图。迁移按实例／参数身份以及类型、算法、参数定义和绑定语义判定，不能按界面位置迁移。音频先排空已有控制，再迁移该时刻最新状态；准备期间的控制不会被准备快照覆盖。紧邻切换而迟到的旧 generation 命令仅经明确兼容映射重定向，删除／不兼容目标拒绝。expectedGeneration 在接收与提交边界复核，过期候选不能覆盖更新的图。`beginPreset(..., sameRigEdit)` 的期望 generation 由引擎在接收请求的同一临界区内取“此刻已应用的 generation”（`RequestInfo::expectAppliedGeneration`），因此接收时不会因并发提交而同步返回 `rejected`；接收之后才出现的更新 generation 仍按上述规则在提交边界使该候选以终态 `rejected` 结束。
 
 Host 目标删除或语义失配后保留 slot、精确地址、normalizedValue 与 occupied，但 `targetValid=false`。这一无效状态具有粘性：以后出现同名地址也不自动恢复自动化。`hostValue` 仍能更新无效槽的记忆值，不影响音色。显式 `releaseHost` 后再 `bindHost` 才重新建立有效绑定；显式采用的预设映射本身若带 false，也保持 false。初次载入没有旧活动映射时采用预设的映射。
 

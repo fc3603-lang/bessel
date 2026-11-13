@@ -363,8 +363,14 @@ BeginResult RealtimeEngine::ControlHandle::beginRequest(RequestInfo info) const 
     auto &p = *impl_;
     if (p.stopped.load(acquire))
         return {RequestOutcome::stopped, {}};
+    // Exactly one read: audio publishes generations without this mutex, so a
+    // second read could already differ. A generation appearing after this read
+    // is rejected at the submit/commit boundary as documented.
+    const auto applied = p.currentGeneration();
+    if (info.expectAppliedGeneration)
+        info.expectedGeneration = applied;
     if (info.editRevision <= p.lastRevision || info.rigId.empty() ||
-        (info.expectedGeneration && *info.expectedGeneration != p.currentGeneration()) ||
+        (info.expectedGeneration && *info.expectedGeneration != applied) ||
         p.nextId >= (UINT64_MAX >> 1) || p.nextSerial == UINT64_MAX)
         return {RequestOutcome::rejected, {}};
     std::uint32_t index = noSlot;

@@ -126,10 +126,10 @@ BeginResult RigService::beginPreset(RigPreset preset, DeviceProfile profile, std
         std::lock_guard lock(state_->mutex);
         if (state_->closed)
             return {RequestOutcome::stopped, {}};
-        std::optional<std::uint64_t> expected;
-        if (mode == RigLoadMode::sameRigEdit)
-            expected = state_->control.readApplied().generation;
-        result = state_->control.beginRequest({revision, expected, document->graph.rigId});
+        // The engine pins the applied generation while accepting. Reading it here
+        // first let audio apply a queued edit in between and reject this one.
+        result = state_->control.beginRequest(
+            {revision, {}, document->graph.rigId, mode == RigLoadMode::sameRigEdit});
         if (result.outcome != RequestOutcome::accepted)
             return result;
         state_->tickets[result.ticket.slot] = result.ticket;

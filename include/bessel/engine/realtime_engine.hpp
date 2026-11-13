@@ -32,6 +32,10 @@ struct RequestInfo {
     std::uint64_t editRevision{}; // Strictly increasing across accepted full-Rig requests.
     std::optional<std::uint64_t> expectedGeneration;
     std::string rigId;
+    // Resolve expectedGeneration to the generation applied at the moment of
+    // acceptance, inside beginRequest's own critical section. A caller that reads
+    // readApplied first and passes the value races the audio commit in between.
+    bool expectAppliedGeneration{};
 };
 enum class RequestState {
     unknown,
