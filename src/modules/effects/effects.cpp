@@ -336,7 +336,7 @@ float onePole(double hz, double rate) noexcept {
 class Overdrive final : public Effect {
   public:
     Overdrive(const NodeSpec &node, const ProcessSpec &spec) : Effect(node, spec), rate_(spec.sampleRate) {
-        drive_.snap(dbToGain(15)); level_.snap(dbToGain(-6));
+        drive_.snap(dbToGain(15 + overdriveInputDb)); level_.snap(1);
         tone_ = onePole(4000, rate_);
         bassCut_ = static_cast<float>(1.0 / (1.0 + 2 * std::numbers::pi * driveBassCutHz / rate_));
         constexpr std::array<double, 4> q{0.50979558, 0.60134489, 0.89997622, 2.56291545};
@@ -350,7 +350,8 @@ class Overdrive final : public Effect {
   private:
     void render(const float *const *in, float *const *out, std::uint32_t frames) noexcept override {
         for (std::uint32_t f = 0; f < frames; ++f) {
-            const float drive = drive_.next(), level = level_.next();
+            const float drive = drive_.next();
+            const float level = level_.next() * driveReferencePeak / std::tanh(drive * driveReferencePeak);
             for (std::size_t c = 0; c < channels_; ++c) {
                 const float x = in[c][f];
                 const float cut = bassCut_ * (cutY_[c] + x - cutX_[c]);
@@ -369,7 +370,7 @@ class Overdrive final : public Effect {
         }
     }
     bool set(std::string_view id, float value, std::uint32_t frames) noexcept override {
-        if (id == "drive") { if (!inside(value, 0, 36)) return false; drive_.set(dbToGain(value), frames); }
+        if (id == "drive") { if (!inside(value, 0, 36)) return false; drive_.set(dbToGain(value + overdriveInputDb), frames); }
         else if (id == "tone") { if (!inside(value, 500, 12000)) return false; tone_ = onePole(std::min<double>(value, rate_ * 0.45), rate_); }
         else if (id == "level") { if (!inside(value, -30, 6)) return false; level_.set(dbToGain(value), frames); }
         else return false;
@@ -791,7 +792,8 @@ template <DriveKind kind> class DriveModel final : public Effect {
         first_ = highpass(kind == DriveKind::midBoost ? 720.0 : kind == DriveKind::hardClip ? 60.0 : 30.0);
         second_ = highpass(1539.0);
         block_ = static_cast<float>(1.0 / (1.0 + 2 * std::numbers::pi * 20.0 / rate_));
-        level_.snap(dbToGain(kind == DriveKind::midBoost ? -6.f : -12.f));
+        emphasis_ = referenceEmphasis(); // Worked out here, never on the audio thread.
+        level_.snap(1);
         setAmount(kind == DriveKind::midBoost ? 5.f : kind == DriveKind::hardClip ? 6.f : 7.f, 0);
         setTone(kind == DriveKind::midBoost ? 5.f : kind == DriveKind::hardClip ? 4.f : 5000.f);
     }
@@ -806,9 +808,25 @@ template <DriveKind kind> class DriveModel final : public Effect {
         // Uneven halves: the upper clips at 1, the lower at 0.35.
         return v > 0 ? std::tanh(v) : fuzzFloor * std::tanh(v / fuzzFloor);
     }
+    // Peak out of the clipping stage for a driveReferencePeak sine, on the
+    // static curve (filters ignored): what the output scaling divides by.
+    // |1 + emphasis x one-pole high-pass at 1539 Hz| at the reference frequency
+    // (about 5.5, +14.8 dB at 1 kHz): the hard clipper's gain ahead of the curve.
+    static float referenceEmphasis() noexcept {
+        const double x = driveReferenceHz / 1539.0, magnitude = x / std::sqrt(1 + x * x), phase = std::atan(1 / x);
+        return static_cast<float>(std::hypot(1 + hardClipEmphasis * magnitude * std::cos(phase),
+                                             hardClipEmphasis * magnitude * std::sin(phase)));
+    }
+    float referenceOut(float gain) const noexcept {
+        constexpr float r = driveReferencePeak;
+        if (kind == DriveKind::midBoost) return r + std::tanh(gain * r); // Clean path plus clipped part.
+        if (kind == DriveKind::hardClip) return shape(gain * r * emphasis_);
+        return shape(gain * r + fuzzBias) - shape(fuzzBias); // Upper half, from the resting point.
+    }
     void render(const float *const *in, float *const *out, std::uint32_t frames) noexcept override {
         for (std::uint32_t f = 0; f < frames; ++f) {
-            const float gain = gain_.next(), level = level_.next();
+            const float gain = gain_.next();
+            const float level = level_.next() * driveReferencePeak / referenceOut(gain);
             for (std::size_t c = 0; c < channels_; ++c) {
                 float sample = 0;
                 for (std::uint32_t phase = 0; phase < factor; ++phase) {
@@ -875,7 +893,7 @@ template <DriveKind kind> class DriveModel final : public Effect {
     }
     double rate_;
     Ramp gain_, level_;
-    float first_{}, second_{}, loop_{}, tone_{}, block_{};
+    float first_{}, second_{}, loop_{}, tone_{}, block_{}, emphasis_{1};
     std::array<float, maxChannels> firstX_{}, firstY_{}, secondX_{}, secondY_{}, loopY_{}, toneY_{},
         blockX_{}, blockY_{};
     std::array<Biquad, 4> up_, down_;
@@ -930,16 +948,16 @@ std::vector<ParameterDefinition> effectParameters(std::string_view typeId) {
                 {"makeup", "dB", 0, 24, 0, 1, 64, false}, bypass};
     if (typeId == "drive.overdrive")
         return {{"drive", "dB", 0, 36, 15, 1, 64, false}, {"tone", "Hz", 500, 12000, 4000, 1, 0, false},
-                {"level", "dB", -30, 6, -6, 1, 64, false}, bypass};
+                {"level", "dB", -30, 6, 0, 1, 64, false}, bypass};
     if (typeId == "drive.mid_boost")
         return {{"drive", "ratio", 0, 10, 5, 1, 64, false}, {"tone", "ratio", 0, 10, 5, 1, 0, false},
-                {"level", "dB", -30, 6, -6, 1, 64, false}, bypass};
+                {"level", "dB", -30, 6, 0, 1, 64, false}, bypass};
     if (typeId == "drive.hard_clip")
         return {{"distortion", "ratio", 0, 10, 6, 1, 64, false}, {"filter", "ratio", 0, 10, 4, 1, 0, false},
-                {"level", "dB", -30, 6, -12, 1, 64, false}, bypass};
+                {"level", "dB", -30, 6, 0, 1, 64, false}, bypass};
     if (typeId == "drive.fuzz")
         return {{"fuzz", "ratio", 0, 10, 7, 1, 64, false}, {"tone", "Hz", 1000, 10000, 5000, 1, 0, false},
-                {"level", "dB", -30, 6, -12, 1, 64, false}, bypass};
+                {"level", "dB", -30, 6, 0, 1, 64, false}, bypass};
     if (typeId == "modulation.chorus")
         return {{"rate", "Hz", .05f, 10, .8f, 1, 0, false}, {"depth", "ms", 0, 5, 2, 1, 64, false},
                 {"mix", "ratio", 0, 1, .5f, 1, 64, false}, bypass};

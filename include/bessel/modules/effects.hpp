@@ -49,6 +49,18 @@ inline constexpr std::uint32_t delayCrossfadeFrames = 1024;
 
 // drive.overdrive: fixed bass cut before the clipper and its oversampling factor.
 inline constexpr double driveBassCutHz = 120.0;
+// drive.overdrive: fixed gain ahead of the clipper, so that the drive knob
+// works where a guitar's own level is (peaks around -30 to -12 dBFS); the
+// knob adds 0..36 dB on top.
+inline constexpr float overdriveInputDb = 20.f;
+// All drive models: the output is scaled so that a 1 kHz sine of this peak
+// (about -26 dBFS, a typical guitar peak) leaves the clipper at the same peak
+// whatever the drive setting. The drive knob then changes the distortion far
+// more than the loudness, and an engaged drive at level 0 dB sounds about as
+// loud as bypassed. Worked out on the static clipping curve; of the filters
+// only the hard clipper's fixed emphasis is counted (its gain at 1 kHz).
+inline constexpr float driveReferencePeak = .05f;
+inline constexpr double driveReferenceHz = 1000.0;
 inline constexpr std::uint32_t driveOversampling = 4;
 // modulation.chorus: the delay the LFO swings around.
 inline constexpr double chorusCentreMs = 7.0;

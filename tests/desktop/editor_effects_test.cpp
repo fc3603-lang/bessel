@@ -1047,6 +1047,67 @@ BESSEL_TEST(editor_drive_model_is_chosen_in_the_inspector, "editor_effects") {
     p.releaseResources();
 }
 
+// Every control a user can see must be the thing under the pointer at its own
+// centre: a control that answers to the API but lies under another component
+// cannot be clicked (the model selector was covered by the title label).
+namespace {
+void expectControlsReachable(BesselEditor &editor, const char *scene) {
+    int checked = 0;
+    for (auto *child : editor.getChildren()) {
+        const bool control = dynamic_cast<juce::Button *>(child) || dynamic_cast<juce::Slider *>(child) ||
+                             dynamic_cast<juce::ComboBox *>(child);
+        if (!control || !child->isVisible() || !child->isEnabled() || child->getBounds().isEmpty()) continue;
+        const auto *hit = editor.getComponentAt(child->getBounds().getCentre());
+        const bool reached = hit && (hit == child || child->isParentOf(hit));
+        if (!reached)
+            throw std::runtime_error(std::string(scene) + " at width " + std::to_string(editor.getWidth()) +
+                ": '" + child->getComponentID().toStdString() + "' is covered by '" +
+                (hit ? hit->getComponentID().toStdString() : std::string("nothing")) + "'");
+        ++checked;
+    }
+    CHECK(checked >= 10);
+}
+}
+BESSEL_TEST(editor_every_visible_control_is_reachable_by_the_pointer, "editor_effects") {
+    juce::ScopedJuceInitialiser_GUI gui;
+    IrFile ir;
+    BesselProcessor p;
+    p.prepareToPlay(48000, 128); CHECK(p.lastError().empty());
+    BesselEditor editor(p);
+    const auto find = [&](const juce::String &id) -> juce::Component * {
+        for (auto *child : editor.getChildren()) if (child->getComponentID() == id) return child;
+        throw std::runtime_error("no component " + id.toStdString()); // Fail, not crash.
+    };
+    const auto click = [&](const juce::String &id) {
+        auto *button = dynamic_cast<juce::Button *>(find(id));
+        if (!button) throw std::runtime_error(id.toStdString() + " is not a button");
+        button->onClick(); editor.refreshFromProcessor();
+    };
+    const auto step = [&] { waitEffects(p); settle(p); settle(p); editor.refreshFromProcessor(); };
+    const auto both = [&](const char *scene) {
+        for (const int side : {600, 1000}) { editor.setSize(side, side == 600 ? 600 : 760); editor.refreshFromProcessor(); expectControlsReachable(editor, scene); }
+    };
+    editor.setVisible(true); // Hit-testing ignores a hidden root; it is never put on the desktop here.
+    step(); both("input level");
+    CHECK(editor.requestAddModule(1, "drive.overdrive")); step();
+    CHECK(editor.requestAddModule(3, "delay.digital")); step();
+    CHECK(editor.requestAddModule(5, "cab", ir.path.string())); step();
+    CHECK(editor.requestGraphEdit({Kind::branch, "delay", {}, -1, {}, {}})); step();
+    for (const auto *id : {"module:drive", "module:delay", "moduleCab"}) {
+        click(id);
+        both(id);
+    }
+    CHECK(!find("moduleModel")->isVisible()); // Cab selected last.
+    click("module:drive");
+    CHECK(find("moduleModel")->isVisible() && find("moduleModel")->isEnabled());
+    CHECK(p.requestEditorOutputLevel(*p.readEditorState().editToken)); step();
+    click("module:level");
+    both("output level");
+    dynamic_cast<juce::Button *>(find("tuner"))->setToggleState(true, juce::sendNotificationSync);
+    editor.refreshFromProcessor(); both("tuner open");
+    p.releaseResources();
+}
+
 BESSEL_TEST(editor_automation_unprepared_remove_and_bank_roundtrip, "editor_effects") {
     EffectsBank bank; BesselProcessor p;
     CHECK(insert(p, "delay.digital", "g"));

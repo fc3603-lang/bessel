@@ -80,4 +80,4 @@ Scene 见 `docs/validation/2026-11-13-scenes-results.md`：每个 Scene 对每�
 
 ## 电平与型号选择
 
-电平与型号选择见 `docs/validation/2026-11-14-levels-drive-models-replace-results.md`：输入电平 `g` 与输出电平 `level` 是不上网格的模块（`offGridSlot`），显示在 IN／OUT 圆圈里，不可移动、交换、替换或删除；界面一律用分贝，宿主参数 001 的线性映射与文字往返约定不变。同一类别下的多个型号（目前只有 Drive）在检查器的 MODEL 下拉框里切换，走 `replace` 图编辑；弹出菜单不要用嵌套子菜单。
+电平与型号选择见 `docs/validation/2026-11-14-levels-drive-models-replace-results.md`：输入电平 `g` 与输出电平 `level` 是不上网格的模块（`offGridSlot`），显示在 IN／OUT 圆圈里，不可移动、交换、替换或删除；界面一律用分贝，宿主参数 001 的线性映射与文字往返约定不变。同一类别下的多个型号（目前只有 Drive）在检查器的 MODEL 下拉框里切换，走 `replace` 图编辑。暂不用嵌套子菜单：右键 Replace 在 Logic 中无反应，原因推断为嵌套子菜单不回传选择，改为平铺菜单后尚未得到本人确认。检查器标题等纯文字组件不接收鼠标点击（`setInterceptsMouseClicks(false, false)`），并由 `editor_every_visible_control_is_reachable_by_the_pointer` 守住“看得见的控件点得到”。Drive 型号的输出按参考电平自动补偿，见 `docs/validation/2026-11-17-model-menu-and-drive-calibration-results.md`。

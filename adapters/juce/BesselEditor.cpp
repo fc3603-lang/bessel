@@ -162,6 +162,9 @@ BesselEditor::BesselEditor(BesselProcessor &processor)
     };
     gain_.onValueChange = [this] { sendGain(); };
     inspectorTitle_.setComponentID("moduleInspectorTitle");
+    // Text only: it spans the inspector header and must not take clicks meant
+    // for controls placed on it (the model selector).
+    inspectorTitle_.setInterceptsMouseClicks(false, false);
     swapPrev_.setComponentID("swapPrev");
     swapNext_.setComponentID("swapNext");
     swapPrev_.setTooltip("Swap this module with the one before it in the signal path");
