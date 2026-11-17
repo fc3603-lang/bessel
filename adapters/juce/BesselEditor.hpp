@@ -99,9 +99,29 @@ class BesselEditor final : public juce::AudioProcessorEditor, private juce::Time
     juce::TextButton swapPrev_{"< Move"}, swapNext_{"Move >"};
     juce::TextButton undo_{"Undo"}, redo_{"Redo"};
     std::array<juce::TextButton, editorSceneCount> scenes_;
-    // Tuner overlay: shown while the Tuner button is on.
+    // Tuner: a layer over the whole editor while the Tuner button is on. It
+    // takes every click: inside its panel for its own controls, anywhere else
+    // to close it.
+    class TunerOverlay final : public juce::Component {
+      public:
+        explicit TunerOverlay(BesselEditor &);
+        void paint(juce::Graphics &) override;
+        void resized() override;
+        void mouseDown(const juce::MouseEvent &) override;
+        juce::Rectangle<float> panel() const;
+        void sync(); // Shows the processor's reference and mute choice.
+      private:
+        BesselEditor &owner_;
+        juce::TextButton mute_{"Mute"}, thru_{"Thru"}, lower_{"-"}, higher_{"+"};
+    };
+    void showTuner(bool shown);
     static constexpr double tunerInTuneCents = 3.0;
     std::optional<TunerReading> tunerReading_;
+    // Reads that find the processor busy within this long of the last full
+    // one leave the shown state as it was: showing one would disable every
+    // control for a frame, which closes any open menu.
+    static constexpr double contendedHoldMs = 500;
+    double lastFullReadMs_{};
     // Generic inspector: one knob per continuous parameter of the selected
     // module (reconfigured when the selection changes) plus its bypass.
     static constexpr std::size_t knobCount = 6;
@@ -130,6 +150,7 @@ class BesselEditor final : public juce::AudioProcessorEditor, private juce::Time
     juce::TextButton selectAmp_{"Choose NAM..."}, selectCab_{"Choose IR..."},
         removeAmp_{"Remove"}, removeCab_{"Remove"};
     juce::Label stateLabel_, meterIn_, meterOut_, setupNote_, ampFile_, cabFile_, assetState_, presetState_, inspectorTitle_;
+    TunerOverlay tunerOverlay_{*this};
     std::unique_ptr<juce::FileChooser> chooser_;
     std::unique_ptr<juce::AlertWindow> presetDialog_;
     std::unique_ptr<PresetSaveForm> saveForm_;

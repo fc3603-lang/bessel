@@ -203,7 +203,11 @@ BesselEditor::BesselEditor(BesselProcessor &processor)
     tuner_.setComponentID("tuner");
     tuner_.setClickingTogglesState(true);
     tuner_.setTooltip("Show the tuner: the pitch of the main input, before any processing");
-    tuner_.onClick = [this] { refreshFromProcessor(); };
+    tuner_.onClick = [this] { showTuner(tuner_.getToggleState()); };
+    tunerOverlay_.setComponentID("tunerOverlay");
+    tunerOverlay_.setAlwaysOnTop(true); // Module buttons added later go beneath it.
+    addChildComponent(tunerOverlay_);
+    tunerOverlay_.sync();
     library_.setComponentID("presetLibrary");
     preset_.setComponentID("presetSelector");
     save_.setComponentID("presetSave");
@@ -309,12 +313,14 @@ BesselEditor::BesselEditor(BesselProcessor &processor)
     // An existing snapshot has no timestamp. Only a block observed advancing
     // during this editor's lifetime can establish a fresh meter reading.
     lastSequence_ = processor_.readMeters().sequence;
+    state_.contended = true; // Nothing read yet: show the first reading, busy or not.
     refreshFromProcessor();
     startTimerHz(30);
 }
 BesselEditor::~BesselEditor() {
     closing_ = true;
     stopTimer();
+    processor_.setTunerShown(false); // A closed window never leaves the output muted.
     chooser_.reset();
     presetDialog_.reset();
     saveForm_.reset();
@@ -1064,7 +1070,13 @@ void BesselEditor::endDrag(ModuleButton &button, juce::Point<int> position) {
     }
 }
 void BesselEditor::refreshFromProcessor() {
-    state_ = processor_.readEditorState();
+    auto read = processor_.readEditorState();
+    // A busy moment keeps what is shown (a stale token is refused by the
+    // processor); a processor busy for longer than the limit is shown as such.
+    const auto readAt = juce::Time::getMillisecondCounterHiRes();
+    if (!read.contended) lastFullReadMs_ = readAt;
+    const bool held = read.contended && !state_.contended && readAt - lastFullReadMs_ <= contendedHoldMs;
+    if (!held) state_ = std::move(read);
     const bool canUsePresets = !state_.editorBusy && !state_.pending && !chooserActive_ && !presetDialogOpen_;
     library_.setEnabled(canUsePresets);
     preset_.setEnabled(canUsePresets);
@@ -1099,12 +1111,13 @@ void BesselEditor::refreshFromProcessor() {
     for (const auto &junction : state_.junctions)
         if (!junction.parameters.empty())
             junctionNodes_.push_back({junction.instanceId, "utility.merge", {}, -1, junction.parameters});
-    if (pendingSlot_ >= 0 && state_.editToken) {
+    // A held state predates the edit being waited for: wait for a full reading.
+    if (pendingSlot_ >= 0 && state_.editToken && !held) {
         for (const auto &node : state_.nodes)
             if (node.slot == pendingSlot_) selected_ = node.instanceId;
         pendingSlot_ = -1;
     }
-    if (!pendingSelect_.empty() && shownNode(pendingSelect_) && state_.editToken) {
+    if (!pendingSelect_.empty() && shownNode(pendingSelect_) && state_.editToken && !held) {
         selected_ = std::exchange(pendingSelect_, {});
     }
     if (!changing && (!inspected(selected_) || !showChain)) selected_ = "g";
@@ -1230,7 +1243,12 @@ void BesselEditor::refreshFromProcessor() {
         if (std::abs(state_.requestedGain - *state_.appliedGain) > .0001f) status += "  |  Pending";
     }
     stateLabel_.setText(status, juce::dontSendNotification);
-    tunerReading_ = tuner_.getToggleState() ? processor_.readTuner() : std::nullopt;
+    const bool tunerShown = tuner_.getToggleState();
+    // Mutes only while it can be seen: a hidden window never leaves the track silent.
+    // (An editor in no window at all, as in tests, counts as seen.)
+    processor_.setTunerShown(tunerShown && isVisible() && (getPeer() == nullptr || isShowing()));
+    tunerOverlay_.setVisible(tunerShown);
+    tunerReading_ = tunerShown ? processor_.readTuner() : std::nullopt;
     auto next = processor_.readMeters();
     const auto now = juce::Time::getMillisecondCounterHiRes();
     if (next.sequence == 0) { lastSequence_ = 0; observedCallback_ = false; }
@@ -1254,6 +1272,7 @@ void BesselEditor::resized() {
         c.setBounds(juce::roundToInt(x * sx), juce::roundToInt(y * sy),
                     juce::roundToInt(w * sx), juce::roundToInt(h * sy));
     };
+    tunerOverlay_.setBounds(getLocalBounds());
     bounds(tap_, 570, 22, 44, 32);
     bounds(tuner_, 705, 22, 64, 32);
     bounds(midi_, 777, 22, 56, 32);
@@ -1424,44 +1443,6 @@ void BesselEditor::paint(juce::Graphics &g) {
     text("Preset library: 120 positions     |     Tap and MIDI coming later", 24, 740, 950, 18, 10);
 }
 void BesselEditor::paintOverChildren(juce::Graphics &g) {
-    if (tuner_.getToggleState()) {
-        // Over the routing grid: the note, how far off it is, and a needle.
-        const auto sx = getWidth() / 1000.0f, sy = getHeight() / 760.0f;
-        const juce::Rectangle<float> panel(250 * sx, 232 * sy, 500 * sx, 270 * sy);
-        g.setColour(juce::Colour(0xf2f8f6f0));
-        g.fillRoundedRectangle(panel, 10);
-        g.setColour(line);
-        g.drawRoundedRectangle(panel, 10, 1);
-        const auto centre = panel.getCentreX();
-        const bool heard = tunerReading_.has_value();
-        const double cents = heard ? tunerReading_->cents : 0;
-        const bool inTune = heard && std::abs(cents) <= tunerInTuneCents;
-        g.setColour(heard ? (inTune ? accent : ink) : line);
-        g.setFont(juce::FontOptions(64 * sy, juce::Font::bold));
-        g.drawText(heard ? juce::String(tunerReading_->note) + juce::String(tunerReading_->octave) : juce::String("--"),
-                   panel.withHeight(110 * sy).translated(0, 14 * sy), juce::Justification::centred);
-        g.setFont(juce::FontOptions(juce::jmax(11.f, 14 * sy)));
-        g.setColour(ink);
-        g.drawText(!heard ? juce::String(state_.prepared ? "Play a single string" : "Tuner needs the host to run audio")
-                          : juce::String(cents >= 0 ? "+" : "") + juce::String(cents, 1) + " cents   " +
-                                juce::String(tunerReading_->hz, 2) + " Hz",
-                   panel.withY(panel.getY() + 130 * sy).withHeight(24 * sy), juce::Justification::centred);
-        // Scale: 50 cents either side, a tick every 10, the middle marked.
-        const float scaleY = panel.getY() + 200 * sy, half = 200 * sx;
-        g.setColour(line);
-        g.fillRect(centre - half, scaleY, 2 * half, 2 * sy);
-        for (int tick = -5; tick <= 5; ++tick)
-            g.fillRect(centre + half * static_cast<float>(tick) / 5 - 1, scaleY - (tick == 0 ? 14 : 7) * sy, 2.f, (tick == 0 ? 28 : 14) * sy);
-        if (heard) {
-            const float x = centre + half * static_cast<float>(juce::jlimit(-50.0, 50.0, cents) / 50);
-            g.setColour(inTune ? accent : juce::Colour(0xffb3261e));
-            g.fillRoundedRectangle(x - 4 * sx, scaleY - 22 * sy, 8 * sx, 46 * sy, 3);
-        }
-        g.setColour(ink);
-        g.setFont(juce::FontOptions(juce::jmax(10.f, 11 * sy)));
-        g.drawText("flat", juce::Rectangle<float>(centre - half, scaleY + 22 * sy, 60 * sx, 16 * sy), juce::Justification::centredLeft);
-        g.drawText("sharp", juce::Rectangle<float>(centre + half - 60 * sx, scaleY + 22 * sy, 60 * sx, 16 * sy), juce::Justification::centredRight);
-    }
     if (!dragging_) return;
     // Preview only: the rig changes when the processor reports the edit applied.
     const auto *target = moduleAt(dragAt_, nullptr);
@@ -1476,5 +1457,117 @@ void BesselEditor::paintOverChildren(juce::Graphics &g) {
     }
     g.setColour(accent.withAlpha(.55f));
     g.fillEllipse(static_cast<float>(dragAt_.x) - 20, static_cast<float>(dragAt_.y) - 20, 40, 40);
+}
+
+// Tuner layer ----------------------------------------------------------------
+BesselEditor::TunerOverlay::TunerOverlay(BesselEditor &owner) : owner_(owner) {
+    mute_.setComponentID("tunerMute");
+    thru_.setComponentID("tunerThru");
+    lower_.setComponentID("tunerReferenceDown");
+    higher_.setComponentID("tunerReferenceUp");
+    mute_.setTooltip("Silence the output while the tuner is shown");
+    thru_.setTooltip("Keep the output playing while the tuner is shown");
+    lower_.setTooltip("Lower the reference pitch of A4 by 1 Hz");
+    higher_.setTooltip("Raise the reference pitch of A4 by 1 Hz");
+    for (auto *button : {&mute_, &thru_}) {
+        button->setClickingTogglesState(true);
+        button->setRadioGroupId(1);
+        button->setColour(juce::TextButton::buttonOnColourId, accent);
+    }
+    mute_.onClick = [this] { owner_.processor_.setTunerMutes(true); sync(); };
+    thru_.onClick = [this] { owner_.processor_.setTunerMutes(false); sync(); };
+    const auto step = [this](double by) {
+        owner_.processor_.setTunerReference(std::round(owner_.processor_.tunerReference()) + by);
+        sync();
+        repaint();
+    };
+    lower_.onClick = [step] { step(-1); };
+    higher_.onClick = [step] { step(1); };
+    for (auto *button : {&mute_, &thru_, &lower_, &higher_}) addAndMakeVisible(button);
+}
+void BesselEditor::TunerOverlay::sync() {
+    const bool mutes = owner_.processor_.tunerMutes();
+    mute_.setToggleState(mutes, juce::dontSendNotification);
+    thru_.setToggleState(!mutes, juce::dontSendNotification);
+    const auto reference = owner_.processor_.tunerReference();
+    lower_.setEnabled(reference > BesselProcessor::tunerReferenceMin);
+    higher_.setEnabled(reference < BesselProcessor::tunerReferenceMax);
+}
+juce::Rectangle<float> BesselEditor::TunerOverlay::panel() const {
+    const auto sx = getWidth() / 1000.0f, sy = getHeight() / 760.0f;
+    return {250 * sx, 212 * sy, 500 * sx, 320 * sy};
+}
+void BesselEditor::TunerOverlay::resized() {
+    const auto sx = getWidth() / 1000.0f, sy = getHeight() / 760.0f;
+    const auto area = panel();
+    const auto at = [&](juce::Component &c, float x, float w) {
+        c.setBounds(juce::Rectangle<float>(area.getX() + x * sx, area.getBottom() - 46 * sy, w * sx, 30 * sy).toNearestInt());
+    };
+    at(lower_, 24, 30);
+    at(higher_, 174, 30);
+    at(mute_, 340, 64);
+    at(thru_, 410, 64);
+}
+void BesselEditor::TunerOverlay::mouseDown(const juce::MouseEvent &event) {
+    // Inside the panel a click does nothing; anywhere else it closes the tuner.
+    if (!panel().contains(event.position)) owner_.showTuner(false);
+}
+void BesselEditor::TunerOverlay::paint(juce::Graphics &g) {
+    const auto sx = getWidth() / 1000.0f, sy = getHeight() / 760.0f;
+    const juce::Colour green(0xff2f9e52);
+    g.fillAll(juce::Colours::black.withAlpha(.12f)); // The editor beneath is not live.
+    const auto area = panel();
+    g.setColour(juce::Colour(0xfff8f6f0));
+    g.fillRoundedRectangle(area, 10);
+    g.setColour(line);
+    g.drawRoundedRectangle(area, 10, 1);
+    const auto &reading = owner_.tunerReading_;
+    const auto centre = area.getCentreX();
+    const bool heard = reading.has_value();
+    const double cents = heard ? reading->cents : 0;
+    const bool inTune = heard && std::abs(cents) <= tunerInTuneCents;
+    g.setColour(heard ? (inTune ? green : ink) : line);
+    g.setFont(juce::FontOptions(64 * sy, juce::Font::bold));
+    g.drawText(heard ? juce::String(reading->note) + juce::String(reading->octave) : juce::String("--"),
+               area.withHeight(110 * sy).translated(0, 10 * sy), juce::Justification::centred);
+    g.setFont(juce::FontOptions(juce::jmax(11.f, 14 * sy)));
+    g.setColour(ink);
+    g.drawText(!heard ? juce::String(owner_.state_.prepared ? "Play a single string" : "Tuner needs the host to run audio")
+                      : juce::String(cents >= 0 ? "+" : "") + juce::String(cents, 1) + " cents   " +
+                            juce::String(reading->hz, 2) + " Hz",
+               area.withY(area.getY() + 122 * sy).withHeight(24 * sy), juce::Justification::centred);
+    // Scale: 50 cents either side, a tick every 10. The middle lights up green
+    // when the note is in tune.
+    const float scaleY = area.getY() + 196 * sy, half = 200 * sx;
+    if (inTune) {
+        g.setColour(green.withAlpha(.22f));
+        g.fillRoundedRectangle(centre - half * .12f, scaleY - 26 * sy, half * .24f, 54 * sy, 6);
+    }
+    g.setColour(line);
+    g.fillRect(centre - half, scaleY, 2 * half, 2 * sy);
+    for (int tick = -5; tick <= 5; ++tick) {
+        g.setColour(tick == 0 && inTune ? green : line);
+        g.fillRect(centre + half * static_cast<float>(tick) / 5 - 1, scaleY - (tick == 0 ? 14 : 7) * sy, 2.f, (tick == 0 ? 28 : 14) * sy);
+    }
+    if (heard) {
+        const float x = centre + half * static_cast<float>(juce::jlimit(-50.0, 50.0, cents) / 50);
+        g.setColour(inTune ? green : juce::Colour(0xffb3261e));
+        g.fillRoundedRectangle(x - 4 * sx, scaleY - 22 * sy, 8 * sx, 46 * sy, 3);
+    }
+    g.setColour(ink);
+    g.setFont(juce::FontOptions(juce::jmax(10.f, 11 * sy)));
+    g.drawText("flat", juce::Rectangle<float>(centre - half, scaleY + 22 * sy, 60 * sx, 16 * sy), juce::Justification::centredLeft);
+    g.drawText("sharp", juce::Rectangle<float>(centre + half - 60 * sx, scaleY + 22 * sy, 60 * sx, 16 * sy), juce::Justification::centredRight);
+    // Reference pitch between its two buttons, and the output choice.
+    g.setFont(juce::FontOptions(juce::jmax(11.f, 13 * sy)));
+    const auto row = area.getBottom() - 46 * sy;
+    g.drawText("A4 = " + juce::String(juce::roundToInt(owner_.processor_.tunerReference())) + " Hz",
+               juce::Rectangle<float>(area.getX() + 58 * sx, row, 112 * sx, 30 * sy), juce::Justification::centred);
+    g.drawText("Output", juce::Rectangle<float>(area.getX() + 270 * sx, row, 66 * sx, 30 * sy), juce::Justification::centredRight);
+}
+void BesselEditor::showTuner(bool shown) {
+    tuner_.setToggleState(shown, juce::dontSendNotification);
+    tunerOverlay_.sync();
+    refreshFromProcessor();
 }
 }

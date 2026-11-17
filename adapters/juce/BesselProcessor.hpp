@@ -108,6 +108,9 @@ struct EditorState {
     std::string inputId, outputId; // Main interface endpoints, drawn beside the grid.
     // Present only while the shown rig is editable and nothing is pending.
     std::optional<NativeEditToken> editToken;
+    // The processor was busy at the moment of reading: the last full reading
+    // with editing withheld (no tokens, pending), not a change of the rig.
+    bool contended{};
     SerialAssetOrder assetOrder{SerialAssetOrder::ampThenCab};
     std::optional<NativeEditToken> swapToken; // editToken while both amp and cab exist.
     bool prepared{}, supportedGain{}, pending{};
@@ -171,6 +174,18 @@ class BesselProcessor final : public juce::AudioProcessor {
     // quiet or not clearly pitched. The audio thread only copies samples into
     // a fixed lock-free buffer; the analysis runs in this call.
     std::optional<TunerReading> readTuner() const;
+    // Tuner settings, kept for this processor's lifetime (not in the project).
+    // Reference: the pitch of A4 that notes are named against (clamped to
+    // tunerReferenceMin..Max, 440 Hz at first). Mutes: whether the main output
+    // is silenced while the tuner is shown (true at first; false is "Thru").
+    // The editor reports whether the tuner is shown; the audio thread fades the
+    // output out and back in over one block when that and Mutes are both on.
+    static constexpr double tunerReferenceMin = 430, tunerReferenceMax = 450;
+    void setTunerReference(double hz);
+    double tunerReference() const;
+    void setTunerMutes(bool mutes);
+    bool tunerMutes() const;
+    void setTunerShown(bool shown);
     // Steps back (or forward again) through the rig edits made in this editor
     // session: add, remove, replace, move, swap, parallel paths and file
     // choices. Parameter values and automation of modules that exist on both

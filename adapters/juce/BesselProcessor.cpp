@@ -514,6 +514,9 @@ struct BesselProcessor::Impl {
     std::unique_ptr<std::atomic<float>[]> tunerRing{new std::atomic<float>[tunerFrames]()};
     std::atomic<std::uint32_t> tunerCursor{};
     std::atomic<double> tunerRate{};
+    std::atomic<double> tunerReference{440};
+    std::atomic<bool> tunerMutes{true}, tunerShown{};
+    float tunerOutputGain{1}; // Audio thread only.
     void captureTuner(const juce::AudioBuffer<float> &input) noexcept {
         const int channels = input.getNumChannels(), frames = input.getNumSamples();
         if (channels == 0) return;
@@ -1222,6 +1225,7 @@ bool BesselProcessor::isBusesLayoutSupported(const BusesLayout &buses) const {
 }
 void BesselProcessor::prepareToPlay(double rate, int block) {
     impl_->tunerRate.store(0, std::memory_order_release); // No reading across a rate change.
+    impl_->tunerOutputGain = 1; // Callbacks are stopped here.
     for (std::uint32_t n = 0; n < Impl::tunerFrames; ++n)
         impl_->tunerRing[n].store(0.f, std::memory_order_relaxed);
 
@@ -1357,6 +1361,23 @@ void BesselProcessor::render(juce::AudioBuffer<float> &buffer, bool idle) {
         const juce::AudioBuffer<float> &output;
         ~MeterPublication() { if (active) impl.publishMeters(input, measure(output)); }
     } meterPublication{x, !idle, idle ? std::pair<float, float>{} : measure(meterInput), meterOutput};
+    // Tuner mute: a fade over this block whenever it starts or ends. Applied
+    // on every way out, before the meters read the output (destroyed first).
+    // Never in an offline render, which must not come out silent.
+    struct TunerMute {
+        Impl &impl;
+        juce::AudioBuffer<float> &output;
+        bool active;
+        ~TunerMute() {
+            if (!active) return;
+            const float target = impl.tunerShown.load(std::memory_order_relaxed) &&
+                                         impl.tunerMutes.load(std::memory_order_relaxed) ? 0.f : 1.f;
+            if (target == 1.f && impl.tunerOutputGain == 1.f) return;
+            for (int c = 0; c < output.getNumChannels(); ++c)
+                output.applyGainRamp(c, 0, output.getNumSamples(), impl.tunerOutputGain, target);
+            impl.tunerOutputGain = target;
+        }
+    } tunerMute{x, meterOutput, !idle && !isNonRealtime()};
     if (!idle) x.captureTuner(meterInput);
     if (!x.engine) {
         buffer.clear();
@@ -1564,6 +1585,7 @@ EditorState BesselProcessor::readEditorState() const {
         state.assetLoading = x.assetLoading.load();
         state.editorBusy = x.editorBusy.load();
         state.pending = true;
+        state.contended = true;
         return state;
     }
     EditorState state;
@@ -2286,9 +2308,17 @@ std::optional<TunerReading> BesselProcessor::readTuner() const {
                         .load(std::memory_order_relaxed);
     const auto pitch = detectPitch(recent, rate);
     if (!pitch) return std::nullopt;
-    const auto note = noteOf(pitch->hz);
+    const auto note = noteOf(pitch->hz, x.tunerReference.load(std::memory_order_relaxed));
     return TunerReading{pitch->hz, note.cents, std::string(note.name), note.octave};
 }
+void BesselProcessor::setTunerReference(double hz) {
+    if (std::isfinite(hz))
+        impl_->tunerReference.store(std::clamp(hz, tunerReferenceMin, tunerReferenceMax), std::memory_order_relaxed);
+}
+double BesselProcessor::tunerReference() const { return impl_->tunerReference.load(std::memory_order_relaxed); }
+void BesselProcessor::setTunerMutes(bool mutes) { impl_->tunerMutes.store(mutes, std::memory_order_relaxed); }
+bool BesselProcessor::tunerMutes() const { return impl_->tunerMutes.load(std::memory_order_relaxed); }
+void BesselProcessor::setTunerShown(bool shown) { impl_->tunerShown.store(shown, std::memory_order_relaxed); }
 bool BesselProcessor::requestEditorSwapAssets(NativeEditToken expected) {
     return requestEditorGraphEdit({EditorGraphEdit::Kind::swap, "amp", "cab", -1, {}, {}}, expected);
 }

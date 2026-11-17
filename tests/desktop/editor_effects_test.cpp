@@ -1051,13 +1051,16 @@ BESSEL_TEST(editor_drive_model_is_chosen_in_the_inspector, "editor_effects") {
 // centre: a control that answers to the API but lies under another component
 // cannot be clicked (the model selector was covered by the title label).
 namespace {
-void expectControlsReachable(BesselEditor &editor, const char *scene) {
+// Controls among the children of root (the editor itself by default).
+void expectControlsReachable(BesselEditor &editor, const char *scene, juce::Component *root = nullptr,
+                             int atLeast = 10) {
+    if (!root) root = &editor;
     int checked = 0;
-    for (auto *child : editor.getChildren()) {
+    for (auto *child : root->getChildren()) {
         const bool control = dynamic_cast<juce::Button *>(child) || dynamic_cast<juce::Slider *>(child) ||
                              dynamic_cast<juce::ComboBox *>(child);
         if (!control || !child->isVisible() || !child->isEnabled() || child->getBounds().isEmpty()) continue;
-        const auto *hit = editor.getComponentAt(child->getBounds().getCentre());
+        const auto *hit = editor.getComponentAt(editor.getLocalPoint(root, child->getBounds().getCentre()));
         const bool reached = hit && (hit == child || child->isParentOf(hit));
         if (!reached)
             throw std::runtime_error(std::string(scene) + " at width " + std::to_string(editor.getWidth()) +
@@ -1065,7 +1068,7 @@ void expectControlsReachable(BesselEditor &editor, const char *scene) {
                 (hit ? hit->getComponentID().toStdString() : std::string("nothing")) + "'");
         ++checked;
     }
-    CHECK(checked >= 10);
+    CHECK(checked >= atLeast);
 }
 }
 BESSEL_TEST(editor_every_visible_control_is_reachable_by_the_pointer, "editor_effects") {
@@ -1103,8 +1106,172 @@ BESSEL_TEST(editor_every_visible_control_is_reachable_by_the_pointer, "editor_ef
     CHECK(p.requestEditorOutputLevel(*p.readEditorState().editToken)); step();
     click("module:level");
     both("output level");
-    dynamic_cast<juce::Button *>(find("tuner"))->setToggleState(true, juce::sendNotificationSync);
-    editor.refreshFromProcessor(); both("tuner open");
+    // With the tuner open its own controls are reachable and nothing else is.
+    dynamic_cast<juce::Button *>(find("tuner"))->setToggleState(true, juce::dontSendNotification);
+    click("tuner");
+    CHECK(find("tunerOverlay")->isVisible());
+    for (const int side : {600, 1000}) {
+        editor.setSize(side, side == 600 ? 600 : 760); editor.refreshFromProcessor();
+        auto *overlay = find("tunerOverlay");
+        expectControlsReachable(editor, "tuner open", overlay, 4);
+        for (auto *child : editor.getChildren()) {
+            // The window's resize corner stays usable.
+            if (child == overlay || !child->isVisible() || child->getBounds().isEmpty() ||
+                dynamic_cast<juce::ResizableCornerComponent *>(child)) continue;
+            const auto *hit = editor.getComponentAt(child->getBounds().getCentre());
+            if (!(hit == overlay || overlay->isParentOf(hit)))
+                throw std::runtime_error("tuner open: '" + child->getComponentID().toStdString() + "' at " +
+                                         child->getBounds().toString().toStdString() + " is not covered");
+        }
+    }
+    p.releaseResources();
+}
+
+// Logic asks for the plug-in state from its own threads while the window is
+// open. A refresh that met the processor busy at that moment used to show the
+// rig as unavailable for one frame: every control was disabled, which closes
+// an open menu (the model list flashed and vanished). Short busy moments must
+// leave the shown controls as they were; a long one is shown.
+BESSEL_TEST(editor_busy_moments_do_not_flicker_controls_off, "editor_effects") {
+    juce::ScopedJuceInitialiser_GUI gui;
+    BesselProcessor p;
+    p.prepareToPlay(48000, 128); CHECK(p.lastError().empty());
+    BesselEditor editor(p);
+    CHECK(editor.requestAddModule(1, "drive.overdrive")); waitEffects(p); settle(p); settle(p);
+    editor.refreshFromProcessor();
+    juce::Component *model = nullptr, *drive = nullptr;
+    for (auto *child : editor.getChildren()) {
+        if (child->getComponentID() == "moduleModel") model = child;
+        if (child->getComponentID() == "module:drive") drive = child;
+    }
+    CHECK(model && drive);
+    dynamic_cast<juce::Button *>(drive)->onClick();
+    editor.refreshFromProcessor();
+    CHECK(model->isVisible() && model->isEnabled());
+    std::atomic<bool> stop{false};
+    std::atomic<int> saves{0};
+    std::thread host([&] {
+        while (!stop.load()) {
+            juce::MemoryBlock state; p.getStateInformation(state); saves.fetch_add(1);
+            std::this_thread::sleep_for(std::chrono::microseconds(200));
+        }
+    });
+    int contended = 0, flickers = 0;
+    for (int i = 0; i < 400; ++i) {
+        contended += p.readEditorState().contended ? 1 : 0;
+        editor.refreshFromProcessor();
+        flickers += model->isEnabled() && drive->isEnabled() ? 0 : 1;
+    }
+    stop = true; host.join();
+    CHECK(saves.load() > 0);
+    CHECK(contended > 0); // The busy moments did happen.
+    CHECK(flickers == 0);
+    p.releaseResources();
+}
+
+// The tuner takes every click while shown: its own controls inside its panel,
+// a click anywhere else closes it. A4 can be moved; Mute silences the output
+// only while the tuner is shown, Thru leaves it playing.
+BESSEL_TEST(editor_tuner_closes_on_outside_click_and_mutes_or_passes, "editor_effects") {
+    juce::ScopedJuceInitialiser_GUI gui;
+    const double rate = 48000;
+    BesselProcessor p;
+    p.prepareToPlay(rate, 256); CHECK(p.lastError().empty());
+    juce::AudioBuffer<float> block(2, 256); juce::MidiBuffer midi;
+    std::uint64_t position = 0;
+    float lastPeak = 0;
+    const auto play = [&](double hz, int blocks) {
+        for (int b = 0; b < blocks; ++b) {
+            for (int n = 0; n < 256; ++n, ++position) {
+                const double t = 6.28318530717958647692 * hz * static_cast<double>(position) / rate;
+                const auto sample = static_cast<float>(.1 * (std::sin(t) + .5 * std::sin(2 * t)));
+                block.setSample(0, n, sample); block.setSample(1, n, sample);
+            }
+            p.processBlock(block, midi);
+            lastPeak = block.getMagnitude(0, 256);
+        }
+    };
+    auto editor = std::make_unique<BesselEditor>(p);
+    editor->setVisible(true);
+    const auto find = [&](const juce::String &id, juce::Component *root) -> juce::Component * {
+        for (auto *child : root->getChildren()) if (child->getComponentID() == id) return child;
+        throw std::runtime_error("no component " + id.toStdString());
+    };
+    auto *tuner = dynamic_cast<juce::Button *>(find("tuner", editor.get()));
+    auto *overlay = find("tunerOverlay", editor.get());
+    const auto press = [&](const char *id) {
+        auto *button = dynamic_cast<juce::Button *>(find(id, overlay));
+        if (button->isEnabled()) button->onClick(); // As a click would: a disabled button takes none.
+    };
+    const auto clickAt = [&](juce::Point<float> at) {
+        const auto now = juce::Time::getCurrentTime();
+        overlay->mouseDown(juce::MouseEvent(juce::Desktop::getInstance().getMainMouseSource(), at,
+            juce::ModifierKeys::leftButtonModifier, 0, 0, 0, 0, 0, overlay, overlay, now, at, now, 1, false));
+    };
+    play(220, 40);
+    CHECK(lastPeak > .05f); // Tuner closed: the output plays.
+    CHECK(!overlay->isVisible());
+    tuner->setToggleState(true, juce::dontSendNotification); tuner->onClick();
+    CHECK(overlay->isVisible() && editor->getComponentAt(juce::Point<int>{40, 400}) == overlay); // Over the grid.
+    // Mute is the first choice: the output fades out over one block, then stays silent.
+    CHECK(p.tunerMutes());
+    play(220, 1);
+    play(220, 4);
+    CHECK(lastPeak == 0.f);
+    editor->refreshFromProcessor();
+    CHECK(editor->shownTuner() && editor->shownTuner()->note == "A");
+    if (editor->shownTuner()) CHECK(std::abs(editor->shownTuner()->cents) < 1.5);
+    // A4 = 442 Hz: the same 220 Hz is now about 15.7 cents flat.
+    press("tunerReferenceUp"); press("tunerReferenceUp");
+    CHECK(p.tunerReference() == 442.0);
+    editor->refreshFromProcessor();
+    CHECK(editor->shownTuner().has_value());
+    if (editor->shownTuner()) CHECK_NEAR(editor->shownTuner()->cents, 1200 * std::log2(440.0 / 442.0), 1.5);
+    for (int i = 0; i < 40; ++i) press("tunerReferenceUp");
+    CHECK(p.tunerReference() == BesselProcessor::tunerReferenceMax);
+    for (int i = 0; i < 40; ++i) press("tunerReferenceDown");
+    CHECK(p.tunerReference() == BesselProcessor::tunerReferenceMin);
+    p.setTunerReference(440);
+    // Thru: the output plays while the tuner is shown.
+    press("tunerThru");
+    CHECK(!p.tunerMutes());
+    play(220, 1); play(220, 4);
+    CHECK(lastPeak > .05f);
+    press("tunerMute");
+    CHECK(p.tunerMutes());
+    play(220, 2);
+    CHECK(lastPeak == 0.f);
+    // The output meter reads what leaves the plug-in: nothing.
+    CHECK(p.readMeters().outputPeak == 0.f);
+    // An offline render (a bounce) is never muted.
+    p.setNonRealtime(true);
+    play(220, 2);
+    CHECK(lastPeak > .05f);
+    p.setNonRealtime(false);
+    play(220, 2);
+    CHECK(lastPeak == 0.f);
+    // A hidden window does not keep the track silent.
+    editor->setVisible(false); editor->refreshFromProcessor();
+    play(220, 1); play(220, 2);
+    CHECK(lastPeak > .05f);
+    editor->setVisible(true); editor->refreshFromProcessor();
+    play(220, 2);
+    CHECK(lastPeak == 0.f);
+    // A click inside the panel keeps the tuner; one outside closes it, and the
+    // output plays again.
+    clickAt({500.f, 300.f}); // Between the note and the scale.
+    CHECK(tuner->getToggleState() && overlay->isVisible());
+    clickAt({40.f, 400.f}); // Over the grid's first column.
+    CHECK(!tuner->getToggleState() && !overlay->isVisible());
+    play(220, 1); play(220, 2);
+    CHECK(lastPeak > .05f);
+    // Closing the editor while the tuner mutes never leaves the output silent.
+    tuner->setToggleState(true, juce::dontSendNotification); tuner->onClick();
+    play(220, 3);
+    CHECK(lastPeak == 0.f);
+    editor.reset();
+    play(220, 1); play(220, 2);
+    CHECK(lastPeak > .05f);
     p.releaseResources();
 }
 
