@@ -21,6 +21,9 @@ class BesselEditor final : public juce::AudioProcessorEditor, private juce::Time
     // drawn through that cell, or else before the output. assetPath is required
     // for module types that need a file.
     bool requestAddModule(std::int32_t slot, const std::string &typeId, const std::string &assetPath = {});
+    // Opens a preset library folder the user chose; it is remembered for new
+    // windows once it opens.
+    bool openLibrary(const juce::String &folder);
     void mouseUp(const juce::MouseEvent &) override;
     bool keyPressed(const juce::KeyPress &) override;
     // Steps back or forward through this session's rig edits.
@@ -161,6 +164,10 @@ class BesselEditor final : public juce::AudioProcessorEditor, private juce::Time
     std::unique_ptr<PresetSaveForm> saveForm_;
     juce::String assetNote_;
     juce::String presetNote_;
+    // The preset library folder this account chose last (a project does not
+    // record it): reopened when this window's processor has none.
+    juce::String rememberedLibrary_, chosenLibrary_;
+    bool libraryReopened_{};
     std::function<void()> setupCallback_;
     EditorState state_;
     MeterFrame meters_;

@@ -34,11 +34,16 @@ class AssetLibrary {
     // and when its index exists but cannot be read (it is left as it is).
     std::optional<Entry> store(Kind, const juce::File &file);
     bool remove(Kind, int number);
+    // The preset library folder chosen last, reopened by a new plug-in window
+    // that has none (a project does not record it). Empty when none.
+    juce::String presetLibrary() const;
+    bool setPresetLibrary(const juce::String &folder);
 
   private:
     juce::var read() const;
     bool write(const juce::var &) const;
     bool writeList(Kind, const std::vector<Entry> &) const;
+    bool writeKey(const char *key, const juce::var &) const;
     juce::File index_;
 };
 } // namespace bessel::desktop

@@ -13,6 +13,16 @@
 using namespace bessel;
 using namespace bessel::desktop;
 namespace {
+// Every editor in this program uses its own NAM / IR / preset-library index,
+// never this account's one; removed when the program ends.
+struct OwnLibraryIndex {
+    juce::File folder = juce::File::getSpecialLocation(juce::File::tempDirectory)
+        .getChildFile("bessel-editor-tests-" + juce::String(getpid()));
+    bool set = setenv("BESSEL_ASSET_LIBRARY",
+        folder.getChildFile("Asset Library.json").getFullPathName().toRawUTF8(), 0) == 0;
+    ~OwnLibraryIndex() { folder.deleteRecursively(); }
+} ownLibraryIndexFolder;
+const bool ownLibraryIndex = ownLibraryIndexFolder.set;
 using Kind = EditorGraphEdit::Kind;
 void waitEffects(BesselProcessor &p) {
     const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(25);
@@ -2037,6 +2047,11 @@ BESSEL_TEST(editor_a_module_drags_past_the_cab, "editor_effects") {
     p.prepareToPlay(48000, 128);
     BesselEditor editor(p);
     const auto step = [&] { waitEffects(p); settle(p); settle(p); editor.refreshFromProcessor(); };
+    const auto audible = [&] {
+        float energy = 0;
+        for (const auto v : impulse(p, 8)) energy += v * v;
+        return energy > 1e-6f;
+    };
     CHECK(editor.requestAddModule(0, "drive.overdrive")); step();
     CHECK(editor.requestAddModule(2, "cab", ir.path.string())); step();
     if (outputLevel) { CHECK(p.requestEditorOutputLevel(*p.readEditorState().editToken)); step(); }
@@ -2059,9 +2074,11 @@ BESSEL_TEST(editor_a_module_drags_past_the_cab, "editor_effects") {
     };
     // Just right of the Cab's circle, still in its cell: the user's drop
     // ("Grid position is occupied") - now a swap that puts Drive after it.
+    CHECK(audible());
     drag(*findc("module:drive"), {125.f + 107 * 2 + 40, 252.f});
     step();
     CHECK(p.readEditorState().error.empty());
+    CHECK(audible());
     {
         bool afterCab = false;
         for (const auto &c : p.readEditorState().connections) afterCab = afterCab || (c.sourceId == "cab" && c.destinationId == "drive");
@@ -2086,6 +2103,7 @@ BESSEL_TEST(editor_a_module_drags_past_the_cab, "editor_effects") {
         for (const auto &c : state.connections) afterCab = afterCab || (c.sourceId == "cab" && c.destinationId == "drive");
         CHECK(afterCab);
         for (const auto &n : state.nodes) if (n.instanceId == "drive") CHECK(n.slot == slot);
+        CHECK(audible());
         // Back in front of the Cab for the next cell.
         drag(*findc("module:drive"), {125.f, 252.f});
         step();
@@ -2138,11 +2156,22 @@ BESSEL_TEST(asset_library_numbers_files_and_keeps_kinds_apart, "editor_effects")
     CHECK(index.replaceWithText(R"({"nam":[{"number":1,"name":"x","path":"relative.nam"}],"ir":[]})"));
     CHECK(library.entries(Kind::nam).empty());
     // The default index can be redirected (tests never touch the user's one).
+    CHECK(ownLibraryIndex);
+    const juce::String before = std::getenv("BESSEL_ASSET_LIBRARY");
     CHECK(setenv("BESSEL_ASSET_LIBRARY", index.getFullPathName().toRawUTF8(), 1) == 0);
     CHECK(AssetLibrary::defaultIndex() == index);
     CHECK(unsetenv("BESSEL_ASSET_LIBRARY") == 0);
     CHECK(AssetLibrary::defaultIndex() != index);
     CHECK(AssetLibrary::defaultIndex().getFullPathName().contains("/Library/Application Support/HANKEL DSP/BESSEL/"));
+    CHECK(setenv("BESSEL_ASSET_LIBRARY", before.toRawUTF8(), 1) == 0);
+    // The preset library folder is kept beside the lists, and keeps them.
+    CHECK(library.presetLibrary().isEmpty());
+    CHECK(index.replaceWithText("{}"));
+    CHECK(library.store(Kind::ir, c)->number == 1);
+    CHECK(!library.setPresetLibrary("relative/folder"));
+    CHECK(library.setPresetLibrary(directory.getFullPathName()));
+    CHECK(AssetLibrary(index).presetLibrary() == directory.getFullPathName());
+    CHECK(library.entries(Kind::ir).size() == 1);
     directory.deleteRecursively();
 }
 
@@ -2201,4 +2230,91 @@ BESSEL_TEST(editor_a_cab_module_takes_another_file_and_stays_itself, "editor_eff
     CHECK(!p.lastError().empty());
     CHECK(node("cab2").assetPath == first.path.string());
     p.releaseResources();
+}
+
+// The preset library folder chosen last is remembered for this account and
+// reopened by a new plug-in window that has none (a project does not record
+// it). A refused preset load says why: busy now, or never for this rig.
+PresetSlotToken state0Token(BesselProcessor &p) {
+    const auto state = p.readEditorState();
+    CHECK(state.bank && state.bank->slots[0]);
+    return state.bank->slots[0]->token;
+}
+BESSEL_TEST(editor_reopens_the_preset_library_used_last, "editor_effects") {
+    juce::ScopedJuceInitialiser_GUI gui;
+    const auto directory = juce::File::createTempFile("bessel-presets");
+    CHECK(directory.createDirectory());
+    const auto folder = directory.getChildFile("Library"), other = directory.getChildFile("Other");
+    CHECK(folder.createDirectory() && other.createDirectory());
+    const auto wait = [](BesselProcessor &p, BesselEditor &e) {
+        for (int i = 0; i < 400 && (!p.readEditorState().bank || p.readEditorState().editorBusy); ++i) {
+            e.refreshFromProcessor(); std::this_thread::sleep_for(std::chrono::milliseconds(5));
+        }
+        waitEffects(p); e.refreshFromProcessor();
+    };
+    {
+        BesselProcessor p; p.prepareToPlay(48000, 128);
+        BesselEditor editor(p);
+        editor.refreshFromProcessor();
+        CHECK(!p.readEditorState().bank); // Nothing remembered yet.
+        // A library opened without a choice in this window is not remembered.
+        CHECK(p.requestEditorBank(other.getFullPathName().toStdString()));
+        wait(p, editor);
+        CHECK(AssetLibrary().presetLibrary().isEmpty());
+        CHECK(editor.openLibrary(folder.getFullPathName()));
+        for (int i = 0; i < 400 && p.readEditorState().bankRoot != folder.getFullPathName().toStdString(); ++i) {
+            editor.refreshFromProcessor(); std::this_thread::sleep_for(std::chrono::milliseconds(5));
+        }
+        wait(p, editor);
+        CHECK(AssetLibrary().presetLibrary() == folder.getFullPathName());
+        CHECK(p.requestEditorSavePreset(0, "Clean", {}, false)); waitEffects(p);
+        // Busy now: refused, and says so.
+        CHECK(p.requestEditorBank(folder.getFullPathName().toStdString()));
+        std::string why; // The library job may already have finished.
+        if (!p.requestEditorLoadPreset(0, state0Token(p), &why)) CHECK(juce::String(why).contains("busy"));
+        waitEffects(p);
+        p.releaseResources();
+    }
+    BesselProcessor p; p.prepareToPlay(48000, 128);
+    BesselEditor editor(p);
+    wait(p, editor);
+    auto state = p.readEditorState();
+    CHECK(state.bank && state.bankRoot == folder.getFullPathName().toStdString());
+    CHECK(state.bank->slots[0] && state.bank->slots[0]->name == "Clean");
+    // It loads into a rig with Scenes on.
+    CHECK(editor.requestAddModule(0, "drive.overdrive")); waitEffects(p); settle(p);
+    CHECK(p.requestEditorScene(1, *p.readEditorState().editToken)); waitEffects(p); settle(p);
+    CHECK(p.requestEditorLoadPreset(0, p.readEditorState().bank->slots[0]->token));
+    waitEffects(p); settle(p); settle(p);
+    state = p.readEditorState();
+    CHECK(state.activePresetSlot == 0u && state.activePresetName == "Clean");
+    for (const auto &n : state.nodes) CHECK(n.instanceId != "drive");
+    // A rig with a macro (not made in this editor) is never replaced; it says so.
+    {
+        RigPreset rig;
+        rig.graph = {"macro-rig", {{"in", "utility.input", 2}, {"g", "utility.gain", 2}, {"out", "utility.output", 2}},
+                     {{"in", "out", "g", "in"}, {"g", "out", "out", "in"}}};
+        rig.controls.baseValues = {{{"g", "gain"}, 1}};
+        rig.controls.hostSlots = {{0, {"g", "gain"}, 0.53125f}};
+        rig.controls.macros = {{"level", {{{"g", "gain"}, 0, 4, 1}}}};
+        auto bytes = encodeHostState(HostState{rig}); CHECK(bytes);
+        p.setStateInformation(bytes.value->data(), static_cast<int>(bytes.value->size()));
+        waitEffects(p); settle(p); settle(p);
+        std::string why;
+        const bool ok = p.requestEditorLoadPreset(0, p.readEditorState().bank->slots[0]->token, &why);
+        CHECK(!ok);
+        CHECK(juce::String(why).contains("not made in this editor"));
+    }
+    p.releaseResources();
+    // A remembered folder that went away is not opened.
+    CHECK(folder.deleteRecursively());
+    {
+        BesselProcessor again; again.prepareToPlay(48000, 128);
+        BesselEditor shown(again);
+        for (int i = 0; i < 20; ++i) shown.refreshFromProcessor();
+        waitEffects(again);
+        CHECK(!again.readEditorState().bank);
+        again.releaseResources();
+    }
+    directory.deleteRecursively();
 }

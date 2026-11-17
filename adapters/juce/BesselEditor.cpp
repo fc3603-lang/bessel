@@ -315,6 +315,7 @@ BesselEditor::BesselEditor(BesselProcessor &processor)
     // during this editor's lifetime can establish a fresh meter reading.
     lastSequence_ = processor_.readMeters().sequence;
     state_.contended = true; // Nothing read yet: show the first reading, busy or not.
+    rememberedLibrary_ = AssetLibrary().presetLibrary();
     refreshFromProcessor();
     startTimerHz(30);
 }
@@ -425,8 +426,10 @@ void BesselEditor::pickAsset(bool amp, juce::Component &near, const std::string 
         });
 }
 void BesselEditor::chooseLibrary() {
-    const auto current = processor_.readEditorState();
-    if (chooserActive_ || presetDialogOpen_ || current.editorBusy || current.pending) return;
+    // What is shown decides (a busy moment must not turn the click into
+    // nothing); the processor refuses a request it cannot take now.
+    const auto &current = state_;
+    if (chooserActive_ || presetDialogOpen_) return;
     const auto initial = current.bankRoot.empty()
         ? juce::File::getSpecialLocation(juce::File::userDocumentsDirectory)
         : juce::File(juce::String(current.bankRoot));
@@ -438,45 +441,49 @@ void BesselEditor::chooseLibrary() {
             if (!safe || safe->closing_) return;
             const auto root = chooser.getResult().getFullPathName();
             safe->chooserActive_ = false;
-            if (root.isNotEmpty()) {
-                safe->presetNote_ = safe->processor_.requestEditorBank(root.toStdString())
-                    ? juce::String{} : juce::String("Library request was not accepted. Try again when ready.");
-            }
+            if (root.isNotEmpty()) safe->openLibrary(root);
             safe->refreshFromProcessor();
         });
 }
+bool BesselEditor::openLibrary(const juce::String &root) {
+    libraryReopened_ = true; // A choice made here wins over the remembered one.
+    const bool accepted = processor_.requestEditorBank(root.toStdString());
+    if (accepted) chosenLibrary_ = root;
+    presetNote_ = accepted ? juce::String{} : juce::String("Library request was not accepted. Try again when ready.");
+    return accepted;
+}
 void BesselEditor::showPresets() {
-    const auto current = processor_.readEditorState();
-    if (chooserActive_ || presetDialogOpen_ || current.editorBusy || current.pending) return;
+    const auto &current = state_; // As shown; see chooseLibrary.
+    if (chooserActive_ || presetDialogOpen_) return;
     if (!current.bank) { chooseLibrary(); return; }
+    // One flat menu in three columns of 40: no submenus, whose choices a host
+    // may not pass back.
     juce::PopupMenu menu;
     menu.addItem(1001, "Choose library...");
     menu.addSeparator();
-    for (std::uint32_t page = 0; page < 3; ++page) {
-        juce::PopupMenu positions;
-        for (std::uint32_t slot = page * 40; slot < (page + 1) * 40; ++slot) {
-            const auto &entry = current.bank->slots[slot];
-            const auto title = juce::String(slot + 1).paddedLeft('0', 3) + "  " +
-                (entry ? juce::String(entry->name) : juce::String("Empty / Save here..."));
-            positions.addItem(static_cast<int>(slot + 1), title, true, current.activePresetSlot == slot);
-        }
-        menu.addSubMenu(juce::String(page * 40 + 1).paddedLeft('0', 3) + " - " +
-                       juce::String((page + 1) * 40).paddedLeft('0', 3), positions);
+    for (std::uint32_t slot = 0; slot < presetBankSlotCount; ++slot) {
+        if (slot > 0 && slot % 40 == 0) menu.addColumnBreak();
+        const auto &entry = current.bank->slots[slot];
+        const auto title = juce::String(slot + 1).paddedLeft('0', 3) + "  " +
+            (entry ? juce::String(entry->name) : juce::String("Empty / Save here..."));
+        menu.addItem(static_cast<int>(slot + 1), title, true, current.activePresetSlot == slot);
     }
     menu.showMenuAsync(juce::PopupMenu::Options().withTargetComponent(&preset_),
         [safe = juce::Component::SafePointer<BesselEditor>(this), bank = current.bank,
          root = current.bankRoot](int result) {
             if (!safe || safe->closing_ || result == 0) return;
             if (result == 1001) { safe->chooseLibrary(); return; }
-            if (result < 1 || result > 120) return;
+            if (result < 1 || result > static_cast<int>(presetBankSlotCount)) return;
             const auto slot = static_cast<std::uint32_t>(result - 1);
-            if (safe->processor_.readEditorState().bankRoot != root) {
+            if (safe->state_.bankRoot != root) {
                 safe->presetNote_ = "Library changed. Open the preset list again.";
             } else if (!bank->slots[slot]) {
                 safe->showSaveAs(slot);
             } else {
-                safe->presetNote_ = safe->processor_.requestEditorLoadPreset(slot, bank->slots[slot]->token)
-                    ? juce::String{} : juce::String("Preset load was not accepted. Current sound preserved.");
+                // A refusal says why; the current sound stays.
+                std::string why;
+                safe->presetNote_ = safe->processor_.requestEditorLoadPreset(slot, bank->slots[slot]->token, &why)
+                    ? juce::String{} : "Preset not loaded: " + juce::String(why);
             }
             safe->refreshFromProcessor();
         });
@@ -1149,6 +1156,23 @@ void BesselEditor::refreshFromProcessor() {
     if (!read.contended) lastFullReadMs_ = readAt;
     const bool held = read.contended && !state_.contended && readAt - lastFullReadMs_ <= contendedHoldMs;
     if (!held) state_ = std::move(read);
+    // The preset library folder chosen last: remembered once it opens,
+    // reopened once in a window whose processor has none.
+    if (!held && !state_.contended) {
+        if (state_.bank) libraryReopened_ = true;
+        // Remembered once a folder chosen in this window has opened.
+        if (state_.bank && chosenLibrary_.isNotEmpty() &&
+            juce::File(juce::String(state_.bankRoot)) == juce::File(chosenLibrary_)) {
+            if (chosenLibrary_ != rememberedLibrary_ && AssetLibrary().setPresetLibrary(chosenLibrary_))
+                rememberedLibrary_ = chosenLibrary_;
+            chosenLibrary_.clear();
+        } else if (!state_.bank && !libraryReopened_ && !state_.editorBusy && !state_.pending &&
+                   !chooserActive_ && !presetDialogOpen_) {
+            // Refused while the processor is busy: tried again next time.
+            libraryReopened_ = rememberedLibrary_.isEmpty() || !juce::File(rememberedLibrary_).isDirectory() ||
+                processor_.requestEditorBank(rememberedLibrary_.toStdString());
+        }
+    }
     const bool canUsePresets = !state_.editorBusy && !state_.pending && !chooserActive_ && !presetDialogOpen_;
     library_.setEnabled(canUsePresets);
     preset_.setEnabled(canUsePresets);

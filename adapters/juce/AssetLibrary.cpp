@@ -30,12 +30,17 @@ bool AssetLibrary::write(const juce::var &root) const {
     return temporary.overwriteTargetFileWithTemporary();
 }
 
-bool AssetLibrary::writeList(Kind kind, const std::vector<Entry> &list) const {
-    auto root = read(); // The other kind's list is kept as it is.
+bool AssetLibrary::writeKey(const char *key, const juce::var &value) const {
+    auto root = read(); // Every other key is kept as it is.
     // An index that exists but cannot be read is never replaced: it may be a
     // whole library with one bad character, to be repaired, not lost.
     if (!root.isObject() && index_.exists()) return false;
     if (!root.isObject()) root = juce::var(new juce::DynamicObject);
+    root.getDynamicObject()->setProperty(key, value);
+    return write(root);
+}
+
+bool AssetLibrary::writeList(Kind kind, const std::vector<Entry> &list) const {
     juce::Array<juce::var> items;
     for (const auto &entry : list) {
         auto *item = new juce::DynamicObject;
@@ -44,8 +49,17 @@ bool AssetLibrary::writeList(Kind kind, const std::vector<Entry> &list) const {
         item->setProperty("path", entry.path);
         items.add(juce::var(item));
     }
-    root.getDynamicObject()->setProperty(keyOf(kind), items);
-    return write(root);
+    return writeKey(keyOf(kind), items);
+}
+
+juce::String AssetLibrary::presetLibrary() const {
+    const auto folder = read()["presetLibrary"].toString();
+    return juce::File::isAbsolutePath(folder) ? folder : juce::String{};
+}
+
+bool AssetLibrary::setPresetLibrary(const juce::String &folder) {
+    if (!juce::File::isAbsolutePath(folder)) return false;
+    return writeKey("presetLibrary", folder);
 }
 
 std::vector<AssetLibrary::Entry> AssetLibrary::entries(Kind kind) const {

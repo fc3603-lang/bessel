@@ -2423,18 +2423,26 @@ bool BesselProcessor::requestEditorSavePreset(std::uint32_t slot, std::string na
                              replaceOccupied, buses);
 }
 
-bool BesselProcessor::requestEditorLoadPreset(std::uint32_t slot, PresetSlotToken expected) {
+bool BesselProcessor::requestEditorLoadPreset(std::uint32_t slot, PresetSlotToken expected, std::string *refusal) {
+    const auto refuse = [&](std::string why) { if (refusal) *refusal = std::move(why); return false; };
+    constexpr auto busy = "the current sound is busy. Try again.";
     readEditorState();
     auto &x = *impl_;
     std::unique_lock lifecycle(x.assetLifecycle, std::try_to_lock);
-    if (!lifecycle.owns_lock()) return false;
+    if (!lifecycle.owns_lock()) return refuse(busy);
     std::unique_lock lock(x.mutex, std::try_to_lock);
-    if (!lock.owns_lock() || x.editorBusy.load()) return false;
+    if (!lock.owns_lock() || x.editorBusy.load()) return refuse(busy);
     const auto buses = layoutOf(getBusesLayout());
+    if (!x.bank || x.bankRoot.empty() || slot >= presetBankSlotCount) {
+        x.error = x.presetStatus = "Choose a library and preset position 001..120";
+        return refuse(x.error);
+    }
+    if (x.graphPending()) return refuse(busy);
     x.clearHistory();
-    if (!x.bank || x.bankRoot.empty() || slot >= presetBankSlotCount || !x.nativeCurrent(buses)) {
-        x.error = x.presetStatus = "Native preset recall requires a ready editable rig and library";
-        return false;
+    if (!x.nativeCurrent(buses)) {
+        x.error = x.presetStatus =
+            "This rig was not made in this editor (macros, Stomps or other host maps); presets cannot replace it";
+        return refuse(x.error);
     }
     const auto baseline = x.parameterWords();
     const auto root = x.bankRoot;
