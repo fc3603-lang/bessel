@@ -1108,6 +1108,48 @@ BESSEL_TEST(editor_every_visible_control_is_reachable_by_the_pointer, "editor_ef
     p.releaseResources();
 }
 
+// A full board must fit. The engine's default capacity (64 parameters)
+// refused the 14th module of an ordinary board with an unreadable error; 20
+// modules (about 100 parameters) with Scenes on, prepared and not, saved and
+// reopened, must all work.
+BESSEL_TEST(editor_a_board_of_twenty_modules_fits_with_scenes, "editor_effects") {
+    const char *types[] = {"dynamics.gate", "dynamics.compressor", "drive.overdrive", "drive.mid_boost", "eq.three_band",
+                           "modulation.chorus", "modulation.phaser", "modulation.flanger", "modulation.tremolo",
+                           "delay.digital", "reverb.room", "delay.digital", "reverb.room", "eq.three_band",
+                           "dynamics.compressor", "drive.fuzz", "drive.hard_clip", "modulation.chorus", "delay.digital",
+                           "reverb.room"};
+    for (const bool prepared : {true, false}) {
+        BesselProcessor p;
+        if (prepared) { p.prepareToPlay(48000, 128); CHECK(p.lastError().empty()); }
+        const auto settleAll = [&] { waitEffects(p); if (prepared) settle(p); };
+        for (const auto *type : types) {
+            const auto shown = p.readEditorState();
+            CHECK(shown.editToken.has_value());
+            CHECK(p.requestEditorGraphEdit({Kind::insert, shown.nodes.back().instanceId, {}, -1, type, {}, {}},
+                                           *shown.editToken));
+            settleAll();
+        }
+        auto shown = p.readEditorState();
+        std::size_t parameters = 0;
+        for (const auto &node : shown.nodes) parameters += node.parameters.size();
+        CHECK(shown.nodes.size() == 21 && parameters > 90 && shown.supportedGain);
+        CHECK(p.requestEditorScene(2, *shown.editToken)); settleAll();
+        CHECK(p.readEditorState().scenesEnabled && p.readEditorState().scene == 2);
+        const auto last = p.readEditorState().nodes.back().instanceId;
+        CHECK(p.requestEditorParameter(last, "mix", .5f)); settleAll();
+        CHECK_NEAR(shownValue(p, last, "mix"), .5f, 1e-6);
+        juce::MemoryBlock project; p.getStateInformation(project);
+        BesselProcessor again;
+        again.setStateInformation(project.getData(), static_cast<int>(project.getSize()));
+        CHECK(again.lastError().empty());
+        again.prepareToPlay(48000, 128); CHECK(again.lastError().empty()); settle(again);
+        CHECK(again.readEditorState().nodes.size() == 21 && again.readEditorState().scene == 2);
+        CHECK_NEAR(shownValue(again, last, "mix"), .5f, 1e-6);
+        again.releaseResources();
+        if (prepared) p.releaseResources();
+    }
+}
+
 BESSEL_TEST(editor_automation_unprepared_remove_and_bank_roundtrip, "editor_effects") {
     EffectsBank bank; BesselProcessor p;
     CHECK(insert(p, "delay.digital", "g"));

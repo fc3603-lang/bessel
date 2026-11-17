@@ -73,6 +73,23 @@
 - 参考峰值 −26 dBFS 是按常见声卡增益设定的工程假设。你的声卡增益若明显更高或更低，Drive 的“起点”会相应偏重或偏轻，此时可以用 IN 电平调整。
 - 上一轮的 Replace 平铺菜单仍未得到确认。
 
+## 三、同期发现并修正的两个缺陷
+
+### 参数容量：普通大小的板子装不下
+
+- 插件用引擎默认的 64 个参数容量创建引擎。逐个添加常用效果，第 13 个模块后共 63 个参数，第 14 个被拒，错误为 “invalid document identity, version, or capacity”。网格有 32 格，这是现存缺陷。
+- 修正：`editorParameterCapacity = 512`（`BesselProcessor.hpp`），创建引擎与预检都按它；超出时报“The rig has too many module parameters (N of 512)”。存储在 `prepareToPlay` 时一次分配（按引擎现有公式约每个仓库槽位数百 KB，在其 64 MiB 预算之内）。
+- 测试 `editor_a_board_of_twenty_modules_fits_with_scenes`：已准备与未准备各加 20 个模块（约 100 个参数），开启 Scene、改参数、保存重开均正常。
+
+### 未准备时开启 Scene 停在 Scene 1
+
+- 宿主还没开始送音频时，第一次点 Scene 2–4 会开启 Scene，但停在 Scene 1（选择逻辑只在已准备时执行）。上一轮的 Scene 测试只在已准备状态下开启过。
+- 修正：未准备时直接让文档以所点的 Scene 打开。由上面的满板测试覆盖。
+
+这两处是小改动，没有再单独交给审查子代理。
+
 ## 矩阵结果
 
-core-debug／asan／tsan 各 31/31；desktop-amp-debug／asan／tsan 各 46/46（用户素材测试开启）；desktop-macos-debug 42/42；desktop-amp-release 43/43。AU 探针 PASS，`auval -v aufx Bssl Hnkl` SUCCEEDED，已覆盖安装到用户授权的组件目录。改动经 `checker` 子代理审查：未发现实时安全或除零问题；其确认的“Fuzz 上限过松、意图测试容差过宽、记录缺证据”已修正，“未提升 algorithmVersion”记为上文待批准的例外。
+（第三节修正之前）core-debug／asan／tsan 各 31/31；desktop-amp-debug／asan／tsan 各 46/46（用户素材测试开启）；desktop-macos-debug 42/42；desktop-amp-release 43/43。AU 探针 PASS，`auval -v aufx Bssl Hnkl` SUCCEEDED，已覆盖安装到用户授权的组件目录。改动经 `checker` 子代理审查：未发现实时安全或除零问题；其确认的“Fuzz 上限过松、意图测试容差过宽、记录缺证据”已修正，“未提升 algorithmVersion”记为上文待批准的例外。
+
+（第三节修正之后）同样七个配置与 Release 全部通过：core 各 31/31，desktop-amp 各 46/46，desktop-macos-debug 42/42，Release 43/43；AU 探针 PASS、auval SUCCEEDED，已重新安装。

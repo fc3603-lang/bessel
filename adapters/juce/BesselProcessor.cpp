@@ -1119,8 +1119,13 @@ struct BesselProcessor::Impl {
         auto compiled = compilePreset(*valid.value, profile(), spec);
         if (!compiled)
             throw std::runtime_error(diagnostic(compiled.diagnostics));
-        auto control = compileControl(*valid.value, compiled.plan->parameterCatalog(), {}, mode,
-                                      restoreOf(state), adopt);
+        const auto catalog = compiled.plan->parameterCatalog();
+        if (catalog.size() > editorParameterCapacity)
+            throw std::runtime_error("The rig has too many module parameters (" + std::to_string(catalog.size()) +
+                                     " of " + std::to_string(editorParameterCapacity) + ")");
+        ControlLimits limits;
+        limits.maxParameters = static_cast<std::uint32_t>(editorParameterCapacity);
+        auto control = compileControl(*valid.value, catalog, limits, mode, restoreOf(state), adopt);
         if (!control)
             throw std::runtime_error(diagnostic(control.diagnostics));
         // A different latency is allowed while running: the host is told the
@@ -1260,7 +1265,9 @@ void BesselProcessor::prepareToPlay(double rate, int block) {
                               ? RigLoadMode::restoreDaw
                               : RigLoadMode::replaceRig;
         x.preflight(x.configured, mode, true);
-        x.engine = std::make_unique<RealtimeEngine>(x.spec);
+        RealtimeOptions options;
+        options.parameterCapacity = editorParameterCapacity; // The engine's default (64) fills at about 13 modules.
+        x.engine = std::make_unique<RealtimeEngine>(x.spec, options);
         x.service = std::make_unique<RigService>(
             *x.engine, [&x](RigService::Task task) { x.deferred = std::move(task); });
         // Configured state has already restored the cache. A later host write must
@@ -2176,14 +2183,16 @@ bool BesselProcessor::requestEditorScene(std::uint32_t index, NativeEditToken ex
         // First use: every Scene starts as a copy of the sound as it is now.
         // This rebuilds the control program once; selecting never does.
         if (index == 0) return true;
-        x.wantedScene = id;
+        // Running, the new Scenes are selected once applied (readEditorState);
+        // not running, the document simply opens in the one asked for.
+        if (x.engine) x.wantedScene = id;
         x.nextHistory = Impl::History::none;
         return x.startGraphJob(buses, shown, x.historyPoint(), shown.ampPath, shown.cabPath, false,
-            [](RigPreset &candidate) {
+            [first = x.engine ? sceneId(0) : id](RigPreset &candidate) {
                 candidate.controls.scenes.clear();
                 for (std::size_t i = 0; i < editorSceneCount; ++i)
                     candidate.controls.scenes.push_back({sceneId(i), {}, {}});
-                candidate.controls.defaultScene = sceneId(0);
+                candidate.controls.defaultScene = first;
             });
     }
     if (x.engine) {

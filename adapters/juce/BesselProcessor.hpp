@@ -89,6 +89,10 @@ struct TunerReading {
     int octave{};
 };
 inline constexpr std::size_t editorSceneCount = 4;
+// Module parameters a rig may have in all (every module of the 32 grid cells
+// with room to spare, for modules with many more parameters later). Storage
+// for them is allocated when the engine is made, in prepareToPlay.
+inline constexpr std::size_t editorParameterCapacity = 512;
 // The two level trims: gain modules of the rig that take no grid cell. The
 // input one is driven by Host Slot 001; the output one is an ordinary module
 // parameter ("gain", linear) and so belongs to Scenes.
