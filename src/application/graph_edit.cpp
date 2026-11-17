@@ -32,14 +32,15 @@ Ports portsOf(std::string_view type) {
     return Ports::inOut;
 }
 bool validSlot(std::int32_t slot) { return slot >= 0 && slot < gridSlots; }
+// The first free cell from preferred to the end of its row, else the first
+// free one row by row.
 std::int32_t firstFree(const std::set<std::int32_t> &used, std::int32_t preferred) {
-    if (validSlot(preferred)) {
-        const auto rowEnd = (preferred / gridColumns + 1) * gridColumns;
-        for (auto slot = preferred; slot < rowEnd; ++slot)
-            if (!used.contains(slot)) return slot;
-    }
-    for (std::int32_t slot = 0; slot < gridSlots; ++slot)
-        if (!used.contains(slot)) return slot;
+    if (validSlot(preferred))
+        for (auto column = gridColumn(preferred); column < gridColumns; ++column)
+            if (const auto slot = gridSlot(gridRow(preferred), column); !used.contains(slot)) return slot;
+    for (std::int32_t row = 0; row < gridRows; ++row)
+        for (std::int32_t column = 0; column < gridColumns; ++column)
+            if (const auto slot = gridSlot(row, column); !used.contains(slot)) return slot;
     return -1;
 }
 } // namespace
@@ -109,7 +110,7 @@ std::optional<GridCableProblem> gridCableProblem(const RigDocument &g) {
                 grew = true;
     }
     const auto column = [&](std::string_view id) -> std::int32_t {
-        if (const auto it = cell.find(id); it != cell.end()) return it->second % gridColumns;
+        if (const auto it = cell.find(id); it != cell.end()) return gridColumn(it->second);
         return after.contains(id) ? gridColumns : -1;
     };
     std::map<std::int32_t, std::string_view> crossing; // Empty cell -> the source whose cable crosses it.
@@ -133,9 +134,9 @@ std::optional<GridCableProblem> gridCableProblem(const RigDocument &g) {
         if (to <= from) return problem("Signal runs left to right: a cable goes to a later column");
         // The row the cable runs along: the source cell's, or from before the
         // grid, the destination's.
-        const auto row = fromCell ? cell.at(c.sourceId) / gridColumns : cell.at(c.destinationId) / gridColumns;
+        const auto row = gridRow(fromCell ? cell.at(c.sourceId) : cell.at(c.destinationId));
         for (auto col = from + 1; col < to; ++col) {
-            const auto slot = row * gridColumns + col;
+            const auto slot = gridSlot(row, col);
             if (std::any_of(cell.begin(), cell.end(), [&](const auto &e) { return e.second == slot; }))
                 return problem("A cable crosses only empty cells on its row");
             const auto [it, added] = crossing.try_emplace(slot, c.sourceId);
@@ -168,8 +169,9 @@ std::map<std::string, std::int32_t> resolveLayout(const RigDocument &g) {
         if (const auto *n = find(g, id); n && !unplaced(*n)) order.push_back(std::move(id));
     for (std::size_t i = 0; i < order.size(); ++i) {
         std::int32_t slot;
-        if (count <= 4) slot = static_cast<std::int32_t>(1 + 2 * i); // Columns 2, 4, 6, 8 of row A.
-        else slot = static_cast<std::int32_t>(i);
+        const auto n = static_cast<std::int32_t>(i);
+        if (count <= 4) slot = gridSlot(0, 1 + 2 * n); // Columns 2, 4, 6, 8 of row A.
+        else slot = n < gridSlots ? gridSlot(n / gridColumns, n % gridColumns) : -1;
         layout[order[i]] = validSlot(slot) ? slot : -1; // Beyond the grid: unplaced.
     }
     return layout;
@@ -239,7 +241,7 @@ CodecResult<RigPreset> insertNodeOnEdge(const RigPreset &p, NodeSpec node, const
         const auto *source = find(out.graph, edge.sourceId);
         // Leave one empty column after the source so the wire stays visible.
         const auto preferred = source && !unplaced(*source) && validSlot(source->layoutSlot)
-            ? std::min(source->layoutSlot + 2, (source->layoutSlot / gridColumns + 1) * gridColumns - 1)
+            ? gridSlot(gridRow(source->layoutSlot), std::min(gridColumn(source->layoutSlot) + 2, gridColumns - 1))
             : 1;
         node.layoutSlot = firstFree(used, preferred);
     }
@@ -389,7 +391,7 @@ CodecResult<RigPreset> orderByLayout(const RigPreset &p, std::string_view id) {
     if (chain.empty()) return {std::move(out), {}};
     const auto key = [&](std::string_view node) {
         const auto slot = find(out.graph, node)->layoutSlot;
-        return validSlot(slot) ? std::pair{slot % gridColumns, slot / gridColumns}
+        return validSlot(slot) ? std::pair{gridColumn(slot), gridRow(slot)}
                                : std::pair{gridColumns, gridRows}; // Unplaced: last.
     };
     std::vector<std::string> order;

@@ -13,9 +13,31 @@
 // Failed commands return diagnostics and never modify their input.
 namespace bessel {
 
-inline constexpr std::int32_t gridColumns = 8;
+inline constexpr std::int32_t gridColumns = 12;
 inline constexpr std::int32_t gridRows = 4;
 inline constexpr std::int32_t gridSlots = gridColumns * gridRows;
+
+// Stored cell numbers (layoutSlot); columns and rows count from 0. Columns
+// 0-7 keep the numbering saved projects and presets already use,
+// row * 8 + column; columns 8-11 follow from 32, as 32 + row * 4 +
+// (column - 8). So nothing saved before the grid grew changes place. An older
+// (8-column) build that opens a rig using columns 8-11 finds an invalid cell
+// and lays every module out again in signal order (sound unchanged).
+inline constexpr std::int32_t legacyGridColumns = 8;
+constexpr std::int32_t gridSlot(std::int32_t row, std::int32_t column) {
+    return column < legacyGridColumns ? row * legacyGridColumns + column
+                                      : legacyGridColumns * gridRows + row * (gridColumns - legacyGridColumns) +
+                                            column - legacyGridColumns;
+}
+constexpr std::int32_t gridRow(std::int32_t slot) {
+    return slot < legacyGridColumns * gridRows ? slot / legacyGridColumns
+                                               : (slot - legacyGridColumns * gridRows) / (gridColumns - legacyGridColumns);
+}
+constexpr std::int32_t gridColumn(std::int32_t slot) {
+    return slot < legacyGridColumns * gridRows
+        ? slot % legacyGridColumns
+        : legacyGridColumns + (slot - legacyGridColumns * gridRows) % (gridColumns - legacyGridColumns);
+}
 
 // Interface endpoints and the automatic main-bus adaptor ("convert") are not
 // placed on the grid and cannot be targeted by swap/remove/place.
@@ -43,8 +65,7 @@ RigPreset normalizeLayout(const RigPreset &);
 // Placeable nodes in signal (topological) order; ties keep document order.
 std::vector<std::string> signalOrder(const RigDocument &);
 
-// FM9-style grid cables. A cell is column slot % gridColumns, row slot /
-// gridColumns. A cable runs left to right, from a cell to a cell in a later
+// FM9-style grid cables. A cell is gridColumn(slot), gridRow(slot). A cable runs left to right, from a cell to a cell in a later
 // column: along its own row it crosses only empty cells, then steps to the
 // destination's row in the gap just before it (crossing other cables is fine).
 // Cables from different sources never share an empty cell. The nodes that take

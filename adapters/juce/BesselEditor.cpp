@@ -1,5 +1,6 @@
 #include "BesselEditor.hpp"
 #include "AssetLibrary.hpp"
+#include "bessel/application/graph_edit.hpp"
 #include "bessel/modules/effects.hpp"
 #include <cctype>
 #include <cmath>
@@ -40,7 +41,8 @@ juce::String moduleCaption(const std::string &type) {
 }
 juce::String moduleTitle(const EditorNode &node) { return editorModuleTitle(node.instanceId, node.typeId); }
 juce::String parameterCaption(const std::string &id) { return editorParameterCaption(id); }
-const float gridLeft = 125, gridStepX = 107, gridTop = 252, gridStepY = 72;
+// Twelve columns between the IN and OUT markers.
+const float gridLeft = 112, gridStepX = 70, gridTop = 252, gridStepY = 72;
 const juce::Point<float> inputPoint{46, gridTop}, outputPoint{954, gridTop};
 juce::String db(float value) {
     return value > 0 ? juce::String(juce::Decibels::gainToDecibels(value), 1) + " dBFS"
@@ -826,7 +828,7 @@ std::vector<juce::Point<float>> BesselEditor::wirePoints(const Connection &wire)
     // Otherwise the wire leaves to the right, travels in the gaps between
     // cells and enters from the left, so it never runs through a module.
     const auto leave = *from == inputPoint ? gridLeft - gridStepX / 2 : from->x + gridStepX / 2;
-    const auto enter = *to == outputPoint ? gridLeft + 7.5f * gridStepX : to->x - gridStepX / 2;
+    const auto enter = *to == outputPoint ? gridLeft + (static_cast<float>(gridColumns) - .5f) * gridStepX : to->x - gridStepX / 2;
     if (std::abs(leave - enter) < 1 && from->y != to->y)
         return {*from, {leave, from->y}, {leave, to->y}, *to};
     // Wires sharing a gap are drawn a few pixels apart.
@@ -854,7 +856,7 @@ const Connection *BesselEditor::wireThrough(std::int32_t slot) const {
 bool BesselEditor::requestAddModule(std::int32_t slot, const std::string &typeId,
                                     const std::string &assetPath) {
     refreshFromProcessor();
-    if (slot < 0 || slot >= 32) return false;
+    if (slot < 0 || slot >= gridSlots) return false;
     for (const auto &node : state_.nodes)
         if (node.slot == slot) return false;
     // Prefer the connection drawn through this cell; otherwise add at the end
@@ -1082,13 +1084,13 @@ void BesselEditor::mouseUp(const juce::MouseEvent &event) {
     showAddMenu(slot);
 }
 juce::Point<float> BesselEditor::cellCentre(std::int32_t slot) {
-    return {gridLeft + static_cast<float>(slot % 8) * gridStepX,
-            gridTop + static_cast<float>(slot / 8) * gridStepY};
+    return {gridLeft + static_cast<float>(gridColumn(slot)) * gridStepX,
+            gridTop + static_cast<float>(gridRow(slot)) * gridStepY};
 }
 std::int32_t BesselEditor::cellAt(juce::Point<int> position) const {
     const auto sx = getWidth() / 1000.0f, sy = getHeight() / 760.0f;
     const auto x = position.x / sx, y = position.y / sy;
-    for (std::int32_t slot = 0; slot < 32; ++slot) {
+    for (std::int32_t slot = 0; slot < gridSlots; ++slot) {
         const auto centre = cellCentre(slot);
         if (std::abs(x - centre.x) <= gridStepX / 2 && std::abs(y - centre.y) <= gridStepY / 2)
             return slot;
@@ -1408,7 +1410,7 @@ void BesselEditor::resized() {
     bounds(redo_, 502, 22, 56, 32);
     bounds(swapPrev_, 757, 540, 106, 26);
     bounds(swapNext_, 870, 540, 106, 26);
-    const int side = juce::jmax(36, juce::roundToInt(56 * juce::jmin(sx, sy)));
+    const int side = juce::jmax(34, juce::roundToInt(48 * juce::jmin(sx, sy)));
     for (auto &button : modules_) {
         const auto *node = shownNode(button->instanceId);
         const auto centre = button->instanceId == inputLevelId ? inputPoint
@@ -1460,7 +1462,7 @@ void BesselEditor::paint(juce::Graphics &g) {
     text("SCENE", 470, 181, 46, 20, 10, true);
     // Four rows are spatial cells, never simulated physical input/output buses.
     // A cell's position never implies a connection: wires come from the rig.
-    for (std::int32_t slot = 0; slot < 32; ++slot) {
+    for (std::int32_t slot = 0; slot < gridSlots; ++slot) {
         const auto c = cellCentre(slot);
         g.setColour(line.withAlpha(.6f));
         g.drawEllipse(c.x - 14, c.y - 14, 28, 28, 1);
@@ -1521,11 +1523,13 @@ void BesselEditor::paint(juce::Graphics &g) {
             const auto c = cellCentre(node.slot);
             const auto title = moduleTitle(node);
             // The name sits on a paper strip so a wire in the gap stays behind it.
-            const auto width = juce::jmin(104.f, juce::GlyphArrangement::getStringWidth(g.getCurrentFont(), title) + 8);
+            // One column wide; a longer name is shortened.
+            const auto room = gridStepX - 4;
+            const auto width = juce::jmin(room, juce::GlyphArrangement::getStringWidth(g.getCurrentFont(), title) + 8);
             g.setColour(paper);
-            g.fillRect(juce::Rectangle<float>(c.x - width / 2, c.y + 29, width, 16));
+            g.fillRect(juce::Rectangle<float>(c.x - width / 2, c.y + 25, width, 16));
             g.setColour(ink);
-            g.drawText(title, juce::Rectangle<float>(c.x - 52, c.y + 28, 104, 18),
+            g.drawText(title, juce::Rectangle<float>(c.x - room / 2, c.y + 24, room, 18),
                        juce::Justification::centred, true);
         }
     } else text("The loaded rig cannot be edited here yet.", 30, 301, 700, 30, 16);

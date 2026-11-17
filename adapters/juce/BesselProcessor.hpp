@@ -19,8 +19,9 @@ struct NativeEditToken {
     std::uint64_t owner{}, epoch{}, editEpoch{}, generation{}, requestId{};
     bool operator==(const NativeEditToken &) const = default;
 };
-// One placeable module of the current rig, in signal order. slot is its 4x8
-// grid cell (row * 8 + column) or -1 when it does not fit; presentation only.
+// One placeable module of the current rig, in signal order. slot is its grid
+// cell (4 rows x 12 columns; gridRow / gridColumn in graph_edit.hpp give the
+// row and column) or -1 when it does not fit; presentation only.
 // A module parameter in physical units. value is the applied base value when
 // prepared, otherwise the configured one. Edits go through
 // requestEditorParameter; they do not occupy Host Slots.

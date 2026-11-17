@@ -2,6 +2,7 @@
 #include "BesselEditor.hpp"
 #include "HostState.hpp"
 #include "AssetLibrary.hpp"
+#include "bessel/application/graph_edit.hpp"
 #include "support/test_harness.hpp"
 #include <chrono>
 #include <cmath>
@@ -24,6 +25,13 @@ struct OwnLibraryIndex {
 } ownLibraryIndexFolder;
 const bool ownLibraryIndex = ownLibraryIndexFolder.set;
 using Kind = EditorGraphEdit::Kind;
+// The editor's grid in design units: column centres from x = 112, 70 apart.
+constexpr float cellLeft = 112, cellStep = 70, cellTop = 252;
+constexpr float rowStep = 72;
+juce::Point<float> cellPoint(std::int32_t slot) {
+    return {cellLeft + static_cast<float>(gridColumn(slot)) * cellStep,
+            cellTop + static_cast<float>(gridRow(slot)) * rowStep};
+}
 void waitEffects(BesselProcessor &p) {
     const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(25);
     while (p.readEditorState().editorBusy && std::chrono::steady_clock::now() < deadline)
@@ -249,7 +257,7 @@ BESSEL_TEST(editor_effects_add_module_knobs_bypass_and_remove_controls, "editor_
     CHECK(editor.requestAddModule(0, "dynamics.gate")); waitEffects(p);
     CHECK(editor.requestAddModule(20, "eq.three_band")); waitEffects(p);
     CHECK(!editor.requestAddModule(4, "utility.gain"));  // Occupied.
-    CHECK(!editor.requestAddModule(32, "utility.gain")); // Outside the grid.
+    CHECK(!editor.requestAddModule(gridSlots, "utility.gain")); // Outside the grid.
     CHECK(!editor.requestAddModule(9, "cab"));           // Needs a file.
     auto shown = p.readEditorState();
     std::vector<std::string> order;
@@ -1493,7 +1501,7 @@ BESSEL_TEST(editor_double_click_bypass_dims_module_and_wires_avoid_modules, "edi
     editor.refreshFromProcessor();
     const auto &shown = editor.shownState();
     const auto centre = [](std::int32_t slot) {
-        return juce::Point<float>(125 + static_cast<float>(slot % 8) * 107, 252 + static_cast<float>(slot / 8) * 72);
+        return cellPoint(slot);
     };
     std::size_t drawn = 0;
     for (const auto &wire : shown.connections) {
@@ -1692,7 +1700,7 @@ BESSEL_TEST(editor_parallel_path_add_fill_swap_save_and_collapse, "editor_effect
     // The junctions sit in the gaps either side of the module, on its row.
     const auto fork = editor.pointOf("split", true), join = editor.pointOf("merge", false);
     CHECK(fork && join && fork->y == join->y && fork->x < join->x);
-    CHECK(std::abs(fork->x - (125 + 3 * 107 - 53.5f)) < 1 && std::abs(join->x - (125 + 3 * 107 + 53.5f)) < 1);
+    CHECK(std::abs(fork->x - (cellPoint(3).x - cellStep / 2)) < 1 && std::abs(join->x - (cellPoint(3).x + cellStep / 2)) < 1);
     // The empty path is drawn along the row below; cell 11 lies on it.
     CHECK(editor.requestAddModule(11, "utility.gain")); settle();
     CHECK(p.requestEditorParameter("gain2", "gain", 5)); impulse(p);
@@ -1719,7 +1727,7 @@ BESSEL_TEST(editor_parallel_path_add_fill_swap_save_and_collapse, "editor_effect
             CHECK(points[i - 1].x == points[i].x || points[i - 1].y == points[i].y);
             for (const auto &node : editor.shownState().nodes) {
                 if (node.instanceId == wire.sourceId || node.instanceId == wire.destinationId || node.slot < 0) continue;
-                const juce::Point<float> c(125 + static_cast<float>(node.slot % 8) * 107, 252 + static_cast<float>(node.slot / 8) * 72);
+                const auto c = cellPoint(node.slot);
                 CHECK(juce::Line<float>(points[i - 1], points[i]).findNearestPointTo(c).getDistanceFrom(c) > 22);
             }
         }
@@ -2075,7 +2083,7 @@ BESSEL_TEST(editor_a_module_drags_past_the_cab, "editor_effects") {
     // Just right of the Cab's circle, still in its cell: the user's drop
     // ("Grid position is occupied") - now a swap that puts Drive after it.
     CHECK(audible());
-    drag(*findc("module:drive"), {125.f + 107 * 2 + 40, 252.f});
+    drag(*findc("module:drive"), cellPoint(2) + juce::Point<float>(30, 0));
     step();
     CHECK(p.readEditorState().error.empty());
     CHECK(audible());
@@ -2086,16 +2094,16 @@ BESSEL_TEST(editor_a_module_drags_past_the_cab, "editor_effects") {
     }
     // Beside its own circle (now cell 2) a drop does nothing; beside the Cab
     // (now cell 0) it swaps them back.
-    drag(*findc("module:drive"), {125.f + 107 * 2 - 40, 252.f});
+    drag(*findc("module:drive"), cellPoint(2) - juce::Point<float>(30, 0));
     step();
     CHECK(p.readEditorState().error.empty());
     for (const auto &n : p.readEditorState().nodes) if (n.instanceId == "drive") CHECK(n.slot == 2);
-    drag(*findc("module:drive"), {125.f + 40, 252.f});
+    drag(*findc("module:drive"), cellPoint(0) + juce::Point<float>(30, 0));
     step();
     CHECK(p.readEditorState().error.empty());
     for (const auto &n : p.readEditorState().nodes) if (n.instanceId == "drive") CHECK(n.slot == 0);
-    for (const int slot : {3, 5, 7}) {
-        drag(*findc("module:drive"), {125.f + 107 * slot, 252.f});
+    for (const int slot : {3, 5, 7, gridSlot(0, 11)}) { // Up to the last of the 12 columns.
+        drag(*findc("module:drive"), cellPoint(slot));
         step();
         const auto state = p.readEditorState();
         CHECK(state.error.empty());
@@ -2105,7 +2113,7 @@ BESSEL_TEST(editor_a_module_drags_past_the_cab, "editor_effects") {
         for (const auto &n : state.nodes) if (n.instanceId == "drive") CHECK(n.slot == slot);
         CHECK(audible());
         // Back in front of the Cab for the next cell.
-        drag(*findc("module:drive"), {125.f, 252.f});
+        drag(*findc("module:drive"), cellPoint(0));
         step();
         CHECK(p.readEditorState().error.empty());
     }

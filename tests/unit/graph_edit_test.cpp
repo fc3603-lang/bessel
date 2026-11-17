@@ -2,6 +2,7 @@
 #include "support/test_modules.hpp"
 
 #include <algorithm>
+#include <set>
 
 using namespace bessel;
 using namespace bessel::test;
@@ -196,7 +197,7 @@ BESSEL_TEST(graph_edit_place_moves_layout_only, "graph_edit") {
     checkSignal(render(*placed.value, {.25f, -.5f}), render(p, {.25f, -.5f}));
     const auto before = p;
     rejectedUnchanged(placeNode(p, "s", 1), p, before); // Occupied by g.
-    rejectedUnchanged(placeNode(p, "s", 32), p, before);
+    rejectedUnchanged(placeNode(p, "s", gridSlots), p, before);
     rejectedUnchanged(placeNode(p, "s", -1), p, before);
     rejectedUnchanged(placeNode(p, "o", 4), p, before);
 }
@@ -466,4 +467,47 @@ BESSEL_TEST(graph_edit_grid_cables_follow_the_fm9_rules, "graph_edit") {
     direct.graph.connections.push_back(wire("a", "b"));
     rejectedUnchanged(removeNodeBridging(direct, "x"), direct, direct);
     rejectedUnchanged(moveNodeToEdge(direct, "x", wire("b", "o"), 6), direct, direct);
+}
+
+// Twelve columns: the cell numbers saved with the 8-column grid keep their
+// row and column; the four new columns are numbered from 32.
+BESSEL_TEST(graph_edit_twelve_columns_keep_saved_cells, "graph_edit") {
+    CHECK(gridColumns == 12 && gridRows == 4 && gridSlots == 48);
+    std::set<std::int32_t> seen;
+    for (std::int32_t row = 0; row < gridRows; ++row)
+        for (std::int32_t column = 0; column < gridColumns; ++column) {
+            const auto slot = gridSlot(row, column);
+            CHECK(slot >= 0 && slot < gridSlots && seen.insert(slot).second);
+            CHECK(gridRow(slot) == row && gridColumn(slot) == column);
+            if (column < 8) CHECK(slot == row * 8 + column); // As saved before.
+        }
+    CHECK(gridSlot(0, 8) == 32 && gridSlot(3, 11) == 47);
+    // A saved layout: row B, column 2 (cell 9) and row D, column 8 (cell 31).
+    auto p = chain();
+    for (auto &n : p.graph.nodes) {
+        if (n.instanceId == "g") n.layoutSlot = 9;
+        if (n.instanceId == "s") n.layoutSlot = 31;
+        if (n.instanceId == "d") n.layoutSlot = gridSlot(0, 11);
+    }
+    auto layout = resolveLayout(p.graph);
+    CHECK(gridRow(layout["g"]) == 1 && gridColumn(layout["g"]) == 1);
+    CHECK(gridRow(layout["s"]) == 3 && gridColumn(layout["s"]) == 7);
+    CHECK(layout["d"] == 35);
+    // A module can be moved to a new column, and a twelve-module chain fits on
+    // one row in signal order.
+    CHECK(placeNode(p, "g", gridSlot(2, 10)));
+    RigPreset long12;
+    long12.graph = identity();
+    long12.graph.connections.clear();
+    std::string previous = "i";
+    for (int k = 0; k < 12; ++k) {
+        const auto id = "m" + std::to_string(k);
+        long12.graph.nodes.push_back(node(id, "gain"));
+        long12.graph.connections.push_back(wire(previous, id));
+        previous = id;
+    }
+    long12.graph.connections.push_back(wire(previous, "o"));
+    layout = resolveLayout(long12.graph);
+    for (int k = 0; k < 12; ++k) CHECK(layout["m" + std::to_string(k)] == gridSlot(0, k));
+    CHECK(!gridCableProblem(long12.graph));
 }
