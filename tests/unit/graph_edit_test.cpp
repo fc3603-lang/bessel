@@ -441,12 +441,12 @@ BESSEL_TEST(graph_edit_grid_cables_follow_the_fm9_rules, "graph_edit") {
     legacy.graph.connections = {wire("i", "sp"), wire("sp", "mg", "a", "a"), wire("sp", "mg", "b", "b"), wire("mg", "o")};
     problem = gridCableProblem(legacy.graph);
     CHECK(problem && problem->reason.find("Split / Merge") != std::string::npos);
-    // A cable from the input straight to the output runs over the grid: only
-    // while the grid is empty.
+    // A cable from the input straight to the output runs along row A: only
+    // while row A is empty.
     RigPreset bypass = dual;
     bypass.graph.connections.push_back(wire("i", "o"));
     problem = gridCableProblem(bypass.graph);
-    CHECK(problem && problem->cable == wire("i", "o") && problem->reason.find("shunt") != std::string::npos);
+    CHECK(problem && problem->cable == wire("i", "o") && problem->reason.find("row A") != std::string::npos);
     CHECK(!gridCableProblem(identity()));
     // A rig with a shunt is saved and opened like any other.
     auto encoded = encodePreset(dry);
@@ -510,4 +510,110 @@ BESSEL_TEST(graph_edit_twelve_columns_keep_saved_cells, "graph_edit") {
     layout = resolveLayout(long12.graph);
     for (int k = 0; k < 12; ++k) CHECK(layout["m" + std::to_string(k)] == gridSlot(0, k));
     CHECK(!gridCableProblem(long12.graph));
+}
+
+// Step 2: drawing and removing cables. A rig as the editor holds it: IN ->
+// input trim g -> modules on the grid -> output trim -> OUT.
+BESSEL_TEST(graph_edit_cables_are_drawn_and_removed_by_the_rules, "graph_edit") {
+    RigPreset p;
+    p.graph = identity();
+    p.graph.connections.clear();
+    const auto add = [&](std::string id, std::int32_t slot, float gain = 1) {
+        auto n = node(std::move(id), "gain"); n.layoutSlot = slot; n.gain = gain;
+        p.graph.nodes.push_back(n);
+    };
+    add("g", offGridSlot); add("level", offGridSlot); add("a", 0, 2); add("c", 2);
+    p.graph.connections = {wire("i", "g"), wire("g", "a"), wire("a", "c"), wire("c", "level"), wire("level", "o")};
+    p.controls.baseValues = {{{"a", "gain"}, 2}};
+    CHECK(!gridCableProblem(p.graph));
+    checkSignal(render(p, {1}), {2});
+    // A second path from a: onto a new shunt in row B, column 2, then into c.
+    // c takes both: 2 + 2 = 4 times the input.
+    auto drawn = connectCable(p, "a", "", gridSlot(1, 1));
+    CHECK(drawn);
+    const auto shunt = drawn.value->graph.nodes.back();
+    CHECK(shunt.typeId == "utility.shunt" && shunt.layoutSlot == gridSlot(1, 1) && shunt.instanceId == "shunt");
+    drawn = connectCable(*drawn.value, "shunt", "c");
+    CHECK(drawn);
+    checkSignal(render(*drawn.value, {1, 0.5f}), {4, 2});
+    // The shunt also feeds the OUT marker, taken as the output trim: 4 + 2 = 6.
+    auto toOut = connectCable(*drawn.value, "shunt", "o");
+    CHECK(toOut && std::count(toOut.value->graph.connections.begin(), toOut.value->graph.connections.end(),
+                              wire("shunt", "level")) == 1);
+    checkSignal(render(*toOut.value, {1}), {6});
+    // From the IN marker (taken as the input trim) into a new shunt on row C.
+    auto fromIn = connectCable(*drawn.value, "i", "", gridSlot(2, 0));
+    CHECK(fromIn && std::count(fromIn.value->graph.connections.begin(), fromIn.value->graph.connections.end(),
+                               wire("g", "shunt2")) == 1);
+    // Refused, nothing changed: the same cable twice, right to left, into a
+    // taken cell, along a row through a module, and between the two markers.
+    const auto refused = [](const CodecResult<RigPreset> &result, const RigPreset &before) {
+        CHECK(!result && !result.diagnostics.empty());
+        (void)before;
+    };
+    refused(connectCable(*drawn.value, "a", "c"), *drawn.value);
+    refused(connectCable(*drawn.value, "c", "a"), *drawn.value);
+    refused(connectCable(*drawn.value, "c", "", gridSlot(0, 0)), *drawn.value);
+    refused(connectCable(p, "g", "c"), p); // Along row A it would cross a.
+    refused(connectCable(p, "i", "o"), p);
+    // Removing the cable into the shunt keeps it while it still feeds c;
+    // removing that one too takes the shunt away.
+    auto cut = disconnectCable(*drawn.value, "a", "shunt");
+    CHECK(cut && std::any_of(cut.value->graph.nodes.begin(), cut.value->graph.nodes.end(),
+                             [](const NodeSpec &n) { return n.instanceId == "shunt"; }));
+    cut = disconnectCable(*cut.value, "shunt", "c");
+    CHECK(cut && std::none_of(cut.value->graph.nodes.begin(), cut.value->graph.nodes.end(),
+                              [](const NodeSpec &n) { return n.instanceId == "shunt"; }));
+    CHECK(cut.value->graph.connections == p.graph.connections);
+    CHECK(!disconnectCable(p, "a", "shunt"));
+    // Removing a with both its cables leaves a shunt in its cell; both paths
+    // carry on unchanged: 1 + 1 = 2 times the input. Its control goes.
+    auto removed = removeKeepingCables(*drawn.value, "a");
+    CHECK(removed && !gridCableProblem(removed.value->graph));
+    CHECK(std::none_of(removed.value->graph.nodes.begin(), removed.value->graph.nodes.end(),
+                       [](const NodeSpec &n) { return n.instanceId == "a"; }));
+    CHECK(removed.value->controls.baseValues.empty());
+    checkSignal(render(*removed.value, {1}), {2});
+    // Removing a shunt takes its cables: only the row-A path is left.
+    removed = removeKeepingCables(*drawn.value, "shunt");
+    CHECK(removed && removed.value->graph.connections == p.graph.connections);
+    // An older Split / Merge layout is refused with a reason.
+    RigPreset legacy;
+    legacy.graph = identity();
+    legacy.graph.nodes.push_back(node("sp", "split"));
+    legacy.graph.nodes.push_back(node("mg", "merge"));
+    legacy.graph.connections = {wire("i", "sp"), wire("sp", "mg", "a", "a"), wire("sp", "mg", "b", "b"), wire("mg", "o")};
+    auto old = connectCable(legacy, "sp", "", 0);
+    CHECK(!old && old.diagnostics.front().message.find("layout") != std::string::npos);
+}
+
+// A fresh rig (IN -> input trim -> OUT, no output trim yet): a cable from the
+// IN marker starts at the input trim, one to the OUT marker ends at the output
+// (or at the mono -> stereo adaptor in front of it), never at the input trim.
+BESSEL_TEST(graph_edit_cables_from_in_and_to_out_on_a_fresh_rig, "graph_edit") {
+    RigPreset p;
+    p.graph = identity();
+    auto trim = node("g", "gain"); trim.layoutSlot = offGridSlot;
+    p.graph.nodes.push_back(trim);
+    p.graph.connections = {wire("i", "g"), wire("g", "o")};
+    // On row B: the straight IN -> OUT cable keeps row A.
+    auto drawn = connectCable(p, "i", "", gridSlot(1, 1));
+    CHECK(drawn);
+    const auto has = [](const RigPreset &r, const Connection &c) {
+        return std::count(r.graph.connections.begin(), r.graph.connections.end(), c) == 1;
+    };
+    CHECK(has(*drawn.value, wire("g", "shunt")));
+    drawn = connectCable(*drawn.value, "shunt", "o");
+    CHECK(drawn && has(*drawn.value, wire("shunt", "o")));
+    checkSignal(render(*drawn.value, {1}), {2}); // Straight through and through the shunt.
+    // Anything placed on row A now blocks the straight cable.
+    auto onA = connectCable(*drawn.value, "i", "", gridSlot(0, 3));
+    CHECK(!onA && onA.diagnostics.front().message.find("row A") != std::string::npos);
+    // With the adaptor in front of the output, the cable ends at the adaptor.
+    auto adapted = adaptMainBus(p, 1, 2);
+    CHECK(adapted);
+    drawn = connectCable(*adapted.value, "g", "", gridSlot(1, 1));
+    CHECK(drawn);
+    drawn = connectCable(*drawn.value, "shunt", "o");
+    CHECK(drawn && has(*drawn.value, wire("shunt", "convert")));
 }

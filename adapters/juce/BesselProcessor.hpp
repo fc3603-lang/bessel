@@ -61,8 +61,12 @@ struct EditorGraphEdit {
         move,    // Take first out of its place and insert it on the connection
                  // source -> second, at the empty cell slot.
         branch,  // Give first a parallel path: Split before it, Merge after it.
-        unbranch // Remove the Split / Merge pair around first (a module or a
-                 // junction) while one of its two paths holds no module.
+        unbranch, // Remove the Split / Merge pair around first (a module or a
+                  // junction) while one of its two paths holds no module.
+        connect,    // Draw a cable first -> second (FM9-style grid cables; the
+                    // IN / OUT markers by any node at that end). With second
+                    // empty it lands on a new shunt in the empty cell slot.
+        disconnect  // Remove the cable first -> second.
     } kind{Kind::swap};
     std::string first, second;
     std::int32_t slot{-1};

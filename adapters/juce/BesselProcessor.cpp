@@ -141,10 +141,24 @@ void addOutputLevel(RigPreset &candidate, std::uint32_t channels) {
                 break;
             }
     if (!edge) throw std::runtime_error("Main output is not connected");
-    // With several cables into the output the trim would cover only one.
+    const auto target = edge->destinationId;
     if (std::count_if(candidate.graph.connections.begin(), candidate.graph.connections.end(),
-                      [&](const Connection &c) { return c.destinationId == edge->destinationId; }) != 1)
-        throw std::runtime_error("Several cables reach the output; join them in one module first");
+                      [&](const Connection &c) { return c.destinationId == target; }) != 1) {
+        // Several cables reach the output: the trim takes them all (they are
+        // summed there) and feeds the output.
+        NodeSpec level{outputLevelId, "utility.gain", channels};
+        level.layoutSlot = offGridSlot;
+        const auto port = edge->destinationPort;
+        for (auto &c : candidate.graph.connections)
+            if (c.destinationId == target && c.kind == PortKind::audio) {
+                c.destinationId = outputLevelId;
+                c.destinationPort = "in";
+            }
+        candidate.graph.connections.push_back({outputLevelId, "out", target, port, PortKind::audio});
+        candidate.graph.nodes.push_back(level);
+        if (!candidate.modules.empty()) candidate.modules.push_back({outputLevelId, "utility.gain"});
+        return;
+    }
     NodeSpec level{outputLevelId, "utility.gain", channels};
     level.layoutSlot = offGridSlot;
     auto inserted = insertNodeOnEdge(candidate, std::move(level), Connection{*edge});
@@ -487,16 +501,21 @@ void insertAsset(RigPreset &candidate, std::string id, bool amp, const std::stri
 // removes the module, a path on an existing module replaces its file in place
 // (its position in the chain is kept), otherwise the module is added after
 // Gain (amp) or after the amp (cab).
+// With drawn cables, removing keeps the cables (a shunt takes the module's
+// place) and any change must still follow the cable rules.
 void applyNamedAsset(RigPreset &candidate, const char *id, bool amp, const std::string &path,
                      std::uint32_t channels) {
     auto *node = findNode(candidate, id);
+    const auto before = candidate.graph;
+    const bool cables = usesDrawnCables(before) && !gridCableProblem(before);
     if (path.empty()) {
-        if (node) adopt(removeNodeBridging(candidate, id), candidate);
+        if (node) adopt(cables ? removeKeepingCables(candidate, id) : removeNodeBridging(candidate, id), candidate);
         return;
     }
     if (!node) {
         insertAsset(candidate, id, amp, path, !amp && findNode(candidate, "amp") ? "amp" : "g", -1,
                     channels);
+        if (const auto broken = cablesBroken(before, candidate.graph)) throw std::runtime_error(*broken);
         return;
     }
     auto selected = readSelectedAsset(path, id);
@@ -1856,8 +1875,11 @@ bool BesselProcessor::requestEditorGraphEdit(EditorGraphEdit edit, NativeEditTok
     // one into the output level is fine, after the output level is not.
     const bool insertsBehindOutput = (edit.kind == Kind::insert && edit.first == outputLevelId) ||
                                      (edit.kind == Kind::move && edit.source == outputLevelId);
-    if ((edit.kind != Kind::insert && level(edit.first)) || insertsBehindOutput ||
-        (edit.kind != Kind::insert && edit.kind != Kind::move && level(edit.second))) {
+    // Cables may start at the input trim and end at the output trim: those
+    // stand for the IN / OUT markers and are not moved.
+    const bool cable = edit.kind == Kind::connect || edit.kind == Kind::disconnect;
+    if ((!cable && edit.kind != Kind::insert && level(edit.first)) || insertsBehindOutput ||
+        (!cable && edit.kind != Kind::insert && edit.kind != Kind::move && level(edit.second))) {
         x.error = "The input and output levels stay where they are";
         return false;
     }
@@ -1873,12 +1895,15 @@ bool BesselProcessor::requestEditorGraphEdit(EditorGraphEdit edit, NativeEditTok
             if (type->file.empty() != edit.assetPath.empty())
                 throw std::runtime_error(type->file.empty() ? "This module takes no file"
                                                             : "Choose a file for this module");
-            if (edit.kind == Kind::replace) {
+            if (edit.kind == Kind::replace && edit.first == "g")
+                throw std::runtime_error("Utility Gain carries Host Slot 001 and cannot be replaced");
+            if (edit.kind == Kind::replace && usesDrawnCables(preset.graph) && !gridCableProblem(preset.graph)) {
+                // Drawn cables: the new module takes the old one's cell and
+                // every cable (handled below); nothing to bridge.
+            } else if (edit.kind == Kind::replace) {
                 // Remove the old module, then insert on the connection that
                 // bridged its neighbours, in the same cell. Its parameters and
                 // automation slots go with it.
-                if (edit.first == "g")
-                    throw std::runtime_error("Utility Gain carries Host Slot 001 and cannot be replaced");
                 const Connection *incoming = nullptr, *outgoing = nullptr;
                 for (const auto &c : preset.graph.connections) {
                     if (c.kind != PortKind::audio) continue;
@@ -1918,21 +1943,39 @@ bool BesselProcessor::requestEditorGraphEdit(EditorGraphEdit edit, NativeEditTok
             x.error = "NAM support is not available in this build";
             return false;
         }
+        const bool keepCables =
+            edit.kind == Kind::replace && usesDrawnCables(preset.graph) && !gridCableProblem(preset.graph);
+        const auto drop = [](const std::string &id, RigPreset &candidate) { // Its automation goes with it.
+            std::erase_if(candidate.controls.hostSlots, [&](const HostSlot &slot) {
+                return slot.slot != 0 && slot.address.instanceId == id;
+            });
+        };
         if (!type->file.empty())
             return x.startGraphJob(buses, shown, std::move(base), shown.ampPath, shown.cabPath, true,
-                [edit = std::move(edit), target, amp, channels = buses.mainInputs](RigPreset &candidate) {
+                [edit = std::move(edit), target, amp, keepCables, drop, before = preset.graph,
+                 channels = buses.mainInputs](RigPreset &candidate) {
                     auto selected = readSelectedAsset(edit.assetPath, "");
-                    NodeSpec node{freshInstanceId(candidate.graph, amp ? "amp" : "cab"),
+                    // Replacing the picker's own "amp" / "cab" keeps that name.
+                    const bool sameName = keepCables && edit.first == (amp ? "amp" : "cab");
+                    NodeSpec node{sameName ? edit.first : freshInstanceId(candidate.graph, amp ? "amp" : "cab"),
                                   amp ? ampTypeOf(selected.bytes) : std::string("cab.ir"), channels};
                     node.layoutSlot = edit.slot;
                     selected.reference.nodeId = node.instanceId;
                     const auto id = node.instanceId;
+                    if (keepCables) {
+                        adopt(replaceKeepingCables(candidate, edit.first, std::move(node),
+                                                   std::move(selected.reference)), candidate);
+                        drop(edit.first, candidate);
+                        return;
+                    }
                     adopt(insertNodeOnEdge(candidate, std::move(node), target,
                                            std::move(selected.reference)), candidate);
                     // A chosen cell decides the place in the chain; without one
                     // the connection named by the caller does.
                     if (edit.kind == Kind::insert && edit.slot >= 0)
                         adopt(orderByLayout(candidate, id), candidate);
+                    if (const auto broken = cablesBroken(before, candidate.graph))
+                        throw std::runtime_error(*broken);
                 });
         // Readable identities from the catalogue caption: "gate", "eq", "delay"
         // (then "delay2", ...); "utility.gain" -> "gain".
@@ -1945,13 +1988,19 @@ bool BesselProcessor::requestEditorGraphEdit(EditorGraphEdit edit, NativeEditTok
         NodeSpec node{freshInstanceId(base.graph, prefix), edit.typeId, buses.mainInputs};
         node.layoutSlot = edit.slot;
         const auto id = node.instanceId;
-        auto inserted = insertNodeOnEdge(base, std::move(node), target);
+        auto inserted = keepCables ? replaceKeepingCables(base, edit.first, std::move(node))
+                                   : insertNodeOnEdge(base, std::move(node), target);
+        if (inserted && keepCables) drop(edit.first, *inserted.value);
         // A chosen cell decides the place in the chain; without one the
         // connection named by the caller does.
         if (inserted && edit.kind == Kind::insert && edit.slot >= 0)
             inserted = orderByLayout(*inserted.value, id);
         if (!inserted) {
             x.error = diagnostic(inserted.diagnostics);
+            return false;
+        }
+        if (const auto broken = cablesBroken(preset.graph, inserted.value->graph)) {
+            x.error = *broken;
             return false;
         }
         return x.startGraphJob(buses, shown, std::move(*inserted.value), shown.ampPath,
@@ -1976,9 +2025,26 @@ bool BesselProcessor::requestEditorGraphEdit(EditorGraphEdit edit, NativeEditTok
     auto edited = edit.kind == Kind::move ? std::move(moved)
                 : edit.kind == Kind::swap ? swapNodes(preset, edit.first, edit.second)
                 : edit.kind == Kind::place ? placeNode(preset, edit.first, edit.slot)
-                : edit.kind == Kind::branch ? addParallelPath(preset, edit.first)
+                : edit.kind == Kind::branch
+                    ? (usesDrawnCables(preset.graph)
+                           ? CodecResult<RigPreset>{std::nullopt, {{"graph_edit", edit.first, {},
+                                 "With drawn cables, add a parallel path by drawing a cable"}}}
+                           : addParallelPath(preset, edit.first))
                 : edit.kind == Kind::unbranch ? removeParallelPath(preset, edit.first)
+                : edit.kind == Kind::connect ? connectCable(preset, edit.first, edit.second, edit.slot)
+                : edit.kind == Kind::disconnect ? disconnectCable(preset, edit.first, edit.second)
                 : removeNodeBridging(preset, edit.first);
+    // With drawn cables, a module that cannot simply be bridged (several
+    // cables, or the bridge would break the cable rules) becomes a shunt that
+    // keeps them, FM9's delete.
+    const auto isShunt = [&](const std::string &id) {
+        return std::any_of(preset.graph.nodes.begin(), preset.graph.nodes.end(),
+                           [&](const NodeSpec &n) { return n.instanceId == id && n.typeId == "utility.shunt"; });
+    };
+    if (edit.kind == Kind::remove && edit.first != "g" && usesDrawnCables(preset.graph) &&
+        !gridCableProblem(preset.graph) &&
+        (isShunt(edit.first) || !edited || cablesBroken(preset.graph, edited.value->graph)))
+        edited = removeKeepingCables(preset, edit.first);
     if (!edited) {
         x.error = diagnostic(edited.diagnostics);
         return false;
@@ -1997,11 +2063,19 @@ bool BesselProcessor::requestEditorGraphEdit(EditorGraphEdit edit, NativeEditTok
         std::erase_if(edited.value->controls.hostSlots, [&](const HostSlot &slot) {
             return slot.slot != 0 && slot.address.instanceId == edit.first;
         });
+    // An edit of a rig with drawn cables keeps them following the rules (an
+    // added parallel path makes an older Split / Merge layout on purpose).
+    const bool junctions = edit.kind == Kind::branch || edit.kind == Kind::unbranch;
+    if (const auto broken = junctions ? std::nullopt : cablesBroken(preset.graph, edited.value->graph)) {
+        x.error = *broken;
+        return false;
+    }
     return x.startGraphJob(buses, shown, std::move(*edited.value), shown.ampPath, shown.cabPath,
                            false, [](RigPreset &) {});
 }
 juce::String editorModuleTitle(const std::string &instanceId, const std::string &typeId) {
     if (typeId == "utility.merge") return "Parallel Mix";
+    if (typeId == "utility.shunt") return "Shunt";
     if (typeId == "utility.gain" && instanceId == inputLevelId) return "Input Level";
     if (typeId == "utility.gain" && instanceId == outputLevelId) return "Output Level";
     juce::String title = typeId == "utility.gain" ? "Utility Gain"

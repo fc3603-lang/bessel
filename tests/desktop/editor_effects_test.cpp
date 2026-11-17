@@ -2326,3 +2326,113 @@ BESSEL_TEST(editor_reopens_the_preset_library_used_last, "editor_effects") {
     }
     directory.deleteRecursively();
 }
+
+// Grid cables step 2, through the processor: cables are drawn and removed as
+// undoable edits, the paths are summed, a module with several cables is
+// removed or replaced keeping them, and a cable against the rules is refused
+// with the reason. References follow from the wiring.
+BESSEL_TEST(editor_cables_are_drawn_summed_undone_and_kept, "editor_effects") {
+    BesselProcessor p;
+    p.prepareToPlay(48000, 128); CHECK(p.lastError().empty());
+    CHECK(insert(p, "utility.gain", "g", gridSlot(0, 1))); settle(p);
+    CHECK(insert(p, "utility.gain", "gain", gridSlot(0, 3))); settle(p);
+    CHECK(p.requestEditorParameter("gain", "gain", 2)); waitEffects(p);
+    CHECK_NEAR(impulse(p)[0], 2, 1e-5);
+    const auto edit = [&](EditorGraphEdit e) {
+        const bool accepted = p.requestEditorGraphEdit(std::move(e), *p.readEditorState().editToken);
+        if (accepted) { waitEffects(p); settle(p); }
+        return accepted;
+    };
+    // gain (x2) also feeds a shunt in row B, column 3, which feeds gain2:
+    // gain2 takes 2 + 2.
+    CHECK(edit({Kind::connect, "gain", {}, gridSlot(1, 2), {}, {}}));
+    auto state = p.readEditorState();
+    CHECK(std::any_of(state.nodes.begin(), state.nodes.end(), [](const EditorNode &n) {
+        return n.instanceId == "shunt" && n.typeId == "utility.shunt" && n.slot == gridSlot(1, 2);
+    }));
+    CHECK(edit({Kind::connect, "shunt", "gain2", -1, {}, {}}));
+    CHECK_NEAR(impulse(p)[0], 4, 1e-5);
+    // The shunt also goes straight to OUT (the output end): 4 + 2.
+    CHECK(edit({Kind::connect, "shunt", "out", -1, {}, {}}));
+    CHECK_NEAR(impulse(p)[0], 6, 1e-5);
+    // Undo takes that cable away again; redo puts it back.
+    CHECK(p.requestEditorUndo(false, *p.readEditorState().editToken)); waitEffects(p); settle(p);
+    CHECK_NEAR(impulse(p)[0], 4, 1e-5);
+    CHECK(p.requestEditorUndo(true, *p.readEditorState().editToken)); waitEffects(p); settle(p);
+    CHECK_NEAR(impulse(p)[0], 6, 1e-5);
+    CHECK(edit({Kind::disconnect, "shunt", "out", -1, {}, {}}));
+    CHECK_NEAR(impulse(p)[0], 4, 1e-5);
+    // Against the rules: right to left, refused with the reason, nothing changes.
+    CHECK(!edit({Kind::connect, "gain2", "gain", -1, {}, {}}));
+    CHECK(p.lastError().find("left to right") != std::string::npos);
+    CHECK_NEAR(impulse(p)[0], 4, 1e-5);
+    // Dragging gain2 left of its sources is refused the same way.
+    CHECK(!edit({Kind::place, "gain2", {}, gridSlot(3, 0), {}, {}}));
+    // Replacing gain (two cables out) keeps both cables: a unity gain in its
+    // place gives 1 + 1.
+    CHECK(edit({Kind::replace, "gain", {}, -1, "utility.gain", {}}));
+    state = p.readEditorState();
+    CHECK(std::none_of(state.nodes.begin(), state.nodes.end(), [](const EditorNode &n) { return n.instanceId == "gain"; }));
+    CHECK_NEAR(impulse(p)[0], 2, 1e-5);
+    // Removing it leaves a shunt carrying both paths: still 1 + 1.
+    std::string replaced;
+    for (const auto &n : p.readEditorState().nodes) if (n.slot == gridSlot(0, 1)) replaced = n.instanceId;
+    CHECK(!replaced.empty());
+    CHECK(edit({Kind::remove, replaced, {}, -1, {}, {}}));
+    state = p.readEditorState();
+    for (const auto &n : state.nodes) if (n.slot == gridSlot(0, 1)) CHECK(n.typeId == "utility.shunt");
+    CHECK_NEAR(impulse(p)[0], 2, 1e-5);
+    // A saved project keeps the cables and shunts.
+    juce::MemoryBlock project; p.getStateInformation(project);
+    BesselProcessor again;
+    again.setStateInformation(project.getData(), static_cast<int>(project.getSize()));
+    again.prepareToPlay(48000, 128); CHECK(again.lastError().empty());
+    CHECK_NEAR(impulse(again)[0], 2, 1e-5);
+    again.releaseResources();
+    p.releaseResources();
+}
+
+// Cables with the Cab picker and the level trims: the OUT level takes every
+// cable into the output; the picker's remove keeps the Cab's cables (a shunt
+// takes its place); a shunt is removed with its cables; a parallel path is
+// drawn, not added as a Split / Merge. IR: a single 0.5 sample.
+BESSEL_TEST(editor_cables_with_the_cab_picker_and_level_trims, "editor_effects") {
+    IrFile ir;
+    BesselProcessor p;
+    p.prepareToPlay(48000, 128); CHECK(p.lastError().empty());
+    CHECK(p.requestEditorAssets("", ir.path.string())); waitEffects(p); settle(p);
+    CHECK_NEAR(impulse(p)[0], .5f, 1e-5);
+    const auto edit = [&](EditorGraphEdit e) {
+        const bool accepted = p.requestEditorGraphEdit(std::move(e), *p.readEditorState().editToken);
+        if (accepted) { waitEffects(p); settle(p); }
+        return accepted;
+    };
+    std::int32_t cab = -1;
+    for (const auto &n : p.readEditorState().nodes) if (n.instanceId == "cab") cab = n.slot;
+    CHECK(cab >= 0);
+    // The Cab also feeds a shunt on row B, which goes to OUT: 0.5 + 0.5.
+    CHECK(edit({Kind::connect, "cab", {}, gridSlot(1, gridColumn(cab) + 1), {}, {}}));
+    CHECK(edit({Kind::connect, "shunt", "out", -1, {}, {}}));
+    CHECK_NEAR(impulse(p)[0], 1, 1e-5);
+    // The OUT level takes both cables (unity, so no change).
+    CHECK(p.requestEditorOutputLevel(*p.readEditorState().editToken)); waitEffects(p); settle(p);
+    CHECK(p.lastError().empty());
+    auto state = p.readEditorState();
+    CHECK(std::count_if(state.connections.begin(), state.connections.end(),
+                        [](const Connection &c) { return c.destinationId == "out"; }) == 1);
+    CHECK_NEAR(impulse(p)[0], 1, 1e-5);
+    // No Split / Merge on a rig with drawn cables.
+    CHECK(!edit({Kind::branch, "cab", {}, -1, {}, {}}));
+    CHECK(p.lastError().find("cable") != std::string::npos);
+    // The picker removes the Cab: a shunt keeps both its cables, 1 + 1.
+    CHECK(p.requestEditorAssets("", "")); waitEffects(p); settle(p);
+    state = p.readEditorState();
+    CHECK(std::none_of(state.nodes.begin(), state.nodes.end(), [](const EditorNode &n) { return n.instanceId == "cab"; }));
+    CHECK_NEAR(impulse(p)[0], 2, 1e-5);
+    // Removing the row-B shunt takes its cables: one path left.
+    CHECK(edit({Kind::remove, "shunt", {}, -1, {}, {}}));
+    state = p.readEditorState();
+    CHECK(std::none_of(state.nodes.begin(), state.nodes.end(), [](const EditorNode &n) { return n.instanceId == "shunt"; }));
+    CHECK_NEAR(impulse(p)[0], 1, 1e-5);
+    p.releaseResources();
+}
