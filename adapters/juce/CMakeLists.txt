@@ -23,7 +23,7 @@ include("${PROJECT_SOURCE_DIR}/cmake/BesselAuCompatibility.cmake")
 # well as C++ symbols, so a JUCE host cannot interpose its own String/runtime.
 set_target_properties(bessel_plugin bessel_plugin_AU bessel_plugin_VST3
     PROPERTIES OBJCXX_VISIBILITY_PRESET hidden)
-target_sources(bessel_plugin PRIVATE BesselProcessor.cpp HostParameter.cpp BesselEditor.cpp PresetSaveForm.cpp)
+target_sources(bessel_plugin PRIVATE BesselProcessor.cpp HostParameter.cpp BesselEditor.cpp PresetSaveForm.cpp AssetLibrary.cpp)
 target_include_directories(bessel_plugin PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}")
 target_compile_definitions(bessel_plugin PUBLIC
     JUCE_WEB_BROWSER=0 JUCE_USE_CURL=0 JUCE_VST3_CAN_REPLACE_VST2=0)

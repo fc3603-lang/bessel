@@ -1,4 +1,5 @@
 #include "BesselEditor.hpp"
+#include "AssetLibrary.hpp"
 #include "bessel/modules/effects.hpp"
 #include <cctype>
 #include <cmath>
@@ -343,24 +344,84 @@ void BesselEditor::requestAssets(std::string amp, std::string cab) {
 void BesselEditor::chooseAsset(bool amp) {
     const auto current = processor_.readEditorState();
     if (chooserActive_ || presetDialogOpen_ || !current.assetEditingAvailable || (amp && !current.namAvailable)) return;
-    const auto &path = amp ? current.ampPath : current.cabPath;
-    const auto initial = path.empty() ? juce::File::getSpecialLocation(juce::File::userDocumentsDirectory)
-                                      : juce::File(juce::String(path));
-    chooser_ = std::make_unique<juce::FileChooser>(amp ? "Choose NAM amp model" : "Choose Cab impulse response",
-                                                 initial, amp ? "*.nam" : "*.wav");
-    chooserActive_ = true;
-    refreshFromProcessor();
-    chooser_->launchAsync(juce::FileBrowserComponent::openMode | juce::FileBrowserComponent::canSelectFiles,
-        [safe = juce::Component::SafePointer<BesselEditor>(this), amp](const juce::FileChooser &chooser) {
-            if (!safe || safe->closing_) return;
-            const auto file = chooser.getResult();
-            safe->chooserActive_ = false;
-            safe->refreshFromProcessor();
-            if (file.getFullPathName().isNotEmpty()) {
-                auto current = safe->processor_.readEditorState();
-                safe->requestAssets(amp ? file.getFullPathName().toStdString() : current.ampPath,
-                                    amp ? current.cabPath : file.getFullPathName().toStdString());
+    // The selected NAM / Cab module gets the file and keeps its identity;
+    // with none selected the top-bar button adds the rig's own one.
+    const auto *selected = shownNode(selected_);
+    const bool onModule = selected && (amp ? isAmp(selected->typeId) : isCab(selected->typeId));
+    const auto id = onModule ? selected_ : std::string{};
+    const auto path = onModule ? selected->assetPath : amp ? current.ampPath : current.cabPath;
+    // The rig as shown when the menu opened: a restore or preset load while
+    // it (or the file dialog) is open makes the pick go nowhere.
+    const auto token = current.editToken;
+    pickAsset(amp, amp ? selectAmp_ : selectCab_, path,
+        [safe = juce::Component::SafePointer<BesselEditor>(this), amp, id, token](std::string file) {
+            if (!safe) return;
+            const auto now = safe->processor_.readEditorState();
+            if (!id.empty()) {
+                const bool accepted = token && safe->processor_.requestEditorModuleAsset(id, file, *token);
+                safe->assetNote_ = accepted ? juce::String{} : juce::String("Processor busy or rig changed. Try again when ready.");
+                safe->refreshFromProcessor();
+            } else {
+                safe->requestAssets(amp ? file : now.ampPath, amp ? now.cabPath : file);
             }
+        });
+}
+void BesselEditor::pickAsset(bool amp, juce::Component &near, const std::string &current,
+                             std::function<void(std::string)> then) {
+    if (chooserActive_ || presetDialogOpen_) return;
+    const auto kind = amp ? AssetLibrary::Kind::nam : AssetLibrary::Kind::ir;
+    AssetLibrary library;
+    const auto entries = library.entries(kind);
+    const int addItem = AssetLibrary::capacity + 1, removeItem = AssetLibrary::capacity + 2;
+    juce::PopupMenu menu;
+    menu.addSectionHeader(amp ? "NAM library" : "IR library");
+    if (entries.empty()) menu.addItem(-1, "Empty: add a file below", false);
+    std::optional<int> currentNumber;
+    for (const auto &entry : entries) {
+        const bool here = juce::File(entry.path) == juce::File(juce::String(current)) && !current.empty();
+        if (here) currentNumber = entry.number;
+        menu.addItem(entry.number, juce::String(entry.number).paddedLeft('0', 3) + "  " + entry.name +
+                                       (entry.exists() ? "" : "  (file missing)"),
+                     entry.exists(), here);
+    }
+    menu.addSeparator();
+    menu.addItem(addItem, amp ? "Add a NAM file to the library..." : "Add an IR file to the library...");
+    if (currentNumber) menu.addItem(removeItem, "Remove " + juce::String(*currentNumber).paddedLeft('0', 3) + " from the library");
+    // The file dialog opens where the current file is.
+    const auto start = current.empty() || !juce::File::isAbsolutePath(juce::String(current))
+        ? juce::File::getSpecialLocation(juce::File::userDocumentsDirectory)
+        : juce::File(juce::String(current)).getParentDirectory();
+    menu.showMenuAsync(juce::PopupMenu::Options().withTargetComponent(&near),
+        [safe = juce::Component::SafePointer<BesselEditor>(this), amp, kind, entries, currentNumber, addItem, removeItem, start,
+         then = std::move(then)](int result) mutable {
+            if (!safe || safe->closing_ || result < 1) return;
+            if (result == removeItem) {
+                // Only the list entry goes: the file and the rigs using it stay.
+                AssetLibrary().remove(kind, *currentNumber);
+                return;
+            }
+            if (result != addItem) {
+                for (const auto &entry : entries)
+                    if (entry.number == result) then(entry.path.toStdString());
+                return;
+            }
+            safe->chooser_ = std::make_unique<juce::FileChooser>(amp ? "Add a NAM file to the library" : "Add an IR file to the library",
+                start, amp ? "*.nam" : "*.wav");
+            safe->chooserActive_ = true;
+            safe->refreshFromProcessor();
+            safe->chooser_->launchAsync(juce::FileBrowserComponent::openMode | juce::FileBrowserComponent::canSelectFiles,
+                [safe, kind, then = std::move(then)](const juce::FileChooser &chooser) {
+                    if (!safe || safe->closing_) return;
+                    safe->chooserActive_ = false;
+                    const auto file = chooser.getResult();
+                    if (file.getFullPathName().isEmpty()) { safe->refreshFromProcessor(); return; }
+                    const bool kept = AssetLibrary().store(kind, file).has_value();
+                    then(file.getFullPathName().toStdString());
+                    if (safe && !kept) {
+                        safe->assetNote_ = "The file is used, but the library could not keep it (full, unreadable or not writable).";
+                        safe->refreshFromProcessor();
+                    }
+                });
         });
 }
 void BesselEditor::chooseLibrary() {
@@ -807,6 +868,7 @@ bool BesselEditor::requestAddModule(std::int32_t slot, const std::string &typeId
 }
 void BesselEditor::withModuleFile(const EditorModuleType &type, std::function<void(std::string)> then) {
     if (type.file.empty()) { then({}); return; }
+    if (type.file == "nam" || type.file == "wav") { pickAsset(type.file == "nam", *this, {}, std::move(then)); return; }
     if (chooserActive_ || presetDialogOpen_) return;
     chooser_ = std::make_unique<juce::FileChooser>("Choose a file for " + juce::String(type.title),
         juce::File::getSpecialLocation(juce::File::userDocumentsDirectory), "*." + juce::String(type.file));
@@ -1056,9 +1118,19 @@ void BesselEditor::endDrag(ModuleButton &button, juce::Point<int> position) {
     if (button.getBounds().contains(position)) return; // Released on itself: no edit.
     // The target decides the meaning: another module swaps signal roles and
     // cells; an empty cell only moves the layout. Nothing else shifts.
-    if (auto *target = moduleAt(position, &button))
+    // A drop anywhere in a module's cell, not only on its circle, is a drop
+    // on that module; in the dragged module's own cell it is no edit.
+    auto *target = moduleAt(position, &button);
+    const auto slot = cellAt(position);
+    if (!target && slot >= 0)
+        for (const auto &node : state_.nodes)
+            if (node.slot == slot) {
+                if (node.instanceId == id) return;
+                target = &moduleButton(node.instanceId);
+            }
+    if (target)
         sendGraphEdit({EditorGraphEdit::Kind::swap, id, target->instanceId, -1, {}, {}}, token);
-    else if (const auto slot = cellAt(position); slot >= 0) {
+    else if (slot >= 0) {
         // Dropped on a wire that is not its own: the module moves onto that
         // connection (another path, or elsewhere on its own). Otherwise the
         // cell only repositions it within its run.
@@ -1096,8 +1168,8 @@ void BesselEditor::refreshFromProcessor() {
     const auto canChoose = state_.assetEditingAvailable && !chooserActive_ && !presetDialogOpen_;
     selectAmp_.setEnabled(canChoose && state_.namAvailable);
     selectCab_.setEnabled(canChoose);
-    selectAmp_.setTooltip(state_.namAvailable ? "Load a supported NAM amp model" : "NAM backend is not enabled in this build");
-    selectCab_.setTooltip("Load a mono or stereo Cab WAV matching the processing sample rate");
+    selectAmp_.setTooltip(state_.namAvailable ? "Pick a NAM capture from the library, or add a file to it" : "NAM backend is not enabled in this build");
+    selectCab_.setTooltip("Pick a Cab IR from the library, or add a WAV file to it (mono or stereo, at the processing sample rate)");
     const auto fileLabel = [](juce::Label &label, const std::string &path) {
         label.setText(path.empty() ? "None" : juce::File(juce::String(path)).getFileName(), juce::dontSendNotification);
         label.setTooltip(juce::String(path));
@@ -1155,8 +1227,8 @@ void BesselEditor::refreshFromProcessor() {
     if (selectedAmp) fileLabel(ampFile_, selected->assetPath);
     if (selectedCab) fileLabel(cabFile_, selected->assetPath);
     // Choose replaces the file of the picker-managed "amp" / "cab" modules.
-    selectAmp_.setVisible(state_.ampPath.empty() || (selectedAmp && selected_ == "amp"));
-    selectCab_.setVisible(state_.cabPath.empty() || (selectedCab && selected_ == "cab"));
+    selectAmp_.setVisible(state_.ampPath.empty() || selectedAmp);
+    selectCab_.setVisible(state_.cabPath.empty() || selectedCab);
     removeAmp_.setVisible(selectedAmp);
     removeCab_.setVisible(selectedCab);
     removeAmp_.setEnabled(canChoose && (selectedAmp || !state_.ampPath.empty()));
@@ -1289,10 +1361,13 @@ void BesselEditor::resized() {
     bounds(stateLabel_, 212, 660, 758, 28);
     bounds(ampFile_, 212, 586, 536, 40);
     bounds(cabFile_, 212, 586, 536, 40);
-    if (state_.ampPath.empty()) bounds(selectAmp_, 700, 178, 132, 28);
-    else bounds(selectAmp_, 757, 590, 131, 28);
-    if (state_.cabPath.empty()) bounds(selectCab_, 844, 178, 132, 28);
-    else bounds(selectCab_, 757, 590, 131, 28);
+    // On the selected NAM / Cab module in the inspector; otherwise in the top
+    // bar, to add the rig's own one.
+    const auto *shownSelected = shownNode(selected_);
+    if (shownSelected && isAmp(shownSelected->typeId)) bounds(selectAmp_, 757, 590, 131, 28);
+    else bounds(selectAmp_, 700, 178, 132, 28);
+    if (shownSelected && isCab(shownSelected->typeId)) bounds(selectCab_, 757, 590, 131, 28);
+    else bounds(selectCab_, 844, 178, 132, 28);
     bounds(removeAmp_, 899, 590, 77, 28);
     bounds(removeCab_, 899, 590, 77, 28);
     for (std::size_t i = 0; i < knobCount; ++i) {

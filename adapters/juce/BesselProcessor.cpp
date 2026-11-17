@@ -1795,6 +1795,36 @@ bool BesselProcessor::requestEditorAssets(std::string ampPath, std::string cabPa
             applyNamedAsset(candidate, "cab", false, cabPath, channels);
         });
 }
+bool BesselProcessor::requestEditorModuleAsset(const std::string &instanceId, std::string path,
+                                              NativeEditToken expected) {
+    const auto shown = readEditorState();
+    auto &x = *impl_;
+    std::unique_lock lifecycle(x.assetLifecycle, std::try_to_lock);
+    if (!lifecycle.owns_lock()) return false;
+    std::unique_lock lock(x.mutex, std::try_to_lock);
+    if (!lock.owns_lock() || x.editorBusy.load()) return false;
+    const auto buses = layoutOf(getBusesLayout());
+    auto applied = x.engine ? x.engine->readDawState() : std::nullopt;
+    RigPreset preset = applied ? applied->committed : presetOf(x.configured);
+    hideLevels(preset.graph);
+    const auto &controls = applied ? applied->applied.document : presetOf(x.configured).controls;
+    if (x.graphPending() || !inspectRig(preset, controls, buses).supported ||
+        expected != x.editToken()) return false;
+    const auto *node = findNode(preset, instanceId.c_str());
+    const bool amp = node && isAmpType(node->typeId);
+    if (!node || path.empty() || (!amp && node->typeId != "cab.ir")) {
+        x.error = "Only a NAM amp or Cab IR module takes a file";
+        return false;
+    }
+    if (amp && !BESSEL_ENABLE_NAM) {
+        x.error = "NAM support is not available in this build";
+        return false;
+    }
+    return x.startGraphJob(buses, shown, preset, amp ? path : shown.ampPath, amp ? shown.cabPath : path, true,
+        [instanceId, amp, path, channels = buses.mainInputs](RigPreset &candidate) {
+            applyNamedAsset(candidate, instanceId.c_str(), amp, path, channels);
+        });
+}
 bool BesselProcessor::requestEditorGraphEdit(EditorGraphEdit edit, NativeEditToken expected) {
     const auto shown = readEditorState();
     auto &x = *impl_;
@@ -1818,8 +1848,12 @@ bool BesselProcessor::requestEditorGraphEdit(EditorGraphEdit edit, NativeEditTok
     // The level trims are not grid modules: nothing moves, swaps, replaces,
     // branches or removes them, and nothing is inserted behind the output one.
     const auto level = [](const std::string &id) { return id == inputLevelId || id == outputLevelId; };
-    if ((edit.kind != Kind::insert && (level(edit.first) || level(edit.second))) ||
-        (edit.kind == Kind::insert && edit.first == outputLevelId)) {
+    // A move names the connection it goes onto (source -> second): onto the
+    // one into the output level is fine, after the output level is not.
+    const bool insertsBehindOutput = (edit.kind == Kind::insert && edit.first == outputLevelId) ||
+                                     (edit.kind == Kind::move && edit.source == outputLevelId);
+    if ((edit.kind != Kind::insert && level(edit.first)) || insertsBehindOutput ||
+        (edit.kind != Kind::insert && edit.kind != Kind::move && level(edit.second))) {
         x.error = "The input and output levels stay where they are";
         return false;
     }

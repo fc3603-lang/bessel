@@ -1,6 +1,7 @@
 #include "BesselProcessor.hpp"
 #include "BesselEditor.hpp"
 #include "HostState.hpp"
+#include "AssetLibrary.hpp"
 #include "support/test_harness.hpp"
 #include <chrono>
 #include <cmath>
@@ -2023,4 +2024,181 @@ BESSEL_TEST(editor_tuner_reads_the_input_note_whatever_the_rig_does, "editor_eff
         CHECK(!p.readTuner());
         p.releaseResources();
     }
+}
+// Reported from Logic: a module before the Cab could not be dragged past it.
+// With the output level in the OUT marker, the move onto the Cab -> level
+// connection was refused as an edit "of the level". Real drags (mouse events
+// on the module button) onto the cells after the Cab, with and without it.
+BESSEL_TEST(editor_a_module_drags_past_the_cab, "editor_effects") {
+  juce::ScopedJuceInitialiser_GUI gui;
+  IrFile ir;
+  for (const bool outputLevel : {false, true}) {
+    BesselProcessor p;
+    p.prepareToPlay(48000, 128);
+    BesselEditor editor(p);
+    const auto step = [&] { waitEffects(p); settle(p); settle(p); editor.refreshFromProcessor(); };
+    CHECK(editor.requestAddModule(0, "drive.overdrive")); step();
+    CHECK(editor.requestAddModule(2, "cab", ir.path.string())); step();
+    if (outputLevel) { CHECK(p.requestEditorOutputLevel(*p.readEditorState().editToken)); step(); }
+    const auto findc = [&](const juce::String &id) -> juce::Component * {
+        for (auto *child : editor.getChildren()) if (child->getComponentID() == id) return child;
+        throw std::runtime_error("no component " + id.toStdString());
+    };
+    const auto drag = [&](juce::Component &from, juce::Point<float> editorTarget) {
+        const auto start = from.getLocalBounds().toFloat().getCentre();
+        const auto end = editorTarget - from.getPosition().toFloat();
+        const auto time = juce::Time::getCurrentTime();
+        const auto source = juce::Desktop::getInstance().getMainMouseSource();
+        const auto event = [&](juce::Point<float> at, bool down) {
+            return juce::MouseEvent(source, at, down ? juce::ModifierKeys::leftButtonModifier : juce::ModifierKeys{},
+                1.f, 0.f, 0.f, 0.f, 0.f, &from, &from, time, start, time, 1, at != start);
+        };
+        from.mouseDown(event(start, true));
+        from.mouseDrag(event(end, true));
+        from.mouseUp(event(end, false));
+    };
+    // Just right of the Cab's circle, still in its cell: the user's drop
+    // ("Grid position is occupied") - now a swap that puts Drive after it.
+    drag(*findc("module:drive"), {125.f + 107 * 2 + 40, 252.f});
+    step();
+    CHECK(p.readEditorState().error.empty());
+    {
+        bool afterCab = false;
+        for (const auto &c : p.readEditorState().connections) afterCab = afterCab || (c.sourceId == "cab" && c.destinationId == "drive");
+        CHECK(afterCab);
+    }
+    // Beside its own circle (now cell 2) a drop does nothing; beside the Cab
+    // (now cell 0) it swaps them back.
+    drag(*findc("module:drive"), {125.f + 107 * 2 - 40, 252.f});
+    step();
+    CHECK(p.readEditorState().error.empty());
+    for (const auto &n : p.readEditorState().nodes) if (n.instanceId == "drive") CHECK(n.slot == 2);
+    drag(*findc("module:drive"), {125.f + 40, 252.f});
+    step();
+    CHECK(p.readEditorState().error.empty());
+    for (const auto &n : p.readEditorState().nodes) if (n.instanceId == "drive") CHECK(n.slot == 0);
+    for (const int slot : {3, 5, 7}) {
+        drag(*findc("module:drive"), {125.f + 107 * slot, 252.f});
+        step();
+        const auto state = p.readEditorState();
+        CHECK(state.error.empty());
+        bool afterCab = false;
+        for (const auto &c : state.connections) afterCab = afterCab || (c.sourceId == "cab" && c.destinationId == "drive");
+        CHECK(afterCab);
+        for (const auto &n : state.nodes) if (n.instanceId == "drive") CHECK(n.slot == slot);
+        // Back in front of the Cab for the next cell.
+        drag(*findc("module:drive"), {125.f, 252.f});
+        step();
+        CHECK(p.readEditorState().error.empty());
+    }
+    p.releaseResources();
+  }
+}
+
+
+// The NAM / IR library: numbered places for files picked once. Entries only
+// refer to files; the two kinds are kept apart; a freed number is reused.
+BESSEL_TEST(asset_library_numbers_files_and_keeps_kinds_apart, "editor_effects") {
+    const auto directory = juce::File::createTempFile("bessel-library");
+    CHECK(directory.createDirectory());
+    const auto index = directory.getChildFile("Library.json");
+    const auto file = [&](const char *name) {
+        auto f = directory.getChildFile(name); CHECK(f.replaceWithText("x")); return f;
+    };
+    const auto a = file("Clean Head.nam"), b = file("Lead.nam"), c = file("4x12.wav");
+    AssetLibrary library(index);
+    using Kind = AssetLibrary::Kind;
+    CHECK(library.entries(Kind::nam).empty());
+    auto first = library.store(Kind::nam, a);
+    CHECK(first && first->number == 1 && first->name == "Clean Head");
+    CHECK(library.store(Kind::nam, b)->number == 2);
+    CHECK(library.store(Kind::nam, a)->number == 1);     // Already there: same place.
+    CHECK(library.store(Kind::ir, c)->number == 1);      // Its own list.
+    CHECK(!library.store(Kind::ir, directory.getChildFile("none.wav"))); // No such file.
+    // Another instance (another plug-in window) reads the same list.
+    AssetLibrary again(index);
+    auto nam = again.entries(Kind::nam);
+    CHECK(nam.size() == 2 && nam[0].path == a.getFullPathName() && nam[1].name == "Lead");
+    CHECK(again.find(Kind::ir, c.getFullPathName())->number == 1);
+    CHECK(again.remove(Kind::nam, 1) && !again.remove(Kind::nam, 1));
+    CHECK(library.entries(Kind::nam).size() == 1 && library.entries(Kind::ir).size() == 1);
+    CHECK(library.store(Kind::nam, a)->number == 1);     // The free place is used again.
+    CHECK(a.existsAsFile());                              // Removing an entry never touches the file.
+    // A file that went away stays listed, shown as missing.
+    CHECK(b.deleteFile());
+    nam = library.entries(Kind::nam);
+    CHECK(nam.size() == 2 && nam[0].exists() && !nam[1].exists());
+    // An unreadable index lists nothing and is never overwritten: it may be a
+    // whole library with one bad character.
+    CHECK(index.replaceWithText("not json"));
+    CHECK(library.entries(Kind::nam).empty());
+    CHECK(!library.store(Kind::ir, c) && !library.remove(Kind::ir, 1));
+    CHECK(index.loadFileAsString() == "not json");
+    // Entries that are not absolute paths are left out.
+    CHECK(index.replaceWithText(R"({"nam":[{"number":1,"name":"x","path":"relative.nam"}],"ir":[]})"));
+    CHECK(library.entries(Kind::nam).empty());
+    // The default index can be redirected (tests never touch the user's one).
+    CHECK(setenv("BESSEL_ASSET_LIBRARY", index.getFullPathName().toRawUTF8(), 1) == 0);
+    CHECK(AssetLibrary::defaultIndex() == index);
+    CHECK(unsetenv("BESSEL_ASSET_LIBRARY") == 0);
+    CHECK(AssetLibrary::defaultIndex() != index);
+    CHECK(AssetLibrary::defaultIndex().getFullPathName().contains("/Library/Application Support/HANKEL DSP/BESSEL/"));
+    directory.deleteRecursively();
+}
+
+// Picking another IR for a Cab module keeps the module: its identity, cell,
+// settings, Scene values and automation stay; only the file changes.
+BESSEL_TEST(editor_a_cab_module_takes_another_file_and_stays_itself, "editor_effects") {
+    juce::ScopedJuceInitialiser_GUI gui;
+    IrFile first, second;
+    BesselProcessor p;
+    p.prepareToPlay(48000, 128); CHECK(p.lastError().empty());
+    BesselEditor editor(p);
+    const auto step = [&] { waitEffects(p); settle(p); settle(p); editor.refreshFromProcessor(); };
+    CHECK(editor.requestAddModule(2, "cab", first.path.string())); step();
+    CHECK(editor.requestAddModule(4, "cab", first.path.string())); step();  // A second Cab: "cab2".
+    CHECK(editor.requestAddModule(1, "delay.digital")); step();
+    const auto node = [&](const char *id) {
+        for (const auto &n : p.readEditorState().nodes) if (n.instanceId == id) return n;
+        throw std::runtime_error(std::string("no node ") + id);
+    };
+    CHECK(node("cab2").assetPath == first.path.string());
+    // A Cab has one setting so far, its bypass: off in Scene 1, on in Scene 2.
+    CHECK(editor.requestScene(1)); step();
+    CHECK(p.requestEditorParameter("cab2", "bypass", 1.f)); step();
+    const auto slot = node("cab2").slot;
+    auto token = p.readEditorState().editToken;
+    CHECK(token && p.requestEditorModuleAsset("cab2", second.path.string(), *token)); step(); step();
+    const auto after = node("cab2");
+    CHECK(after.assetPath == second.path.string() && after.slot == slot && after.typeId == "cab.ir");
+    CHECK(node("cab").assetPath == first.path.string());
+    for (const auto &q : after.parameters)
+        if (q.id == "bypass") CHECK(q.value == 1.f);              // Scene 2's value.
+    CHECK(editor.requestScene(0)); step();
+    for (const auto &q : node("cab2").parameters) if (q.id == "bypass") CHECK(q.value == 0.f);
+    // Its host automation stays through another change of file.
+    CHECK(p.requestEditorAutomation("cab2", "bypass", true)); step();
+    token = p.readEditorState().editToken;
+    CHECK(token && p.requestEditorModuleAsset("cab2", first.path.string(), *token)); step(); step();
+    CHECK(node("cab2").assetPath == first.path.string());
+    bool automated = false;
+    for (auto *parameterObject : p.getParameters())
+        automated = automated || parameterObject->getName(100).contains("Cab");
+    CHECK(automated);
+    // Only NAM and Cab modules take a file; a stale token is refused.
+    token = p.readEditorState().editToken;
+    CHECK(!p.requestEditorModuleAsset("delay", second.path.string(), *token));
+    CHECK(!p.requestEditorModuleAsset("cab2", "", *token));
+    NativeEditToken stale = *token; stale.requestId += 1;
+    CHECK(!p.requestEditorModuleAsset("cab2", first.path.string(), stale));
+    // A file that cannot be read keeps the current sound and file.
+    token = p.readEditorState().editToken;
+    CHECK(p.requestEditorModuleAsset("cab2", (second.directory / "missing.wav").string(), *token));
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(25);
+    while (p.readEditorState().editorBusy && std::chrono::steady_clock::now() < deadline)
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    settle(p);
+    CHECK(!p.lastError().empty());
+    CHECK(node("cab2").assetPath == first.path.string());
+    p.releaseResources();
 }

@@ -169,6 +169,12 @@ class BesselProcessor final : public juce::AudioProcessor {
     // a failed preparation keeps the current sound and order.
     bool requestEditorGraphEdit(EditorGraphEdit edit, NativeEditToken expected);
     bool requestEditorSwapAssets(NativeEditToken expected);
+    // Gives an existing NAM amp or Cab IR module another file (a .nam or a
+    // .wav). The module keeps its identity, cell, Scene values and automation;
+    // only its file (and, for NAM, the architecture it reads) changes. Same
+    // token and acceptance rules as a graph edit; an unreadable file is
+    // refused by the background preparation and keeps the current sound.
+    bool requestEditorModuleAsset(const std::string &instanceId, std::string path, NativeEditToken expected);
     // Non-RT: the pitch of the most recent main input (channels summed), read
     // before any processing. Empty when unprepared, or when the input is too
     // quiet or not clearly pitched. The audio thread only copies samples into

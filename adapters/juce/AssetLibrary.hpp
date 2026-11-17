@@ -1,0 +1,44 @@
+#pragma once
+
+#include <juce_core/juce_core.h>
+#include <optional>
+#include <string>
+#include <vector>
+
+namespace bessel::desktop {
+// Numbered places for the NAM captures and Cab IRs a user has picked once, so
+// they are chosen from a list afterwards instead of the file system. An entry
+// only refers to a file where it is; a rig still records its own file path
+// and hash, so renumbering or removing entries never changes a saved sound.
+// Read and written on the message thread, never by audio processing.
+class AssetLibrary {
+  public:
+    enum class Kind { nam, ir };
+    struct Entry {
+        int number{};      // 1..capacity.
+        juce::String name; // The file name without its extension, at first.
+        juce::String path;
+        bool exists() const { return juce::File(path).existsAsFile(); }
+    };
+    static constexpr int capacity = 1024;
+    // The library of this user account; the BESSEL_ASSET_LIBRARY environment
+    // variable names another index file (tests use it).
+    static juce::File defaultIndex();
+    explicit AssetLibrary(juce::File index = defaultIndex());
+    // In number order, as stored now (re-read every call).
+    std::vector<Entry> entries(Kind) const;
+    // The entry holding this file, if there is one.
+    std::optional<Entry> find(Kind, const juce::String &path) const;
+    // Puts the file in the first free place, or returns the place that
+    // already holds it. Empty when the library is full or cannot be written,
+    // and when its index exists but cannot be read (it is left as it is).
+    std::optional<Entry> store(Kind, const juce::File &file);
+    bool remove(Kind, int number);
+
+  private:
+    juce::var read() const;
+    bool write(const juce::var &) const;
+    bool writeList(Kind, const std::vector<Entry> &) const;
+    juce::File index_;
+};
+} // namespace bessel::desktop
