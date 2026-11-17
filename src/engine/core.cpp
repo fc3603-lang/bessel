@@ -53,16 +53,22 @@ struct AlignmentDelay {
         std::fill(history.begin(), history.end(), 0.0f);
         cursor = 0;
     }
-    void transfer(const Buffer &source, Buffer &target, std::uint32_t frames) noexcept {
+    // Writes the delayed source into target, or adds it (several cables into
+    // one input are summed).
+    void transfer(const Buffer &source, Buffer &target, std::uint32_t frames, bool add) noexcept {
         if (length == 0) {
-            for (std::size_t c = 0; c < target.write.size(); ++c)
-                std::copy_n(source.read[c], frames, target.write[c]);
+            for (std::size_t c = 0; c < target.write.size(); ++c) {
+                if (add)
+                    for (std::uint32_t f = 0; f < frames; ++f) target.write[c][f] += source.read[c][f];
+                else
+                    std::copy_n(source.read[c], frames, target.write[c]);
+            }
             return;
         }
         for (std::uint32_t f = 0; f < frames; ++f) {
             for (std::size_t c = 0; c < target.write.size(); ++c) {
                 auto &cell = history[c * length + cursor];
-                target.write[c][f] = cell;
+                target.write[c][f] = add ? target.write[c][f] + cell : cell;
                 cell = source.read[c][f];
             }
             if (++cursor == length)
@@ -85,7 +91,7 @@ struct RuntimeNode {
     std::vector<Buffer> outputs;
     std::vector<ConstAudioPort> inputViews;
     std::vector<AudioPort> outputViews;
-    std::vector<Link> links;
+    std::vector<std::vector<Link>> links; // Per input port: every cable into it, summed.
     std::uint32_t latency{};
     std::uint32_t tail{};
 };
@@ -130,12 +136,12 @@ struct RuntimePlan::Impl {
             auto &node = nodes[index];
             const auto &descriptor = node.definition.descriptor;
             for (std::size_t p = 0; p < node.inputs.size(); ++p) {
-                auto &link = node.links[p];
-                if (link.sourceNode == noIndex)
+                auto &links = node.links[p];
+                if (links.empty())
                     node.inputs[p].clear(frames);
-                else
-                    link.delay.transfer(nodes[link.sourceNode].outputs[link.sourcePort],
-                                        node.inputs[p], frames);
+                for (std::size_t l = 0; l < links.size(); ++l)
+                    links[l].delay.transfer(nodes[links[l].sourceNode].outputs[links[l].sourcePort],
+                                            node.inputs[p], frames, l != 0);
             }
             for (auto &output : node.outputs)
                 output.clear(frames);
@@ -237,8 +243,9 @@ void RuntimePlan::reset() noexcept {
         return;
     for (auto &node : impl_->nodes) {
         node.definition.processor->reset();
-        for (auto &link : node.links)
-            link.delay.reset();
+        for (auto &links : node.links)
+            for (auto &link : links)
+                link.delay.reset();
     }
 }
 
@@ -495,12 +502,19 @@ CompileResult compileRig(const RigDocument &document, const DeviceProfile &profi
                      "channel counts and audio/sidechain kinds must match explicitly");
                 return result;
             }
-            auto &link = to.links[destinationPort];
-            if (link.sourceNode != noIndex) {
+            // Several cables into one audio input are summed; a sidechain input
+            // takes one, and the same cable twice is refused.
+            auto &links = to.links[destinationPort];
+            const bool repeated = std::any_of(links.begin(), links.end(), [&](const Link &l) {
+                return l.sourceNode == source->second && l.sourcePort == sourcePort;
+            });
+            if (repeated || (!links.empty() && b.kind != PortKind::audio)) {
                 fail("duplicate_connection", connection.destinationId, connection.destinationPort,
-                     "an input port accepts exactly one connection");
+                     repeated ? "the same connection is listed twice"
+                              : "a sidechain input accepts exactly one connection");
                 return result;
             }
+            auto &link = links.emplace_back();
             link.sourceNode = source->second;
             link.sourcePort = sourcePort;
             ++indegree[destination->second];
@@ -525,12 +539,11 @@ CompileResult compileRig(const RigDocument &document, const DeviceProfile &profi
             auto &node = impl->nodes[index];
             std::uint32_t incoming = 0;
             std::uint32_t tail = 0;
-            for (const auto &link : node.links) {
-                if (link.sourceNode != noIndex) {
+            for (const auto &links : node.links)
+                for (const auto &link : links) {
                     incoming = std::max(incoming, impl->nodes[link.sourceNode].latency);
                     tail = std::max(tail, impl->nodes[link.sourceNode].tail);
                 }
-            }
             const auto latency =
                 static_cast<std::uint64_t>(incoming) + node.definition.descriptor.latencyFrames;
             const auto tailTotal =
@@ -543,8 +556,8 @@ CompileResult compileRig(const RigDocument &document, const DeviceProfile &profi
             }
             node.latency = static_cast<std::uint32_t>(latency);
             node.tail = static_cast<std::uint32_t>(tailTotal);
-            for (auto &link : node.links)
-                if (link.sourceNode != noIndex)
+            for (auto &links : node.links)
+                for (auto &link : links)
                     link.compensation = incoming - impl->nodes[link.sourceNode].latency;
             if (node.definition.descriptor.interfaceOutput) {
                 impl->latency = std::max(impl->latency, node.latency);
@@ -553,20 +566,18 @@ CompileResult compileRig(const RigDocument &document, const DeviceProfile &profi
         }
         for (auto &node : impl->nodes) {
             const auto &descriptor = node.definition.descriptor;
-            for (std::size_t p = 0; p < node.links.size(); ++p) {
-                auto &link = node.links[p];
-                if (link.sourceNode == noIndex)
-                    continue;
-                if (descriptor.interfaceOutput)
-                    link.compensation += impl->latency - node.latency;
-                samples +=
-                    static_cast<std::uint64_t>(link.compensation) * descriptor.inputs[p].channels;
-                if (samples > profile.maxBufferSamples) {
-                    fail("buffer_budget", node.spec.instanceId, descriptor.inputs[p].id,
-                         "latency alignment exceeds device sample budget");
-                    return result;
+            for (std::size_t p = 0; p < node.links.size(); ++p)
+                for (auto &link : node.links[p]) {
+                    if (descriptor.interfaceOutput)
+                        link.compensation += impl->latency - node.latency;
+                    samples +=
+                        static_cast<std::uint64_t>(link.compensation) * descriptor.inputs[p].channels;
+                    if (samples > profile.maxBufferSamples) {
+                        fail("buffer_budget", node.spec.instanceId, descriptor.inputs[p].id,
+                             "latency alignment exceeds device sample budget");
+                        return result;
+                    }
                 }
-            }
         }
         // Every sample allocation below has now been included in the budget.
         impl->inputScratch = std::make_unique<Buffer>(spec.maxChannels, spec.maxBlockFrames);
@@ -580,7 +591,7 @@ CompileResult compileRig(const RigDocument &document, const DeviceProfile &profi
                 const auto channels = descriptor.inputs[p].channels;
                 node.inputs.emplace_back(channels, spec.maxBlockFrames);
                 node.inputViews.push_back({node.inputs.back().read});
-                node.links[p].delay.prepare(channels, node.links[p].compensation);
+                for (auto &link : node.links[p]) link.delay.prepare(channels, link.compensation);
             }
             for (const auto &port : descriptor.outputs) {
                 node.outputs.emplace_back(port.channels, spec.maxBlockFrames);

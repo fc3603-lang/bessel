@@ -141,6 +141,10 @@ void addOutputLevel(RigPreset &candidate, std::uint32_t channels) {
                 break;
             }
     if (!edge) throw std::runtime_error("Main output is not connected");
+    // With several cables into the output the trim would cover only one.
+    if (std::count_if(candidate.graph.connections.begin(), candidate.graph.connections.end(),
+                      [&](const Connection &c) { return c.destinationId == edge->destinationId; }) != 1)
+        throw std::runtime_error("Several cables reach the output; join them in one module first");
     NodeSpec level{outputLevelId, "utility.gain", channels};
     level.layoutSlot = offGridSlot;
     auto inserted = insertNodeOnEdge(candidate, std::move(level), Connection{*edge});

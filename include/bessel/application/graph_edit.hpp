@@ -43,6 +43,24 @@ RigPreset normalizeLayout(const RigPreset &);
 // Placeable nodes in signal (topological) order; ties keep document order.
 std::vector<std::string> signalOrder(const RigDocument &);
 
+// FM9-style grid cables. A cell is column slot % gridColumns, row slot /
+// gridColumns. A cable runs left to right, from a cell to a cell in a later
+// column: along its own row it crosses only empty cells, then steps to the
+// destination's row in the gap just before it (crossing other cables is fine).
+// Cables from different sources never share an empty cell. The nodes that take
+// no cell count as column -1 (before the grid: the input endpoint and input
+// trim) or gridColumns (after it), by whether a grid node feeds them; their
+// cables run along the grid cell's row. A cell may take several cables (they
+// are summed) and feed several. "utility.shunt" carries signal through a cell.
+struct GridCableProblem {
+    Connection cable;
+    std::string reason;
+};
+// Empty when every cable follows these rules; else the first that does not.
+// Rigs with Split / Merge junctions (older parallel paths) are reported too:
+// they are drawn their own way, not as grid cables.
+std::optional<GridCableProblem> gridCableProblem(const RigDocument &);
+
 // Exchanges the graph roles and grid slots of two placeable nodes. Instance
 // IDs, parameters, assets and control ownership stay with their module; no
 // other node moves. Nodes whose port sets differ cannot take each other's role.

@@ -372,3 +372,98 @@ BESSEL_TEST(graph_edit_move_to_edge_changes_path_and_keeps_the_module, "graph_ed
     rejectedUnchanged(moveNodeToEdge(p, "d", {"split", "b", "merge", "b"}, at(p, "g").layoutSlot), p, p);
     rejectedUnchanged(moveNodeToEdge(p, "missing", {"split", "b", "merge", "b"}, 20), p, p);
 }
+
+// FM9-style grid cables: left to right, along the source's row through empty
+// cells, stepping rows just before the destination; cells take and give
+// several cables. Reference outputs follow from the wiring, not the code.
+BESSEL_TEST(graph_edit_grid_cables_follow_the_fm9_rules, "graph_edit") {
+    const auto at = [](RigPreset &p, std::string id, std::int32_t slot, float gain = 1) {
+        auto n = node(std::move(id), "gain"); n.layoutSlot = slot; n.gain = gain;
+        p.graph.nodes.push_back(n);
+    };
+    // A plain chain on row A (the legacy layout puts it in columns 2, 4, 6).
+    CHECK(!gridCableProblem(chain().graph));
+    // Two parallel paths (a dual amp): a feeds b on row A and b2 on row B; c
+    // takes both. a x2, b x3, b2 x-1: c gets 2*3 - 2 = 4 times the input.
+    RigPreset dual;
+    dual.graph = identity();
+    at(dual, "a", 0, 2); at(dual, "b", 1, 3); at(dual, "b2", 9, -1); at(dual, "c", 2);
+    dual.graph.connections = {wire("i", "a"), wire("a", "b"), wire("a", "b2"), wire("b", "c"), wire("b2", "c"),
+                              wire("c", "o")};
+    CHECK(!gridCableProblem(dual.graph));
+    checkSignal(render(dual, {1, -0.5f, 0.25f}), {4, -2, 1});
+    // A dry path around a module lands on a shunt on the next row; straight
+    // along row A it would cross the module.
+    RigPreset dry;
+    dry.graph = identity();
+    at(dry, "a", 0); at(dry, "d", 1, 3); at(dry, "r", 2);
+    auto shunt = node("s", "shunt"); shunt.layoutSlot = 9; dry.graph.nodes.push_back(shunt);
+    dry.graph.connections = {wire("i", "a"), wire("a", "d"), wire("d", "r"), wire("a", "s"), wire("s", "r"),
+                             wire("r", "o")};
+    CHECK(!gridCableProblem(dry.graph));
+    checkSignal(render(dry, {1, 0.5f}), {4, 2}); // 3x wet + 1x dry.
+    auto across = dry;
+    std::erase_if(across.graph.connections, [](const Connection &c) { return c.sourceId == "s" || c.destinationId == "s"; });
+    across.graph.connections.push_back(wire("a", "r"));
+    auto problem = gridCableProblem(across.graph);
+    CHECK(problem && problem->cable == wire("a", "r") && problem->reason.find("empty cells") != std::string::npos);
+    // Right to left is refused.
+    auto backwards = dry;
+    for (auto &n : backwards.graph.nodes) if (n.instanceId == "r") n.layoutSlot = 8; // Row B, column 1: left of d.
+    problem = gridCableProblem(backwards.graph);
+    CHECK(problem && problem->reason.find("left to right") != std::string::npos);
+    // One source's cables may share the empty cells they leave by; two
+    // sources may not.
+    RigPreset fan;
+    fan.graph = identity();
+    at(fan, "a", 0); at(fan, "b", 3); at(fan, "c", 10);
+    fan.graph.connections = {wire("i", "a"), wire("a", "b"), wire("a", "c"), wire("b", "o"), wire("c", "o")};
+    CHECK(!gridCableProblem(fan.graph));
+    checkSignal(render(fan, {1}), {2});
+    RigPreset shared;
+    shared.graph = identity();
+    auto trim = node("g", "gain"); trim.layoutSlot = offGridSlot; shared.graph.nodes.push_back(trim);
+    at(shared, "x", 3); at(shared, "y", 2);
+    shared.graph.connections = {wire("i", "g"), wire("g", "y"), wire("i", "x"), wire("y", "o"), wire("x", "o")};
+    problem = gridCableProblem(shared.graph);
+    CHECK(problem && problem->reason.find("same empty cell") != std::string::npos);
+    // Leaving the grid, a cable crosses only empty cells after its source.
+    auto blocked = dual;
+    blocked.graph.connections.push_back(wire("a", "o"));
+    problem = gridCableProblem(blocked.graph);
+    CHECK(problem && problem->cable == wire("a", "o"));
+    // An older Split / Merge parallel path is reported, not judged.
+    RigPreset legacy;
+    legacy.graph = identity();
+    legacy.graph.nodes.push_back(node("sp", "split"));
+    legacy.graph.nodes.push_back(node("mg", "merge"));
+    legacy.graph.connections = {wire("i", "sp"), wire("sp", "mg", "a", "a"), wire("sp", "mg", "b", "b"), wire("mg", "o")};
+    problem = gridCableProblem(legacy.graph);
+    CHECK(problem && problem->reason.find("Split / Merge") != std::string::npos);
+    // A cable from the input straight to the output runs over the grid: only
+    // while the grid is empty.
+    RigPreset bypass = dual;
+    bypass.graph.connections.push_back(wire("i", "o"));
+    problem = gridCableProblem(bypass.graph);
+    CHECK(problem && problem->cable == wire("i", "o") && problem->reason.find("shunt") != std::string::npos);
+    CHECK(!gridCableProblem(identity()));
+    // A rig with a shunt is saved and opened like any other.
+    auto encoded = encodePreset(dry);
+    CHECK(encoded);
+    auto decoded = decodePreset(*encoded.value);
+    CHECK(decoded && decoded.value->graph == dry.graph);
+    // Taking a module out where its neighbours already have a parallel cable
+    // is refused instead of listing that cable twice.
+    RigPreset parallel;
+    parallel.graph = identity();
+    at(parallel, "a", 0); at(parallel, "x", 1); at(parallel, "b", 2); auto s2 = node("s2", "shunt");
+    s2.layoutSlot = 9; parallel.graph.nodes.push_back(s2);
+    parallel.graph.connections = {wire("i", "a"), wire("a", "x"), wire("x", "b"), wire("a", "s2"), wire("s2", "b"),
+                                  wire("b", "o")};
+    CHECK(!gridCableProblem(parallel.graph));
+    auto direct = parallel;
+    std::erase_if(direct.graph.connections, [](const Connection &c) { return c.sourceId == "s2" || c.destinationId == "s2"; });
+    direct.graph.connections.push_back(wire("a", "b"));
+    rejectedUnchanged(removeNodeBridging(direct, "x"), direct, direct);
+    rejectedUnchanged(moveNodeToEdge(direct, "x", wire("b", "o"), 6), direct, direct);
+}

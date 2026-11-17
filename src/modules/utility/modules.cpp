@@ -209,7 +209,10 @@ ModuleRegistry makeBuiltinRegistry() {
     registry.add("utility.output", [](const NodeSpec &n, const ProcessSpec &) {
         return makeUtility(n, Operation::copy, false, true);
     });
+    // A shunt carries signal through a grid cell unchanged (a cable that
+    // changes row lands on one).
     for (auto [id, operation] : {std::pair{"utility.gain", Operation::gain},
+                                 {"utility.shunt", Operation::copy},
                                  {"utility.split", Operation::split},
                                  {"utility.merge", Operation::merge},
                                  {"utility.mono_to_stereo", Operation::monoToStereo},

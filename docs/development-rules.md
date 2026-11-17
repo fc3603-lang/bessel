@@ -44,6 +44,18 @@ M7正式面板已有模型／IR选择与移除，见 `docs/validation/2026-11-10
 
 并联路由见 `docs/validation/2026-11-12-parallel-routing-results.md`。Split／Merge 是不占格子的分叉点（`isJunctionNode`），位置由连接推出、不存储；用 `addParallelPath`／`removeParallelPath` 创建和折叠，折叠从不隐式丢弃模块。
 
+2026-11-17 起改用 FM9 式网格连线（方案 `docs/design/2026-11-17-grid-routing-plan.md`，用户已批准；第一步结果见 `docs/validation/2026-11-17-grid-cables-step1-results.md`）：
+
+- **合流**：多根线进同一个音频输入时，引擎自动求和，各路分别做延迟对齐，不需要 Merge 节点。侧链输入只接一根线；同一根线重复出现会被拒绝。
+- **分流**：一个输出连多个输入就是分流。
+- **连线规则**以 `gridCableProblem` 为准：
+  - 从左到右，沿源格所在的行只穿过空格，在目标格前的间隙换行；
+  - 不同来源不能共用同一个空格；
+  - 允许交叉；
+  - 跨行连线落在下一列的模块或直通格（`utility.shunt`）上，要绕过占用的格子时用直通格；
+  - 从 IN 直通 OUT 的线只在网格为空时允许，否则要经过直通格。
+- 旧的 Split／Merge 并联仍按上面的旧规则处理，直到第 4 步把它们转成网格连线。
+
 ## 撤销／重做
 
 链路编辑的撤销／重做见 `docs/validation/2026-11-12-undo-redo-results.md`：凡经 `startGraphJob` 的编辑自动进历史；新增的编辑入口不要绕开它。撤销只回退链路，共有模块保留当前参数。

@@ -95,6 +95,57 @@ std::vector<std::string> signalOrder(const RigDocument &g) {
     return order;
 }
 
+std::optional<GridCableProblem> gridCableProblem(const RigDocument &g) {
+    const auto layout = resolveLayout(g);
+    std::map<std::string_view, std::int32_t> cell;
+    for (const auto &[id, slot] : layout) cell[id] = slot;
+    // Nodes without a cell lie after the grid when a grid node feeds them.
+    std::set<std::string_view> after;
+    for (bool grew = true; grew;) {
+        grew = false;
+        for (const auto &c : g.connections)
+            if ((cell.contains(c.sourceId) || after.contains(c.sourceId)) && !cell.contains(c.destinationId) &&
+                after.insert(c.destinationId).second)
+                grew = true;
+    }
+    const auto column = [&](std::string_view id) -> std::int32_t {
+        if (const auto it = cell.find(id); it != cell.end()) return it->second % gridColumns;
+        return after.contains(id) ? gridColumns : -1;
+    };
+    std::map<std::int32_t, std::string_view> crossing; // Empty cell -> the source whose cable crosses it.
+    for (const auto &c : g.connections) {
+        const auto problem = [&](std::string reason) { return GridCableProblem{c, std::move(reason)}; };
+        const auto *source = find(g, c.sourceId), *destination = find(g, c.destinationId);
+        if (!source || !destination) return problem("The cable joins a module that is not there");
+        if (isJunctionNode(*source) || isJunctionNode(*destination))
+            return problem("An older parallel path (Split / Merge) is drawn its own way");
+        for (const auto *n : {source, destination})
+            if (!unplaced(*n) && layout.at(n->instanceId) < 0) return problem("A module lies beyond the grid");
+        const bool fromCell = cell.contains(c.sourceId), toCell = cell.contains(c.destinationId);
+        if (!fromCell && !toCell) {
+            // From before the grid straight to after it: it would run over the
+            // grid, so only while the grid is empty (else through a shunt).
+            if (column(c.sourceId) < 0 && column(c.destinationId) == gridColumns && !cell.empty())
+                return problem("A cable past the whole grid runs through a shunt on an empty row");
+            continue; // Before or after the grid only.
+        }
+        const auto from = column(c.sourceId), to = column(c.destinationId);
+        if (to <= from) return problem("Signal runs left to right: a cable goes to a later column");
+        // The row the cable runs along: the source cell's, or from before the
+        // grid, the destination's.
+        const auto row = fromCell ? cell.at(c.sourceId) / gridColumns : cell.at(c.destinationId) / gridColumns;
+        for (auto col = from + 1; col < to; ++col) {
+            const auto slot = row * gridColumns + col;
+            if (std::any_of(cell.begin(), cell.end(), [&](const auto &e) { return e.second == slot; }))
+                return problem("A cable crosses only empty cells on its row");
+            const auto [it, added] = crossing.try_emplace(slot, c.sourceId);
+            if (!added && it->second != c.sourceId)
+                return problem("Two cables would run through the same empty cell");
+        }
+    }
+    return std::nullopt;
+}
+
 std::map<std::string, std::int32_t> resolveLayout(const RigDocument &g) {
     std::map<std::string, std::int32_t> layout;
     std::set<std::int32_t> used;
@@ -248,6 +299,9 @@ CodecResult<RigPreset> removeNodeBridging(const RigPreset &p, std::string_view i
         return fail<RigPreset>(std::string(id), "Only a module inside a signal path can be bridged");
     const Connection bridge{into->sourceId, into->sourcePort, from->destinationId,
                             from->destinationPort, PortKind::audio};
+    // With a parallel cable already there, bridging would list it twice.
+    if (std::count(p.graph.connections.begin(), p.graph.connections.end(), bridge) != 0)
+        return fail<RigPreset>(std::string(id), "Its neighbours are already connected; remove a cable first");
     const auto position = static_cast<std::size_t>(into - p.graph.connections.data());
     auto out = normalizeLayout(p);
     out.graph.connections[position] = bridge;
@@ -383,6 +437,10 @@ CodecResult<RigPreset> moveNodeToEdge(const RigPreset &p, std::string_view id, c
     if (!placed) return placed;
     auto out = std::move(*placed.value);
     const Connection into = *links.into, from = *links.from;
+    const Connection bridge{into.sourceId, into.sourcePort, from.destinationId, from.destinationPort,
+                            PortKind::audio};
+    if (std::count(p.graph.connections.begin(), p.graph.connections.end(), bridge) != 0)
+        return fail<RigPreset>(std::string(id), "Its neighbours are already connected; remove a cable first");
     std::erase_if(out.graph.connections, [&](const Connection &c) { return c == into || c == from; });
     out.graph.connections.push_back({into.sourceId, into.sourcePort, from.destinationId,
                                      from.destinationPort, PortKind::audio});
@@ -545,8 +603,10 @@ CodecResult<RigPreset> adaptMainBus(const RigPreset &p, std::uint32_t inputs,
         std::size_t feeding = 0;
         for (const auto &c : out.graph.connections)
             if (c.destinationId == sinkId) ++feeding;
-        if (feeding != 1)
-            return fail<RigPreset>(sinkId, "Output endpoint needs exactly one source to adapt the bus");
+        // Several cables into the output are summed there; they are summed in
+        // the adaptor instead.
+        if (feeding == 0)
+            return fail<RigPreset>(sinkId, "Output endpoint needs a source to adapt the bus");
         for (auto &c : out.graph.connections)
             if (c.destinationId == sinkId) {
                 c.destinationId = "convert";
