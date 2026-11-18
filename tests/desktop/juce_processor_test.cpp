@@ -763,3 +763,20 @@ BESSEL_TEST(juce_processor_callback_is_realtime_safe, "juce_processor") {
     CHECK(counts.planDestructions == 0);
     CHECK_NEAR(b.getSample(0, 128), 0, 1e-6);
 }
+
+// A rig saved on a narrower main bus (mono in) still loads and plays on a
+// stereo one; only the editor may decline it.
+BESSEL_TEST(juce_processor_narrower_main_bus_rig_still_plays, "juce_processor") {
+    BesselProcessor p;
+    p.prepareToPlay(48000, 16);
+    auto bytes = encodeHostState(HostState{desktopRig(1, 2)});
+    CHECK(bytes);
+    p.releaseResources();
+    p.setStateInformation(bytes.value->data(), static_cast<int>(bytes.value->size()));
+    p.prepareToPlay(48000, 16);
+    CHECK(p.lastError().empty());
+    juce::AudioBuffer<float> b(2, 257);
+    tick(p, b);
+    output(b, .25f);
+    p.releaseResources();
+}

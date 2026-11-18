@@ -922,7 +922,7 @@ BESSEL_TEST(editor_levels_sit_in_the_markers_in_decibels, "editor_effects") {
     // IN is the input level: selected at first, a knob in dB at 0 dB.
     auto *in = dynamic_cast<juce::Button *>(find("moduleGain"));
     auto *knob = dynamic_cast<juce::Slider *>(find("gain"));
-    CHECK(in && in->isVisible() && in->getButtonText() == "IN" && in->getToggleState());
+    CHECK(in && in->isVisible() && in->getButtonText() == "IN1" && in->getToggleState());
     CHECK(knob && knob->isVisible() && knob->getMinimum() == -60 && knob->getMaximum() == 24);
     CHECK_NEAR(knob->getValue(), 0, 1e-6);
     CHECK(knob->getTextFromValue(0) == "0.0 dB" && knob->getTextFromValue(-60) == "-inf dB");
@@ -946,7 +946,7 @@ BESSEL_TEST(editor_levels_sit_in_the_markers_in_decibels, "editor_effects") {
     CHECK(shown.nodes.size() == 2 && shown.nodes[1].instanceId == "level" && shown.nodes[1].slot == -1);
     CHECK(!shown.canUndo);
     auto *outButton = dynamic_cast<juce::Button *>(find("module:level"));
-    CHECK(outButton && outButton->isVisible() && outButton->getButtonText() == "OUT" && outButton->getToggleState());
+    CHECK(outButton && outButton->isVisible() && outButton->getButtonText() == "OUT1" && outButton->getToggleState());
     CHECK(outButton->getBounds().getCentreX() > editor.getWidth() * 9 / 10);
     CHECK(dynamic_cast<juce::Label *>(find("moduleInspectorTitle"))->getText() == "Output Level");
     CHECK_NEAR(impulse(p)[0], .5f, 1e-5);            // Added at unity: nothing audible.
@@ -2725,5 +2725,138 @@ BESSEL_TEST(editor_cables_fill_shunts_and_modules_start_unconnected, "editor_eff
         CHECK(p.requestEditorParameter(added->instanceId, "gain", 4)); step();
     }
     CHECK_NEAR(impulse(p)[0] / p.readEditorState().requestedGain, 4, 1e-4);
+    p.releaseResources();
+}
+
+// IN1-4 / OUT1-4 beside the grid rows. In a plug-in IN2 is the side-chain
+// input: a cable from it adds its endpoint and level trim, the side chain is
+// heard through it, and removing the cable takes them away again. The other
+// pairs carry no audio here: no new cable reaches them, but a rig that uses
+// them (made where they exist) still opens, with the main sound unchanged.
+BESSEL_TEST(editor_extra_inputs_and_outputs_follow_the_rows, "editor_effects") {
+    juce::ScopedJuceInitialiser_GUI gui;
+    BesselProcessor p;
+    {
+        auto buses = p.getBusesLayout();
+        buses.inputBuses.set(1, juce::AudioChannelSet::stereo());
+        CHECK(p.setBusesLayout(buses));
+    }
+    p.prepareToPlay(48000, 128); CHECK(p.lastError().empty());
+    // Main channels 0-1 carry `main`, the side chain (2-3) carries `side`.
+    const auto run = [&](float main, float side) {
+        juce::AudioBuffer<float> audio(4, 128); juce::MidiBuffer midi;
+        for (int block = 0; block < 6; ++block) { audio.clear(); p.processBlock(audio, midi); }
+        audio.clear();
+        for (int c = 0; c < 4; ++c) audio.setSample(c, 0, c < 2 ? main : side);
+        p.processBlock(audio, midi);
+        return audio.getSample(0, 0);
+    };
+    const auto step = [&] {
+        for (int i = 0; i < 400 && p.readEditorState().editorBusy; ++i) {
+            run(0, 0);
+            std::this_thread::sleep_for(std::chrono::milliseconds(5));
+        }
+        for (int i = 0; i < 3; ++i) run(0, 0);
+    };
+    BesselEditor editor(p);
+    auto state = p.readEditorState();
+    CHECK(state.inputs[0].available && state.outputs[0].available && state.inputs[1].available);
+    CHECK(!state.inputs[2].available && !state.outputs[1].available);
+    CHECK(state.inputs[1].endpointId.empty());
+    CHECK_NEAR(run(1, 1), 1, 1e-5); // The side chain is not heard yet.
+    // A module in row B, off every wire; IN2 -> it -> OUT.
+    CHECK(editor.requestAddModule(gridSlot(1, 3), "utility.gain")); step();
+    CHECK(p.requestEditorParameter("gain", "gain", 2)); step();
+    CHECK(editor.requestGraphEdit({EditorGraphEdit::Kind::connect, "in2", "gain", -1, {}, {}})); step();
+    state = p.readEditorState();
+    CHECK(state.inputs[1].endpointId == "in2" && state.inputs[1].levelId == "level_in2");
+    CHECK(editor.requestGraphEdit({EditorGraphEdit::Kind::connect, "gain", "out", -1, {}, {}})); step();
+    CHECK_NEAR(run(1, 0), 1, 1e-5);
+    CHECK_NEAR(run(0, .5f), 1, 1e-5);   // Side chain x 2 into OUT1.
+    CHECK_NEAR(run(1, .25f), 1.5, 1e-5); // Summed with the main path.
+    // IN2's own level.
+    CHECK(p.requestEditorParameter("level_in2", "gain", .5f)); step();
+    CHECK_NEAR(run(0, .5f), .5, 1e-5);
+    // IN2's cable runs along row B, straight lines only, and starts at its marker.
+    editor.refreshFromProcessor();
+    for (const auto &wire : editor.shownState().connections) {
+        const auto points = editor.wirePoints(wire);
+        for (std::size_t i = 1; i < points.size(); ++i)
+            CHECK(points[i - 1].x == points[i].x || points[i - 1].y == points[i].y);
+        if (wire.sourceId == "level_in2")
+            CHECK(!points.empty() && points.front() == juce::Point<float>(46, 252 + 72));
+    }
+    // Saved and restored with the project.
+    {
+        juce::MemoryBlock saved;
+        p.getStateInformation(saved);
+        BesselProcessor again;
+        auto buses = again.getBusesLayout();
+        buses.inputBuses.set(1, juce::AudioChannelSet::stereo());
+        CHECK(again.setBusesLayout(buses));
+        again.setStateInformation(saved.getData(), static_cast<int>(saved.getSize()));
+        again.prepareToPlay(48000, 128); CHECK(again.lastError().empty());
+        CHECK(again.readEditorState().inputs[1].endpointId == "in2");
+        again.releaseResources();
+    }
+    // No cable to a pair that carries no audio here.
+    CHECK(!editor.requestGraphEdit({EditorGraphEdit::Kind::connect, "gain", "out2", -1, {}, {}}));
+    CHECK(!editor.requestGraphEdit({EditorGraphEdit::Kind::connect, "in3", "gain", -1, {}, {}}));
+    // The same gesture again removes the cable; IN2 goes with it.
+    CHECK(editor.requestGraphEdit({EditorGraphEdit::Kind::connect, "in2", "gain", -1, {}, {}})); step();
+    state = p.readEditorState();
+    CHECK(state.inputs[1].endpointId.empty() && state.supportedGain);
+    for (const auto &n : state.nodes) CHECK(n.instanceId != "level_in2");
+    CHECK_NEAR(run(1, 1), 1, 1e-5);
+    // A rig using OUT2 and IN3 (as Standalone may) opens: OUT1 sounds as before.
+    {
+        auto applied = p.readAppliedState(); CHECK(applied);
+        auto rig = applied->committed;
+        NodeSpec out2{"out2", "utility.output", 2}; out2.interfaceChannel = 2;
+        NodeSpec in3{"in3", "utility.input", 2}; in3.interfaceChannel = 4;
+        rig.graph.nodes.push_back(out2);
+        rig.graph.nodes.push_back(in3);
+        rig.graph.connections.push_back({"in3", "out", "out2", "in", PortKind::audio});
+        rig.graph.connections.push_back({"g", "out", "out2", "in", PortKind::audio});
+        if (!rig.modules.empty()) {
+            rig.modules.push_back({"out2", "utility.output"});
+            rig.modules.push_back({"in3", "utility.input"});
+        }
+        auto bytes = encodeHostState(HostState{rig}); CHECK(bytes);
+        p.setStateInformation(bytes.value->data(), static_cast<int>(bytes.value->size()));
+        step();
+        CHECK(p.lastError().empty());
+        state = p.readEditorState();
+        CHECK(state.supportedGain);
+        CHECK(state.outputs[1].endpointId == "out2" && !state.outputs[1].available);
+        CHECK(state.inputs[2].endpointId == "in3");
+        CHECK_NEAR(run(1, 0), 1, 1e-5);
+        // Its IN3 came without a level trim: a cable from it gets one first.
+        CHECK(editor.requestGraphEdit({EditorGraphEdit::Kind::connect, "in3", "gain", -1, {}, {}})); step();
+        state = p.readEditorState();
+        CHECK(p.lastError().empty() && state.inputs[2].levelId == "level_in3");
+        CHECK(state.outputs[1].endpointId == "out2"); // Still fed by IN3's trim and g.
+    }
+    // Without the side chain enabled, a rig using IN2 still prepares (silent).
+    {
+        auto applied = p.readAppliedState(); CHECK(applied);
+        p.releaseResources();
+        auto buses = p.getBusesLayout();
+        buses.inputBuses.set(1, juce::AudioChannelSet::disabled());
+        CHECK(p.setBusesLayout(buses));
+        auto rig = applied->committed;
+        NodeSpec in2{"in2", "utility.input", 2}; in2.interfaceChannel = 2;
+        rig.graph.nodes.push_back(in2);
+        rig.graph.connections.push_back({"in2", "out", "out", "in", PortKind::audio});
+        if (!rig.modules.empty()) rig.modules.push_back({"in2", "utility.input"});
+        auto bytes = encodeHostState(HostState{rig}); CHECK(bytes);
+        p.setStateInformation(bytes.value->data(), static_cast<int>(bytes.value->size()));
+        p.prepareToPlay(48000, 128); CHECK(p.lastError().empty());
+        juce::AudioBuffer<float> audio(2, 128); juce::MidiBuffer midi;
+        for (int block = 0; block < 8; ++block) { audio.clear(); p.processBlock(audio, midi); }
+        audio.clear(); audio.setSample(0, 0, 1); audio.setSample(1, 0, 1);
+        p.processBlock(audio, midi);
+        CHECK_NEAR(audio.getSample(0, 0), 1, 1e-5);
+    }
     p.releaseResources();
 }

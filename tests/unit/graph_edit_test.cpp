@@ -446,7 +446,7 @@ BESSEL_TEST(graph_edit_grid_cables_follow_the_fm9_rules, "graph_edit") {
     RigPreset bypass = dual;
     bypass.graph.connections.push_back(wire("i", "o"));
     problem = gridCableProblem(bypass.graph);
-    CHECK(problem && problem->cable == wire("i", "o") && problem->reason.find("row A") != std::string::npos);
+    CHECK(problem && problem->cable == wire("i", "o") && problem->reason.find("its IN's row") != std::string::npos);
     CHECK(!gridCableProblem(identity()));
     // A rig with a shunt is saved and opened like any other.
     auto encoded = encodePreset(dry);
@@ -622,7 +622,7 @@ BESSEL_TEST(graph_edit_cables_from_in_and_to_out_on_a_fresh_rig, "graph_edit") {
     checkSignal(render(*drawn.value, {1}), {2}); // Straight through and through the shunt.
     // Anything placed on row A now blocks the straight cable.
     auto onA = connectCable(*drawn.value, "i", "", gridSlot(0, 3));
-    CHECK(!onA && onA.diagnostics.front().message.find("row A") != std::string::npos);
+    CHECK(!onA && onA.diagnostics.front().message.find("its IN's row") != std::string::npos);
     // With the adaptor in front of the output, the cable ends at the adaptor.
     auto adapted = adaptMainBus(p, 1, 2);
     CHECK(adapted);
@@ -688,4 +688,56 @@ BESSEL_TEST(graph_edit_shunt_runs_keep_other_paths, "graph_edit") {
     CHECK(placed && usesDrawnCables(placed.value->graph));
     auto gone = removeKeepingCables(*placed.value, "e");
     CHECK(gone && gone.value->graph.nodes.size() == m.graph.nodes.size());
+}
+
+// Extra interface pairs: each IN / OUT marker stands beside its own grid row,
+// and every output endpoint gets its own bus adaptor.
+BESSEL_TEST(graph_edit_extra_interfaces_use_their_rows, "graph_edit") {
+    RigPreset p;
+    NodeSpec in2{"in2", "utility.input", 1}, out2{"out2", "utility.output", 1};
+    in2.interfaceChannel = 2;
+    out2.interfaceChannel = 2;
+    NodeSpec t2{"t2", "utility.gain", 1}, u2{"u2", "utility.gain", 1};
+    t2.layoutSlot = u2.layoutSlot = offGridSlot;
+    p.graph.nodes = {{"in", "utility.input", 1}, {"out", "utility.output", 1}, in2, t2, u2, out2};
+    p.graph.connections = {{"in", "out", "out", "in"}, {"in2", "out", "t2", "in"}, {"u2", "out", "out2", "in"}};
+    CHECK(markerRow(p.graph, "in2") == 1 && markerRow(p.graph, "t2") == 1 && markerRow(p.graph, "u2") == 1);
+    CHECK(markerRow(p.graph, "in") == 0 && markerRow(p.graph, "nothing") == 0);
+    CHECK(interfaceEndpointId(true, 0) == "in" && interfaceEndpointId(false, 3) == "out4");
+    CHECK(interfaceAdaptorId(0) == "convert" && interfaceAdaptorId(1) == "convert2");
+    // IN2 straight to OUT2 runs along row B: shunts there, row A untouched.
+    const auto drawn = connectCable(p, "t2", "u2");
+    CHECK(drawn);
+    std::size_t rowB = 0;
+    for (const auto &n : drawn.value->graph.nodes)
+        if (n.typeId == "utility.shunt") {
+            CHECK(gridRow(n.layoutSlot) == 1);
+            ++rowB;
+        }
+    CHECK(rowB == static_cast<std::size_t>(gridColumns));
+    // With a module in the way on row B, the cable takes the next free row.
+    auto blocked = p;
+    NodeSpec m{"m", "utility.gain", 1};
+    m.layoutSlot = gridSlot(1, 4);
+    blocked.graph.nodes.push_back(m);
+    const auto around = connectCable(blocked, "t2", "u2");
+    CHECK(around);
+    for (const auto &n : around.value->graph.nodes)
+        if (n.typeId == "utility.shunt") CHECK(gridRow(n.layoutSlot) == 0);
+    // Mono in, stereo out: one adaptor per output endpoint; back again removes both.
+    const auto wide = adaptMainBus(p, 1, 2);
+    CHECK(wide);
+    std::set<std::string> adaptors;
+    for (const auto &n : wide.value->graph.nodes)
+        if (n.typeId == "utility.mono_to_stereo") {
+            CHECK(isInfrastructureNode(n));
+            adaptors.insert(n.instanceId);
+        }
+    CHECK((adaptors == std::set<std::string>{"convert", "convert2"}));
+    for (const auto &n : wide.value->graph.nodes)
+        if (n.typeId == "utility.output") CHECK(n.channels == 2);
+    const auto narrow = adaptMainBus(*wide.value, 1, 1);
+    CHECK(narrow);
+    for (const auto &n : narrow.value->graph.nodes) CHECK(n.typeId != "utility.mono_to_stereo");
+    CHECK(narrow.value->graph.connections.size() == p.graph.connections.size());
 }

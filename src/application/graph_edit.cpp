@@ -47,7 +47,13 @@ std::int32_t firstFree(const std::set<std::int32_t> &used, std::int32_t preferre
 
 bool isInfrastructureNode(const NodeSpec &n) {
     return n.typeId == "utility.input" || n.typeId == "utility.output" ||
-           (n.instanceId == "convert" && n.typeId == "utility.mono_to_stereo");
+           (n.instanceId.starts_with("convert") && n.typeId == "utility.mono_to_stereo");
+}
+std::string interfaceEndpointId(bool input, std::int32_t pair) {
+    return std::string(input ? "in" : "out") + (pair > 0 ? std::to_string(pair + 1) : "");
+}
+std::string interfaceAdaptorId(std::int32_t pair) {
+    return "convert" + (pair > 0 ? std::to_string(pair + 1) : std::string{});
 }
 
 bool isJunctionNode(const NodeSpec &n) {
@@ -96,6 +102,30 @@ std::vector<std::string> signalOrder(const RigDocument &g) {
     return order;
 }
 
+std::int32_t markerRow(const RigDocument &g, std::string_view id) {
+    // Back to an input endpoint, else on to an output one, through unplaced
+    // nodes joined by single cables.
+    for (const bool up : {true, false}) {
+        std::string at(id);
+        for (int guard = 0; guard < 8; ++guard) {
+            const auto *n = find(g, at);
+            if (!n || !unplaced(*n)) break;
+            if (n->typeId == (up ? "utility.input" : "utility.output"))
+                return std::min<std::int32_t>(static_cast<std::int32_t>(n->interfaceChannel / 2), gridRows - 1);
+            const Connection *only = nullptr;
+            std::size_t count = 0;
+            for (const auto &c : g.connections)
+                if (c.kind == PortKind::audio && (up ? c.destinationId == at : c.sourceId == at)) {
+                    only = &c;
+                    ++count;
+                }
+            if (count != 1) break;
+            at = up ? only->sourceId : only->destinationId;
+        }
+    }
+    return 0;
+}
+
 std::optional<GridCableProblem> gridCableProblem(const RigDocument &g) {
     const auto layout = resolveLayout(g);
     std::map<std::string_view, std::int32_t> cell;
@@ -124,13 +154,13 @@ std::optional<GridCableProblem> gridCableProblem(const RigDocument &g) {
             if (!unplaced(*n) && layout.at(n->instanceId) < 0) return problem("A module lies beyond the grid");
         const bool fromCell = cell.contains(c.sourceId), toCell = cell.contains(c.destinationId);
         if (!fromCell && !toCell) {
-            // From before the grid straight to after it: it runs along row A,
-            // where the IN and OUT markers are, so row A must be empty.
+            // From before the grid straight to after it: it runs along the
+            // row of its IN marker, so that row must be empty.
             if (column(c.sourceId) < 0 && column(c.destinationId) == gridColumns)
                 for (std::int32_t col = 0; col < gridColumns; ++col) {
-                    const auto slot = gridSlot(0, col);
+                    const auto slot = gridSlot(markerRow(g, c.sourceId), col);
                     if (std::any_of(cell.begin(), cell.end(), [&](const auto &e) { return e.second == slot; }))
-                        return problem("A cable straight from IN to OUT runs along row A, which must be empty");
+                        return problem("A cable straight from IN to OUT runs along its IN's row, which must be empty");
                     const auto [it, added] = crossing.try_emplace(slot, c.sourceId);
                     if (!added && it->second != c.sourceId)
                         return problem("Two cables would run through the same empty cell");
@@ -462,7 +492,10 @@ CodecResult<RigPreset> connectCable(const RigPreset &p, std::string_view fromId,
     const auto addRow = [&](std::int32_t row) { if (std::find(rows.begin(), rows.end(), row) == rows.end()) rows.push_back(row); };
     if (fromCell) addRow(gridRow(*fromCell));
     if (toCell) addRow(gridRow(*toCell));
-    const auto near = fromCell ? gridRow(*fromCell) : toCell ? gridRow(*toCell) : 0;
+    // An end beside the grid: the row of its IN / OUT marker.
+    if (!fromCell) addRow(markerRow(base.graph, from));
+    if (!toCell && !toId.empty()) addRow(markerRow(base.graph, to));
+    const auto near = rows.front();
     for (std::int32_t step = 0; step < gridRows; ++step)
         for (const auto row : {near - step, near + step})
             if (row >= 0 && row < gridRows) addRow(row);
@@ -897,49 +930,60 @@ CodecResult<RigPreset> adaptMainBus(const RigPreset &p, std::uint32_t inputs,
     if (!uniqueIds(p.graph)) return fail<RigPreset>({}, "Duplicate module identity");
     if (inputs < 1 || inputs > 2 || outputs < inputs || outputs > 2)
         return fail<RigPreset>({}, "Unsupported main bus widths");
-    const NodeSpec *sink = nullptr;
+    // Every output endpoint has its own adaptor, named after its pair.
+    std::vector<std::pair<std::string, std::string>> sinks; // Endpoint, adaptor.
+    bool main = false;
     for (const auto &n : p.graph.nodes)
         if (n.typeId == "utility.output") {
-            if (sink) return fail<RigPreset>(n.instanceId, "Several output endpoints; adapt manually");
-            sink = &n;
+            if (n.interfaceChannel % 2 != 0 || n.interfaceChannel / 2 >= interfacePairs)
+                return fail<RigPreset>(n.instanceId, "Output endpoint is not on an interface pair; adapt manually");
+            const auto pair = static_cast<std::int32_t>(n.interfaceChannel / 2);
+            for (const auto &[endpoint, adaptor] : sinks)
+                if (adaptor == interfaceAdaptorId(pair))
+                    return fail<RigPreset>(n.instanceId, "Several output endpoints on one pair; adapt manually");
+            main = main || pair == 0;
+            sinks.emplace_back(n.instanceId, interfaceAdaptorId(pair));
         }
-    if (!sink) return fail<RigPreset>({}, "Rig has no output endpoint");
-    const auto sinkId = sink->instanceId;
-    const auto *existing = find(p.graph, "convert");
-    if (existing && !isInfrastructureNode(*existing))
-        return fail<RigPreset>("convert", "Reserved adaptor identity is used by another module");
+    if (!main) return fail<RigPreset>({}, "Rig has no output endpoint");
+    for (const auto &[endpoint, adaptor] : sinks)
+        if (const auto *existing = find(p.graph, adaptor); existing && !isInfrastructureNode(*existing))
+            return fail<RigPreset>(adaptor, "Reserved adaptor identity is used by another module");
     auto out = p;
-    const bool hadAdaptor = existing != nullptr, needAdaptor = inputs != outputs;
-    if (hadAdaptor) {
-        // Bypass the old adaptor: everything feeding it feeds the output again.
-        for (auto &c : out.graph.connections)
-            if (c.destinationId == "convert") {
-                c.destinationId = sinkId;
-                c.destinationPort = "in";
-            }
-        std::erase_if(out.graph.connections,
-                      [](const Connection &c) { return c.sourceId == "convert"; });
-        std::erase_if(out.graph.nodes, [](const NodeSpec &n) { return n.instanceId == "convert"; });
-        std::erase_if(out.modules, [](const ModuleIdentity &m) { return m.instanceId == "convert"; });
+    const bool needAdaptor = inputs != outputs;
+    for (const auto &[sinkId, adaptor] : sinks) {
+        if (find(out.graph, adaptor)) {
+            // Bypass the old adaptor: everything feeding it feeds the output again.
+            for (auto &c : out.graph.connections)
+                if (c.destinationId == adaptor) {
+                    c.destinationId = sinkId;
+                    c.destinationPort = "in";
+                }
+            std::erase_if(out.graph.connections, [&](const Connection &c) { return c.sourceId == adaptor; });
+            std::erase_if(out.graph.nodes, [&](const NodeSpec &n) { return n.instanceId == adaptor; });
+            std::erase_if(out.modules, [&](const ModuleIdentity &m) { return m.instanceId == adaptor; });
+        }
     }
-    for (auto &n : out.graph.nodes) n.channels = n.instanceId == sinkId ? outputs : inputs;
-    if (needAdaptor) {
-        std::size_t feeding = 0;
-        for (const auto &c : out.graph.connections)
-            if (c.destinationId == sinkId) ++feeding;
-        // Several cables into the output are summed there; they are summed in
-        // the adaptor instead.
-        if (feeding == 0)
-            return fail<RigPreset>(sinkId, "Output endpoint needs a source to adapt the bus");
-        for (auto &c : out.graph.connections)
-            if (c.destinationId == sinkId) {
-                c.destinationId = "convert";
-                c.destinationPort = "in";
+    for (auto &n : out.graph.nodes) n.channels = n.typeId == "utility.output" ? outputs : inputs;
+    if (needAdaptor)
+        for (const auto &[sinkId, adaptor] : sinks) {
+            std::size_t feeding = 0;
+            for (const auto &c : out.graph.connections)
+                if (c.destinationId == sinkId) ++feeding;
+            if (feeding == 0) {
+                if (adaptor != interfaceAdaptorId(0)) continue; // An unused extra output: silent.
+                return fail<RigPreset>(sinkId, "Output endpoint needs a source to adapt the bus");
             }
-        out.graph.nodes.push_back({"convert", "utility.mono_to_stereo"});
-        out.graph.connections.push_back({"convert", "out", sinkId, "in", PortKind::audio});
-        if (!out.modules.empty()) out.modules.push_back({"convert", "utility.mono_to_stereo"});
-    }
+            // Several cables into the output are summed there; they are summed in
+            // the adaptor instead.
+            for (auto &c : out.graph.connections)
+                if (c.destinationId == sinkId) {
+                    c.destinationId = adaptor;
+                    c.destinationPort = "in";
+                }
+            out.graph.nodes.push_back({adaptor, "utility.mono_to_stereo"});
+            out.graph.connections.push_back({adaptor, "out", sinkId, "in", PortKind::audio});
+            if (!out.modules.empty()) out.modules.push_back({adaptor, "utility.mono_to_stereo"});
+        }
     return {std::move(out), {}};
 }
 

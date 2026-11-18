@@ -14,6 +14,7 @@
 #include <chrono>
 #include <cmath>
 #include <mutex>
+#include <set>
 #include <stdexcept>
 #include <thread>
 #include <filesystem>
@@ -38,6 +39,12 @@ class EditorPresetSaveSnapshot final {
   public:
     ~EditorPresetSaveSnapshot() = default;
 };
+static_assert(std::tuple_size_v<decltype(EditorState::inputs)> == interfacePairs);
+std::string interfaceLevelId(bool input, std::int32_t pair) {
+    if (pair == 0) return input ? inputLevelId : outputLevelId;
+    return std::string(input ? "level_in" : "level_out") + std::to_string(pair + 1);
+}
+bool interfaceAvailable(bool input, std::int32_t pair) { return pair == 0 || (input && pair == 1); }
 namespace {
 constexpr std::uint64_t preparing = UINT64_MAX;
 using HostWords = std::array<std::uint64_t, hostSlotCount>;
@@ -77,10 +84,12 @@ RigPreset builtin(BusLayout layout) {
 }
 // The two level trims are modules of the rig that the editor shows inside the
 // IN and OUT markers instead of on the grid.
-bool isLevelNode(const NodeSpec &node) {
-    return node.typeId == "utility.gain" &&
-           (node.instanceId == inputLevelId || node.instanceId == outputLevelId);
+bool isLevelId(std::string_view id) {
+    for (std::int32_t pair = 0; pair < interfacePairs; ++pair)
+        if (id == interfaceLevelId(true, pair) || id == interfaceLevelId(false, pair)) return true;
+    return false;
 }
+bool isLevelNode(const NodeSpec &node) { return node.typeId == "utility.gain" && isLevelId(node.instanceId); }
 void hideLevels(RigDocument &graph) {
     for (auto &node : graph.nodes)
         if (isLevelNode(node)) node.layoutSlot = offGridSlot;
@@ -193,6 +202,7 @@ struct RigView {
     std::vector<EditorNode> nodes;
     std::vector<EditorJunction> junctions;
     std::string inputId, outputId;
+    std::array<EditorInterface, interfacePairs> inputs, outputs;
 };
 // scene: the Scene whose values are current; null means the document's default.
 RigView inspectRig(const RigPreset &preset, const ControlDocument &controls, BusLayout layout,
@@ -203,12 +213,17 @@ RigView inspectRig(const RigPreset &preset, const ControlDocument &controls, Bus
     for (const auto &node : preset.graph.nodes) {
         for (const auto &other : preset.graph.nodes)
             if (&other != &node && other.instanceId == node.instanceId) return {};
-        if (node.typeId == "utility.input") {
-            if (input || node.channels != layout.mainInputs || node.interfaceChannel != 0) return {};
-            input = &node;
-        } else if (node.typeId == "utility.output") {
-            if (output || node.channels != layout.mainOutputs || node.interfaceChannel != 0) return {};
-            output = &node;
+        if (node.typeId == "utility.input" || node.typeId == "utility.output") {
+            // One endpoint per interface pair and direction, at the bus width.
+            const bool in = node.typeId == "utility.input";
+            const auto pair = node.interfaceChannel / 2;
+            if (node.interfaceChannel % 2 != 0 || pair >= interfacePairs ||
+                node.channels != (in ? layout.mainInputs : layout.mainOutputs))
+                return {};
+            auto &marker = (in ? result.inputs : result.outputs)[pair];
+            if (!marker.endpointId.empty()) return {};
+            marker.endpointId = node.instanceId;
+            if (pair == 0) (in ? input : output) = &node;
         } else if (isInfrastructureNode(node)) {
             if (layout.mainInputs == layout.mainOutputs) return {};
         } else if (node.channels != layout.mainInputs) return {};
@@ -219,6 +234,19 @@ RigView inspectRig(const RigPreset &preset, const ControlDocument &controls, Bus
     if (!input || !output || !gain) return {};
     result.inputId = input->instanceId;
     result.outputId = output->instanceId;
+    for (const bool in : {true, false})
+        for (std::int32_t pair = 0; pair < interfacePairs; ++pair) {
+            auto &marker = (in ? result.inputs : result.outputs)[pair];
+            marker.available = interfaceAvailable(in, pair);
+            const auto level = interfaceLevelId(in, pair);
+            for (const auto &node : preset.graph.nodes) {
+                const bool member = node.instanceId == marker.endpointId ||
+                    (node.instanceId == level && isLevelNode(node)) ||
+                    (!in && node.instanceId == interfaceAdaptorId(pair) && isInfrastructureNode(node));
+                if (member && !marker.endpointId.empty()) marker.members.push_back(node.instanceId);
+                if (member && node.instanceId == level) marker.levelId = level;
+            }
+        }
     // Host Slot 001 always drives Utility Gain. Other slots automate editable
     // module parameters (checked below); a slot whose target has gone is
     // ignored here and released by the processor.
@@ -455,29 +483,103 @@ RigPreset blankRig(BusLayout layout) {
     auto drawn = connectCable(p, "in", "out");
     return drawn ? std::move(*drawn.value) : builtin(layout); // It always draws; else the plain one.
 }
+// Adds the endpoint of an extra interface pair with its level trim (and, for
+// an output wider than the modules, its adaptor): the trim is the cable end.
+void addInterface(RigPreset &p, bool input, std::int32_t pair, BusLayout layout) {
+    const auto endpoint = interfaceEndpointId(input, pair), level = interfaceLevelId(input, pair);
+    for (const auto &id : {endpoint, level, interfaceAdaptorId(pair)})
+        if (hasNode(p.graph, id)) throw std::runtime_error("The identity " + id + " is already used");
+    for (const auto &n : p.graph.nodes)
+        if (n.typeId == (input ? "utility.input" : "utility.output") && n.interfaceChannel == 2u * pair)
+            throw std::runtime_error("That interface already has an endpoint");
+    NodeSpec end{endpoint, input ? "utility.input" : "utility.output", input ? layout.mainInputs : layout.mainOutputs};
+    end.interfaceChannel = 2u * static_cast<std::uint32_t>(pair);
+    NodeSpec trim{level, "utility.gain", layout.mainInputs};
+    trim.layoutSlot = offGridSlot;
+    const auto add = [&](NodeSpec node) {
+        if (!p.modules.empty()) p.modules.push_back({node.instanceId, node.typeId});
+        p.graph.nodes.push_back(std::move(node));
+    };
+    add(end);
+    add(trim);
+    if (input) {
+        p.graph.connections.push_back({endpoint, "out", level, "in", PortKind::audio});
+    } else if (layout.mainInputs != layout.mainOutputs) {
+        const auto adaptor = interfaceAdaptorId(pair);
+        add({adaptor, "utility.mono_to_stereo"});
+        p.graph.connections.push_back({level, "out", adaptor, "in", PortKind::audio});
+        p.graph.connections.push_back({adaptor, "out", endpoint, "in", PortKind::audio});
+    } else {
+        p.graph.connections.push_back({level, "out", endpoint, "in", PortKind::audio});
+    }
+}
+// An endpoint of an extra pair restored without its level trim gets one, so
+// cables have it as their end like any other.
+void addInterfaceLevel(RigPreset &p, bool input, std::int32_t pair, BusLayout layout) {
+    const auto endpoint = interfaceEndpointId(input, pair), level = interfaceLevelId(input, pair);
+    if (hasNode(p.graph, level)) return;
+    auto target = endpoint;
+    if (!input && hasNode(p.graph, interfaceAdaptorId(pair))) target = interfaceAdaptorId(pair);
+    for (auto &c : p.graph.connections) {
+        if (input && c.sourceId == endpoint) { c.sourceId = level; c.sourcePort = "out"; }
+        if (!input && c.destinationId == target) { c.destinationId = level; c.destinationPort = "in"; }
+    }
+    p.graph.connections.push_back(input ? Connection{endpoint, "out", level, "in", PortKind::audio}
+                                        : Connection{level, "out", target, "in", PortKind::audio});
+    NodeSpec trim{level, "utility.gain", layout.mainInputs};
+    trim.layoutSlot = offGridSlot;
+    if (!p.modules.empty()) p.modules.push_back({level, "utility.gain"});
+    p.graph.nodes.push_back(std::move(trim));
+}
+// Extra interface pairs no cable uses any more go again (endpoint, adaptor,
+// trim and the trim's values), so a drawn and removed cable leaves no trace.
+void dropIdleInterfaces(RigPreset &p) {
+    for (std::int32_t pair = 1; pair < interfacePairs; ++pair)
+        for (const bool input : {true, false}) {
+            const auto endpoint = interfaceEndpointId(input, pair);
+            const auto node = std::find_if(p.graph.nodes.begin(), p.graph.nodes.end(),
+                                           [&](const NodeSpec &n) { return n.instanceId == endpoint; });
+            if (node == p.graph.nodes.end() || node->typeId != (input ? "utility.input" : "utility.output")) continue;
+            const std::set<std::string> members{endpoint, interfaceLevelId(input, pair),
+                                                input ? endpoint : interfaceAdaptorId(pair)};
+            if (std::any_of(p.graph.connections.begin(), p.graph.connections.end(), [&](const Connection &c) {
+                    return members.contains(c.sourceId) != members.contains(c.destinationId);
+                }))
+                continue;
+            const auto member = [&](const std::string &id) { return members.contains(id); };
+            std::erase_if(p.graph.connections, [&](const Connection &c) { return member(c.sourceId); });
+            std::erase_if(p.graph.nodes, [&](const NodeSpec &n) { return member(n.instanceId); });
+            std::erase_if(p.modules, [&](const ModuleIdentity &m) { return member(m.instanceId); });
+            const auto valued = [&](const auto &v) { return member(v.address.instanceId); };
+            std::erase_if(p.controls.baseValues, valued);
+            for (auto &scene : p.controls.scenes) std::erase_if(scene.values, valued);
+            std::erase_if(p.controls.hostSlots, [&](const HostSlot &slot) {
+                return slot.slot != 0 && member(slot.address.instanceId);
+            });
+        }
+}
+// Main-bus endpoints (channels 0-1) lie within the host's main bus, as
+// before: an explicit rig wider than the bus is refused. Endpoints of the
+// extra pairs only lie within the interface channels: one the host does not
+// carry is silent (input) or dropped (output), never a load failure, so a rig
+// made where more interfaces exist still opens. The main output is fully fed.
 void checkInterfaces(const RigPreset &preset, BusLayout layout) {
-    std::array<bool, 2> outputs{};
+    constexpr std::uint64_t channels = 2 * interfacePairs;
+    std::array<bool, channels> outputs{};
     bool input = false;
     for (const auto &n : preset.graph.nodes) {
-        if (n.typeId == "utility.input") {
-            input = true;
-            for (std::uint64_t c = n.interfaceChannel;
-                 c < std::uint64_t(n.interfaceChannel) + n.channels; ++c)
-                if (!(c < layout.mainInputs || (c >= 2 && c < 2 + layout.auxInputs)))
-                    throw std::runtime_error("Rig requests unavailable main/aux input port");
-        }
-        if (n.typeId == "utility.output") {
-            for (std::uint64_t c = n.interfaceChannel;
-                 c < std::uint64_t(n.interfaceChannel) + n.channels; ++c) {
-                if (c >= layout.mainOutputs)
-                    throw std::runtime_error("Rig requests unavailable output port");
-                outputs[c] = true;
-            }
-        }
+        const bool in = n.typeId == "utility.input";
+        if (!in && n.typeId != "utility.output") continue;
+        const std::uint64_t first = n.interfaceChannel, last = first + n.channels;
+        const std::uint64_t main = in ? layout.mainInputs : layout.mainOutputs;
+        if (last > channels || (first < 2 && last > main))
+            throw std::runtime_error("Rig requests an interface the plug-in does not have");
+        input = input || in;
+        if (!in)
+            for (auto c = n.interfaceChannel; c < n.interfaceChannel + n.channels; ++c) outputs[c] = true;
     }
     if (!input || !outputs[0] || (layout.mainOutputs == 2 && !outputs[1]))
-        throw std::runtime_error(
-            "Rig requires explicit available input and all main output interfaces");
+        throw std::runtime_error("Rig requires explicit available input and all main output interfaces");
 }
 NodeSpec *findNode(RigPreset &preset, std::string_view id) {
     const auto it = std::find_if(preset.graph.nodes.begin(), preset.graph.nodes.end(),
@@ -793,7 +895,7 @@ struct BesselProcessor::Impl {
                     if (assetEpoch.load() != epoch) return;
                     if (!engine) {
                         layout = buses;
-                        spec = {48000, 128, 4};
+                        spec = {48000, 128, 2 * interfacePairs};
                     }
                     HostState state{std::move(candidate), values()};
                     const auto mode = engine ? RigLoadMode::sameRigEdit : RigLoadMode::replaceRig;
@@ -846,8 +948,10 @@ struct BesselProcessor::Impl {
 
     DeviceProfile profile() const {
         DeviceProfile p;
-        p.inputChannels = 4;
-        p.outputChannels = layout.mainOutputs;
+        // Every interface pair, whatever the host carries: missing inputs
+        // read silence and outputs beyond the host's are not written.
+        p.inputChannels = 2 * interfacePairs;
+        p.outputChannels = 2 * interfacePairs;
         return p;
     }
     void shutdown() {
@@ -1276,7 +1380,7 @@ void BesselProcessor::prepareToPlay(double rate, int block) {
         x.layout = layoutOf(getBusesLayout());
         if (!isSupported(x.layout))
             throw std::runtime_error("Unsupported host bus layout");
-        x.spec = {rate, static_cast<std::uint32_t>(block), 4};
+        x.spec = {rate, static_cast<std::uint32_t>(block), 2 * interfacePairs};
         x.idleBuffer.setSize(std::max(getTotalNumInputChannels(), getTotalNumOutputChannels()), block);
         if (!x.custom) {
             if (auto *daw = std::get_if<DawState>(&x.configured.core)) {
@@ -1747,6 +1851,12 @@ EditorState BesselProcessor::readEditorState() const {
         state.junctions = std::move(serial.junctions);
         state.inputId = serial.inputId;
         state.outputId = serial.outputId;
+        state.inputs = std::move(serial.inputs);
+        state.outputs = std::move(serial.outputs);
+    }
+    for (std::int32_t pair = 0; pair < interfacePairs; ++pair) {
+        state.inputs[pair].available = interfaceAvailable(true, pair);
+        state.outputs[pair].available = interfaceAvailable(false, pair);
     }
     state.requestedAmpPath = state.assetLoading || state.pending ? x.requestedAmpPath : state.ampPath;
     state.requestedCabPath = state.assetLoading || state.pending ? x.requestedCabPath : state.cabPath;
@@ -1880,11 +1990,16 @@ bool BesselProcessor::requestEditorGraphEdit(EditorGraphEdit edit, NativeEditTok
     using Kind = EditorGraphEdit::Kind;
     // The level trims are not grid modules: nothing moves, swaps, replaces,
     // branches or removes them, and nothing is inserted behind the output one.
-    const auto level = [](const std::string &id) { return id == inputLevelId || id == outputLevelId; };
+    const auto level = [](const std::string &id) { return isLevelId(id); };
     // A move names the connection it goes onto (source -> second): onto the
     // one into the output level is fine, after the output level is not.
-    const bool insertsBehindOutput = (edit.kind == Kind::insert && edit.first == outputLevelId) ||
-                                     (edit.kind == Kind::move && edit.source == outputLevelId);
+    const auto outputLevel = [](const std::string &id) {
+        for (std::int32_t pair = 0; pair < interfacePairs; ++pair)
+            if (id == interfaceLevelId(false, pair)) return true;
+        return false;
+    };
+    const bool insertsBehindOutput = (edit.kind == Kind::insert && outputLevel(edit.first)) ||
+                                     (edit.kind == Kind::move && outputLevel(edit.source));
     // Cables may start at the input trim and end at the output trim: those
     // stand for the IN / OUT markers and are not moved.
     const bool cable = edit.kind == Kind::connect || edit.kind == Kind::disconnect;
@@ -2047,6 +2162,33 @@ bool BesselProcessor::requestEditorGraphEdit(EditorGraphEdit edit, NativeEditTok
         // Within its new run the cell decides the order, as for any move.
         if (moved) moved = orderByLayout(*moved.value, edit.first);
     }
+    // A cable from IN2-4 or to OUT2-4 that the rig has no endpoint for yet
+    // adds it (with its level trim) first; one no cable uses afterwards goes.
+    RigPreset cabled = edit.kind == Kind::connect ? preset : RigPreset{};
+    if (edit.kind == Kind::connect)
+        for (std::int32_t pair = 1; pair < interfacePairs; ++pair)
+            for (const bool input : {true, false}) {
+                const auto &end = input ? edit.first : edit.second;
+                if (end != interfaceEndpointId(input, pair)) continue;
+                const auto endpoint = std::find_if(cabled.graph.nodes.begin(), cabled.graph.nodes.end(),
+                                                   [&](const NodeSpec &n) { return n.instanceId == end; });
+                if (endpoint != cabled.graph.nodes.end()) {
+                    if (endpoint->typeId == (input ? "utility.input" : "utility.output"))
+                        addInterfaceLevel(cabled, input, pair, buses);
+                    continue;
+                }
+                if (!interfaceAvailable(input, pair)) {
+                    x.error = std::string(input ? "IN" : "OUT") + std::to_string(pair + 1) +
+                              " carries no audio in this plug-in";
+                    return false;
+                }
+                try {
+                    addInterface(cabled, input, pair, buses);
+                } catch (const std::exception &failure) {
+                    x.error = failure.what();
+                    return false;
+                }
+            }
     auto edited = edit.kind == Kind::move ? std::move(moved)
                 : edit.kind == Kind::swap ? swapNodes(preset, edit.first, edit.second)
                 : edit.kind == Kind::place ? placeNode(preset, edit.first, edit.slot)
@@ -2056,7 +2198,7 @@ bool BesselProcessor::requestEditorGraphEdit(EditorGraphEdit edit, NativeEditTok
                                  "With drawn cables, add a parallel path by drawing a cable"}}}
                            : addParallelPath(preset, edit.first))
                 : edit.kind == Kind::unbranch ? removeParallelPath(preset, edit.first)
-                : edit.kind == Kind::connect ? drawCable(preset, edit.first, edit.second, edit.slot)
+                : edit.kind == Kind::connect ? drawCable(cabled, edit.first, edit.second, edit.slot)
                 : edit.kind == Kind::disconnect ? disconnectCable(preset, edit.first, edit.second)
                 : removeNodeBridging(preset, edit.first);
     // With drawn cables, a module that cannot simply be bridged (several
@@ -2084,6 +2226,7 @@ bool BesselProcessor::requestEditorGraphEdit(EditorGraphEdit edit, NativeEditTok
         x.error = "Utility Gain carries Host Slot 001 and cannot be removed";
         return false;
     }
+    dropIdleInterfaces(*edited.value); // After any edit: a pair whose last cable went.
     if (edit.kind == Kind::remove) // Its automation slots go with the module.
         std::erase_if(edited.value->controls.hostSlots, [&](const HostSlot &slot) {
             return slot.slot != 0 && slot.address.instanceId == edit.first;
@@ -2103,6 +2246,10 @@ juce::String editorModuleTitle(const std::string &instanceId, const std::string 
     if (typeId == "utility.shunt") return "Shunt";
     if (typeId == "utility.gain" && instanceId == inputLevelId) return "Input Level";
     if (typeId == "utility.gain" && instanceId == outputLevelId) return "Output Level";
+    for (std::int32_t pair = 1; pair < interfacePairs; ++pair)
+        for (const bool input : {true, false})
+            if (typeId == "utility.gain" && instanceId == interfaceLevelId(input, pair))
+                return juce::String(input ? "IN" : "OUT") + juce::String(pair + 1) + " Level";
     juce::String title = typeId == "utility.gain" ? "Utility Gain"
         : isAmpType(typeId) ? "NAM Amp" : typeId == "cab.ir" ? "Cab IR" : juce::String(typeId);
     bool catalogued = false;
@@ -2571,7 +2718,7 @@ bool BesselProcessor::requestEditorLoadPreset(std::uint32_t slot, PresetSlotToke
             if (x.assetEpoch.load() != epoch || x.bankRoot != root) return;
             x.bank = std::move(snapshot);
             if (!x.nativeCurrent(buses)) throw std::runtime_error("Current sound changed before native preset preparation");
-            if (!x.engine) { x.layout = buses; x.spec = {48000, 128, 4}; }
+            if (!x.engine) { x.layout = buses; x.spec = {48000, 128, 2 * interfacePairs}; }
             auto values = x.values();
             for (const auto &slotValue : preset.controls.hostSlots)
                 if (slotValue.occupied && slotValue.slot < hostSlotCount)
@@ -2627,7 +2774,7 @@ bool BesselProcessor::requestEditorBlankRig(std::string *refusal) {
         auto preset = blankRig(buses);
         std::lock_guard commit(x.mutex);
         if (x.assetEpoch.load() != epoch) return;
-        if (!x.engine) { x.layout = buses; x.spec = {48000, 128, 4}; }
+        if (!x.engine) { x.layout = buses; x.spec = {48000, 128, 2 * interfacePairs}; }
         const auto values = x.values();
         for (auto &slotValue : preset.controls.hostSlots)
             if (slotValue.occupied && slotValue.slot < hostSlotCount) slotValue.normalizedValue = values[slotValue.slot];

@@ -39,9 +39,22 @@ constexpr std::int32_t gridColumn(std::int32_t slot) {
         : legacyGridColumns + (slot - legacyGridColumns * gridRows) % (gridColumns - legacyGridColumns);
 }
 
-// Interface endpoints and the automatic main-bus adaptor ("convert") are not
-// placed on the grid and cannot be targeted by swap/remove/place.
+// Interface endpoints and the automatic bus adaptors ("convert", "convert2",
+// ...) are not placed on the grid and cannot be targeted by swap/remove/place.
 bool isInfrastructureNode(const NodeSpec &);
+
+// Interface pairs: pair n (from 0) is interface channels 2n and 2n + 1, shown
+// as IN n+1 / OUT n+1 beside grid row n. Pair 0 is the main bus. Endpoints
+// added for the other pairs are named "in2".."in4" / "out2".."out4"; the
+// mono-to-stereo adaptor in front of an output is "convert" (pair 0) or
+// "convert2".."convert4".
+inline constexpr std::int32_t interfacePairs = 4;
+std::string interfaceEndpointId(bool input, std::int32_t pair);
+std::string interfaceAdaptorId(std::int32_t pair);
+// The grid row of the IN / OUT marker an unplaced node belongs to: its own
+// endpoint's, or that of the endpoint it reaches through unplaced nodes (a
+// level trim, an adaptor). 0 when there is none.
+std::int32_t markerRow(const RigDocument &, std::string_view id);
 
 // Split and Merge are junctions: part of the graph, drawn where wires fork
 // and join, but never placed on the grid.
@@ -178,9 +191,10 @@ CodecResult<RigPreset> addParallelPath(const RigPreset &, std::string_view insta
 // request is refused: nothing is discarded implicitly.
 CodecResult<RigPreset> removeParallelPath(const RigPreset &, std::string_view instanceId);
 
-// Follows a renegotiated main bus: every node takes the input width, the output
-// endpoint takes the output width, and the "convert" mono->stereo adaptor is
-// inserted or removed on the connections feeding the output. Signal order,
+// Follows a renegotiated main bus: every node takes the input width, each
+// output endpoint takes the output width, and its mono->stereo adaptor
+// (interfaceAdaptorId of its pair) is inserted or removed on the connections
+// feeding it; an extra output nothing feeds gets none. Signal order,
 // identities, assets and controls are retained.
 CodecResult<RigPreset> adaptMainBus(const RigPreset &, std::uint32_t inputChannels,
                                     std::uint32_t outputChannels);

@@ -3,6 +3,7 @@
 #include "bessel/application/preset_bank.hpp"
 #include "bessel/application/serial_asset_order.hpp"
 #include <juce_audio_processors/juce_audio_processors.h>
+#include <array>
 #include <atomic>
 #include <memory>
 
@@ -108,6 +109,21 @@ inline constexpr std::size_t editorParameterCapacity = 512;
 // input one is driven by Host Slot 001; the output one is an ordinary module
 // parameter ("gain", linear) and so belongs to Scenes.
 inline constexpr const char *inputLevelId = "g", *outputLevelId = "level";
+// The level trim of interface pair `pair` (IN / OUT pair + 1): the two above
+// for the main pair, else "level_in2".."level_in4" / "level_out2".."level_out4"
+// (an ordinary gain parameter, as for the output level).
+std::string interfaceLevelId(bool input, std::int32_t pair);
+// Whether this processor passes interface pair `pair` to and from the host.
+// Main IN / OUT always; IN2 is the side-chain input (silent until the host
+// sends one). The others are kept and drawn but carry no audio here.
+bool interfaceAvailable(bool input, std::int32_t pair);
+// One IN or OUT marker beside a grid row.
+struct EditorInterface {
+    std::string endpointId; // Empty while the rig has no endpoint for this pair.
+    std::string levelId;    // Its level trim, when present.
+    std::vector<std::string> members; // Endpoint, adaptor and trim: drawn at the marker.
+    bool available{};
+};
 struct EditorState {
     // Scenes: off until one is first selected; scene is the one in force.
     bool scenesEnabled{};
@@ -117,6 +133,8 @@ struct EditorState {
     std::vector<Connection> connections;
     std::vector<EditorJunction> junctions;
     std::string inputId, outputId; // Main interface endpoints, drawn beside the grid.
+    // IN 1-4 and OUT 1-4, one per grid row (index = interface pair).
+    std::array<EditorInterface, 4> inputs, outputs;
     // Present only while the shown rig is editable and nothing is pending.
     std::optional<NativeEditToken> editToken;
     // The processor was busy at the moment of reading: the last full reading

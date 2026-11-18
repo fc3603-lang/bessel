@@ -69,6 +69,11 @@ M7正式面板已有模型／IR选择与移除，见 `docs/validation/2026-11-10
   - 空格上不在线上的位置加模块走 Kind `add`（`placeUnconnected`）：放一个没有连线的模块。没有任何连线的模块也算连线 rig。旧的 Split／Merge 或折行链不接受画线时，退回到插在输出前。
   - 空白预设是 IN 经 A 行 12 个直通格到 OUT。双击直通格打开替换菜单。
   - 旧的长线仍然合法、照旧显示，不做迁移。
+- **2026-11-18 起多路 I/O**（第 1 步结果见 `docs/validation/2026-11-18-multi-io-slice1-results.md`）：
+  - 网格每行旁各有一个 IN／OUT（接口对 n 是通道 2n、2n+1）。额外端点、电平和转换器的命名用 `interfaceEndpointId`／`interfaceLevelId`／`interfaceAdaptorId`，不要手写。
+  - 宿主不提供的接口是显示问题，不能导致加载失败：输入读静音，输出不写。
+  - 插件里只有 IN1、IN2（侧链）、OUT1 可用（`interfaceAvailable`）。
+  - 从网格前直连网格后的线沿它的 IN 所在的行走。
 - **网格 12 列 × 4 行**：格子编号一律用 `gridSlot`／`gridRow`／`gridColumn` 换算，不要写 `% 8`、`/ 8` 或其他列数。前 8 列沿用已保存的“行 × 8 + 列”，第 9～12 列编号 32～47，这样旧工程不需要迁移。
 
 ## 撤销／重做

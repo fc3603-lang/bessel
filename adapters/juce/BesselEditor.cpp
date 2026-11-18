@@ -22,7 +22,11 @@ juce::String levelText(double db) {
     return db <= levelFloorDb ? juce::String("-inf dB") : juce::String(db, 1) + " dB";
 }
 juce::String number(float value) { return levelText(toDb(value)); }
-bool isLevel(const std::string &id) { return id == inputLevelId || id == outputLevelId; }
+bool isLevel(const std::string &id) {
+    for (std::int32_t pair = 0; pair < interfacePairs; ++pair)
+        if (id == interfaceLevelId(true, pair) || id == interfaceLevelId(false, pair)) return true;
+    return false;
+}
 bool isAmp(const std::string &type) { return type.rfind("amp.", 0) == 0; }
 bool isCab(const std::string &type) { return type == "cab.ir"; }
 // Stable component IDs: the three original modules keep their established IDs.
@@ -44,7 +48,34 @@ juce::String moduleTitle(const EditorNode &node) { return editorModuleTitle(node
 juce::String parameterCaption(const std::string &id) { return editorParameterCaption(id); }
 // Twelve columns between the IN and OUT markers.
 const float gridLeft = 112, gridStepX = 70, gridTop = 252, gridStepY = 72;
-const juce::Point<float> inputPoint{46, gridTop}, outputPoint{954, gridTop};
+// IN n / OUT n beside grid row n - 1; IN1 and OUT1 are the main bus.
+constexpr float inputX = 46, outputX = 954;
+juce::Point<float> markerPoint(bool input, std::int32_t pair) {
+    return {input ? inputX : outputX, gridTop + static_cast<float>(pair) * gridStepY};
+}
+const juce::Point<float> inputPoint = markerPoint(true, 0), outputPoint = markerPoint(false, 0);
+bool atInputMarker(juce::Point<float> p) { return p.x == inputX; }
+bool atOutputMarker(juce::Point<float> p) { return p.x == outputX; }
+struct Marker {
+    bool input{};
+    std::int32_t pair{};
+    const EditorInterface &shown;
+    // The endpoint a cable names at this marker (the one to add when absent).
+    std::string endpoint() const { return shown.endpointId.empty() ? interfaceEndpointId(input, pair) : shown.endpointId; }
+    juce::String title() const { return juce::String(input ? "IN" : "OUT") + juce::String(pair + 1); }
+};
+// The marker a node (endpoint, adaptor, level trim) or endpoint name stands at.
+std::optional<Marker> markerOf(const EditorState &state, const std::string &id) {
+    for (std::int32_t pair = 0; pair < interfacePairs; ++pair)
+        for (const bool input : {true, false}) {
+            const Marker marker{input, pair, (input ? state.inputs : state.outputs)[static_cast<std::size_t>(pair)]};
+            const auto &members = marker.shown.members;
+            if (id == marker.endpoint() || id == interfaceLevelId(input, pair) ||
+                std::find(members.begin(), members.end(), id) != members.end())
+                return marker;
+        }
+    return std::nullopt;
+}
 juce::String db(float value) {
     return value > 0 ? juce::String(juce::Decibels::gainToDecibels(value), 1) + " dBFS"
                      : juce::String("-inf dBFS");
@@ -617,8 +648,8 @@ void BesselEditor::sendGain() {
         return;
     }
     const auto linear = toLinear(gain_.getValue());
-    if (selected_ == outputLevelId) {
-        processor_.requestEditorParameter(outputLevelId, "gain", linear);
+    if (isLevel(selected_) && selected_ != inputLevelId) {
+        processor_.requestEditorParameter(selected_, "gain", linear);
         refreshFromProcessor();
         return;
     }
@@ -799,9 +830,9 @@ void BesselEditor::configureKnobs(const EditorNode *selected, bool show) {
     if (bypass) bypass_.setToggleState(bypass->value != 0, juce::dontSendNotification);
 }
 std::optional<juce::Point<float>> BesselEditor::pointOf(const std::string &id, bool source, int depth) const {
-    // The level trims sit inside the IN and OUT markers.
-    if (id == inputLevelId && shownNode(id)) return inputPoint;
-    if (id == outputLevelId && shownNode(id)) return outputPoint;
+    // Endpoints, adaptors and level trims sit inside the IN and OUT markers.
+    if (const auto marker = markerOf(state_, id); marker && (shownNode(id) || !isLevel(id)))
+        return markerPoint(marker->input, marker->pair);
     if (const auto *node = shownNode(id))
         return node->slot >= 0 ? std::optional(cellCentre(node->slot)) : std::nullopt;
     if (id == state_.inputId) return inputPoint;
@@ -856,8 +887,8 @@ std::vector<juce::Point<float>> BesselEditor::wirePoints(const Connection &wire)
     // destination (into OUT, in the gap after the last column).
     if (!fromJunction && !toJunction && cablesDrawn()) {
         if (from->y == to->y) return {*from, *to};
-        const auto gap = *from == inputPoint ? gridLeft - gridStepX / 2
-                       : *to == outputPoint ? gridLeft + (static_cast<float>(gridColumns) - .5f) * gridStepX
+        const auto gap = atInputMarker(*from) ? gridLeft - gridStepX / 2
+                       : atOutputMarker(*to) ? gridLeft + (static_cast<float>(gridColumns) - .5f) * gridStepX
                                             : to->x - gridStepX / 2;
         return {*from, {gap, from->y}, {gap, to->y}, *to};
     }
@@ -893,8 +924,8 @@ std::vector<juce::Point<float>> BesselEditor::wirePoints(const Connection &wire)
     }
     // Otherwise the wire leaves to the right, travels in the gaps between
     // cells and enters from the left, so it never runs through a module.
-    const auto leave = *from == inputPoint ? gridLeft - gridStepX / 2 : from->x + gridStepX / 2;
-    const auto enter = *to == outputPoint ? gridLeft + (static_cast<float>(gridColumns) - .5f) * gridStepX : to->x - gridStepX / 2;
+    const auto leave = atInputMarker(*from) ? gridLeft - gridStepX / 2 : from->x + gridStepX / 2;
+    const auto enter = atOutputMarker(*to) ? gridLeft + (static_cast<float>(gridColumns) - .5f) * gridStepX : to->x - gridStepX / 2;
     if (std::abs(leave - enter) < 1 && from->y != to->y)
         return {*from, {leave, from->y}, {leave, to->y}, *to};
     // Wires sharing a gap are drawn a few pixels apart.
@@ -1167,17 +1198,17 @@ void BesselEditor::syncCableHandles() {
     const bool editable = state_.supportedGain && !state_.editorBusy && !state_.pending && node &&
                           state_.editToken && state_.junctions.empty() && !chooserActive_ && !presetDialogOpen_;
     const bool onGrid = node && node->slot >= 0;
-    const bool out = editable && (onGrid || selected_ == inputLevelId);
-    const bool in = editable && (onGrid || selected_ == outputLevelId);
+    const auto marker = onGrid ? std::nullopt : markerOf(state_, selected_);
+    const bool out = editable && (onGrid || (marker && marker->input));
+    const bool in = editable && (onGrid || (marker && !marker->input));
     cableOut_.setVisible(out);
     cableIn_.setVisible(in);
     cableOut_.setToggleState(cable_ && cable_->outgoing, juce::dontSendNotification);
     cableIn_.setToggleState(cable_ && !cable_->outgoing, juce::dontSendNotification);
     if (!out && !in) return;
-    const auto centre = selected_ == inputLevelId ? inputPoint : selected_ == outputLevelId ? outputPoint
-                                                                  : cellCentre(node->slot);
+    const auto centre = marker ? markerPoint(marker->input, marker->pair) : cellCentre(node->slot);
     const auto sx = getWidth() / 1000.0f, sy = getHeight() / 760.0f;
-    const float reach = isShunt(selected_) ? 16.f : selected_ == inputLevelId || selected_ == outputLevelId ? 30.f : 33.f;
+    const float reach = isShunt(selected_) ? 16.f : marker ? 30.f : 33.f;
     const auto place = [&](juce::Component &handle, float x) {
         const juce::Rectangle<int> bounds(juce::roundToInt((x - 9) * sx), juce::roundToInt((centre.y - 9) * sy),
                                           juce::roundToInt(18 * sx), juce::roundToInt(18 * sy));
@@ -1194,12 +1225,34 @@ void BesselEditor::mouseUp(const juce::MouseEvent &event) {
         chooserActive_ || presetDialogOpen_) return;
     const auto sx = getWidth() / 1000.0f, sy = getHeight() / 760.0f;
     const juce::Point<float> design(event.getPosition().x / sx, event.getPosition().y / sy);
-    // The IN and OUT markers hold the input and output level; while a cable
-    // is being drawn they are its other end.
-    if (cable_ && inputPoint.getDistanceFrom(design) <= 22) { finishCable("in"); return; }
-    if (cable_ && outputPoint.getDistanceFrom(design) <= 22) { finishCable("out"); return; }
-    if (inputPoint.getDistanceFrom(design) <= 22) { selectModule(inputLevelId); return; }
-    if (outputPoint.getDistanceFrom(design) <= 22) { selectOutputLevel(); return; }
+    // The IN and OUT markers hold their level; while a cable is being drawn
+    // they are its other end. A marker with no endpoint yet starts a cable
+    // (the processor adds the endpoint with it).
+    for (std::int32_t pair = 0; pair < interfacePairs; ++pair)
+        for (const bool input : {true, false}) {
+            if (markerPoint(input, pair).getDistanceFrom(design) > 22) continue;
+            const Marker marker{input, pair, (input ? state_.inputs : state_.outputs)[static_cast<std::size_t>(pair)]};
+            if (pair > 0 && !marker.shown.available && marker.shown.endpointId.empty()) {
+                presetNote_ = {};
+                assetNote_ = marker.title() + " carries no audio in this plug-in (Standalone will offer it)";
+                repaint();
+                return;
+            }
+            if (cable_) { finishCable(marker.endpoint()); return; }
+            if (pair == 0) {
+                if (input) selectModule(inputLevelId);
+                else selectOutputLevel();
+            } else if (!marker.shown.levelId.empty()) {
+                selectModule(marker.shown.levelId);
+            } else if (state_.supportedGain && state_.editToken) {
+                cable_ = CableStart{marker.endpoint(), input, *state_.editToken};
+                assetNote_ = input ? "Click a module or cell for the cable from " + marker.title()
+                                   : "Click the module whose output goes to " + marker.title();
+                syncCableHandles();
+                repaint();
+            }
+            return;
+        }
     if (cable_) {
         // Anywhere in a module's cell is that module, as for a drop.
         const auto slot = cellAt(event.getPosition());
@@ -1317,7 +1370,7 @@ void BesselEditor::refreshFromProcessor() {
     // A cable being drawn ends when its rig changed (another token) or its
     // start is gone: it belonged to the rig it was started on.
     if (cable_ && !held && (!state_.editToken || *state_.editToken != cable_->token ||
-                            !(shownNode(cable_->id) || cable_->id == inputLevelId))) {
+                            !(shownNode(cable_->id) || markerOf(state_, cable_->id)))) {
         cable_.reset();
         repaint();
     }
@@ -1399,7 +1452,8 @@ void BesselEditor::refreshFromProcessor() {
                 bypassed = bypassed || (parameter.id == "bypass" && parameter.value != 0);
         if (button->bypassed != bypassed) { button->bypassed = bypassed; button->repaint(); }
         if (node && level) {
-            button->setButtonText(button->instanceId == inputLevelId ? "IN" : "OUT");
+            const auto marker = markerOf(state_, button->instanceId);
+            button->setButtonText(marker ? marker->title() : juce::String("IN"));
             button->setName(moduleTitle(*node));
             button->setTooltip(moduleTitle(*node) + ". Click to set it.");
         } else if (node) {
@@ -1491,8 +1545,8 @@ void BesselEditor::refreshFromProcessor() {
         : assetStatus);
     gain_.setEnabled(state_.supportedGain);
     float shownLevel = state_.requestedGain;
-    if (selected_ == outputLevelId)
-        if (const auto *node = shownNode(outputLevelId))
+    if (isLevel(selected_) && selected_ != inputLevelId)
+        if (const auto *node = shownNode(selected_))
             for (const auto &parameter : node->parameters)
                 if (parameter.id == "gain") shownLevel = parameter.value;
     if (!gesture_ && !gain_.isMouseButtonDown()) gain_.setValue(toDb(shownLevel), juce::dontSendNotification);
@@ -1579,8 +1633,8 @@ void BesselEditor::resized() {
     const int side = juce::jmax(34, juce::roundToInt(48 * juce::jmin(sx, sy)));
     for (auto &button : modules_) {
         const auto *node = shownNode(button->instanceId);
-        const auto centre = button->instanceId == inputLevelId ? inputPoint
-                          : button->instanceId == outputLevelId ? outputPoint
+        const auto marker = isLevel(button->instanceId) ? markerOf(state_, button->instanceId) : std::nullopt;
+        const auto centre = marker ? markerPoint(marker->input, marker->pair)
                           : cellCentre(node && node->slot >= 0 ? node->slot : 0);
         button->setBounds(juce::roundToInt(centre.x * sx) - side / 2,
                           juce::roundToInt(centre.y * sy) - side / 2, side, side);
@@ -1654,7 +1708,7 @@ void BesselEditor::paint(juce::Graphics &g) {
                 [&](const EditorJunction &j) { return j.instanceId == wire.destinationId; });
             if (length > 1 && !intoJunction) {
                 const auto unit = (end - before) / length;
-                const auto tip = end - unit * (end == outputPoint ? 21.f : isShunt(wire.destinationId) ? 7.f : 25.f);
+                const auto tip = end - unit * (atOutputMarker(end) ? 21.f : isShunt(wire.destinationId) ? 7.f : 25.f);
                 const juce::Point<float> normal{-unit.y, unit.x};
                 juce::Path head;
                 head.addTriangle(tip, tip - unit * 8.f + normal * 4.5f, tip - unit * 8.f - normal * 4.5f);
@@ -1685,8 +1739,8 @@ void BesselEditor::paint(juce::Graphics &g) {
         // While a cable is drawn, the cells it may end in are ringed.
         if (cable_) {
             const auto *from = shownNode(cable_->id);
-            const auto column = cable_->id == inputLevelId ? -1
-                              : cable_->id == outputLevelId ? gridColumns
+            const auto marker = from && from->slot >= 0 ? std::nullopt : markerOf(state_, cable_->id);
+            const auto column = marker ? (marker->input ? -1 : gridColumns)
                               : from && from->slot >= 0 ? gridColumn(from->slot) : -1;
             g.setColour(accent.withAlpha(.3f));
             const auto occupied = [&](std::int32_t slot) {
@@ -1716,23 +1770,33 @@ void BesselEditor::paint(juce::Graphics &g) {
                 g.setColour(waiting ? accent.withAlpha(.55f) : accent);
                 g.fillEllipse(point->x - 5, point->y - 5, 10, 10);
             }
-        for (const auto &[point, title] : {std::pair{inputPoint, "IN"}, std::pair{outputPoint, "OUT"}}) {
-            const auto *id = point == inputPoint ? inputLevelId : outputLevelId;
-            float level = 1;
-            if (const auto *node = shownNode(id)) {
-                level = state_.requestedGain;
-                if (id == std::string(outputLevelId))
+        // IN1-4 and OUT1-4: filled while in use (IN1 / OUT1 always), an
+        // outline while free, faint where this plug-in carries no audio.
+        for (std::int32_t pair = 0; pair < interfacePairs; ++pair)
+            for (const bool input : {true, false}) {
+                const Marker marker{input, pair, (input ? state_.inputs : state_.outputs)[static_cast<std::size_t>(pair)]};
+                const auto point = markerPoint(input, pair);
+                const bool used = pair == 0 || !marker.shown.endpointId.empty();
+                const auto colour = marker.shown.available ? accent : accent.withAlpha(.35f);
+                float level = 1;
+                const auto levelId = interfaceLevelId(input, pair);
+                if (pair == 0 && input) level = state_.requestedGain;
+                else if (const auto *node = shownNode(levelId))
                     for (const auto &parameter : node->parameters)
                         if (parameter.id == "gain") level = parameter.value;
+                if (used) {
+                    g.setColour(ink); g.setFont(juce::FontOptions(10));
+                    g.drawText(levelText(toDb(level)), juce::Rectangle<float>(point.x - 40, point.y + 22, 80, 12),
+                               juce::Justification::centred);
+                    g.setColour(colour); g.fillEllipse(point.x - 20, point.y - 20, 40, 40);
+                    g.setColour(juce::Colours::white);
+                } else {
+                    g.setColour(colour); g.drawEllipse(point.x - 19, point.y - 19, 38, 38, 1.5f);
+                }
+                g.setFont(juce::FontOptions(10, juce::Font::bold));
+                g.drawText(marker.title(), juce::Rectangle<float>(point.x - 20, point.y - 20, 40, 40),
+                           juce::Justification::centred);
             }
-            g.setColour(ink); g.setFont(juce::FontOptions(10));
-            g.drawText(levelText(toDb(level)), juce::Rectangle<float>(point.x - 40, point.y + 26, 80, 14),
-                       juce::Justification::centred);
-            g.setColour(accent); g.fillEllipse(point.x - 20, point.y - 20, 40, 40);
-            g.setColour(juce::Colours::white); g.setFont(juce::FontOptions(10, juce::Font::bold));
-            g.drawText(title, juce::Rectangle<float>(point.x - 20, point.y - 20, 40, 40),
-                       juce::Justification::centred);
-        }
         g.setColour(ink);
         g.setFont(juce::FontOptions(juce::jmax(11.0f, 10.0f * 1000 / getWidth())));
         for (const auto &node : state_.nodes) {
