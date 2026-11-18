@@ -27,7 +27,7 @@
 |---|---|---|
 | 0 ✅ | **先留旧版样本**：在改任何参数前，用当前版本（461ad16）为每种现有模块保存带非默认值、Scene 值和宿主槽的预设与宿主状态，并离线渲染作为对照 | 用现在装好的版本存一个 Logic 工程 |
 | 1a ✅ | **迁移框架＋Compressor**：读取时按模块类型把 v1 换算到 v2（编解码器里一张纯函数表），同步更新核心契约文档里“不做隐式迁移”的约定；Compressor 对齐参数索引，旧样本加载后渲染与对照一致 | — |
-| 1b | **其余现有模块对齐参数索引**：Delay、Chorus、Phaser、Flanger、Reverb、各 Drive 型号；Gate 加“扩展”模式，Tremolo 加自动声像（这两项含新 DSP）。三段 EQ 等第 4 步有了参数均衡再迁移 | Logic 打开旧工程，听声音 |
+| 1b ✅ | **其余现有模块对齐参数索引**：Delay、Chorus、Phaser、Flanger、Reverb、各 Drive 型号；Gate 加“扩展”模式，Tremolo 加自动声像（这两项含新 DSP）。三段 EQ 等第 4 步有了参数均衡再迁移 | Logic 打开旧工程，听声音 |
 | 2 | **多路 I/O 第 2 步**：Standalone 把 IN1–4／OUT1–4 对应到声卡通道对（Global Setup），输入模块的声道模式和门限（01）。只用假后端测试 | Standalone 实机 |
 | 3 | **MIDI 输入**：先试做并存的 `aumf` 组件，或改走宿主参数（见取舍 4），定了再做；VST3 事件输入；Control Map（端口、通道、CC 学习、曲线、接管）；PC 换预设 | Logic／Cubase |
 | 4 | **滤波与均衡**：Filter（11）、GEQ（15）、PEQ（24，并把三段 EQ 迁移过去）、Wah（41）、Formant（13） | 听音 |
@@ -39,6 +39,10 @@
 | 10 | **音高类**：Pitch（26）、Synth（35）、Vocoder（39）、Tone Match（37） | 听音 |
 | 11 | **演奏控制**：Channel、Scene Ignore／Revert、Modifier（LFO、包络、序列器）、宏、踏板接管、场景 MIDI（33） | Logic |
 | 12 | **演出与全局**：Setlist／Song、脚踏布局、Performance 页、Global Setup 全部分页、备份与导入 | 本人 |
+
+已知问题：TSan 版的界面防闪烁测试 `editor_busy_moments_do_not_flicker_controls_off` 偶发失败（第 1a、1b 步都出现过），需要单独诊断，不要靠重跑碰运气。
+
+预设 schema 记录：1→2 Compressor（a0b8ee8 安装过）；2→3 其余现有模块（1b）。以后再改参数（例如第 7 步 Reverb 的四种空间类型、第 4 步三段 EQ 迁移到参数均衡）都要再加一步。
 
 不加 Merge 节点意味着并联每一路的电平、声像、极性要靠“音量与声像”（第 5 步）或 Mixer（第 9 步）放在该路上；在此之前双箱头并联只能用各模块自己的输出电平配平。
 

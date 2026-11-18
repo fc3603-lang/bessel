@@ -76,7 +76,7 @@ struct AssetReference {
 // older one converts its parameter values (src/persistence/parameter_migration.cpp); every
 // other part of the code sees only the current schema. Bump this and add a migration step when
 // a module's parameter meaning, range or default changes.
-inline constexpr std::uint32_t currentPresetSchema = 2;
+inline constexpr std::uint32_t currentPresetSchema = 3;
 struct RigPreset {
     std::uint32_t schemaVersion{currentPresetSchema};
     RigDocument graph;

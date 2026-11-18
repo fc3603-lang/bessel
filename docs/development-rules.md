@@ -82,7 +82,7 @@ M7正式面板已有模型／IR选择与移除，见 `docs/validation/2026-11-10
 
 ## 效果模块与参数
 
-无素材效果模块在 `src/modules/effects/`，见 `docs/validation/2026-11-12-effects-and-parameters-results.md`。改变已有参数的含义、范围或默认值时，把 `currentPresetSchema` 加一，并在 `src/persistence/parameter_migration.cpp` 加一步（旧定义＋换算函数），旧工程和预设打开后声音必须不变；`tests/fixtures/v1-state/` 是 schema 1 的旧版样本，不能重新生成。见 `docs/validation/2026-11-19-parameter-migration-compressor-results.md`。新增效果时：参数只在 `effectParameters()` 定义一次；继承共用的旁路基类；用按设计意图推导的参考信号测试（不是复算自己的公式），并加入无分配检查。编辑器参数一律走 `requestEditorParameter`，不要为某个模块手写面板或直接触碰 DSP 对象。
+无素材效果模块在 `src/modules/effects/`，见 `docs/validation/2026-11-12-effects-and-parameters-results.md`。改变已有参数的含义、范围或默认值时，把 `currentPresetSchema` 加一，并在 `src/persistence/parameter_migration.cpp` 加一步（旧定义＋换算函数），旧工程和预设打开后声音必须不变；`tests/fixtures/v1-state*`、`v2-state` 是 schema 1、2 的旧版样本，不能重新生成；已经安装给本人试用的版本用过的 schema 号不能再赋予新含义。见 `docs/validation/2026-11-19-parameter-migration-compressor-results.md`。新增效果时：参数只在 `effectParameters()` 定义一次；继承共用的旁路基类；用按设计意图推导的参考信号测试（不是复算自己的公式），并加入无分配检查。编辑器参数一律走 `requestEditorParameter`，不要为某个模块手写面板或直接触碰 DSP 对象。
 
 ## Drive 型号
 

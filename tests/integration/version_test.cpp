@@ -87,6 +87,10 @@ BESSEL_TEST(version_schema_one_compressor_keeps_its_sound, "version") {
     CHECK_NEAR(.1f + m.controls.hostSlots[0].normalizedValue * 199.9f, 50.05f, 1e-3);
     CHECK(encodePreset(m)); // Saves as the current schema.
 
+    // Written by the schema-2 build: its Compressor already had the new definitions.
+    auto two = decodePreset(asSchema(*encoded.value, 2));
+    CHECK(two && two.migrated && two.value->controls.baseValues.size() == 1);
+    CHECK(two.value->controls.hostSlots[0].normalizedValue == .5f);
     CHECK(!decodePreset(asSchema(*encoded.value, 0)));
     CHECK(!decodePreset(asSchema(*encoded.value, currentPresetSchema + 1)));
 }
@@ -109,7 +113,10 @@ BESSEL_TEST(version_schema_one_slots_follow_renames_and_splits, "version") {
     p.controls.defaultScene = "A";
     auto encoded = encodePreset(p);
     CHECK(encoded);
-    auto old = decodePreset(asSchema(*encoded.value, 1));
+    // Written by schema 1 (through both steps) or by the schema-2 build (step 2 -> 3 only):
+    // those parameters changed in step 2 -> 3 either way.
+    for (const std::uint32_t schema : {1u, 2u}) {
+    auto old = decodePreset(asSchema(*encoded.value, schema));
     CHECK(old && old.migrated);
     const auto &m = old.value->controls;
     // distortion 0-10 -> drive 0-10: same place, new name, still driving it.
@@ -126,6 +133,7 @@ BESSEL_TEST(version_schema_one_slots_follow_renames_and_splits, "version") {
     for (const auto &v : m.scenes[0].values) scene.push_back(v.address.instanceId + "." + v.address.parameterId);
     CHECK(scene == std::vector<std::string>{"clip.drive"});
     CHECK(encodePreset(*old.value));
+    }
 }
 
 // A schema-1 DAW state whose active Scene has a pedal binding on a renamed or split parameter
@@ -159,12 +167,14 @@ BESSEL_TEST(version_schema_one_scene_bindings_restore, "version") {
         auto encoded = encodeDawState(d);
         CHECK(encoded);
         // The committed preset's schema follows the DAW state's own (4 bytes in).
-        auto old = decodeDawState(asSchema(*encoded.value, 1, 78));
-        CHECK(old && old.migrated);
-        auto restored = compileControl(old.value->committed, makeBuiltinCatalog(old.value->committed), {},
-                                       RigLoadMode::restoreDaw, old.value->applied);
-        if (!restored)
-            for (auto &x : restored.diagnostics) std::fprintf(stderr, "%s: %s\n", k.type, x.message.c_str());
-        CHECK(restored);
+        for (const std::uint32_t schema : {1u, 2u}) {
+            auto old = decodeDawState(asSchema(*encoded.value, schema, 78));
+            CHECK(old && old.migrated);
+            auto restored = compileControl(old.value->committed, makeBuiltinCatalog(old.value->committed), {},
+                                           RigLoadMode::restoreDaw, old.value->applied);
+            if (!restored)
+                for (auto &x : restored.diagnostics) std::fprintf(stderr, "%s: %s\n", k.type, x.message.c_str());
+            CHECK(restored);
+        }
     }
 }

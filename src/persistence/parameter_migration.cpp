@@ -47,8 +47,8 @@ void percent(Values &v, std::string_view id, float lo, float hi) {
 
 // Changes made by the step from `from` to `from + 1`.
 const std::vector<TypeChange> &step(std::uint32_t from) {
-    // 1 -> 2: the modules take the parameter index ranges and defaults. Compressor values all
-    // fit the wider ranges, so only its defaults and host positions move.
+    // 1 -> 2: Compressor takes the parameter index ranges and defaults. Every schema-1 value
+    // fits the wider ranges, so values stay; only defaults and host positions move.
     static const std::vector<TypeChange> one{
         {"dynamics.compressor",
          {{"threshold", -60, 0, -24},
@@ -62,7 +62,9 @@ const std::vector<TypeChange> &step(std::uint32_t from) {
           {"attack", .1f, 200, 20},
           {"release", 5, 2000, 100},
           {"makeup", -24, 24, 0},
-          {"bypass", 0, 1, 0}}},
+          {"bypass", 0, 1, 0}}}};
+    // 2 -> 3: the other modules take the parameter index.
+    static const std::vector<TypeChange> two{
         // Gate gains an Expander mode (the new default); old gates stay gates.
         {"dynamics.gate",
          {{"threshold", -90, 0, -55}, {"attack", .1f, 50, 1}, {"hold", 0, 500, 50},
@@ -203,7 +205,7 @@ const std::vector<TypeChange> &step(std::uint32_t from) {
          },
          {{"fuzz", "drive"}}}};
     static const std::vector<TypeChange> none;
-    return from == 1 ? one : none;
+    return from == 1 ? one : from == 2 ? two : none;
 }
 
 const Definition *find(const std::vector<Definition> &defs, std::string_view id) {
