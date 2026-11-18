@@ -114,14 +114,18 @@ if(BUILD_TESTING)
         "${PROJECT_SOURCE_DIR}/tests/test_main.cpp"
         "${PROJECT_SOURCE_DIR}/tests/support/allocation_probe.cpp"
         "${PROJECT_SOURCE_DIR}/tests/desktop/juce_processor_test.cpp"
+        "${PROJECT_SOURCE_DIR}/tests/desktop/legacy_state_test.cpp"
         "${PROJECT_SOURCE_DIR}/tests/desktop/standalone_test.cpp")
     target_include_directories(bessel_juce_processor_tests PRIVATE
         "${PROJECT_SOURCE_DIR}/tests" "${PROJECT_SOURCE_DIR}/adapters/juce")
     target_compile_definitions(bessel_juce_processor_tests PRIVATE
-        JUCE_WEB_BROWSER=0 JUCE_USE_CURL=0 JUCE_VST3_CAN_REPLACE_VST2=0)
+        JUCE_WEB_BROWSER=0 JUCE_USE_CURL=0 JUCE_VST3_CAN_REPLACE_VST2=0
+        BESSEL_SOURCE_DIR="${PROJECT_SOURCE_DIR}")
     target_link_libraries(bessel_juce_processor_tests PRIVATE bessel_standalone_support)
     add_test(NAME desktop_processor COMMAND bessel_juce_processor_tests --group juce_processor)
     set_tests_properties(desktop_processor PROPERTIES LABELS "desktop;processor" TIMEOUT 180)
+    add_test(NAME desktop_legacy_state COMMAND bessel_juce_processor_tests --group legacy_state)
+    set_tests_properties(desktop_legacy_state PROPERTIES LABELS "desktop;processor;state" TIMEOUT 120)
     add_test(NAME desktop_standalone_bridge COMMAND bessel_juce_processor_tests --group standalone)
     set_tests_properties(desktop_standalone_bridge PROPERTIES LABELS "desktop;standalone" TIMEOUT 120)
     add_test(NAME desktop_standalone_closed COMMAND
