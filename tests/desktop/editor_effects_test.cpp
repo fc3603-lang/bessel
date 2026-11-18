@@ -4,6 +4,7 @@
 #include "AssetLibrary.hpp"
 #include "bessel/application/graph_edit.hpp"
 #include "support/test_harness.hpp"
+#include <bit>
 #include <chrono>
 #include <cmath>
 #include <cstring>
@@ -63,9 +64,11 @@ struct IrFile {
         const float half = .5f;
         std::uint32_t sample;
         std::memcpy(&sample, &half, 4);
-        bytes += "RIFF"; little(40, 4); bytes += "WAVEfmt "; little(16, 4);
+        // Three taps of unit energy (0.5, sqrt 0.375, -sqrt 0.375): played as
+        // written; the first output sample and a steady level are both halved.
+        bytes += "RIFF"; little(48, 4); bytes += "WAVEfmt "; little(16, 4);
         little(3, 2); little(1, 2); little(rate, 4); little(rate * 4, 4); little(4, 2); little(32, 2);
-        bytes += "data"; little(4, 4); little(sample, 4);
+        bytes += "data"; little(12, 4); little(sample, 4); little(std::bit_cast<std::uint32_t>(0.61237244f), 4); little(std::bit_cast<std::uint32_t>(-0.61237244f), 4);
         std::ofstream(path, std::ios::binary).write(bytes.data(), static_cast<std::streamsize>(bytes.size()));
     }
     ~IrFile() { std::error_code ignored; std::filesystem::remove_all(directory, ignored); }
@@ -2435,4 +2438,33 @@ BESSEL_TEST(editor_cables_with_the_cab_picker_and_level_trims, "editor_effects")
     CHECK(std::none_of(state.nodes.begin(), state.nodes.end(), [](const EditorNode &n) { return n.instanceId == "shunt"; }));
     CHECK_NEAR(impulse(p)[0], 1, 1e-5);
     p.releaseResources();
+}
+
+// A blank preset (opened at an empty library position): the rig is replaced
+// by the empty one as a preset recall would - no modules, no Scenes, no
+// position bound - prepared or not. The input level stays where it is.
+BESSEL_TEST(editor_blank_preset_replaces_the_rig, "editor_effects") {
+    for (const bool prepared : {true, false}) {
+        BesselProcessor p;
+        if (prepared) { p.prepareToPlay(48000, 128); CHECK(p.lastError().empty()); }
+        CHECK(insert(p, "utility.gain", "g")); if (prepared) settle(p);
+        CHECK(p.requestEditorParameter("gain", "gain", 2)); waitEffects(p);
+        CHECK(p.requestEditorScene(1, *p.readEditorState().editToken)); waitEffects(p); if (prepared) settle(p);
+        p.getParameters()[0]->setValueNotifyingHost(.75f); // Input level away from 0 dB.
+        if (prepared) settle(p);
+        const auto level = p.readEditorState().requestedGain;
+        CHECK(std::abs(level - 1) > .1f);
+        CHECK(p.readEditorState().scenesEnabled);
+        std::string why;
+        CHECK(p.requestEditorBlankRig(&why));
+        waitEffects(p); if (prepared) { settle(p); settle(p); }
+        const auto state = p.readEditorState();
+        CHECK(std::none_of(state.nodes.begin(), state.nodes.end(), [](const EditorNode &n) { return n.instanceId == "gain"; }));
+        CHECK(!state.scenesEnabled && !state.activePresetSlot);
+        CHECK_NEAR(state.requestedGain, level, 1e-5); // Kept.
+        if (prepared) CHECK_NEAR(impulse(p)[0], level, 1e-4);
+        // Undo has nothing from before the blank preset.
+        CHECK(!state.canUndo);
+        if (prepared) p.releaseResources();
+    }
 }

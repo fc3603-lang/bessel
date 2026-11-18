@@ -325,6 +325,13 @@ class NoiseGate final : public Effect {
 };
 
 float dbToGain(float db) noexcept { return std::pow(10.f, db / 20.f); }
+// Drive Input: 0 Instrument (unchanged), 1 Line (driveLineDb down in, up out).
+bool setInput(float value, float &in, float &out) noexcept {
+    if (value != 0 && value != 1) return false;
+    out = value == 1 ? dbToGain(driveLineDb) : 1.f;
+    in = 1.f / out;
+    return true;
+}
 float onePole(double hz, double rate) noexcept {
     return 1.f - static_cast<float>(std::exp(-2 * std::numbers::pi * hz / rate));
 }
@@ -353,7 +360,7 @@ class Overdrive final : public Effect {
             const float drive = drive_.next();
             const float level = level_.next() * driveReferencePeak / std::tanh(drive * driveReferencePeak);
             for (std::size_t c = 0; c < channels_; ++c) {
-                const float x = in[c][f];
+                const float x = in[c][f] * lineIn_;
                 const float cut = bassCut_ * (cutY_[c] + x - cutX_[c]);
                 cutX_[c] = x; cutY_[c] = cut;
                 float sample = 0;
@@ -365,11 +372,12 @@ class Overdrive final : public Effect {
                     for (auto &stage : down_) sample = stage.tick(sample, c);
                 }
                 toneY_[c] += tone_ * (sample - toneY_[c]);
-                out[c][f] = toneY_[c] * level;
+                out[c][f] = toneY_[c] * level * lineOut_;
             }
         }
     }
     bool set(std::string_view id, float value, std::uint32_t frames) noexcept override {
+        if (id == "input") return setInput(value, lineIn_, lineOut_);
         if (id == "drive") { if (!inside(value, 0, 36)) return false; drive_.set(dbToGain(value + overdriveInputDb), frames); }
         else if (id == "tone") { if (!inside(value, 500, 12000)) return false; tone_ = onePole(std::min<double>(value, rate_ * 0.45), rate_); }
         else if (id == "level") { if (!inside(value, -30, 6)) return false; level_.set(dbToGain(value), frames); }
@@ -384,6 +392,7 @@ class Overdrive final : public Effect {
     }
     double rate_;
     Ramp drive_, level_;
+    float lineIn_{1}, lineOut_{1};
     float tone_{}, bassCut_{};
     std::array<float, maxChannels> cutX_{}, cutY_{}, toneY_{};
     std::array<Biquad, 4> up_, down_;
@@ -830,7 +839,7 @@ template <DriveKind kind> class DriveModel final : public Effect {
             for (std::size_t c = 0; c < channels_; ++c) {
                 float sample = 0;
                 for (std::uint32_t phase = 0; phase < factor; ++phase) {
-                    float x = phase == 0 ? in[c][f] * static_cast<float>(factor) : 0.f;
+                    float x = phase == 0 ? in[c][f] * lineIn_ * static_cast<float>(factor) : 0.f;
                     for (auto &stage : up_) x = stage.tick(x, c);
                     // One-pole high-pass on the oversampled signal.
                     const float high = first_ * (firstY_[c] + x - firstX_[c]);
@@ -853,7 +862,7 @@ template <DriveKind kind> class DriveModel final : public Effect {
                     sample = steady;
                 }
                 toneY_[c] += tone_ * (sample - toneY_[c]);
-                out[c][f] = toneY_[c] * level;
+                out[c][f] = toneY_[c] * level * lineOut_;
             }
         }
     }
@@ -876,6 +885,7 @@ template <DriveKind kind> class DriveModel final : public Effect {
     bool set(std::string_view id, float value, std::uint32_t frames) noexcept override {
         const auto amount = kind == DriveKind::midBoost ? "drive" : kind == DriveKind::hardClip ? "distortion" : "fuzz";
         const auto tone = kind == DriveKind::hardClip ? "filter" : "tone";
+        if (id == "input") return setInput(value, lineIn_, lineOut_);
         if (id == amount) { if (!inside(value, 0, 10)) return false; setAmount(value, frames); }
         else if (id == tone) {
             if (kind == DriveKind::fuzz ? !inside(value, 1000, 10000) : !inside(value, 0, 10)) return false;
@@ -893,6 +903,7 @@ template <DriveKind kind> class DriveModel final : public Effect {
     }
     double rate_;
     Ramp gain_, level_;
+    float lineIn_{1}, lineOut_{1};
     float first_{}, second_{}, loop_{}, tone_{}, block_{}, emphasis_{1};
     std::array<float, maxChannels> firstX_{}, firstY_{}, secondX_{}, secondY_{}, loopY_{}, toneY_{},
         blockX_{}, blockY_{};
@@ -934,6 +945,7 @@ std::span<const EffectTypeInfo> effectTypes() { return types; }
 std::vector<ParameterDefinition> effectParameters(std::string_view typeId) {
     // {id, unit, minimum, maximum, default, schemaVersion, smoothingFrames, discrete}
     const ParameterDefinition bypass{"bypass", "boolean", 0, 1, 0, 1, 0, true};
+    const ParameterDefinition driveInput{"input", "choice", 0, 1, 0, 1, 0, true}; // Instrument, Line.
     if (typeId == "dynamics.gate")
         return {{"threshold", "dB", -90, 0, -55, 1, 0, false}, {"attack", "ms", .1f, 50, 1, 1, 0, false},
                 {"hold", "ms", 0, 500, 50, 1, 0, false}, {"release", "ms", 5, 1000, 120, 1, 0, false},
@@ -948,16 +960,16 @@ std::vector<ParameterDefinition> effectParameters(std::string_view typeId) {
                 {"makeup", "dB", 0, 24, 0, 1, 64, false}, bypass};
     if (typeId == "drive.overdrive")
         return {{"drive", "dB", 0, 36, 15, 1, 64, false}, {"tone", "Hz", 500, 12000, 4000, 1, 0, false},
-                {"level", "dB", -30, 6, 0, 1, 64, false}, bypass};
+                {"level", "dB", -30, 6, 0, 1, 64, false}, driveInput, bypass};
     if (typeId == "drive.mid_boost")
         return {{"drive", "ratio", 0, 10, 5, 1, 64, false}, {"tone", "ratio", 0, 10, 5, 1, 0, false},
-                {"level", "dB", -30, 6, 0, 1, 64, false}, bypass};
+                {"level", "dB", -30, 6, 0, 1, 64, false}, driveInput, bypass};
     if (typeId == "drive.hard_clip")
         return {{"distortion", "ratio", 0, 10, 6, 1, 64, false}, {"filter", "ratio", 0, 10, 4, 1, 0, false},
-                {"level", "dB", -30, 6, 0, 1, 64, false}, bypass};
+                {"level", "dB", -30, 6, 0, 1, 64, false}, driveInput, bypass};
     if (typeId == "drive.fuzz")
         return {{"fuzz", "ratio", 0, 10, 7, 1, 64, false}, {"tone", "Hz", 1000, 10000, 5000, 1, 0, false},
-                {"level", "dB", -30, 6, 0, 1, 64, false}, bypass};
+                {"level", "dB", -30, 6, 0, 1, 64, false}, driveInput, bypass};
     if (typeId == "modulation.chorus")
         return {{"rate", "Hz", .05f, 10, .8f, 1, 0, false}, {"depth", "ms", 0, 5, 2, 1, 64, false},
                 {"mix", "ratio", 0, 1, .5f, 1, 64, false}, bypass};
@@ -987,7 +999,9 @@ std::span<const std::string_view> effectParameterChoices(std::string_view typeId
                                                          std::string_view parameterId) {
     static constexpr std::array<std::string_view, delaySyncBeats.size()> delaySync{
         "Off", "1/4", "1/8 dotted", "1/8", "1/8 triplet", "1/16"};
+    static constexpr std::array<std::string_view, 2> driveInput{"Instrument", "Line"};
     if (typeId == "delay.digital" && parameterId == "sync") return delaySync;
+    if (typeId.starts_with("drive.") && parameterId == "input") return driveInput;
     return {};
 }
 

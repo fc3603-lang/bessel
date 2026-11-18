@@ -92,6 +92,7 @@ class BesselEditor final : public juce::AudioProcessorEditor, private juce::Time
     void chooseLibrary();
     void showPresets();
     void savePreset();
+    void chooseEmptySlot(std::uint32_t slot);
     void showSaveAs(std::optional<std::uint32_t> slot = {});
     BesselProcessor &processor_;
     juce::LookAndFeel_V4 look_;
@@ -167,6 +168,9 @@ class BesselEditor final : public juce::AudioProcessorEditor, private juce::Time
     // The preset library folder this account chose last (a project does not
     // record it): reopened when this window's processor has none.
     juce::String rememberedLibrary_, chosenLibrary_;
+    // The empty library position a blank preset was opened at, until saved.
+    std::optional<std::uint32_t> blankSlot_;
+    std::string blankRoot_; // The library blankSlot_ belongs to.
     bool libraryReopened_{};
     std::function<void()> setupCallback_;
     EditorState state_;

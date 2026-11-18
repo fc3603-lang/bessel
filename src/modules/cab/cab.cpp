@@ -127,6 +127,25 @@ class CabProcessor final : public Processor {
 };
 } // namespace
 
+CabImpulse normalizeCabImpulse(CabImpulse impulse) {
+    double energy = 0;
+    for (const auto &channel : impulse.channels) {
+        double sum = 0;
+        for (const float x : channel) sum += static_cast<double>(x) * x;
+        energy = std::max(energy, sum);
+    }
+    // Taps scale with the sampling period, so the same response recorded at
+    // twice the rate has half the energy per sample: measured as at 48 kHz.
+    if (impulse.sampleRate > 0) energy *= impulse.sampleRate / cabReferenceRate;
+    // Below this the file holds nothing to hear: it is left as it is rather
+    // than raised to full level (and 1 / sqrt would overflow).
+    if (!(energy > cabSilentEnergy)) return impulse;
+    const auto gain = 1.0 / std::sqrt(energy);
+    for (auto &channel : impulse.channels)
+        for (auto &x : channel) x = static_cast<float>(x * gain);
+    return impulse;
+}
+
 CabImpulse resampleCabImpulse(const CabImpulse &impulse, double sampleRate) {
     if (!std::isfinite(sampleRate) || sampleRate <= 0 || sampleRate > 768000 ||
         !std::isfinite(impulse.sampleRate) || impulse.sampleRate <= 0 || impulse.sampleRate > 768000)

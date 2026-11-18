@@ -1,6 +1,7 @@
 """Exercise the asset-rendering CLI against literal WAV samples; no device."""
 from pathlib import Path
 import json
+import math
 import os
 import struct
 import subprocess
@@ -34,7 +35,11 @@ with tempfile.TemporaryDirectory(prefix='bessel-model-cli-') as folder:
     offset = data.index(b'data')
     size = struct.unpack_from('<I', data, offset + 4)[0]
     actual = struct.unpack_from('<' + 'f' * (size // 4), data, offset + 8)
-    assert actual == (.125, .0625) + (0.,) * 255, actual[:5]
+    # The IR [0.5, 0.25] is played at unit energy: divided by sqrt(0.3125).
+    gain = 1 / math.sqrt(.3125)
+    expected = (.25 * .5 * gain, .25 * .25 * gain) + (0.,) * 255
+    assert len(actual) == len(expected) and all(math.isclose(a, e, rel_tol=1e-6, abs_tol=1e-9)
+                                                for a, e in zip(actual, expected)), actual[:5]
     prior = out.read_bytes()
     result = subprocess.run(base + ['--output', str(out), '--report', str(root / 'new.json')], capture_output=True)
     assert result.returncode != 0 and out.read_bytes() == prior

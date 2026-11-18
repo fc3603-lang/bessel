@@ -2583,6 +2583,47 @@ bool BesselProcessor::requestEditorLoadPreset(std::uint32_t slot, PresetSlotToke
             x.requestedAmpPath = assets.ampPath; x.requestedCabPath = assets.cabPath;
         });
 }
+bool BesselProcessor::requestEditorBlankRig(std::string *refusal) {
+    const auto refuse = [&](std::string why) { if (refusal) *refusal = std::move(why); return false; };
+    constexpr auto busy = "the current sound is busy. Try again.";
+    readEditorState();
+    auto &x = *impl_;
+    std::unique_lock lifecycle(x.assetLifecycle, std::try_to_lock);
+    if (!lifecycle.owns_lock()) return refuse(busy);
+    std::unique_lock lock(x.mutex, std::try_to_lock);
+    if (!lock.owns_lock() || x.editorBusy.load() || x.graphPending()) return refuse(busy);
+    const auto buses = layoutOf(getBusesLayout());
+    x.clearHistory();
+    x.presetStatus = "Opening a blank preset";
+    // Like recalling a preset: the whole rig is replaced by the empty one (no
+    // modules, no Scenes) and no library position is bound until it is
+    // saved. The input level (the host's parameter 001) stays where it is.
+    return x.startEditorJob(Impl::EditorJob::load, [&x, buses](std::uint64_t epoch) {
+        auto preset = builtin(buses);
+        std::lock_guard commit(x.mutex);
+        if (x.assetEpoch.load() != epoch) return;
+        if (!x.engine) { x.layout = buses; x.spec = {48000, 128, 4}; }
+        const auto values = x.values();
+        for (auto &slotValue : preset.controls.hostSlots)
+            if (slotValue.occupied && slotValue.slot < hostSlotCount) slotValue.normalizedValue = values[slotValue.slot];
+        HostState state{std::move(preset), values};
+        x.preflight(state, RigLoadMode::replaceRig, true);
+        if (x.assetEpoch.load() != epoch) return;
+        if (x.engine) {
+            auto result = x.publish(state, RigLoadMode::replaceRig, true, true, true, nullptr);
+            if (result.outcome != RequestOutcome::accepted) { x.presetStatus = x.error; return; }
+            x.explicitRestore = {};
+            x.presetStatus = "Blank preset ready; waiting for audio to apply";
+        } else {
+            state.hostValues = x.values();
+            x.configured = std::move(state);
+            x.presetStatus = "Blank preset (configured; waiting for audio)";
+        }
+        x.clearBankBinding(); // Only once the blank rig was taken.
+        x.custom = true; x.pickerLayout = buses; x.error.clear(); ++x.editEpoch;
+        x.requestedAmpPath.clear(); x.requestedCabPath.clear();
+    });
+}
 BeginResult BesselProcessor::loadPreset(RigPreset preset, RigLoadMode mode, bool adopt) {
     auto &x = *impl_;
     std::lock_guard lifecycle(x.assetLifecycle);

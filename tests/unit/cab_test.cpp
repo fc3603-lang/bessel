@@ -161,3 +161,55 @@ BESSEL_TEST(cab_resampling_keeps_response_delay_and_length_limit, "cab") {
     const auto shorter = resampleCabImpulse(lengthy, 44100).channels[0].size();
     CHECK(shorter >= 36750 && shorter < 36800);
 }
+
+// Unit energy: a single-sample IR passes the signal unchanged whatever its
+// size; a file's own loudness does not set the level; stereo keeps its
+// balance; a near-silent file stays as it is; and because it is applied at
+// the file's rate, the level is the same at every host rate.
+BESSEL_TEST(cab_ir_is_played_at_unit_energy, "cab") {
+    for (const float tap : {.5f, 1.f, 4.f}) {
+        auto m = makeCabModule(cabNode(), {}, normalizeCabImpulse(CabImpulse{48000, {{tap}}}));
+        const auto out = render(*m.processor, {{1, -.5f, .25f}}, {3});
+        CHECK_NEAR(out[0][0], 1, 1e-6); CHECK_NEAR(out[0][1], -.5f, 1e-6); CHECK_NEAR(out[0][2], .25f, 1e-6);
+    }
+    const auto quiet = normalizeCabImpulse(CabImpulse{48000, {{.3f, .4f}}});
+    const auto loud = normalizeCabImpulse(CabImpulse{48000, {{.6f, .8f}}});
+    CHECK(quiet.channels == loud.channels);
+    CHECK_NEAR(quiet.channels[0][1], .8f, 1e-6); // 0.4 / sqrt(0.25).
+    const auto stereo = normalizeCabImpulse(CabImpulse{48000, {{1}, {.5f}}}); // Energies 1 and 0.25.
+    CHECK_NEAR(stereo.channels[0][0], 1, 1e-6); CHECK_NEAR(stereo.channels[1][0], .5f, 1e-6);
+    const auto faint = normalizeCabImpulse(CabImpulse{48000, {{1e-40f, 0}}});
+    CHECK(faint.channels[0][0] == 1e-40f && std::isfinite(faint.channels[0][0]));
+    CHECK(normalizeCabImpulse(CabImpulse{48000, {{0, 0}}}).channels[0][1] == 0);
+    // A smooth 96-sample response at 48 kHz: a 200 Hz tone leaves at the same
+    // level in 44.1, 48, 96 and 192 kHz sessions.
+    CabImpulse smooth{48000, {std::vector<float>(96)}};
+    for (std::size_t n = 0; n < 96; ++n)
+        smooth.channels[0][n] = static_cast<float>(1 - std::cos(2 * 3.14159265358979323846 * (n + .5) / 96));
+    const auto played = normalizeCabImpulse(smooth);
+    std::vector<double> levels;
+    for (const double rate : {44100.0, 48000.0, 96000.0, 192000.0}) {
+        ProcessSpec spec; spec.sampleRate = rate;
+        auto m = makeCabModule(cabNode(), spec, resampleCabImpulse(played, rate));
+        const auto frames = static_cast<std::size_t>(rate / 2);
+        Signal tone(1, std::vector<float>(frames));
+        for (std::size_t n = 0; n < frames; ++n) tone[0][n] = static_cast<float>(std::sin(2 * 3.14159265358979323846 * 200 * n / rate));
+        const auto out = render(*m.processor, tone, {512});
+        double sum = 0; std::size_t count = 0;
+        for (std::size_t n = frames / 2; n < frames; ++n) { sum += double(out[0][n]) * out[0][n]; ++count; }
+        levels.push_back(10 * std::log10(sum / count));
+    }
+    for (const auto level : levels) CHECK_NEAR(level, levels[1], .05);
+    // The same response recorded at 96 kHz (twice the taps, each half as
+    // large) plays at the same level in a 48 kHz session.
+    CabImpulse fast{96000, {std::vector<float>(192)}};
+    for (std::size_t n = 0; n < 192; ++n)
+        fast.channels[0][n] = static_cast<float>(.5 * (1 - std::cos(2 * 3.14159265358979323846 * (n + .5) / 192)));
+    auto m = makeCabModule(cabNode(), {}, resampleCabImpulse(normalizeCabImpulse(fast), 48000));
+    Signal tone(1, std::vector<float>(24000));
+    for (std::size_t n = 0; n < tone[0].size(); ++n) tone[0][n] = static_cast<float>(std::sin(2 * 3.14159265358979323846 * 200 * n / 48000.0));
+    const auto out = render(*m.processor, tone, {512});
+    double sum = 0; std::size_t count = 0;
+    for (std::size_t n = 12000; n < 24000; ++n) { sum += double(out[0][n]) * out[0][n]; ++count; }
+    CHECK_NEAR(10 * std::log10(sum / count), levels[1], .05);
+}

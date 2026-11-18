@@ -36,10 +36,12 @@ BESSEL_TEST(editor_snapshot_writes_review_images, "editor_snapshot") {
     juce::ScopedJuceInitialiser_GUI gui;
     juce::TemporaryFile ir(".wav");
     juce::MemoryOutputStream wav;
-    wav.write("RIFF", 4); wav.writeInt(40); wav.write("WAVEfmt ", 8); wav.writeInt(16);
+    wav.write("RIFF", 4); wav.writeInt(48); wav.write("WAVEfmt ", 8); wav.writeInt(16);
     wav.writeShort(3); wav.writeShort(1); wav.writeInt(48000); wav.writeInt(192000);
-    wav.writeShort(4); wav.writeShort(32); wav.write("data", 4); wav.writeInt(4);
+    wav.writeShort(4); wav.writeShort(32); wav.write("data", 4); wav.writeInt(12);
     wav.writeInt(static_cast<int>(std::bit_cast<std::uint32_t>(.5f)));
+    wav.writeInt(static_cast<int>(std::bit_cast<std::uint32_t>(0.61237244f)));
+    wav.writeInt(static_cast<int>(std::bit_cast<std::uint32_t>(-0.61237244f)));
     CHECK(ir.getFile().replaceWithData(wav.getData(), wav.getDataSize()));
     BesselProcessor p;
     BesselEditor editor(p);

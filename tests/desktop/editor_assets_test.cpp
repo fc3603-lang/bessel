@@ -28,10 +28,13 @@ struct AssetsDirectory {
     ~AssetsDirectory(){std::error_code ec;std::filesystem::remove_all(path,ec);}
 };
 void little(std::string &bytes,std::uint32_t v,unsigned n){for(unsigned i=0;i<n;++i)bytes.push_back(static_cast<char>(v>>(8*i)));}
+// Three taps of unit energy (0.5, sqrt 0.375, -sqrt 0.375): played exactly
+// as written; the first output sample and a steady level are both halved.
 std::string impulseBytes(unsigned rate=48000) {
-    std::string bytes="RIFF";little(bytes,40,4);bytes+="WAVEfmt ";little(bytes,16,4);
+    std::string bytes="RIFF";little(bytes,48,4);bytes+="WAVEfmt ";little(bytes,16,4);
     little(bytes,3,2);little(bytes,1,2);little(bytes,rate,4);little(bytes,rate*4,4);little(bytes,4,2);little(bytes,32,2);
-    bytes+="data";little(bytes,4,4);little(bytes,std::bit_cast<std::uint32_t>(.5f),4);return bytes;
+    bytes+="data";little(bytes,12,4);little(bytes,std::bit_cast<std::uint32_t>(.5f),4);
+    little(bytes,std::bit_cast<std::uint32_t>(0.61237244f),4);little(bytes,std::bit_cast<std::uint32_t>(-0.61237244f),4);return bytes;
 }
 // A mono float WAV holding exactly these samples.
 std::string makeIrOf(AssetsDirectory &d,std::string name,const std::vector<float> &samples,unsigned rate=48000) {
@@ -90,11 +93,16 @@ BESSEL_TEST(editor_assets_live_cab_migrates_gain_pending_and_bad_file_keeps_voic
     auto broken=(d.path/"broken.wav").string();{std::ofstream f(broken,std::ios::binary);f<<"not a wave file";}
     CHECK(p.requestEditorAssets("",broken));waitLoader(p);CHECK(!p.lastError().empty());audio(p,buffer);expect(buffer,.25f);
     // A response recorded at another rate is converted and keeps its level:
-    // a smooth 96 kHz bump whose samples add up to 0.5, like the 48 kHz file.
-    std::vector<float> bump(192);for(std::size_t n=0;n<bump.size();++n)bump[n]=static_cast<float>(.5/192*(1-std::cos(2*3.14159265358979323846*(static_cast<double>(n)+.5)/192)));
-    auto other=makeIrOf(d,"other-rate.wav",bump,96000);CHECK(p.requestEditorAssets("",other));waitLoader(p);CHECK(p.lastError().empty());
+    // the same smooth bump recorded at 96 kHz and at 48 kHz gives the same
+    // steady output (both are played at unit energy).
+    const auto bumpAt=[](std::size_t length){std::vector<float> b(length);for(std::size_t n=0;n<length;++n)b[n]=static_cast<float>(1.0/length*(1-std::cos(2*3.14159265358979323846*(static_cast<double>(n)+.5)/static_cast<double>(length))));return b;};
+    auto same=makeIrOf(d,"same-rate.wav",bumpAt(96),48000);CHECK(p.requestEditorAssets("",same));waitLoader(p);CHECK(p.lastError().empty());
     for(int i=0;i<4;++i)audio(p,buffer);
-    for(int n=0;n<buffer.getNumSamples();++n)CHECK_NEAR(buffer.getSample(0,n),.25f,2e-4);
+    const float steady=buffer.getSample(0,buffer.getNumSamples()-1);
+    CHECK(steady>.25f); // A smooth bump: low frequencies louder at unit energy.
+    auto other=makeIrOf(d,"other-rate.wav",bumpAt(192),96000);CHECK(p.requestEditorAssets("",other));waitLoader(p);CHECK(p.lastError().empty());
+    for(int i=0;i<4;++i)audio(p,buffer);
+    for(int n=0;n<buffer.getNumSamples();++n)CHECK_NEAR(buffer.getSample(0,n),steady,steady*2e-3f);
     CHECK(p.readEditorState().cabPath==other);
     CHECK(p.requestEditorAssets("",ir));waitLoader(p);for(int i=0;i<4;++i)audio(p,buffer);expect(buffer,.25f);
     CHECK(p.requestEditorAssets("",""));waitLoader(p);audio(p,buffer);audio(p,buffer);expect(buffer,.5f);CHECK(p.readEditorState().cabPath.empty());
@@ -130,9 +138,9 @@ BESSEL_TEST(editor_assets_keep_extra_modules_and_reject_other_host_slot,"editor_
     state=p.readEditorState();CHECK(state.nodes.size()==2 && state.nodes[1].instanceId=="h");
 }
 BESSEL_TEST(editor_assets_picker_owned_layout_adapts_but_host_restored_rig_is_explicit,"editor_assets") {
-    // 0.5 followed by silence: plays like the short file at 48 kHz, but is too
-    // long to convert to 96 kHz.
-    std::vector<float> lengthy(40000);lengthy[0]=.5f;
+    // The short file's three unit-energy taps followed by silence: plays like
+    // it at 48 kHz, but is too long to convert to 96 kHz.
+    std::vector<float> lengthy(40000);lengthy[0]=.5f;lengthy[1]=0.61237244f;lengthy[2]=-0.61237244f;
     AssetsDirectory d;auto ir=makeIrOf(d,"lengthy.wav",lengthy);BesselProcessor p;
     p.getParameters()[0]->setValue(.5625f);
     CHECK(p.requestEditorAssets("",ir));waitLoader(p);CHECK(p.lastError().empty());

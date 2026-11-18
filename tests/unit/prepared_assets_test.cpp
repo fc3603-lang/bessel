@@ -1,3 +1,4 @@
+#include <cmath>
 #include "bessel/assets/prepared_assets.hpp"
 #include "support/test_modules.hpp"
 #include <bit>
@@ -64,9 +65,11 @@ BESSEL_TEST(assets_hash_owned_factories_and_failed_recompile_preserve_engine, "a
     CHECK(compilePreset(p,{},{}));
     std::filesystem::remove(file.path);
     Engine e; e.prepare({}); CHECK(e.loadRig(p.graph,{},*prepared.value).empty());
-    checkSignal(run(e,{{1,0,0}})[0],{.5f,-.25f,0});
+    // The IR {0.5, -0.25} is played at unit energy: divided by sqrt(0.3125).
+    const float g=1/std::sqrt(.3125f);
+    checkSignal(run(e,{{1,0,0}})[0],{.5f*g,-.25f*g,0});
     auto failed=compilePreset(p,{},{}); CHECK(!failed); CHECK(!failed.diagnostics.empty()); CHECK(failed.diagnostics[0].nodeId=="cab");
-    e.reset(); checkSignal(run(e,{{1,0,0}})[0],{.5f,-.25f,0});
+    e.reset(); checkSignal(run(e,{{1,0,0}})[0],{.5f*g,-.25f*g,0});
     file.write("changed bytes"); auto mismatch=preparePresetRegistry(p); CHECK(!mismatch); CHECK(mismatch.diagnostics[0].nodeId=="cab");
     p.assets[0].sha256=sha256("changed bytes"); CHECK(!preparePresetRegistry(p));
 }

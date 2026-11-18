@@ -60,6 +60,12 @@ inline constexpr float overdriveInputDb = 20.f;
 // loud as bypassed. Worked out on the static clipping curve; of the filters
 // only the hard clipper's fixed emphasis is counted (its gain at 1 kHz).
 inline constexpr float driveReferencePeak = .05f;
+// All drive models, Input = Line: for a drive placed after an amp, where the
+// signal runs about this much above a guitar's own level. The input is
+// lowered and the output raised by it, so the drive treats the line signal
+// as it would a guitar and leaves at about line level. Input = Instrument
+// (the default) changes nothing.
+inline constexpr float driveLineDb = 20.f;
 inline constexpr double driveReferenceHz = 1000.0;
 inline constexpr std::uint32_t driveOversampling = 4;
 // modulation.chorus: the delay the LFO swings around.

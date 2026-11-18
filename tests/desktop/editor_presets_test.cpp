@@ -85,11 +85,14 @@ PresetSlotToken store(const std::filesystem::path &root, std::uint32_t slot,
 void little(std::string &bytes, std::uint32_t value, unsigned width) {
     for (unsigned n = 0; n < width; ++n) bytes.push_back(static_cast<char>(value >> (8 * n)));
 }
+// Three taps of unit energy (0.5, sqrt 0.375, -sqrt 0.375): played exactly
+// as written; the first output sample and a steady level are both halved.
 std::string halfCab(PresetDirectory &d) {
-    std::string bytes = "RIFF"; little(bytes, 40, 4); bytes += "WAVEfmt "; little(bytes, 16, 4);
+    std::string bytes = "RIFF"; little(bytes, 48, 4); bytes += "WAVEfmt "; little(bytes, 16, 4);
     little(bytes, 3, 2); little(bytes, 1, 2); little(bytes, 48000, 4); little(bytes, 192000, 4);
-    little(bytes, 4, 2); little(bytes, 32, 2); bytes += "data"; little(bytes, 4, 4);
-    little(bytes, std::bit_cast<std::uint32_t>(.5f), 4);
+    little(bytes, 4, 2); little(bytes, 32, 2); bytes += "data"; little(bytes, 12, 4);
+    little(bytes, std::bit_cast<std::uint32_t>(.5f), 4); little(bytes, std::bit_cast<std::uint32_t>(0.61237244f), 4);
+    little(bytes, std::bit_cast<std::uint32_t>(-0.61237244f), 4);
     auto path = d.path / "half.wav"; std::ofstream file(path, std::ios::binary);
     file.write(bytes.data(), static_cast<std::streamsize>(bytes.size())); CHECK(file); return path.string();
 }

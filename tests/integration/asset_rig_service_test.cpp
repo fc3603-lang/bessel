@@ -1,3 +1,4 @@
+#include <cmath>
 #include "bessel/application/rig_service.hpp"
 #include "bessel/persistence/state_codec.hpp"
 #include "support/test_modules.hpp"
@@ -43,7 +44,8 @@ void impulse(RealtimeEngine &engine) {
         engine.process({inputs, outputs, 128});
     }
     CHECK(allocationCount == 0 && deallocationCount == 0);
-    CHECK_NEAR(out[0], .5f, 1e-6); CHECK_NEAR(out[1], .25f, 1e-6);
+    // The IR {0.5, 0.25} played at unit energy: divided by sqrt(0.3125).
+    CHECK_NEAR(out[0], .5f / std::sqrt(.3125f), 1e-6); CHECK_NEAR(out[1], .25f / std::sqrt(.3125f), 1e-6);
     for (unsigned n = 2; n < out.size(); ++n) CHECK_NEAR(out[n], 0, 1e-6);
 }
 }

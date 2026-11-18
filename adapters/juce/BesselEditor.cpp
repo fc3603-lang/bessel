@@ -480,7 +480,8 @@ void BesselEditor::showPresets() {
             if (safe->state_.bankRoot != root) {
                 safe->presetNote_ = "Library changed. Open the preset list again.";
             } else if (!bank->slots[slot]) {
-                safe->showSaveAs(slot);
+                safe->chooseEmptySlot(slot);
+                return;
             } else {
                 // A refusal says why; the current sound stays.
                 std::string why;
@@ -490,8 +491,36 @@ void BesselEditor::showPresets() {
             safe->refreshFromProcessor();
         });
 }
+// An empty position: start a new blank preset there, or save the current
+// sound to it.
+void BesselEditor::chooseEmptySlot(std::uint32_t slot) {
+    const auto number = juce::String(slot + 1).paddedLeft('0', 3);
+    juce::PopupMenu menu;
+    menu.addItem(1, "New blank preset at " + number);
+    menu.addItem(2, "Save the current sound to " + number + "...");
+    menu.showMenuAsync(juce::PopupMenu::Options().withTargetComponent(&preset_),
+        [safe = juce::Component::SafePointer<BesselEditor>(this), slot, root = state_.bankRoot](int result) {
+            if (!safe || safe->closing_ || result == 0) return;
+            const auto &bank = safe->state_.bank;
+            if (safe->state_.bankRoot != root || !bank || bank->slots[slot]) {
+                safe->presetNote_ = "Library changed. Open the preset list again.";
+                safe->refreshFromProcessor();
+                return;
+            }
+            if (result == 2) { safe->showSaveAs(slot); return; }
+            std::string why;
+            if (safe->processor_.requestEditorBlankRig(&why)) {
+                safe->blankSlot_ = slot;
+                safe->blankRoot_ = root;
+                safe->presetNote_ = {};
+            } else safe->presetNote_ = "Blank preset not opened: " + juce::String(why);
+            safe->refreshFromProcessor();
+        });
+}
 void BesselEditor::savePreset() {
     const auto current = processor_.readEditorState();
+    // A blank preset opened at an empty position is saved there.
+    if (!current.activePresetSlot && blankSlot_) { showSaveAs(*blankSlot_); return; }
     if (!current.activePresetSlot) { showSaveAs(); return; }
     presetNote_ = processor_.requestEditorSavePreset(*current.activePresetSlot,
         current.activePresetName, current.activePresetToken, true)
@@ -1184,8 +1213,11 @@ void BesselEditor::refreshFromProcessor() {
     saveAs_.setEnabled(saveReady);
     save_.setTooltip(state_.bank ? "Save to the current position, or choose Save As" : "Choose a library folder first");
     saveAs_.setTooltip(state_.bank ? "Save a named preset to one of 120 positions" : "Choose a library folder first");
+    // Saved, or another library.
+    if (state_.activePresetSlot || !state_.bank || state_.bankRoot != blankRoot_) blankSlot_.reset();
     preset_.setButtonText(state_.activePresetSlot
         ? juce::String(*state_.activePresetSlot + 1).paddedLeft('0', 3) + " / " + juce::String(state_.activePresetName)
+        : blankSlot_ ? juce::String(*blankSlot_ + 1).paddedLeft('0', 3) + " / New preset (unsaved)"
         : state_.bank ? "Unsaved rig / Presets..." : "Choose preset library...");
     preset_.setTooltip("Library: " + juce::String(state_.bankRoot) + "\nPreset: " +
                       juce::String(state_.activePresetName) + "\nRig: " + juce::String(state_.rigName));

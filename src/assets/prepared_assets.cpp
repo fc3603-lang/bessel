@@ -145,7 +145,7 @@ CodecResult<ModuleRegistry> preparePresetRegistry(const RigPreset &preset) {
             const auto node = std::find_if(p.graph.nodes.begin(), p.graph.nodes.end(),
                 [&](const auto &n) { return n.instanceId == asset.nodeId; });
             if (node->typeId == "cab.ir")
-                cabs.emplace(asset.nodeId, std::make_shared<const CabImpulse>(decodeCabWav(bytes)));
+                cabs.emplace(asset.nodeId, std::make_shared<const CabImpulse>(normalizeCabImpulse(decodeCabWav(bytes))));
             else if (node->typeId == "amp.nam.lstm" || node->typeId == "amp.nam.wavenet") {
 #if BESSEL_ENABLE_NAM
                 if (node->typeId == "amp.nam.lstm")

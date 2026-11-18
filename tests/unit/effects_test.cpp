@@ -856,3 +856,29 @@ BESSEL_TEST(effects_flanger_comb_follows_the_delay_and_feedback, "effects") {
     sweep.run({{0, 0}, {0, 0}}, {set("delay", .4f), set("feedback", .95f), set("rate", 6)});
     CHECK(sweep.engine.stats().invalidEvents == invalid + 3);
 }
+
+// Drive Input: Instrument (the default) changes nothing; Line treats a signal
+// driveLineDb above a guitar's level as that guitar: the output equals the
+// Instrument output for the input lowered by driveLineDb, raised by it again.
+BESSEL_TEST(effects_drive_input_line_matches_instrument_at_guitar_level, "effects") {
+    const float g = std::pow(10.f, driveLineDb / 20.f);
+    for (const char *type : {"drive.overdrive", "drive.mid_boost", "drive.hard_clip", "drive.fuzz"}) {
+        CHECK(effectParameterChoices(type, "input").size() == 2);
+        CHECK(effectParameterChoices(type, "input")[1] == "Line");
+        const auto guitar = sine(220, 48000, 4800, .05f);
+        std::vector<float> line(guitar);
+        for (auto &x : line) x *= g;
+        Rendered plain(type), instrument(type), lined(type);
+        const auto a = plain.run({guitar});
+        const auto b = instrument.run({guitar}, {set("input", 0)});
+        // Instrument is the default; setting it explicitly changes nothing
+        // (and is exact arithmetic: the scale factors are 1).
+        for (std::size_t n = 0; n < a[0].size(); ++n) CHECK(a[0][n] == b[0][n]);
+        const auto c = lined.run({line}, {set("input", 1)});
+        for (std::size_t n = 0; n < a[0].size(); ++n) CHECK_NEAR(c[0][n], a[0][n] * g, 1e-4f * g);
+        Rendered refuse(type);
+        const auto before = refuse.engine.stats().invalidEvents;
+        refuse.run({guitar}, {set("input", .5f)}); // Only 0 or 1: not taken.
+        CHECK(refuse.engine.stats().invalidEvents == before + 1);
+    }
+}

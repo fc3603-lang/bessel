@@ -88,9 +88,11 @@ struct RoutingIr {
         const auto little = [&](std::uint32_t v, unsigned n) {
             for (unsigned i = 0; i < n; ++i) bytes.push_back(static_cast<char>(v >> (8 * i)));
         };
-        little(40, 4); bytes += "WAVEfmt "; little(16, 4); little(3, 2); little(1, 2);
+        // Three taps of unit energy (0.5, sqrt 0.375, -sqrt 0.375): played as written.
+        little(48, 4); bytes += "WAVEfmt "; little(16, 4); little(3, 2); little(1, 2);
         little(48000, 4); little(48000 * 4, 4); little(4, 2); little(32, 2);
-        bytes += "data"; little(4, 4); little(std::bit_cast<std::uint32_t>(.5f), 4);
+        bytes += "data"; little(12, 4); little(std::bit_cast<std::uint32_t>(.5f), 4);
+        little(std::bit_cast<std::uint32_t>(0.61237244f), 4); little(std::bit_cast<std::uint32_t>(-0.61237244f), 4);
         std::ofstream out(file, std::ios::binary); out.write(bytes.data(), static_cast<std::streamsize>(bytes.size()));
         CHECK(out);
     }

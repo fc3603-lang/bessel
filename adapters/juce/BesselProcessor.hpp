@@ -238,6 +238,9 @@ class BesselProcessor final : public juce::AudioProcessor {
     // A refusal sets refusal (when given) to why: busy now, or a reason that
     // lasts for this rig.
     bool requestEditorLoadPreset(std::uint32_t slot, PresetSlotToken expected, std::string *refusal = nullptr);
+    // Replaces the rig with an empty one (input level 0 dB, no modules, no
+    // Scenes), as recalling a preset would, bound to no library position.
+    bool requestEditorBlankRig(std::string *refusal = nullptr);
     CodecResult<RigPreset> snapshotEditorPresetForSave() const;
     CodecResult<EditorPresetSaveSnapshotPtr> captureEditorPresetSaveSnapshot() const;
     bool requestEditorSavePresetSnapshot(EditorPresetSaveSnapshotPtr snapshot, std::uint32_t slot,

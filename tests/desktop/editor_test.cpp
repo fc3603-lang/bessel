@@ -1,3 +1,4 @@
+#include <bit>
 #include "BesselProcessor.hpp"
 #include "support/test_modules.hpp"
 #include <memory>
@@ -235,9 +236,13 @@ BESSEL_TEST(editor_asset_buttons_read_paths_and_remove_real_cab, "editor") {
     CHECK(!assetButton(editor, "removeCab").isEnabled());
     juce::TemporaryFile ir(".wav");
     juce::MemoryOutputStream wav;
-    wav.write("RIFF", 4); wav.writeInt(38); wav.write("WAVEfmt ", 8); wav.writeInt(16);
-    wav.writeShort(1); wav.writeShort(1); wav.writeInt(48000); wav.writeInt(96000);
-    wav.writeShort(2); wav.writeShort(16); wav.write("data", 4); wav.writeInt(2); wav.writeShort(16384);
+    // Three taps of unit energy (0.5, sqrt 0.375, -sqrt 0.375): played as written;
+    // the first output sample and a steady level are both halved.
+    wav.write("RIFF", 4); wav.writeInt(48); wav.write("WAVEfmt ", 8); wav.writeInt(16);
+    wav.writeShort(3); wav.writeShort(1); wav.writeInt(48000); wav.writeInt(192000);
+    wav.writeShort(4); wav.writeShort(32); wav.write("data", 4); wav.writeInt(12);
+    for (const float tap : {.5f, 0.61237244f, -0.61237244f})
+        wav.writeInt(static_cast<int>(std::bit_cast<std::uint32_t>(tap)));
     CHECK(ir.getFile().replaceWithData(wav.getData(), wav.getDataSize()));
     CHECK(processor.requestEditorAssets({}, ir.getFile().getFullPathName().toStdString()));
     finishAssetLoad(processor);
@@ -320,9 +325,13 @@ struct InspectorCab {
     juce::TemporaryFile file{".wav"};
     InspectorCab() {
         juce::MemoryOutputStream wav;
-        wav.write("RIFF", 4); wav.writeInt(38); wav.write("WAVEfmt ", 8); wav.writeInt(16);
-        wav.writeShort(1); wav.writeShort(1); wav.writeInt(48000); wav.writeInt(96000);
-        wav.writeShort(2); wav.writeShort(16); wav.write("data", 4); wav.writeInt(2); wav.writeShort(16384);
+        // Three taps of unit energy (0.5, sqrt 0.375, -sqrt 0.375): played as written;
+        // the first output sample and a steady level are both halved.
+        wav.write("RIFF", 4); wav.writeInt(48); wav.write("WAVEfmt ", 8); wav.writeInt(16);
+        wav.writeShort(3); wav.writeShort(1); wav.writeInt(48000); wav.writeInt(192000);
+        wav.writeShort(4); wav.writeShort(32); wav.write("data", 4); wav.writeInt(12);
+        for (const float tap : {.5f, 0.61237244f, -0.61237244f})
+            wav.writeInt(static_cast<int>(std::bit_cast<std::uint32_t>(tap)));
         CHECK(file.getFile().replaceWithData(wav.getData(), wav.getDataSize()));
     }
     std::string path() const { return file.getFile().getFullPathName().toStdString(); }
