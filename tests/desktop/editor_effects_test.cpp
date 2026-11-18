@@ -104,10 +104,13 @@ std::vector<float> impulse(BesselProcessor &p, unsigned blocks = 2) {
     }
     return out;
 }
+// Feedback and mix as fractions; the delay takes percent. The repeat high cut is
+// set off so echoes are exact copies.
 void setDelay(BesselProcessor &p, float ms, float feedback, float mix) {
     CHECK(p.requestEditorParameter("delay", "time", ms));
-    CHECK(p.requestEditorParameter("delay", "feedback", feedback));
-    CHECK(p.requestEditorParameter("delay", "mix", mix));
+    CHECK(p.requestEditorParameter("delay", "feedback", feedback * 100));
+    CHECK(p.requestEditorParameter("delay", "mix", mix * 100));
+    CHECK(p.requestEditorParameter("delay", "high_cut", 20000));
 }
 struct EffectsBank {
     std::filesystem::path root;
@@ -148,29 +151,30 @@ BESSEL_TEST(editor_effects_insert_and_parameters_while_unprepared_reach_audio, "
     CHECK(shownNode(shown, "delay").slot == 12 && shownNode(shown, "g").slot == -1); // Level: no cell.
     CHECK(shownNode(shown, "g").parameters.empty()); // Host Slot 001 owns it.
     const auto &delay = shownNode(shown, "delay");
-    CHECK(delay.typeId == "delay.digital" && delay.parameters.size() == 5);
-    CHECK(delay.parameters[0].id == "time" && delay.parameters[0].unit == "ms");
-    CHECK(delay.parameters[0].value == 350 && delay.parameters[0].maximum == 2000);
-    CHECK(delay.parameters[3].id == "sync" && delay.parameters[3].choices.size() == 6);
-    CHECK(delay.parameters[4].id == "bypass" && delay.parameters[4].discrete && delay.parameters[4].choices.empty());
+    CHECK(delay.typeId == "delay.digital" && delay.parameters.size() == 7);
+    CHECK(delay.parameters[0].id == "mode" && delay.parameters[0].choices.size() == 2);
+    CHECK(delay.parameters[1].id == "time" && delay.parameters[1].unit == "ms");
+    CHECK(delay.parameters[1].value == 375 && delay.parameters[1].maximum == 4000);
+    CHECK(delay.parameters[2].id == "division" && delay.parameters[2].choices.size() == 6);
+    CHECK(delay.parameters[6].id == "bypass" && delay.parameters[6].discrete && delay.parameters[6].choices.empty());
     CHECK(!insert(p, "delay.digital", "missing"));
     CHECK(!insert(p, "reverb.none", "g"));
     CHECK(!insert(p, "delay.digital", "g", -1, "delay")); // No such connection.
     CHECK(!insert(p, "amp", "g"));                          // Needs a file.
-    CHECK(!p.requestEditorParameter("delay", "time", 2001));
+    CHECK(!p.requestEditorParameter("delay", "time", 4001));
     CHECK(!p.requestEditorParameter("delay", "bypass", .5f));
     CHECK(!p.requestEditorParameter("delay", "depth", 1));
     CHECK(!p.requestEditorParameter("missing", "time", 10));
     CHECK(!p.requestEditorParameter("g", "gain", 2));
     setDelay(p, 1, .5f, .25f); // 48 frames at 48 kHz.
     CHECK(p.requestEditorParameter("gate", "bypass", 1)); // Keep the impulse audible.
-    CHECK(shownValue(p, "delay", "time") == 1 && shownValue(p, "delay", "mix") == .25f);
+    CHECK(shownValue(p, "delay", "time") == 1 && shownValue(p, "delay", "mix") == 25);
     p.prepareToPlay(48000, 128); CHECK(p.lastError().empty());
     const auto out = impulse(p);
     CHECK_NEAR(out[0], 1, 1e-6); CHECK_NEAR(out[48], .25f, 1e-6);
     CHECK_NEAR(out[96], .125f, 1e-6); CHECK_NEAR(out[144], .0625f, 1e-6);
     CHECK_NEAR(out[47], 0, 1e-7); CHECK_NEAR(out[49], 0, 1e-7);
-    CHECK(shownValue(p, "delay", "mix") == .25f && shownValue(p, "gate", "bypass") == 1);
+    CHECK(shownValue(p, "delay", "mix") == 25 && shownValue(p, "gate", "bypass") == 1);
 }
 
 // Prepared edits are manual controls: applied by audio, visible in the readback,
@@ -182,18 +186,18 @@ BESSEL_TEST(editor_effects_prepared_parameters_apply_persist_and_coalesce, "edit
     p.prepareToPlay(48000, 128); CHECK(p.lastError().empty());
     CHECK_NEAR(impulse(p)[48], 1, 1e-6);
     const auto generation = p.readAppliedState()->applied.generation;
-    CHECK(p.requestEditorParameter("delay", "mix", .5f));
+    CHECK(p.requestEditorParameter("delay", "mix", 50));
     CHECK_NEAR(impulse(p)[48], .5f, 1e-6);
-    CHECK(shownValue(p, "delay", "mix") == .5f);
+    CHECK(shownValue(p, "delay", "mix") == 50);
     CHECK(p.readAppliedState()->applied.generation == generation); // No graph rebuild.
     CHECK(p.requestEditorParameter("delay", "time", 2)); // Crossfades to 96 frames.
     impulse(p); // Let the 1024-frame tap crossfade finish before measuring.
     const auto moved = impulse(p, 2);
     CHECK_NEAR(moved[96], .5f, 1e-6); CHECK_NEAR(moved[48], 0, 1e-6);
     // Far more requests than the control queue holds: the last one must win.
-    for (int i = 1; i <= 300; ++i) CHECK(p.requestEditorParameter("delay", "mix", i / 400.f));
+    for (int i = 1; i <= 300; ++i) CHECK(p.requestEditorParameter("delay", "mix", i / 4.f));
     for (int round = 0; round < 8; ++round) { impulse(p, 1); p.readEditorState(); }
-    CHECK_NEAR(shownValue(p, "delay", "mix"), .75f, 1e-7);
+    CHECK_NEAR(shownValue(p, "delay", "mix"), 75, 1e-7);
     CHECK_NEAR(impulse(p)[96], .75f, 1e-6);
     // Host Gain and module parameters do not disturb each other.
     p.getParameters()[0]->setValue(.5625f);
@@ -204,20 +208,20 @@ BESSEL_TEST(editor_effects_prepared_parameters_apply_persist_and_coalesce, "edit
     CHECK(p.requestEditorGraphEdit({Kind::place, "delay", {}, 20, {}, {}}, *token)); waitEffects(p);
     CHECK_NEAR(impulse(p)[96], 1.5f, 1e-5);
     CHECK(shownNode(p.readEditorState(), "delay").slot == 20);
-    CHECK_NEAR(shownValue(p, "delay", "mix"), .75f, 1e-7);
+    CHECK_NEAR(shownValue(p, "delay", "mix"), 75, 1e-7);
     CHECK(shownValue(p, "delay", "time") == 2);
     // Project state from the running instance restores the same sound elsewhere.
     juce::MemoryBlock project; p.getStateInformation(project);
     BesselProcessor restored;
     restored.setStateInformation(project.getData(), static_cast<int>(project.getSize()));
     CHECK(restored.lastError().empty());
-    CHECK_NEAR(shownValue(restored, "delay", "mix"), .75f, 1e-7);
+    CHECK_NEAR(shownValue(restored, "delay", "mix"), 75, 1e-7);
     restored.prepareToPlay(48000, 128); CHECK(restored.lastError().empty());
     const auto again = impulse(restored);
     CHECK_NEAR(again[0], 2, 1e-5); CHECK_NEAR(again[96], 1.5f, 1e-5);
     // Editing the restored project before it runs keeps everything else.
     restored.releaseResources();
-    CHECK(restored.requestEditorParameter("delay", "mix", .25f));
+    CHECK(restored.requestEditorParameter("delay", "mix", 25));
     CHECK(shownValue(restored, "delay", "time") == 2);
     restored.prepareToPlay(48000, 128); CHECK(restored.lastError().empty());
     const auto edited = impulse(restored);
@@ -243,7 +247,7 @@ BESSEL_TEST(editor_effects_remove_and_bank_roundtrip_keep_modules_and_values, "e
     CHECK(recalled.requestEditorLoadPreset(3, saved.value->token)); waitEffects(recalled);
     const auto shown = recalled.readEditorState();
     CHECK(shown.nodes.size() == 3 && shown.nodes[1].instanceId == "delay" && shown.nodes[2].instanceId == "gain");
-    CHECK(shownValue(recalled, "gain", "gain") == 3 && shownValue(recalled, "delay", "mix") == .5f);
+    CHECK(shownValue(recalled, "gain", "gain") == 3 && shownValue(recalled, "delay", "mix") == 50);
     recalled.prepareToPlay(48000, 128); CHECK(recalled.lastError().empty());
     const auto out = impulse(recalled);
     CHECK_NEAR(out[0], 3, 1e-5); CHECK_NEAR(out[48], 1.5f, 1e-5);
@@ -290,15 +294,15 @@ BESSEL_TEST(editor_effects_add_module_knobs_bypass_and_remove_controls, "editor_
     auto *remove = dynamic_cast<juce::Button *>(find("removeModule"));
     CHECK(time && mix && bypass && remove);
     CHECK(time->isVisible() && mix->isVisible() && bypass->isVisible() && remove->isVisible());
-    CHECK(time->getMinimum() == 1 && time->getMaximum() == 2000 && time->getValue() == 350);
-    CHECK(time->getTextFromValue(350).contains("ms"));
+    CHECK(time->getMinimum() == 1 && time->getMaximum() == 4000 && time->getValue() == 375);
+    CHECK(time->getTextFromValue(375).contains("ms"));
     CHECK(!find("gain")->isVisible() && !find("gainState")->isVisible());
     for (auto *control : std::initializer_list<juce::Component *>{time, mix, bypass, remove})
         CHECK(editor.getLocalBounds().contains(control->getBounds()));
     CHECK(!time->getBounds().intersects(mix->getBounds()));
-    mix->setValue(.8, juce::sendNotificationSync);
+    mix->setValue(80, juce::sendNotificationSync);
     time->setValue(1, juce::sendNotificationSync);
-    CHECK_NEAR(shownValue(p, "delay", "mix"), .8f, 1e-6);
+    CHECK_NEAR(shownValue(p, "delay", "mix"), 80, 1e-6);
     CHECK(shownValue(p, "delay", "time") == 1);
     bypass->setToggleState(true, juce::sendNotificationSync);
     CHECK(shownValue(p, "delay", "bypass") == 1);
@@ -306,7 +310,7 @@ BESSEL_TEST(editor_effects_add_module_knobs_bypass_and_remove_controls, "editor_
     dynamic_cast<juce::Button *>(find("module:eq"))->onClick();
     CHECK(find("param:mid_freq") && !find("param:time"));
     CHECK(dynamic_cast<juce::Slider *>(find("param:mid"))->getValue() == 0);
-    CHECK_NEAR(shownValue(p, "delay", "mix"), .8f, 1e-6);
+    CHECK_NEAR(shownValue(p, "delay", "mix"), 80, 1e-6);
     CHECK(shownValue(p, "eq", "mid") == 0 && shownValue(p, "eq", "mid_freq") == 800);
     CHECK(!bypass->getToggleState());
     // The values set through the controls are what the audio renders.
@@ -319,11 +323,11 @@ BESSEL_TEST(editor_effects_add_module_knobs_bypass_and_remove_controls, "editor_
     const auto out = impulse(p);
     CHECK_NEAR(out[0], 1, 1e-6); CHECK_NEAR(out[48], .8f, 1e-6);
     editor.refreshFromProcessor();
-    CHECK_NEAR(mix->getValue(), .8, 1e-6);
-    mix->setValue(.25, juce::sendNotificationSync);
+    CHECK_NEAR(mix->getValue(), 80, 1e-6);
+    mix->setValue(25, juce::sendNotificationSync);
     CHECK_NEAR(impulse(p)[48], .25f, 1e-6);
     editor.refreshFromProcessor();
-    CHECK_NEAR(mix->getValue(), .25, 1e-6);
+    CHECK_NEAR(mix->getValue(), 25, 1e-6);
     // The automation button assigns a host slot; the knob then moves the host
     // parameter, and a host move shows on the knob.
     auto *automate = dynamic_cast<juce::Button *>(find("auto:mix"));
@@ -333,17 +337,17 @@ BESSEL_TEST(editor_effects_add_module_knobs_bypass_and_remove_controls, "editor_
     impulse(p, 1); editor.refreshFromProcessor();
     CHECK(automate->getToggleState() && automate->getButtonText() == "A2");
     CHECK(dynamic_cast<juce::Button *>(find("auto:time"))->getButtonText() == "A");
-    mix->setValue(.5, juce::sendNotificationSync);
+    mix->setValue(50, juce::sendNotificationSync);
     CHECK_NEAR(p.getParameters()[1]->getValue(), .5f, 1e-6);
     CHECK_NEAR(impulse(p)[48], .5f, 1e-6);
     p.getParameters()[1]->setValue(.75f);
     impulse(p, 1); editor.refreshFromProcessor();
-    CHECK_NEAR(mix->getValue(), .75, 1e-6);
+    CHECK_NEAR(mix->getValue(), 75, 1e-6);
     automate->onClick();
     impulse(p, 1); editor.refreshFromProcessor();
     CHECK(!automate->getToggleState() && automate->getButtonText() == "A");
-    CHECK_NEAR(mix->getValue(), .75, 1e-6);
-    mix->setValue(.25, juce::sendNotificationSync);
+    CHECK_NEAR(mix->getValue(), 75, 1e-6);
+    mix->setValue(25, juce::sendNotificationSync);
     CHECK_NEAR(impulse(p)[48], .25f, 1e-6);
     remove->onClick(); waitEffects(p);
     impulse(p, 1); editor.refreshFromProcessor();
@@ -385,9 +389,9 @@ BESSEL_TEST(editor_effects_full_chain_neutral_settings_and_project_roundtrip, "e
     CHECK(p.requestEditorParameter("comp", "ratio", 8));
     CHECK(p.requestEditorParameter("comp", "threshold", -30));
     CHECK(p.requestEditorParameter("drive", "bypass", 0));
-    CHECK(p.requestEditorParameter("chorus", "mix", .5f));
+    CHECK(p.requestEditorParameter("chorus", "mix", 50));
     CHECK(p.requestEditorParameter("delay", "time", 1));
-    CHECK(p.requestEditorParameter("delay", "mix", .4f));
+    CHECK(p.requestEditorParameter("delay", "mix", 40));
     CHECK(p.requestEditorParameter("reverb", "predelay", 0));
     CHECK(p.requestEditorParameter("reverb", "mix", .6f));
     juce::AudioBuffer<float> audio(2, 128); juce::MidiBuffer midi;
@@ -448,9 +452,9 @@ BESSEL_TEST(editor_automation_assign_drive_edit_and_release_keep_the_sound, "edi
     // The host drives the parameter.
     p.getParameters()[1]->setValue(.75f);
     CHECK_NEAR(impulse(p)[96], .75f, 1e-5);
-    CHECK_NEAR(shownValue(p, "delay", "mix"), .75f, 1e-6);
+    CHECK_NEAR(shownValue(p, "delay", "mix"), 75, 1e-6);
     // An editor edit of an automated parameter is a host parameter write.
-    CHECK(p.requestEditorParameter("delay", "mix", .5f));
+    CHECK(p.requestEditorParameter("delay", "mix", 50));
     CHECK_NEAR(p.getParameters()[1]->getValue(), .5f, 1e-6);
     CHECK_NEAR(impulse(p)[96], .5f, 1e-5);
     p.editorParameterGesture("delay", "mix", true);
@@ -463,7 +467,7 @@ BESSEL_TEST(editor_automation_assign_drive_edit_and_release_keep_the_sound, "edi
     restored.setStateInformation(project.getData(), static_cast<int>(project.getSize()));
     CHECK(restored.lastError().empty());
     CHECK(shownSlot(restored, "delay", "mix") == 1);
-    CHECK_NEAR(shownValue(restored, "delay", "mix"), .5f, 1e-6);
+    CHECK_NEAR(shownValue(restored, "delay", "mix"), 50, 1e-6);
     restored.prepareToPlay(48000, 128); CHECK(restored.lastError().empty());
     CHECK_NEAR(impulse(restored)[96], .5f, 1e-5);
     restored.getParameters()[1]->setValue(1);
@@ -472,10 +476,10 @@ BESSEL_TEST(editor_automation_assign_drive_edit_and_release_keep_the_sound, "edi
     CHECK(p.requestEditorAutomation("delay", "mix", false));
     CHECK_NEAR(impulse(p)[96], .5f, 1e-5);
     CHECK(shownSlot(p, "delay", "mix") == -1 && shownSlot(p, "delay", "feedback") == 2);
-    CHECK_NEAR(shownValue(p, "delay", "mix"), .5f, 1e-6);
+    CHECK_NEAR(shownValue(p, "delay", "mix"), 50, 1e-6);
     p.getParameters()[1]->setValue(.9f);
     CHECK_NEAR(impulse(p)[96], .5f, 1e-5);
-    CHECK(p.requestEditorParameter("delay", "mix", .1f));
+    CHECK(p.requestEditorParameter("delay", "mix", 10));
     CHECK_NEAR(impulse(p)[96], .1f, 1e-5);
     CHECK(p.requestEditorAutomation("delay", "time", true));
     settle(p);
@@ -484,9 +488,9 @@ BESSEL_TEST(editor_automation_assign_drive_edit_and_release_keep_the_sound, "edi
     // Until an audio block has taken the new mapping, an edit is refused
     // rather than lost on the wrong side of it; afterwards it works.
     CHECK(p.requestEditorAutomation("delay", "mix", true));
-    CHECK(!p.requestEditorParameter("delay", "mix", .6f));
+    CHECK(!p.requestEditorParameter("delay", "mix", 60));
     settle(p);
-    CHECK(p.requestEditorParameter("delay", "mix", .6f));
+    CHECK(p.requestEditorParameter("delay", "mix", 60));
     CHECK_NEAR(impulse(p)[96], .6f, 1e-5);
     CHECK(shownSlot(p, "delay", "mix") == 3);
 }
@@ -606,11 +610,11 @@ BESSEL_TEST(editor_edits_apply_while_the_host_sends_no_audio, "editor_effects") 
         CHECK(shown.nodes.size() == 3 && shown.editToken.has_value());
         CHECK(p.requestEditorParameter("delay", "time", 2));
         CHECK(p.requestEditorParameter("delay", "feedback", 0));
-        CHECK(p.requestEditorParameter("delay", "mix", .25f));
+        CHECK(p.requestEditorParameter("delay", "mix", 25));
         CHECK(p.requestEditorAutomation("delay", "mix", true));
         (void)p.readEditorState(); (void)p.readEditorState();
         CHECK(shownSlot(p, "delay", "mix") == 1);
-        CHECK(p.requestEditorParameter("delay", "mix", .5f)); // Accepted: the mapping is applied.
+        CHECK(p.requestEditorParameter("delay", "mix", 50)); // Accepted: the mapping is applied.
         (void)p.readEditorState(); (void)p.readEditorState();
         CHECK(p.requestEditorUndo(false, *p.readEditorState().editToken));
         for (int n = 0; n < 400; ++n) {
@@ -631,8 +635,8 @@ BESSEL_TEST(editor_edits_apply_while_the_host_sends_no_audio, "editor_effects") 
 }
 
 // Delay tempo sync end to end: the host's tempo reaches the module through
-// processBlock, the choice is a stepped knob that names its positions, the
-// host sees those names, and a project saved before "sync" existed reopens.
+// processBlock, Mode and Division are stepped knobs that name their positions,
+// the host sees those names, and a Free project reopens on its own time.
 // Frames by hand at 48 kHz: 1/8 at 120 BPM = 12000, at 150 BPM = 9600.
 namespace {
 struct Tempo final : juce::AudioPlayHead {
@@ -664,12 +668,15 @@ BESSEL_TEST(editor_delay_sync_follows_host_tempo_with_a_named_choice_knob, "edit
     impulse(p); setDelay(p, 10, 0, .5f); impulse(p);
     CHECK(firstEcho(p, 2000) == 480);
     juce::MemoryBlock unsynced; p.getStateInformation(unsynced);
-    CHECK(!p.requestEditorParameter("delay", "sync", 6) && !p.requestEditorParameter("delay", "sync", 1.5f));
-    CHECK(p.requestEditorParameter("delay", "sync", 3)); impulse(p);
+    CHECK(!p.requestEditorParameter("delay", "division", 6) && !p.requestEditorParameter("delay", "division", 1.5f));
+    CHECK(!p.requestEditorParameter("delay", "mode", 2));
+    CHECK(p.requestEditorParameter("delay", "division", 1)); impulse(p);
+    CHECK(firstEcho(p, 2000) == 480); // Still Free: the division waits for Sync.
+    CHECK(p.requestEditorParameter("delay", "mode", 1)); impulse(p);
     CHECK(firstEcho(p, 20000) == 12000);
     tempo.bpm = 150;
     CHECK(firstEcho(p, 20000) == 9600);
-    // The knob: stepped, named.
+    // The knobs: stepped, named.
     const auto find = [&](const juce::String &id) -> juce::Component * {
         for (auto *child : editor.getChildren()) if (child->getComponentID() == id) return child;
         return nullptr;
@@ -678,43 +685,35 @@ BESSEL_TEST(editor_delay_sync_follows_host_tempo_with_a_named_choice_knob, "edit
     auto *module = dynamic_cast<juce::Button *>(find("module:delay"));
     CHECK(module != nullptr);
     module->onClick(); editor.refreshFromProcessor();
-    auto *knob = dynamic_cast<juce::Slider *>(find("param:sync"));
+    auto *mode = dynamic_cast<juce::Slider *>(find("param:mode"));
+    CHECK(mode && mode->getTextFromValue(0) == "Free" && mode->getTextFromValue(1) == "Sync");
+    auto *knob = dynamic_cast<juce::Slider *>(find("param:division"));
     CHECK(knob && knob->isVisible() && knob->getInterval() == 1 && knob->getMaximum() == 5);
-    CHECK(knob->getValue() == 3 && knob->getTextFromValue(3) == "1/8" && knob->getTextFromValue(0) == "Off");
+    CHECK(knob->getValue() == 1 && knob->getTextFromValue(1) == "1/8" && knob->getTextFromValue(0) == "1/16");
     CHECK(knob->getValueFromText("1/8 dotted") == 2);
-    knob->setValue(1, juce::sendNotificationSync); impulse(p);
-    CHECK(shownValue(p, "delay", "sync") == 1);
+    knob->setValue(3, juce::sendNotificationSync); impulse(p);
+    CHECK(shownValue(p, "delay", "division") == 3);
     CHECK(firstEcho(p, 30000) == 19200); // 1/4 at 150 BPM.
     // Automated: the host parameter names the positions and steps between them.
-    CHECK(p.requestEditorAutomation("delay", "sync", true)); settle(p);
+    CHECK(p.requestEditorAutomation("delay", "division", true)); settle(p);
     auto *host = p.getParameters()[1];
-    CHECK(host->getName(64) == "Digital Delay Sync");
-    CHECK(host->getText(host->getValue(), 64) == "1/4" && host->getText(0, 64) == "Off" && host->getText(1, 64) == "1/16");
-    CHECK_NEAR(host->getValueForText("1/8 triplet"), .8f, 1e-6);
-    host->setValue(.6f); settle(p);                 // 3 of 5: 1/8.
-    CHECK(shownValue(p, "delay", "sync") == 3);
+    CHECK(host->getName(64) == "Digital Delay Division");
+    CHECK(host->getText(host->getValue(), 64) == "1/4" && host->getText(0, 64) == "1/16" &&
+          host->getText(1, 64) == "1/8 triplet");
+    CHECK_NEAR(host->getValueForText("1/2"), .8f, 1e-6);
+    host->setValue(.2f); settle(p);                 // 1 of 5: 1/8.
+    CHECK(shownValue(p, "delay", "division") == 1);
     CHECK(firstEcho(p, 20000) == 9600);
-    // Saved and reopened with the choice; and a project from before the
-    // parameter existed opens with sync off and its own time.
+    // Saved and reopened with the choice; the Free project keeps its own time.
     juce::MemoryBlock synced; p.getStateInformation(synced);
     BesselProcessor again; Tempo slow; slow.bpm = 120; again.setPlayHead(&slow);
     again.setStateInformation(synced.getData(), static_cast<int>(synced.getSize()));
     again.prepareToPlay(48000, 128); CHECK(again.lastError().empty()); impulse(again);
-    CHECK(shownValue(again, "delay", "sync") == 3 && firstEcho(again, 20000) == 12000);
-    auto state = decodeHostState({static_cast<const char *>(unsynced.getData()), unsynced.getSize()});
-    CHECK(state);
-    auto &daw = std::get<DawState>(state.value->core);
-    const auto sync = [](const auto &value) { return value.address.parameterId == "sync"; };
-    CHECK(std::erase_if(daw.applied.state.parameters, sync) == 1);
-    std::erase_if(daw.applied.document.baseValues, sync);
-    std::erase_if(daw.committed.controls.baseValues, sync);
-    const auto older = encodeHostState(*state.value);
-    CHECK(older);
+    CHECK(shownValue(again, "delay", "division") == 1 && firstEcho(again, 20000) == 12000);
     BesselProcessor old; old.setPlayHead(&slow);
-    old.setStateInformation(older.value->data(), static_cast<int>(older.value->size()));
+    old.setStateInformation(unsynced.getData(), static_cast<int>(unsynced.getSize()));
     old.prepareToPlay(48000, 128); CHECK(old.lastError().empty()); impulse(old);
-    CHECK(old.readEditorState().nodes.size() == 2 && shownValue(old, "delay", "sync") == 0);
-    CHECK(firstEcho(old, 2000) == 480);
+    CHECK(shownValue(old, "delay", "mode") == 0 && firstEcho(old, 2000) == 480);
     old.releaseResources(); again.releaseResources(); p.releaseResources();
 }
 
@@ -745,17 +744,17 @@ BESSEL_TEST(editor_scenes_keep_their_own_switches_and_knobs, "editor_effects") {
     CHECK(shown.scenesEnabled && shown.scene == 1 && shown.supportedGain);
     CHECK_NEAR(echo(p), .25f, 1e-5);
     // An edit belongs to the Scene it is made in: a knob and a switch.
-    CHECK(p.requestEditorParameter("delay", "mix", .75f));
+    CHECK(p.requestEditorParameter("delay", "mix", 75));
     CHECK_NEAR(echo(p), .75f, 1e-5);
     CHECK(scene(p, 0));
     CHECK(p.readEditorState().scene == 0);
     CHECK_NEAR(echo(p), .25f, 1e-5);
-    CHECK_NEAR(shownValue(p, "delay", "mix"), .25f, 1e-6);
+    CHECK_NEAR(shownValue(p, "delay", "mix"), 25, 1e-6);
     CHECK(p.requestEditorParameter("delay", "bypass", 1));
     CHECK_NEAR(echo(p), 0, 1e-5);
     CHECK(scene(p, 1));
     CHECK_NEAR(echo(p), .75f, 1e-5);
-    CHECK(shownValue(p, "delay", "bypass") == 0 && shownValue(p, "delay", "mix") == .75f);
+    CHECK(shownValue(p, "delay", "bypass") == 0 && shownValue(p, "delay", "mix") == 75);
     CHECK(scene(p, 2));                                   // Untouched copy of the start.
     CHECK_NEAR(echo(p), .25f, 1e-5);
     // Selecting a Scene does not rebuild the rig.
@@ -818,13 +817,13 @@ BESSEL_TEST(editor_scenes_keep_their_own_switches_and_knobs, "editor_effects") {
     cold.setStateInformation(project.getData(), static_cast<int>(project.getSize()));
     CHECK(cold.lastError().empty());
     shown = cold.readEditorState();
-    CHECK(shown.scenesEnabled && shown.scene == 1 && shownValue(cold, "delay", "mix") == .5f);
+    CHECK(shown.scenesEnabled && shown.scene == 1 && shownValue(cold, "delay", "mix") == 50);
     CHECK(cold.requestEditorScene(0, *shown.editToken));
     CHECK(cold.readEditorState().scene == 0 && shownValue(cold, "delay", "bypass") == 1);
     CHECK(cold.requestEditorParameter("delay", "bypass", 0));
     CHECK(cold.requestEditorScene(2, *cold.readEditorState().editToken));
-    CHECK(shownValue(cold, "delay", "mix") == .25f && shownValue(cold, "delay", "bypass") == 0);
-    CHECK(cold.requestEditorParameter("delay", "mix", .125f));
+    CHECK(shownValue(cold, "delay", "mix") == 25 && shownValue(cold, "delay", "bypass") == 0);
+    CHECK(cold.requestEditorParameter("delay", "mix", 12.5));
     cold.prepareToPlay(48000, 128); CHECK(cold.lastError().empty());
     CHECK(cold.readEditorState().scene == 2);
     CHECK_NEAR(echo(cold), .125f, 1e-5);
@@ -889,17 +888,17 @@ BESSEL_TEST(editor_scene_buttons_select_and_knobs_follow, "editor_effects") {
     CHECK(find("scene5") == nullptr && lit() == 1);
     dynamic_cast<juce::Button *>(find("module:delay"))->onClick(); editor.refreshFromProcessor();
     auto *mix = dynamic_cast<juce::Slider *>(find("param:mix"));
-    CHECK(mix && mix->getValue() == .3f);
+    CHECK(mix && mix->getValue() == 20);
     button(3)->onClick(); step();
     CHECK(lit() == 3 && p.readEditorState().scenesEnabled);
     mix = dynamic_cast<juce::Slider *>(find("param:mix"));
-    mix->setValue(.8, juce::sendNotificationSync); step();
+    mix->setValue(80, juce::sendNotificationSync); step();
     button(1)->onClick(); step();
     CHECK(lit() == 1);
-    CHECK_NEAR(dynamic_cast<juce::Slider *>(find("param:mix"))->getValue(), .3, 1e-6);
+    CHECK_NEAR(dynamic_cast<juce::Slider *>(find("param:mix"))->getValue(), 20, 1e-6);
     button(3)->onClick(); step();
     CHECK(lit() == 3);
-    CHECK_NEAR(dynamic_cast<juce::Slider *>(find("param:mix"))->getValue(), .8, 1e-6);
+    CHECK_NEAR(dynamic_cast<juce::Slider *>(find("param:mix"))->getValue(), 80, 1e-6);
     CHECK(find("module:delay") && find("module:delay")->isVisible());
     p.releaseResources();
 }
@@ -1367,7 +1366,7 @@ BESSEL_TEST(editor_automation_unprepared_remove_and_bank_roundtrip, "editor_effe
     CHECK_NEAR(p.getParameters()[1]->getValue(), .25f, 1e-6);
     CHECK_NEAR(p.getParameters()[2]->getValue(), .5f, 1e-6);    // 0 dB in -15..15.
     p.getParameters()[1]->setValue(.8f);
-    CHECK_NEAR(shownValue(p, "delay", "mix"), .8f, 1e-6);
+    CHECK_NEAR(shownValue(p, "delay", "mix"), 80, 1e-6);
     CHECK(p.requestEditorAutomation("eq", "mid", false));
     CHECK(shownSlot(p, "eq", "mid") == -1 && shownValue(p, "eq", "mid") == 0);
     CHECK(p.requestEditorAutomation("eq", "low", true));
@@ -1392,7 +1391,7 @@ BESSEL_TEST(editor_automation_unprepared_remove_and_bank_roundtrip, "editor_effe
     CHECK(recalled.requestEditorBank((bank.root / "library").string())); waitEffects(recalled);
     CHECK(recalled.requestEditorLoadPreset(5, saved.value->token)); waitEffects(recalled);
     CHECK(shownSlot(recalled, "delay", "mix") == 1 && shownSlot(recalled, "delay", "feedback") == 2);
-    CHECK_NEAR(shownValue(recalled, "delay", "mix"), .8f, 1e-6);
+    CHECK_NEAR(shownValue(recalled, "delay", "mix"), 80, 1e-6);
     recalled.prepareToPlay(48000, 128); CHECK(recalled.lastError().empty());
     CHECK_NEAR(impulse(recalled)[96], .8f, 1e-5);
     recalled.getParameters()[1]->setValue(.3f);

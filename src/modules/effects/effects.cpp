@@ -187,9 +187,14 @@ class ThreeBandEq final : public Effect {
     Biquad lowBand_, midBand_, highBand_;
 };
 
+float onePole(double hz, double rate) noexcept;
+
 // ---------------------------------------------------------------- delay.digital
-// out = in + mix * delayed; the line stores in + feedback * delayed. A time
-// change crossfades from the old tap to the new one instead of sliding pitch.
+// out = in + mix * delayed; the line stores in + feedback * filtered delayed,
+// where the repeats pass a one-pole low-pass at "high_cut" (off at its top,
+// 20 kHz), so each repeat is darker than the last. Mix and feedback are in
+// percent. A time change crossfades from the old tap to the new one instead
+// of sliding pitch.
 std::uint32_t delayLineFrames(const ProcessSpec &spec) {
     return static_cast<std::uint32_t>(std::ceil(delayMaximumMs * spec.sampleRate / 1000.0)) + 1;
 }
@@ -198,14 +203,15 @@ class DigitalDelay final : public Effect {
     DigitalDelay(const NodeSpec &node, const ProcessSpec &spec)
         : Effect(node, spec), rate_(spec.sampleRate), length_(delayLineFrames(spec)),
           line_(static_cast<std::size_t>(node.channels) * length_) {
-        feedback_.snap(.35f); mix_.snap(.3f);
-        tap_ = pending_ = framesFor(350);
+        feedback_.snap(.3f); mix_.snap(.2f);
+        setHighCut(6000);
+        tap_ = pending_ = framesFor(375);
     }
 
     void setTempo(double beatsPerMinute) noexcept override {
         if (!(beatsPerMinute > 0) || beatsPerMinute == tempo_) return;
         tempo_ = beatsPerMinute;
-        if (sync_) retarget();
+        if (synced_) retarget();
     }
 
   private:
@@ -213,6 +219,7 @@ class DigitalDelay final : public Effect {
         const auto frames = static_cast<std::uint32_t>(std::lround(ms * rate_ / 1000.0));
         return std::clamp<std::uint32_t>(frames, 1, length_ - 1);
     }
+    void setHighCut(float hz) noexcept { cut_ = hz >= delayHighCutOffHz ? 1.f : onePole(hz, rate_); }
     float read(std::size_t channel, std::uint32_t delay) const noexcept {
         return line_[channel * length_ + (cursor_ + length_ - delay) % length_];
     }
@@ -226,7 +233,9 @@ class DigitalDelay final : public Effect {
                 float delayed = read(c, tap_);
                 if (fade_) delayed += (read(c, next_) - delayed) * blend;
                 const float x = in[c][f];
-                line_[c * length_ + cursor_] = x + delayed * feedback;
+                // The repeats pass the low-pass on their way back into the line.
+                repeat_[c] += (delayed - repeat_[c]) * cut_;
+                line_[c * length_ + cursor_] = x + (cut_ == 1.f ? delayed : repeat_[c]) * feedback;
                 out[c][f] = x + delayed * mix;
             }
             if (fade_ && --fade_ == 0) tap_ = next_;
@@ -240,35 +249,44 @@ class DigitalDelay final : public Effect {
             retarget();
             return true;
         }
-        if (id == "sync") {
-            if (!inside(value, 0, static_cast<float>(delaySyncBeats.size() - 1)) || value != std::floor(value))
-                return false;
-            sync_ = static_cast<std::size_t>(value);
+        if (id == "mode") {
+            if (value != 0 && value != 1) return false;
+            synced_ = value == 1;
             retarget();
             return true;
         }
-        if (id == "feedback") { if (!inside(value, 0, .95f)) return false; feedback_.set(value, frames); return true; }
-        if (id == "mix") { if (!inside(value, 0, 1)) return false; mix_.set(value, frames); return true; }
+        if (id == "division") {
+            if (!inside(value, 0, static_cast<float>(delayDivisionBeats.size() - 1)) || value != std::floor(value))
+                return false;
+            division_ = static_cast<std::size_t>(value);
+            retarget();
+            return true;
+        }
+        if (id == "feedback") { if (!inside(value, 0, 98)) return false; feedback_.set(value / 100, frames); return true; }
+        if (id == "high_cut") { if (!inside(value, 200, delayHighCutOffHz)) return false; setHighCut(value); return true; }
+        if (id == "mix") { if (!inside(value, 0, 100)) return false; mix_.set(value / 100, frames); return true; }
         return false;
     }
     void clear() noexcept override {
         std::fill(line_.begin(), line_.end(), 0.f);
-        cursor_ = 0; fade_ = 0; tap_ = pending_; untouched_ = true;
+        cursor_ = 0; fade_ = 0; tap_ = pending_; untouched_ = true; repeat_ = {};
         feedback_.snap(feedback_.target); mix_.snap(mix_.target);
     }
     // The delay asked for: "time", or a note value at the host tempo. A change
     // while audio runs crossfades to the new tap like any time change.
     void retarget() noexcept {
-        const double ms = sync_ ? delaySyncBeats[sync_] * 60000.0 / tempo_ : manualMs_;
+        const double ms = synced_ ? delayDivisionBeats[division_] * 60000.0 / tempo_ : manualMs_;
         pending_ = framesFor(static_cast<float>(std::min(ms, delayMaximumMs)));
         if (untouched_) tap_ = pending_; // Before any audio there is nothing to crossfade.
     }
     double rate_;
     std::uint32_t length_;
     std::vector<float> line_;
-    float manualMs_{350};
+    float manualMs_{375}, cut_{1};
     double tempo_{120};
-    std::size_t sync_{};
+    bool synced_{};
+    std::size_t division_{2};
+    std::array<float, maxChannels> repeat_{};
     std::uint32_t cursor_{}, tap_{}, next_{}, pending_{}, fade_{};
     bool untouched_{true}; // Until audio has passed, a time change applies at once.
     Ramp feedback_, mix_;
@@ -276,7 +294,9 @@ class DigitalDelay final : public Effect {
 
 // ---------------------------------------------------------------- dynamics.gate
 // Channel-linked peak detector with a 10 ms envelope decay, hold, then
-// one-pole attack/release smoothing of the gate gain.
+// one-pole attack/release smoothing of the gain. Below the threshold (after
+// the hold) the Gate mode closes fully; the Expander mode lowers the level by
+// "ratio": a signal x dB under the threshold comes out x * ratio dB under it.
 class NoiseGate final : public Effect {
   public:
     NoiseGate(const NodeSpec &node, const ProcessSpec &spec) : Effect(node, spec), rate_(spec.sampleRate) {
@@ -302,23 +322,28 @@ class NoiseGate final : public Effect {
             if (envelope_ >= threshold_) { open_ = true; hold_ = holdFrames_; }
             else if (hold_) --hold_;
             else open_ = false;
-            const float target = open_ ? 1.f : 0.f;
+            const float target = open_ ? 1.f
+                : expander_ ? std::pow(std::min(envelope_ / threshold_, 1.f), ratio_ - 1.f)
+                            : 0.f;
             gain_ += (target - gain_) * (target > gain_ ? attack_ : release_);
             for (std::size_t c = 0; c < channels_; ++c) out[c][f] = in[c][f] * gain_;
         }
     }
     bool set(std::string_view id, float value, std::uint32_t) noexcept override {
-        if (id == "threshold") { if (!inside(value, -90, 0)) return false; thresholdDb_ = value; }
-        else if (id == "attack") { if (!inside(value, .1f, 50)) return false; attackMs_ = value; }
-        else if (id == "hold") { if (!inside(value, 0, 500)) return false; holdMs_ = value; }
-        else if (id == "release") { if (!inside(value, 5, 1000)) return false; releaseMs_ = value; }
+        if (id == "mode") { if (value != 0 && value != 1) return false; expander_ = value == 1; }
+        else if (id == "threshold") { if (!inside(value, -90, 0)) return false; thresholdDb_ = value; }
+        else if (id == "ratio") { if (!inside(value, 1, 20)) return false; ratio_ = value; }
+        else if (id == "attack") { if (!inside(value, .1f, 100)) return false; attackMs_ = value; }
+        else if (id == "hold") { if (!inside(value, 0, 1000)) return false; holdMs_ = value; }
+        else if (id == "release") { if (!inside(value, 1, 3000)) return false; releaseMs_ = value; }
         else return false;
         configure();
         return true;
     }
     void clear() noexcept override { envelope_ = 0; gain_ = 0; hold_ = 0; open_ = false; }
     double rate_;
-    float thresholdDb_{-55}, attackMs_{1}, holdMs_{50}, releaseMs_{120};
+    bool expander_{true};
+    float thresholdDb_{-55}, ratio_{4}, attackMs_{2}, holdMs_{40}, releaseMs_{150};
     float threshold_{}, attack_{}, release_{}, decay_{}, envelope_{}, gain_{};
     std::uint32_t holdFrames_{}, hold_{};
     bool open_{};
@@ -452,19 +477,21 @@ class Compressor final : public Effect {
 };
 
 // ------------------------------------------------------------ modulation.chorus
-// One modulated delay tap per channel around a 7 ms centre, read with
-// Catmull-Rom interpolation; the second channel's LFO runs a quarter cycle
-// ahead. out = (1 - mix) * in + mix * delayed: 0.5 is a chorus, 1 a pure vibrato.
+// "voices" modulated delay taps per channel around a 7 ms centre, read with
+// Catmull-Rom interpolation and averaged; the voices' LFOs are spread evenly
+// over a cycle, and the second channel's run "phase" degrees ahead. Depth 100 %
+// swings each tap 5 ms either way. out = (1 - mix) * in + mix * delayed:
+// 50 % is a chorus, 100 % a pure vibrato.
 std::uint32_t chorusLineFrames(const ProcessSpec &spec) {
-    return static_cast<std::uint32_t>(std::ceil((chorusCentreMs + 5.0) * spec.sampleRate / 1000.0)) + 4;
+    return static_cast<std::uint32_t>(std::ceil((chorusCentreMs + chorusDepthMs) * spec.sampleRate / 1000.0)) + 4;
 }
 class Chorus final : public Effect {
   public:
     Chorus(const NodeSpec &node, const ProcessSpec &spec)
         : Effect(node, spec), rate_(spec.sampleRate), length_(chorusLineFrames(spec)),
           line_(static_cast<std::size_t>(node.channels) * length_) {
-        depth_.snap(2); mix_.snap(.5f);
-        setRate(.8f);
+        depth_.snap(chorusDepthMs * .25f); mix_.snap(.25f);
+        setRate(.6f);
     }
 
   private:
@@ -476,15 +503,20 @@ class Chorus final : public Effect {
             for (std::size_t c = 0; c < channels_; ++c) {
                 float *line = line_.data() + c * length_;
                 line[cursor_] = in[c][f];
-                const double swing = depth == 0 ? 0.0
-                    : depth * std::sin(phase_ + static_cast<double>(c) * std::numbers::pi / 2);
-                const double position = cursor_ + length_ - (chorusCentreMs + swing) * rate_ / 1000.0;
-                const auto whole = static_cast<std::uint32_t>(position);
-                const auto t = static_cast<float>(position - whole);
-                const auto at = [&](std::uint32_t k) { return line[(whole + length_ + k - 1) % length_]; };
-                const float a = at(0), b = at(1), d = at(2), e = at(3);
-                const float delayed = b + .5f * t * (d - a + t * (2 * a - 5 * b + 4 * d - e +
-                                                                  t * (3 * (b - d) + e - a)));
+                float delayed = 0;
+                for (std::uint32_t v = 0; v < voices_; ++v) {
+                    const double swing = depth == 0 ? 0.0
+                        : depth * std::sin(phase_ + static_cast<double>(c) * spread_ +
+                                           2 * std::numbers::pi * v / voices_);
+                    const double position = cursor_ + length_ - (chorusCentreMs + swing) * rate_ / 1000.0;
+                    const auto whole = static_cast<std::uint32_t>(position);
+                    const auto t = static_cast<float>(position - whole);
+                    const auto at = [&](std::uint32_t k) { return line[(whole + length_ + k - 1) % length_]; };
+                    const float a = at(0), b = at(1), d = at(2), e = at(3);
+                    delayed += b + .5f * t * (d - a + t * (2 * a - 5 * b + 4 * d - e +
+                                                           t * (3 * (b - d) + e - a)));
+                }
+                if (voices_ > 1) delayed /= static_cast<float>(voices_);
                 out[c][f] = in[c][f] * (1.f - mix) + delayed * mix;
             }
             if (++cursor_ == length_) cursor_ = 0;
@@ -493,9 +525,11 @@ class Chorus final : public Effect {
         }
     }
     bool set(std::string_view id, float value, std::uint32_t frames) noexcept override {
-        if (id == "rate") { if (!inside(value, .05f, 10)) return false; setRate(value); }
-        else if (id == "depth") { if (!inside(value, 0, 5)) return false; depth_.set(value, frames); }
-        else if (id == "mix") { if (!inside(value, 0, 1)) return false; mix_.set(value, frames); }
+        if (id == "voices") { if (!inside(value, 1, 4) || value != std::floor(value)) return false; voices_ = static_cast<std::uint32_t>(value); }
+        else if (id == "rate") { if (!inside(value, .05f, 10)) return false; setRate(value); }
+        else if (id == "depth") { if (!inside(value, 0, 100)) return false; depth_.set(value / 100 * chorusDepthMs, frames); }
+        else if (id == "phase") { if (!inside(value, 0, 180)) return false; spread_ = value * std::numbers::pi / 180; }
+        else if (id == "mix") { if (!inside(value, 0, 100)) return false; mix_.set(value / 100, frames); }
         else return false;
         return true;
     }
@@ -504,8 +538,8 @@ class Chorus final : public Effect {
         cursor_ = 0; phase_ = 0;
         depth_.snap(depth_.target); mix_.snap(mix_.target);
     }
-    double rate_, increment_{}, phase_{};
-    std::uint32_t length_, cursor_{};
+    double rate_, increment_{}, phase_{}, spread_{std::numbers::pi / 2};
+    std::uint32_t length_, cursor_{}, voices_{2};
     std::vector<float> line_;
     Ramp depth_, mix_; // depth in ms
 };
@@ -644,17 +678,18 @@ class Tremolo final : public Effect {
 };
 
 // ----------------------------------------------------------- modulation.phaser
-// Four first-order all-pass stages with a common, swept corner frequency,
-// mixed equally with the dry signal. Each stage turns the phase by
-// -2 atan(f / corner); where the four together reach 180 or 540 degrees the sum
-// cancels: notches at 0.414 and 2.414 times the corner. Feedback around the
-// stages raises a resonant peak between the notches and makes them shallower. The corner sweeps depth * 1.5 octaves either side of
-// "centre".
+// 2 to 12 first-order all-pass stages with a common, swept corner frequency,
+// mixed with the dry signal: out = (1 - mix) * in + mix * stages. Each stage
+// turns the phase by -2 atan(f / corner); with four stages the sum cancels at
+// 180 and 540 degrees, notches at 0.414 and 2.414 times the corner, and every
+// two more stages add a notch. Feedback around the stages (negative inverts
+// it) raises resonant peaks between the notches. The corner sweeps
+// depth * 1.5 octaves either side of "centre".
 class Phaser final : public Effect {
   public:
     Phaser(const NodeSpec &node, const ProcessSpec &spec) : Effect(node, spec), rate_(spec.sampleRate) {
-        depth_.snap(.7f); feedback_.snap(.3f);
-        increment_ = 2 * std::numbers::pi * .5 / rate_;
+        depth_.snap(.6f); feedback_.snap(.2f); mix_.snap(.5f);
+        increment_ = 2 * std::numbers::pi * .4 / rate_;
         coefficient_ = target_ = coefficientAt(0);
     }
 
@@ -675,64 +710,70 @@ class Phaser final : public Effect {
             }
             coefficient_ += step_;
             --countdown_;
-            const float feedback = feedback_.next();
+            const float feedback = feedback_.next(), mix = mix_.next();
             depth_.next();
             for (std::size_t c = 0; c < channels_; ++c) {
                 float stage = in[c][f] + feedback * last_[c];
-                for (std::size_t k = 0; k < 4; ++k) {
+                for (std::size_t k = 0; k < stages_; ++k) {
                     // y = a x + x1 - a y1
                     const float y = coefficient_ * stage + x1_[k][c] - coefficient_ * y1_[k][c];
                     x1_[k][c] = stage; y1_[k][c] = y;
                     stage = y;
                 }
                 last_[c] = stage;
-                out[c][f] = .5f * (in[c][f] + stage);
+                out[c][f] = mix == .5f ? .5f * (in[c][f] + stage) : in[c][f] * (1.f - mix) + stage * mix;
             }
             phase_ += increment_;
             if (phase_ >= 2 * std::numbers::pi) phase_ -= 2 * std::numbers::pi;
         }
     }
     bool set(std::string_view id, float value, std::uint32_t frames) noexcept override {
-        if (id == "rate") { if (!inside(value, .05f, 10)) return false; increment_ = 2 * std::numbers::pi * value / rate_; }
-        else if (id == "depth") { if (!inside(value, 0, 1)) return false; depth_.set(value, frames); }
-        else if (id == "centre") { if (!inside(value, 200, 2000)) return false; centre_ = value; }
-        else if (id == "feedback") { if (!inside(value, 0, .9f)) return false; feedback_.set(value, frames); }
+        if (id == "stages") {
+            if (!inside(value, 0, 4) || value != std::floor(value)) return false;
+            stages_ = phaserStageCounts[static_cast<std::size_t>(value)];
+        }
+        else if (id == "rate") { if (!inside(value, .05f, 10)) return false; increment_ = 2 * std::numbers::pi * value / rate_; }
+        else if (id == "depth") { if (!inside(value, 0, 100)) return false; depth_.set(value / 100, frames); }
+        else if (id == "centre") { if (!inside(value, 100, 4000)) return false; centre_ = value; }
+        else if (id == "feedback") { if (!inside(value, -90, 90)) return false; feedback_.set(value / 100, frames); }
+        else if (id == "mix") { if (!inside(value, 0, 100)) return false; mix_.set(value / 100, frames); }
         else return false;
         return true;
     }
     void clear() noexcept override {
         phase_ = 0; countdown_ = 0;
-        depth_.snap(depth_.target); feedback_.snap(feedback_.target);
+        depth_.snap(depth_.target); feedback_.snap(feedback_.target); mix_.snap(mix_.target);
         coefficient_ = target_ = coefficientAt(0); step_ = 0;
         x1_ = {}; y1_ = {}; last_ = {};
     }
-    double rate_, increment_{}, phase_{}, centre_{600};
-    Ramp depth_, feedback_;
+    double rate_, increment_{}, phase_{}, centre_{800};
+    Ramp depth_, feedback_, mix_;
     float coefficient_{}, target_{}, step_{};
-    std::uint32_t countdown_{};
-    std::array<std::array<float, maxChannels>, 4> x1_{}, y1_{};
+    std::uint32_t countdown_{}, stages_{4};
+    std::array<std::array<float, maxChannels>, 12> x1_{}, y1_{};
     std::array<float, maxChannels> last_{};
 };
 
 // ---------------------------------------------------------- modulation.flanger
-// A short delay (0.5 to 5 ms, swept by the LFO) with feedback, mixed equally
-// with the dry signal: a comb filter whose notches fall at odd multiples of
-// 1 / (2 * delay) and move with the sweep.
+// A short delay (0.2 to 15 ms, swept by the LFO) with feedback, mixed with the
+// dry signal: out = (1 - mix) * in + mix * delayed. At 50 % it is a comb
+// filter whose notches fall at odd multiples of 1 / (2 * delay) and move with
+// the sweep. Depth 100 % lets the sweep double and halve the delay.
 class Flanger final : public Effect {
   public:
     Flanger(const NodeSpec &node, const ProcessSpec &spec)
         : Effect(node, spec), rate_(spec.sampleRate),
           length_(static_cast<std::uint32_t>(std::ceil(flangerMaximumMs * 2 * spec.sampleRate / 1000.0)) + 8),
           line_(static_cast<std::size_t>(node.channels) * length_) {
-        depth_.snap(.7f); feedback_.snap(.5f); delay_.snap(2);
-        increment_ = 2 * std::numbers::pi * .3 / rate_;
+        depth_.snap(.4f); feedback_.snap(.25f); delay_.snap(3); mix_.snap(.5f);
+        increment_ = 2 * std::numbers::pi * .2 / rate_;
     }
 
   private:
     void render(const float *const *in, float *const *out, std::uint32_t frames) noexcept override {
         for (std::uint32_t f = 0; f < frames; ++f) {
             const double depth = depth_.next(), manual = delay_.next();
-            const float feedback = feedback_.next();
+            const float feedback = feedback_.next(), mix = mix_.next();
             // The sweep scales the delay between manual / (1 + depth) and
             // manual * (1 + depth), never below one frame.
             const double ms = depth == 0 ? manual : manual * std::pow(1 + depth, std::sin(phase_));
@@ -745,7 +786,7 @@ class Flanger final : public Effect {
                 const float a = line[whole % length_], b = line[(whole + 1) % length_];
                 const float delayed = a + t * (b - a);
                 line[cursor_] = in[c][f] + feedback * delayed;
-                out[c][f] = .5f * (in[c][f] + delayed);
+                out[c][f] = mix == .5f ? .5f * (in[c][f] + delayed) : in[c][f] * (1.f - mix) + delayed * mix;
             }
             if (++cursor_ == length_) cursor_ = 0;
             phase_ += increment_;
@@ -753,10 +794,11 @@ class Flanger final : public Effect {
         }
     }
     bool set(std::string_view id, float value, std::uint32_t frames) noexcept override {
-        if (id == "rate") { if (!inside(value, .05f, 5)) return false; increment_ = 2 * std::numbers::pi * value / rate_; }
-        else if (id == "depth") { if (!inside(value, 0, 1)) return false; depth_.set(value, frames); }
-        else if (id == "delay") { if (!inside(value, .5f, static_cast<float>(flangerMaximumMs))) return false; delay_.set(value, frames); }
-        else if (id == "feedback") { if (!inside(value, -.9f, .9f)) return false; feedback_.set(value, frames); }
+        if (id == "delay") { if (!inside(value, .2f, static_cast<float>(flangerMaximumMs))) return false; delay_.set(value, frames); }
+        else if (id == "rate") { if (!inside(value, .02f, 10)) return false; increment_ = 2 * std::numbers::pi * value / rate_; }
+        else if (id == "depth") { if (!inside(value, 0, 100)) return false; depth_.set(value / 100, frames); }
+        else if (id == "feedback") { if (!inside(value, -95, 95)) return false; feedback_.set(value / 100, frames); }
+        else if (id == "mix") { if (!inside(value, 0, 100)) return false; mix_.set(value / 100, frames); }
         else return false;
         return true;
     }
@@ -764,11 +806,12 @@ class Flanger final : public Effect {
         std::fill(line_.begin(), line_.end(), 0.f);
         cursor_ = 0; phase_ = 0;
         depth_.snap(depth_.target); feedback_.snap(feedback_.target); delay_.snap(delay_.target);
+        mix_.snap(mix_.target);
     }
     double rate_, increment_{}, phase_{};
     std::uint32_t length_, cursor_{};
     std::vector<float> line_;
-    Ramp depth_, feedback_, delay_; // delay in ms
+    Ramp depth_, feedback_, delay_, mix_; // delay in ms
 };
 
 // ------------------------------------------------- drive.mid_boost / hard_clip / fuzz
@@ -947,9 +990,10 @@ std::vector<ParameterDefinition> effectParameters(std::string_view typeId) {
     const ParameterDefinition bypass{"bypass", "boolean", 0, 1, 0, 1, 0, true};
     const ParameterDefinition driveInput{"input", "choice", 0, 1, 0, 1, 0, true}; // Instrument, Line.
     if (typeId == "dynamics.gate")
-        return {{"threshold", "dB", -90, 0, -55, 1, 0, false}, {"attack", "ms", .1f, 50, 1, 1, 0, false},
-                {"hold", "ms", 0, 500, 50, 1, 0, false}, {"release", "ms", 5, 1000, 120, 1, 0, false},
-                bypass};
+        return {{"mode", "choice", 0, 1, 1, 1, 0, true}, // Gate, Expander.
+                {"threshold", "dB", -90, 0, -55, 1, 0, false}, {"ratio", "ratio", 1, 20, 4, 1, 0, false},
+                {"attack", "ms", .1f, 100, 2, 1, 0, false}, {"hold", "ms", 0, 1000, 40, 1, 0, false},
+                {"release", "ms", 1, 3000, 150, 1, 0, false}, bypass};
     if (typeId == "eq.three_band")
         return {{"low", "dB", -15, 15, 0, 1, 64, false}, {"mid", "dB", -15, 15, 0, 1, 64, false},
                 {"mid_freq", "Hz", 200, 5000, 800, 1, 64, false},
@@ -971,36 +1015,46 @@ std::vector<ParameterDefinition> effectParameters(std::string_view typeId) {
         return {{"fuzz", "ratio", 0, 10, 7, 1, 64, false}, {"tone", "Hz", 1000, 10000, 5000, 1, 0, false},
                 {"level", "dB", -30, 6, 0, 1, 64, false}, driveInput, bypass};
     if (typeId == "modulation.chorus")
-        return {{"rate", "Hz", .05f, 10, .8f, 1, 0, false}, {"depth", "ms", 0, 5, 2, 1, 64, false},
-                {"mix", "ratio", 0, 1, .5f, 1, 64, false}, bypass};
+        return {{"voices", "count", 1, 4, 2, 1, 0, true}, {"rate", "Hz", .05f, 10, .6f, 1, 0, false},
+                {"depth", "%", 0, 100, 25, 1, 64, false}, {"phase", "°", 0, 180, 90, 1, 0, false},
+                {"mix", "%", 0, 100, 25, 1, 64, false}, bypass};
     if (typeId == "modulation.tremolo")
         return {{"rate", "Hz", .5f, 20, 5, 1, 0, false}, {"depth", "ratio", 0, 1, .6f, 1, 64, false}, bypass};
     if (typeId == "modulation.phaser")
-        return {{"rate", "Hz", .05f, 10, .5f, 1, 0, false}, {"depth", "ratio", 0, 1, .7f, 1, 64, false},
-                {"centre", "Hz", 200, 2000, 600, 1, 0, false},
-                {"feedback", "ratio", 0, .9f, .3f, 1, 64, false}, bypass};
+        return {{"stages", "choice", 0, 4, 1, 1, 0, true}, // 2, 4, 6, 8, 12.
+                {"rate", "Hz", .05f, 10, .4f, 1, 0, false}, {"centre", "Hz", 100, 4000, 800, 1, 0, false},
+                {"depth", "%", 0, 100, 60, 1, 64, false}, {"feedback", "%", -90, 90, 20, 1, 64, false},
+                {"mix", "%", 0, 100, 50, 1, 64, false}, bypass};
     if (typeId == "modulation.flanger")
-        return {{"rate", "Hz", .05f, 5, .3f, 1, 0, false}, {"depth", "ratio", 0, 1, .7f, 1, 64, false},
-                {"delay", "ms", .5f, static_cast<float>(flangerMaximumMs), 2, 1, 64, false},
-                {"feedback", "ratio", -.9f, .9f, .5f, 1, 64, false}, bypass};
+        return {{"delay", "ms", .2f, static_cast<float>(flangerMaximumMs), 3, 1, 64, false},
+                {"rate", "Hz", .02f, 10, .2f, 1, 0, false}, {"depth", "%", 0, 100, 40, 1, 64, false},
+                {"feedback", "%", -95, 95, 25, 1, 64, false}, {"mix", "%", 0, 100, 50, 1, 64, false}, bypass};
     if (typeId == "reverb.room")
         return {{"decay", "s", .2f, 10, 1.8f, 1, 0, false}, {"damping", "Hz", 1000, 16000, 6000, 1, 0, false},
                 {"predelay", "ms", 0, static_cast<float>(reverbPredelayMaximumMs), 10, 1, 0, false},
                 {"mix", "ratio", 0, 1, .25f, 1, 64, false}, bypass};
     if (typeId == "delay.digital")
-        return {{"time", "ms", 1, static_cast<float>(delayMaximumMs), 350, 1, 0, false},
-                {"feedback", "ratio", 0, .95f, .35f, 1, 64, false},
-                {"mix", "ratio", 0, 1, .3f, 1, 64, false},
-                {"sync", "choice", 0, static_cast<float>(delaySyncBeats.size() - 1), 0, 1, 0, true}, bypass};
+        return {{"mode", "choice", 0, 1, 0, 1, 0, true}, // Free, Sync.
+                {"time", "ms", 1, static_cast<float>(delayMaximumMs), 375, 1, 0, false},
+                {"division", "choice", 0, static_cast<float>(delayDivisionBeats.size() - 1), 2, 1, 0, true},
+                {"feedback", "%", 0, 98, 30, 1, 64, false},
+                {"high_cut", "Hz", 200, static_cast<float>(delayHighCutOffHz), 6000, 1, 0, false},
+                {"mix", "%", 0, 100, 20, 1, 64, false}, bypass};
     return {};
 }
 
 std::span<const std::string_view> effectParameterChoices(std::string_view typeId,
                                                          std::string_view parameterId) {
-    static constexpr std::array<std::string_view, delaySyncBeats.size()> delaySync{
-        "Off", "1/4", "1/8 dotted", "1/8", "1/8 triplet", "1/16"};
+    static constexpr std::array<std::string_view, 2> delayMode{"Free", "Sync"};
+    static constexpr std::array<std::string_view, delayDivisionBeats.size()> delayDivision{
+        "1/16", "1/8", "1/8 dotted", "1/4", "1/2", "1/8 triplet"};
+    static constexpr std::array<std::string_view, 2> gateMode{"Gate", "Expander"};
+    static constexpr std::array<std::string_view, 5> phaserStages{"2", "4", "6", "8", "12"};
     static constexpr std::array<std::string_view, 2> driveInput{"Instrument", "Line"};
-    if (typeId == "delay.digital" && parameterId == "sync") return delaySync;
+    if (typeId == "delay.digital" && parameterId == "mode") return delayMode;
+    if (typeId == "delay.digital" && parameterId == "division") return delayDivision;
+    if (typeId == "dynamics.gate" && parameterId == "mode") return gateMode;
+    if (typeId == "modulation.phaser" && parameterId == "stages") return phaserStages;
     if (typeId.starts_with("drive.") && parameterId == "input") return driveInput;
     return {};
 }

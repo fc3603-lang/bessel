@@ -29,22 +29,25 @@ struct EffectTypeInfo {
 [[nodiscard]] std::span<const std::string_view> effectParameterChoices(std::string_view typeId,
                                                                       std::string_view parameterId);
 
-// delay.digital "sync": 0 uses "time"; otherwise the delay is this many beats
-// of the host tempo (quarter note = 1 beat), limited to delayMaximumMs.
-inline constexpr std::array<double, 6> delaySyncBeats{0.0, 1.0, 0.75, 0.5, 1.0 / 3.0, 0.25};
+// delay.digital "division" (used when "mode" is Sync): the delay is this many
+// beats of the host tempo (quarter note = 1 beat), limited to delayMaximumMs.
+// 1/16, 1/8, 1/8 dotted, 1/4, 1/2, 1/8 triplet.
+inline constexpr std::array<double, 6> delayDivisionBeats{0.25, 0.5, 0.75, 1.0, 2.0, 1.0 / 3.0};
+// delay.digital "high_cut" at this top value leaves the repeats unfiltered.
+inline constexpr double delayHighCutOffHz = 20000.0;
 
 // Fixed design constants of eq.three_band (sound version 1).
 // Drive models: emphasis above 1.5 kHz in the hard clipper (times, +20 dB in
 // all); the fuzz stage rests at fuzzBias, close to its lower limit (-fuzzFloor)
 // and far from its upper one (1), so the lower half of a wave clips first.
 inline constexpr float hardClipEmphasis = 9.f, fuzzBias = -.2f, fuzzFloor = .35f;
-// Phaser: frames between corner updates. Flanger: longest manual delay (the
+// Phaser: frames between corner updates. Flanger: longest base delay (the
 // sweep can double it).
 inline constexpr std::uint32_t phaserUpdateFrames = 16;
-inline constexpr double flangerMaximumMs = 5.0;
+inline constexpr double flangerMaximumMs = 15.0;
 inline constexpr double eqLowShelfHz = 150.0, eqHighShelfHz = 4000.0, eqMidQ = 0.8;
 // delay.digital: longest delay time and the frames a time change crossfades over.
-inline constexpr double delayMaximumMs = 2000.0;
+inline constexpr double delayMaximumMs = 4000.0;
 inline constexpr std::uint32_t delayCrossfadeFrames = 1024;
 
 // drive.overdrive: fixed bass cut before the clipper and its oversampling factor.
@@ -68,8 +71,11 @@ inline constexpr float driveReferencePeak = .05f;
 inline constexpr float driveLineDb = 20.f;
 inline constexpr double driveReferenceHz = 1000.0;
 inline constexpr std::uint32_t driveOversampling = 4;
-// modulation.chorus: the delay the LFO swings around.
+// modulation.chorus: the delay the LFO swings around, and the swing at depth 100 %.
 inline constexpr double chorusCentreMs = 7.0;
+inline constexpr float chorusDepthMs = 5.f;
+// modulation.phaser "stages" choices.
+inline constexpr std::array<std::uint32_t, 5> phaserStageCounts{2, 4, 6, 8, 12};
 // reverb.room: longest pre-delay.
 inline constexpr double reverbPredelayMaximumMs = 200.0;
 

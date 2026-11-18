@@ -10,6 +10,7 @@ using namespace bessel;
 using namespace bessel::test;
 
 namespace {
+double db(double ratio); // Defined with the other measuring helpers below.
 RigDocument effectRig(const std::string &type, std::uint32_t channels = 1) {
     auto rig = identity(channels);
     auto fx = node("fx", "gain", channels);
@@ -83,7 +84,7 @@ BESSEL_TEST(effects_delay_impulse_taps_feedback_and_channel_isolation, "effects"
     std::vector<float> impulse(2000, 0.f), silence(2000, 0.f);
     impulse[0] = 1;
     const auto out = r.run({impulse, silence},
-                           {set("time", 10), set("feedback", .5f), set("mix", .25f)});
+                           {set("time", 10), set("feedback", 50), set("mix", 25), set("high_cut", 20000)});
     for (std::size_t n = 0; n < impulse.size(); ++n) {
         const float expected = n == 0 ? 1 : n == 480 ? .25f : n == 960 ? .125f : n == 1440 ? .0625f
                              : n == 1920 ? .03125f : 0;
@@ -94,22 +95,49 @@ BESSEL_TEST(effects_delay_impulse_taps_feedback_and_channel_isolation, "effects"
     const auto afterReset = r.run({silence, silence});
     for (auto sample : afterReset[0]) CHECK(sample == 0);
     CHECK(r.engine.tailFrames() == 480000);
-    // Default time is 350 ms; out-of-range values are refused, not clamped.
+    // Default time is 375 ms and mix 20 %; out-of-range values are refused, not clamped.
     Rendered defaults("delay.digital");
-    std::vector<float> longImpulse(17000, 0.f);
+    std::vector<float> longImpulse(19000, 0.f);
     longImpulse[0] = 1;
     const auto stats = defaults.engine.stats().invalidEvents;
-    const auto plain = defaults.run({longImpulse}, {set("time", 2500), set("mix", 1.5f), set("feedback", .96f)});
-    CHECK(defaults.engine.stats().invalidEvents == stats + 3);
-    CHECK_NEAR(plain[0][16800], .3f, 1e-7);
-    CHECK(plain[0][16799] == 0 && plain[0][480] == 0);
+    const auto plain = defaults.run({longImpulse}, {set("time", 4001), set("mix", 101), set("feedback", 99),
+                                                    set("high_cut", 199), set("high_cut", 20001)});
+    CHECK(defaults.engine.stats().invalidEvents == stats + 5);
+    CHECK_NEAR(plain[0][18000], .2f, 1e-7);
+    CHECK(plain[0][17999] == 0 && plain[0][480] == 0);
+}
+
+// The repeat high cut sits in the feedback path: the first echo is untouched,
+// every later one has passed the low-pass once more. A one-pole low-pass at
+// 1 kHz and 48 kHz passes 1 kHz at 1/sqrt(2) (-3 dB) per pass.
+BESSEL_TEST(effects_delay_high_cut_darkens_each_repeat, "effects") {
+    const double rate = 48000;
+    auto repeatsDb = [&](float cut) {
+        Rendered r("delay.digital", 1, rate);
+        const auto tone = sine(1000, rate, 48000 * 3 / 10, .5f);
+        std::vector<float> input(48000, 0.f);
+        std::copy(tone.begin(), tone.begin() + 4800, input.begin()); // 100 ms of 1 kHz
+        const auto out = r.run({input}, {set("time", 200), set("feedback", 50), set("mix", 100),
+                                         set("high_cut", cut)});
+        auto peak = [&](std::size_t from) {
+            float p = 0;
+            for (std::size_t n = from + 960; n < from + 3840; ++n) p = std::max(p, std::abs(out[0][n]));
+            return p;
+        };
+        return std::array<double, 2>{db(peak(9600) / .5f), db(peak(19200) / .5f)};
+    };
+    const auto open = repeatsDb(20000), dark = repeatsDb(1000);
+    CHECK_NEAR(open[0], 0, .05);          // first echo at full level
+    CHECK_NEAR(open[1], -6.02, .05);      // feedback 50 %
+    CHECK_NEAR(dark[0], 0, .05);          // the first echo has not been fed back
+    CHECK_NEAR(dark[1], -6.02 - 3, .4);   // one pass through the low-pass
 }
 
 // Tempo sync: the echo lands on the note value at the host tempo. Expected
 // frames are beats * 60 / tempo * 48000, worked out by hand:
-// 120 BPM: 1/4 = 24000, dotted 1/8 = 18000, 1/8 = 12000, 1/8 triplet = 8000,
-// 1/16 = 6000. 150 BPM: 1/4 = 19200. 20 BPM: 1/4 would be 3 s, limited to the
-// 2 s line = 96000.
+// 120 BPM: 1/16 = 6000, 1/8 = 12000, dotted 1/8 = 18000, 1/4 = 24000,
+// 1/2 = 48000, 1/8 triplet = 8000. 150 BPM: 1/4 = 19200. 20 BPM: 1/2 would be
+// 6 s, limited to the 4 s line = 192000.
 namespace {
 std::vector<float> withTempo(Engine &engine, double tempo, std::size_t frames, bool impulse,
                              std::vector<ParameterEvent> events = {}) {
@@ -133,36 +161,39 @@ std::size_t echoAt(const std::vector<float> &out) {
 }
 }
 BESSEL_TEST(effects_delay_sync_follows_the_host_tempo, "effects") {
-    const std::array<std::size_t, 6> at120{0, 24000, 18000, 12000, 8000, 6000};
-    for (std::size_t choice = 1; choice < at120.size(); ++choice) {
+    const std::array<std::size_t, 6> at120{6000, 12000, 18000, 24000, 48000, 8000};
+    for (std::size_t choice = 0; choice < at120.size(); ++choice) {
         Rendered r("delay.digital");
-        const auto out = withTempo(r.engine, 120, 30000, true,
-            {set("sync", static_cast<float>(choice)), set("feedback", 0), set("mix", .5f), set("time", 10)});
+        const auto out = withTempo(r.engine, 120, 50000, true,
+            {set("mode", 1), set("division", static_cast<float>(choice)), set("feedback", 0),
+             set("mix", 50), set("time", 10)});
         CHECK(echoAt(out) == at120[choice]);
         CHECK_NEAR(out[at120[choice]], .5f, 1e-7);
     }
     {
         Rendered r("delay.digital");
-        CHECK(echoAt(withTempo(r.engine, 150, 30000, true, {set("sync", 1), set("feedback", 0), set("mix", .5f)})) == 19200);
+        CHECK(echoAt(withTempo(r.engine, 150, 30000, true,
+                               {set("mode", 1), set("division", 3), set("feedback", 0), set("mix", 50)})) == 19200);
     }
     {
         Rendered r("delay.digital");
-        CHECK(echoAt(withTempo(r.engine, 20, 100000, true, {set("sync", 1), set("feedback", 0), set("mix", .5f)})) == 96000);
+        CHECK(echoAt(withTempo(r.engine, 20, 200000, true,
+                               {set("mode", 1), set("division", 4), set("feedback", 0), set("mix", 50)})) == 192000);
     }
     {
-        // Off: "time" decides whatever the tempo; switching sync off returns to it.
+        // Free: "time" decides whatever the tempo; switching back to Free returns to it.
         Rendered r("delay.digital");
-        CHECK(echoAt(withTempo(r.engine, 90, 2000, true, {set("sync", 0), set("feedback", 0), set("mix", .5f), set("time", 10)})) == 480);
+        CHECK(echoAt(withTempo(r.engine, 90, 2000, true, {set("mode", 0), set("feedback", 0), set("mix", 50), set("time", 10)})) == 480);
         r.engine.reset();
-        CHECK(echoAt(withTempo(r.engine, 90, 40000, true, {set("sync", 3)})) == 16000); // 1/8 at 90 BPM.
+        CHECK(echoAt(withTempo(r.engine, 90, 40000, true, {set("mode", 1), set("division", 1)})) == 16000); // 1/8 at 90 BPM.
         r.engine.reset();
-        CHECK(echoAt(withTempo(r.engine, 90, 2000, true, {set("sync", 0)})) == 480);
+        CHECK(echoAt(withTempo(r.engine, 90, 2000, true, {set("mode", 0)})) == 480);
     }
     {
         // A tempo change while audio runs moves the tap without an event and
         // without a dropout: settled DC stays settled across the crossfade.
         Rendered r("delay.digital");
-        const std::vector<ParameterEvent> setup{set("sync", 5), set("feedback", 0), set("mix", 1)};
+        const std::vector<ParameterEvent> setup{set("mode", 1), set("division", 0), set("feedback", 0), set("mix", 100)};
         std::vector<float> out(48000);
         std::array<float, 128> in; in.fill(.5f);
         double tempo = 120;
@@ -182,9 +213,10 @@ BESSEL_TEST(effects_delay_sync_follows_the_host_tempo, "effects") {
     // Refused, not rounded or clamped.
     Rendered r("delay.digital");
     const auto before = r.engine.stats().invalidEvents;
-    r.run({std::vector<float>(128, 0.f)}, {set("sync", 6), set("sync", 1.5f), set("sync", -1)});
-    CHECK(r.engine.stats().invalidEvents == before + 3);
-    CHECK(effectParameterChoices("delay.digital", "sync").size() == delaySyncBeats.size());
+    r.run({std::vector<float>(128, 0.f)}, {set("division", 6), set("division", 1.5f), set("division", -1), set("mode", 2)});
+    CHECK(r.engine.stats().invalidEvents == before + 4);
+    CHECK(effectParameterChoices("delay.digital", "division").size() == delayDivisionBeats.size());
+    CHECK(effectParameterChoices("delay.digital", "mode").size() == 2);
     CHECK(effectParameterChoices("delay.digital", "time").empty());
 }
 
@@ -193,7 +225,7 @@ BESSEL_TEST(effects_delay_sync_follows_the_host_tempo, "effects") {
 BESSEL_TEST(effects_delay_time_change_crossfades_and_bypass_is_click_free, "effects") {
     Rendered r("delay.digital");
     const std::vector<float> dc(4800, .5f);
-    auto out = r.run({dc}, {set("time", 5), set("feedback", 0), set("mix", 1)});
+    auto out = r.run({dc}, {set("time", 5), set("feedback", 0), set("mix", 100)});
     CHECK_NEAR(out[0][239], .5f, 1e-7);
     CHECK_NEAR(out[0][240], 1, 1e-7);
     out = r.run({dc}, {set("time", 50)}); // Old tap 240, new tap 2400: both already carry DC.
@@ -255,8 +287,8 @@ BESSEL_TEST(effects_gate_opens_holds_releases_and_links_channels, "effects") {
     Rendered r("dynamics.gate");
     std::vector<float> input(ms(1100), .001f); // -60 dB after the first 100 ms.
     std::fill_n(input.begin(), ms(100), .1f);  // -20 dB, above the -40 dB threshold.
-    const auto out = r.run({input}, {set("threshold", -40), set("attack", 1), set("hold", 50),
-                                     set("release", 120)});
+    const auto out = r.run({input}, {set("mode", 0), set("threshold", -40), set("attack", 1),
+                                     set("hold", 50), set("release", 120)});
     CHECK(out[0][0] < .01f);                        // Starts closed, opens smoothly.
     CHECK_NEAR(out[0][ms(20)], .1f, 1e-5);          // Fully open well after the 1 ms attack.
     CHECK_NEAR(out[0][ms(100) + ms(60)], .001f, 2e-5); // Detector decay plus hold keep it open.
@@ -267,19 +299,28 @@ BESSEL_TEST(effects_gate_opens_holds_releases_and_links_channels, "effects") {
 
     // A signal that never reaches the threshold is never let through.
     Rendered quiet("dynamics.gate");
-    const auto closed = quiet.run({std::vector<float>(4800, .001f)}, {set("threshold", -40)});
+    const auto closed = quiet.run({std::vector<float>(4800, .001f)}, {set("mode", 0), set("threshold", -40)});
     for (auto sample : closed[0]) CHECK(sample == 0);
     // One loud channel opens both: the stereo image is not gated apart.
     Rendered stereo("dynamics.gate", 2);
     const auto linked = stereo.run({std::vector<float>(4800, .1f), std::vector<float>(4800, .0005f)},
-                                   {set("threshold", -40)});
+                                   {set("mode", 0), set("threshold", -40)});
     CHECK_NEAR(linked[1].back(), .0005f, 1e-7);
+    // Expander (the default mode): 20 dB under the threshold at ratio 2 comes out 40 dB under,
+    // at ratio 1 untouched; it never closes completely.
+    for (auto [ratio, expectedDb] : {std::pair{2.f, -80.f}, std::pair{1.f, -60.f}, std::pair{4.f, -120.f}}) {
+        Rendered expander("dynamics.gate");
+        const auto soft = expander.run({std::vector<float>(48000, .001f)},
+                                       {set("threshold", -40), set("ratio", ratio)});
+        CHECK_NEAR(db(soft[0].back()), expectedDb, .05);
+    }
     // Bypass passes the quiet signal untouched after its 64-frame fade.
     const auto bypassed = quiet.run({std::vector<float>(4800, .001f)}, {set("bypass", 1)});
     CHECK(bypassed[0][63] == .001f && bypassed[0].back() == .001f);
     const auto stats = quiet.engine.stats().invalidEvents;
-    quiet.run({{0, 0}}, {set("threshold", 1), set("release", 1), set("bypass", .5f), set("nope", 0)});
-    CHECK(quiet.engine.stats().invalidEvents == stats + 4);
+    quiet.run({{0, 0}}, {set("threshold", 1), set("release", .5f), set("bypass", .5f), set("nope", 0),
+                         set("mode", 2), set("ratio", .5f), set("hold", 1001)});
+    CHECK(quiet.engine.stats().invalidEvents == stats + 7);
 }
 
 // Catch any allocation or release on the audio path, including parameter
@@ -471,7 +512,7 @@ BESSEL_TEST(effects_chorus_centre_delay_pitch_swing_and_stereo, "effects") {
     Rendered still("modulation.chorus", 2);
     std::vector<float> input(4800);
     for (std::size_t n = 0; n < input.size(); ++n) input[n] = static_cast<float>(std::sin(n * .21) * .4);
-    auto out = still.run({input, input}, {set("depth", 0), set("mix", 1)});
+    auto out = still.run({input, input}, {set("depth", 0), set("mix", 100)});
     for (std::size_t n = 0; n < input.size(); ++n) {
         CHECK(out[0][n] == (n < 336 ? 0.f : input[n - 336]));
         CHECK(out[1][n] == out[0][n]);
@@ -483,7 +524,8 @@ BESSEL_TEST(effects_chorus_centre_delay_pitch_swing_and_stereo, "effects") {
     // Vibrato: measure the period between rising zero crossings of a 1 kHz tone.
     Rendered vibrato("modulation.chorus", 2);
     const auto carrier = sine(1000, rate, 96000, .5f);
-    out = vibrato.run({carrier, carrier}, {set("rate", 2), set("depth", 2), set("mix", 1)});
+    // One voice, depth 40 % of 5 ms = 2 ms.
+    out = vibrato.run({carrier, carrier}, {set("voices", 1), set("rate", 2), set("depth", 40), set("mix", 100)});
     const double swing = 1000 * 2 * std::numbers::pi * 2 * .002; // 25.13 Hz
     for (std::size_t channel = 0; channel < 2; ++channel) {
         std::vector<double> crossings;
@@ -504,12 +546,28 @@ BESSEL_TEST(effects_chorus_centre_delay_pitch_swing_and_stereo, "effects") {
         while (crossings[to] < 72000) ++to;
         CHECK_NEAR((crossings[to] - crossings[from]) / static_cast<double>(to - from), 48.0, .001);
     }
-    bool differs = false; // Quarter-cycle LFO offset widens identical inputs.
+    bool differs = false; // The default 90 degree LFO offset widens identical inputs.
     for (std::size_t n = 4800; n < out[0].size(); ++n) differs |= std::abs(out[0][n] - out[1][n]) > .05f;
     CHECK(differs);
+    // At 0 degrees both channels move together.
+    Rendered mono("modulation.chorus", 2);
+    out = mono.run({carrier, carrier}, {set("phase", 0), set("depth", 40), set("mix", 100)});
+    CHECK(out[0] == out[1]);
+    // More voices: the same taps averaged, so with no depth nothing changes, and with depth the
+    // voices' spread LFOs give a different, still bounded signal.
+    Rendered one("modulation.chorus"), three("modulation.chorus");
+    const auto a = one.run({carrier}, {set("voices", 1), set("depth", 40), set("mix", 100)});
+    const auto b = three.run({carrier}, {set("voices", 3), set("depth", 40), set("mix", 100)});
+    float apart = 0, peak = 0;
+    for (std::size_t n = 4800; n < a[0].size(); ++n) {
+        apart = std::max(apart, std::abs(a[0][n] - b[0][n]));
+        peak = std::max(peak, std::abs(b[0][n]));
+    }
+    CHECK(apart > .05f && peak <= .5f + 1e-4f);
     const auto stats = vibrato.engine.stats().invalidEvents;
-    vibrato.run({{0, 0}, {0, 0}}, {set("rate", 11), set("depth", 5.5f), set("mix", -.1f)});
-    CHECK(vibrato.engine.stats().invalidEvents == stats + 3);
+    vibrato.run({{0, 0}, {0, 0}}, {set("rate", 11), set("depth", 101), set("mix", -1), set("voices", 5),
+                                   set("voices", 1.5f), set("phase", 181)});
+    CHECK(vibrato.engine.stats().invalidEvents == stats + 6);
 }
 
 // The decay parameter is the 60 dB decay time: level measured half a decay
@@ -815,14 +873,14 @@ BESSEL_TEST(effects_phaser_notches_follow_the_corner_and_feedback_adds_a_peak, "
     // Feedback 0.7: at the corner 0.5 (1 + 1 / (1 - 0.7)) = +6.7 dB. Where the
     // stages invert the signal it becomes 0.5 (1 - 1 / 1.7) = -13.7 dB: feedback
     // trades the depth of the notch for a resonant peak between notches.
-    const std::vector<ParameterEvent> sharp{set("depth", 0), set("centre", 600), set("feedback", .7f)};
+    const std::vector<ParameterEvent> sharp{set("depth", 0), set("centre", 600), set("feedback", 70)};
     Rendered peak("modulation.phaser", 1, rate), deep("modulation.phaser", 1, rate);
     CHECK_NEAR(gainDb(peak, 600, rate, sharp), 6.7, .2);
     CHECK_NEAR(gainDb(deep, notch(std::tan(std::numbers::pi / 8)), rate, sharp), -13.7, .3);
     // Sweeping: a tone parked on the resting notch is let through and cut in turn.
     Rendered sweep("modulation.phaser", 2, rate);
     const auto tone = sine(notch(std::tan(std::numbers::pi / 8)), rate, 96000);
-    const auto out = sweep.run({tone, tone}, {set("rate", 1), set("depth", 1), set("centre", 600), set("feedback", 0)});
+    const auto out = sweep.run({tone, tone}, {set("rate", 1), set("depth", 100), set("centre", 600), set("feedback", 0)});
     double quietest = 1e9, loudest = 0;
     for (std::size_t at = 48000; at + 1200 <= 96000; at += 1200) {
         const double level = rms(out[0], at, 1200);
@@ -831,8 +889,22 @@ BESSEL_TEST(effects_phaser_notches_follow_the_corner_and_feedback_adds_a_peak, "
     CHECK(db(loudest / quietest) > 12);
     for (auto sample : out[1]) CHECK(std::isfinite(sample));
     const auto invalid = sweep.engine.stats().invalidEvents;
-    sweep.run({{0, 0}, {0, 0}}, {set("centre", 150), set("feedback", .95f), set("rate", 11)});
-    CHECK(sweep.engine.stats().invalidEvents == invalid + 3);
+    sweep.run({{0, 0}, {0, 0}}, {set("centre", 99), set("feedback", 91), set("rate", 11), set("stages", 5),
+                                 set("mix", 101)});
+    CHECK(sweep.engine.stats().invalidEvents == invalid + 5);
+    // Eight stages (choice 3) reach 180, 540, 900 and 1260 degrees: notches at
+    // tan(k pi / 16) times the corner for odd k; the four-stage notches pass.
+    const std::vector<ParameterEvent> eight{set("stages", 3), set("depth", 0), set("centre", 600), set("feedback", 0)};
+    for (const double k : {1.0, 3.0, 5.0}) {
+        Rendered phaser("modulation.phaser", 1, rate);
+        CHECK(gainDb(phaser, notch(std::tan(k * std::numbers::pi / 16)), rate, eight) < -35);
+    }
+    Rendered passes("modulation.phaser", 1, rate);
+    CHECK(gainDb(passes, notch(std::tan(std::numbers::pi / 8)), rate, eight) > -10);
+    // Mix 0 is the dry signal, bit for bit.
+    Rendered dry("modulation.phaser", 1, rate);
+    const auto input = sine(440, rate, 4800, .5f);
+    CHECK(dry.run({input}, {set("mix", 0)})[0] == input);
 }
 BESSEL_TEST(effects_flanger_comb_follows_the_delay_and_feedback, "effects") {
     const double rate = 48000;
@@ -843,23 +915,30 @@ BESSEL_TEST(effects_flanger_comb_follows_the_delay_and_feedback, "effects") {
     CHECK(gainDb(n2, 750, rate, comb) < -40);
     CHECK_NEAR(gainDb(p1, 500, rate, comb), 0, .05);
     // Feedback 0.5: peak 0.5 (1 + 1 / 0.5) = +3.52 dB, notch 0.5 (1 - 1 / 1.5) = -15.56 dB.
-    const std::vector<ParameterEvent> resonant{set("depth", 0), set("delay", 2), set("feedback", .5f)};
+    const std::vector<ParameterEvent> resonant{set("depth", 0), set("delay", 2), set("feedback", 50)};
     Rendered rp("modulation.flanger", 1, rate), rn("modulation.flanger", 1, rate);
     CHECK_NEAR(gainDb(rp, 500, rate, resonant), 3.52, .1);
     CHECK_NEAR(gainDb(rn, 250, rate, resonant), -15.56, .2);
     // Negative feedback turns it over: 0.5 (1 + 1 / 1.5) = -1.58 dB and 0.5 (1 - 1 / 0.5) = -6.02 dB.
-    const std::vector<ParameterEvent> inverted{set("depth", 0), set("delay", 2), set("feedback", -.5f)};
+    const std::vector<ParameterEvent> inverted{set("depth", 0), set("delay", 2), set("feedback", -50)};
     Rendered ip("modulation.flanger", 1, rate), in("modulation.flanger", 1, rate);
     CHECK_NEAR(gainDb(ip, 500, rate, inverted), -1.58, .1);
     CHECK_NEAR(gainDb(in, 250, rate, inverted), -6.02, .2);
     // A shorter delay moves the first notch up: 1 ms puts it at 500 Hz.
     Rendered shorter("modulation.flanger", 1, rate);
     CHECK(gainDb(shorter, 500, rate, {set("depth", 0), set("delay", 1), set("feedback", 0)}) < -40);
-    // Sweeping at depth 1 moves the delay between 1 and 4 ms: a 250 Hz tone
+    // The base delay reaches 15 ms: 10 ms puts the first notch at 50 Hz.
+    Rendered longer("modulation.flanger", 1, rate);
+    CHECK(gainDb(longer, 50, rate, {set("depth", 0), set("delay", 10), set("feedback", 0)}) < -40);
+    // Mix 0 is the dry signal, bit for bit.
+    Rendered dry("modulation.flanger", 1, rate);
+    const auto input = sine(440, rate, 4800, .5f);
+    CHECK(dry.run({input}, {set("mix", 0)})[0] == input);
+    // Sweeping at depth 100 % moves the delay between 1 and 4 ms: a 250 Hz tone
     // (the 2 ms notch) is passed and cut in turn; the output stays bounded.
     Rendered sweep("modulation.flanger", 2, rate);
     const auto tone = sine(250, rate, 480000);
-    const auto out = sweep.run({tone, tone}, {set("rate", .5f), set("depth", 1), set("delay", 2), set("feedback", .8f)});
+    const auto out = sweep.run({tone, tone}, {set("rate", .5f), set("depth", 100), set("delay", 2), set("feedback", 80)});
     double quietest = 1e9, loudest = 0;
     for (std::size_t at = 240000; at + 1920 <= 480000; at += 1920) {
         const double level = rms(out[0], at, 1920);
@@ -868,8 +947,8 @@ BESSEL_TEST(effects_flanger_comb_follows_the_delay_and_feedback, "effects") {
     CHECK(db(loudest / quietest) > 12);
     for (auto sample : out[0]) CHECK(std::isfinite(sample) && std::abs(sample) < 2);
     const auto invalid = sweep.engine.stats().invalidEvents;
-    sweep.run({{0, 0}, {0, 0}}, {set("delay", .4f), set("feedback", .95f), set("rate", 6)});
-    CHECK(sweep.engine.stats().invalidEvents == invalid + 3);
+    sweep.run({{0, 0}, {0, 0}}, {set("delay", .1f), set("feedback", 96), set("rate", 11), set("mix", -1)});
+    CHECK(sweep.engine.stats().invalidEvents == invalid + 4);
 }
 
 // Drive Input: Instrument (the default) changes nothing; Line treats a signal
