@@ -7,10 +7,12 @@ namespace bessel {
 template <class T> struct CodecResult {
     std::optional<T> value;
     std::vector<Diagnostic> diagnostics;
+    bool migrated{}; // Decoded from an older preset schema and converted to the current one.
     explicit operator bool() const noexcept { return value.has_value(); }
 };
 // Bounded binary v1; empty manifests canonicalize to builtin sound/schema1
-// standard.
+// standard. Presets and DAW states written with an older preset schema are converted to the
+// current one when decoded (see parameter_migration.hpp); encoding writes only the current one.
 inline constexpr std::size_t maxStateBytes = 4 * 1024 * 1024;
 inline constexpr std::size_t maxStateItems = 16384;
 inline constexpr std::size_t maxStateStringBytes = 16384;

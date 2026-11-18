@@ -435,18 +435,18 @@ class Compressor final : public Effect {
         }
     }
     bool set(std::string_view id, float value, std::uint32_t frames) noexcept override {
-        if (id == "threshold") { if (!inside(value, -60, 0)) return false; thresholdDb_ = value; }
+        if (id == "threshold") { if (!inside(value, -80, 0)) return false; thresholdDb_ = value; }
         else if (id == "ratio") { if (!inside(value, 1, 20)) return false; ratio_ = value; }
-        else if (id == "attack") { if (!inside(value, .1f, 100)) return false; attackMs_ = value; }
-        else if (id == "release") { if (!inside(value, 10, 1000)) return false; releaseMs_ = value; }
-        else if (id == "makeup") { if (!inside(value, 0, 24)) return false; makeup_.set(value, frames); return true; }
+        else if (id == "attack") { if (!inside(value, .1f, 200)) return false; attackMs_ = value; }
+        else if (id == "release") { if (!inside(value, 5, 2000)) return false; releaseMs_ = value; }
+        else if (id == "makeup") { if (!inside(value, -24, 24)) return false; makeup_.set(value, frames); return true; }
         else return false;
         configure();
         return true;
     }
     void clear() noexcept override { held_ = reduction_ = 0; makeup_.snap(makeup_.target); }
     double rate_;
-    float thresholdDb_{-24}, ratio_{4}, attackMs_{10}, releaseMs_{150};
+    float thresholdDb_{-18}, ratio_{3}, attackMs_{20}, releaseMs_{100};
     float attack_{}, release_{}, slope_{}, held_{}, reduction_{};
     Ramp makeup_; // dB
 };
@@ -955,9 +955,9 @@ std::vector<ParameterDefinition> effectParameters(std::string_view typeId) {
                 {"mid_freq", "Hz", 200, 5000, 800, 1, 64, false},
                 {"high", "dB", -15, 15, 0, 1, 64, false}, bypass};
     if (typeId == "dynamics.compressor")
-        return {{"threshold", "dB", -60, 0, -24, 1, 0, false}, {"ratio", "ratio", 1, 20, 4, 1, 0, false},
-                {"attack", "ms", .1f, 100, 10, 1, 0, false}, {"release", "ms", 10, 1000, 150, 1, 0, false},
-                {"makeup", "dB", 0, 24, 0, 1, 64, false}, bypass};
+        return {{"threshold", "dB", -80, 0, -18, 1, 0, false}, {"ratio", "ratio", 1, 20, 3, 1, 0, false},
+                {"attack", "ms", .1f, 200, 20, 1, 0, false}, {"release", "ms", 5, 2000, 100, 1, 0, false},
+                {"makeup", "dB", -24, 24, 0, 1, 64, false}, bypass};
     if (typeId == "drive.overdrive")
         return {{"drive", "dB", 0, 36, 15, 1, 64, false}, {"tone", "Hz", 500, 12000, 4000, 1, 0, false},
                 {"level", "dB", -30, 6, 0, 1, 64, false}, driveInput, bypass};

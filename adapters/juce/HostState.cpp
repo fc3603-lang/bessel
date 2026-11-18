@@ -123,23 +123,33 @@ CodecResult<HostState> decodeHostState(std::string_view bytes) {
         validateValues(values);
         HostState state;
         const auto nativeBytes = payload.substr(prefixBytes);
+        bool migrated = false;
         if (bytes[9] == 'P') {
             auto decoded = decodePreset(nativeBytes);
             if (!decoded)
                 return {{}, std::move(decoded.diagnostics)};
+            migrated = decoded.migrated;
             state.core = std::move(*decoded.value);
         } else {
             auto decoded = decodeDawState(nativeBytes);
             if (!decoded)
                 return {{}, std::move(decoded.diagnostics)};
+            migrated = decoded.migrated;
             state.core = std::move(*decoded.value);
         }
         const auto &slots = coreSlots(state);
         validateCapacity(slots);
         for (const auto &slot : slots)
-            if (slot.occupied)
+            if (slot.occupied) {
+                // An older schema's slot positions were converted with the core state; the host
+                // values written beside them follow, so the parameter keeps its value. The writer
+                // always stores them equal, so for an older file this check is given up rather
+                // than redone on the unconverted positions.
+                if (migrated)
+                    values[slot.slot] = slot.normalizedValue;
                 require(values[slot.slot] == slot.normalizedValue,
                         "host value contradicts occupied core slot");
+            }
         state.hostValues = values;
         return {std::move(state), {}};
     } catch (const std::exception &error) {

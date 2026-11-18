@@ -1,5 +1,6 @@
 #include "bessel/modules/effects.hpp"
 #include "bessel/persistence/state_codec.hpp"
+#include "parameter_migration.hpp"
 #include <algorithm>
 #include <array>
 #include <atomic>
@@ -395,7 +396,8 @@ void control(const ControlDocument &c) {
         }
 }
 void semantic(RigPreset &p) {
-    require(p.schemaVersion == 1, "unsupported preset schema (only 1; no implicit migration)");
+    require(p.schemaVersion == currentPresetSchema,
+            "unsupported preset schema (older ones are converted on decode only)");
     std::set<std::string> nodes;
     std::map<std::string, std::string_view> nodeTypes;
     for (auto &n : p.graph.nodes) {
@@ -502,11 +504,18 @@ template <class T> CodecResult<T> decode(std::string_view bytes, char kind) {
         T out;
         r(out);
         require(r.pos == payload.size(), "trailing payload");
+        bool migrated;
+        if constexpr (std::is_same_v<T, RigPreset>)
+            migrated = migratePreset(out);
+        else
+            migrated = migrateDawState(out);
         semantic(out);
         Writer bounded;
         bounded(out);
         require(bounded.bytes.size() <= maxStateBytes - 74, "byte budget exceeded");
-        return {std::move(out), {}};
+        CodecResult<T> result{std::move(out), {}};
+        result.migrated = migrated;
+        return result;
     } catch (const std::exception &e) {
         return failure<T>(e);
     }

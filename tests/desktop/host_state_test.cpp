@@ -228,7 +228,7 @@ BESSEL_TEST(host_state_native_schema_utf8_duplicates_and_daw_coherence_reject, "
     for (unsigned badKind = 0; badKind < 4; ++badKind) {
         auto p = preset();
         if (badKind == 0)
-            p.schemaVersion = 2;
+            p.schemaVersion = currentPresetSchema + 1;
         if (badKind == 1)
             p.graph.rigId = "\xff";
         if (badKind == 2)
@@ -249,12 +249,12 @@ BESSEL_TEST(host_state_rechecksummed_native_version_schema_and_count_reject, "ho
     auto native = *encodePreset(preset()).value;
     for (auto at : {9u, 74u}) {
         auto bad = native;
-        bad[at] = 2;
+        bad[at] = at == 9 ? 2 : static_cast<char>(currentPresetSchema + 1); // a future schema
         if (at == 74)
             resign(bad);
         rejectsUnchanged(envelope(bad),
                          at == 9 ? "unsupported codec version or kind"
-                                 : "unsupported preset schema (only 1; no implicit migration)");
+                                 : "unsupported preset schema (older ones are converted on decode only)");
     }
     auto badCount = native;
     u32(badCount, 82 + preset().graph.rigId.size(), 0xffffffff);

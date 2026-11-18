@@ -447,6 +447,21 @@ BESSEL_TEST(effects_compressor_static_curve_timing_and_linking, "effects") {
     const auto stats = stereo.engine.stats().invalidEvents;
     stereo.run({{0, 0}, {0, 0}}, {set("ratio", .5f), set("threshold", 1), set("makeup", 25), set("attack", 0)});
     CHECK(stereo.engine.stats().invalidEvents == stats + 4);
+
+    // Parameter index ranges: threshold to -80 dB, attack to 200 ms, release 5-2000 ms and
+    // make-up down to -24 dB. Below the threshold a negative make-up is plain attenuation.
+    Rendered wide("dynamics.compressor");
+    const auto wideOut = wide.run({std::vector<float>(4800, .0001f)},
+                                  {set("threshold", -70), set("attack", 200), set("release", 5),
+                                   set("makeup", -6)});
+    CHECK(wide.engine.stats().invalidEvents == 0);
+    CHECK_NEAR(db(wideOut[0].back() / .0001f), -6, .01); // -80 dB stays under -70 dB
+    wide.run({{0}}, {set("threshold", -81), set("release", 4), set("release", 2001), set("makeup", -25)});
+    CHECK(wide.engine.stats().invalidEvents == 4);
+    auto defaults = effectParameters("dynamics.compressor");
+    CHECK(defaults[0].defaultValue == -18 && defaults[1].defaultValue == 3 &&
+          defaults[2].defaultValue == 20 && defaults[3].defaultValue == 100 &&
+          defaults[4].defaultValue == 0);
 }
 
 // With no depth the wet path is a plain 7 ms delay. With depth the pitch

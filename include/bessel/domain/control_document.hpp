@@ -72,8 +72,13 @@ struct AssetReference {
     std::string nodeId, path, sha256;
     friend bool operator==(const AssetReference &, const AssetReference &) = default;
 };
+// Saved presets and DAW states carry the preset schema they were written with. Decoding an
+// older one converts its parameter values (src/persistence/parameter_migration.cpp); every
+// other part of the code sees only the current schema. Bump this and add a migration step when
+// a module's parameter meaning, range or default changes.
+inline constexpr std::uint32_t currentPresetSchema = 2;
 struct RigPreset {
-    std::uint32_t schemaVersion{1};
+    std::uint32_t schemaVersion{currentPresetSchema};
     RigDocument graph;
     std::vector<ModuleIdentity> modules;
     ControlDocument controls;

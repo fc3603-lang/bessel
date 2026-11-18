@@ -982,7 +982,7 @@ ControlCompileResult compileControl(const RigPreset &input,
         return result;
     }
     const auto &doc = restore ? restore->document : input.controls;
-    if (input.schemaVersion != 1 || !idValid(input.graph.rigId) ||
+    if (input.schemaVersion != currentPresetSchema || !idValid(input.graph.rigId) ||
         catalog.size() > limits.maxParameters || doc.scenes.size() > limits.maxScenes ||
         doc.macros.size() > limits.maxMacros || doc.stomps.size() > limits.maxStomps ||
         doc.hostSlots.size() > limits.maxHostSlots || doc.baseValues.size() > catalog.size() ||

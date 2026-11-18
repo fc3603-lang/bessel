@@ -52,7 +52,7 @@
 
 | 类型 | 参数 | 行为 |
 | --- | --- | --- |
-| `dynamics.compressor` Compressor | threshold −60…0 dB、ratio 1…20、attack 0.1…100 ms、release 10…1000 ms、makeup 0…24 dB | 声道联动前馈压缩，硬拐点；增益衰减在 dB 域由瞬时峰值计算，先经 release 保持再经 attack 平滑 |
+| `dynamics.compressor` Compressor | threshold −60…0 dB、ratio 1…20、attack 0.1…100 ms、release 10…1000 ms、makeup 0…24 dB（2026-11-19 起按参数索引改为 −80…0、1…20、0.1…200、5…2000、−24…+24，见 `2026-11-19-parameter-migration-compressor-results.md`） | 声道联动前馈压缩，硬拐点；增益衰减在 dB 域由瞬时峰值计算，先经 release 保持再经 attack 平滑 |
 | `drive.overdrive` Overdrive | drive 0…36 dB、tone 500…12000 Hz、level −30…+6 dB | 120 Hz 一阶低切 → drive → 4 倍过采样下的 tanh → tone 一阶低通 → level；升降采样用 8 阶 Butterworth 低通（最小相位，不报告延迟） |
 | `modulation.chorus` Chorus | rate 0.05…10 Hz、depth 0…5 ms、mix 0…1 | 每声道一个围绕 7 ms 摆动的调制延迟抽头，Catmull-Rom 插值，右声道 LFO 超前四分之一周期；`out = (1−mix)·in + mix·delayed` |
 | `reverb.room` Room Reverb | decay 0.2…10 s、damping 1000…16000 Hz、predelay 0…200 ms、mix 0…1 | 预延迟 → 每声道两级全通 → 8 线反馈延迟网络（Householder 矩阵）；每条线的损耗按 60 dB 衰减时间精确设定，线内一阶低通让高频衰减更快；`out = in + mix·wet` |
