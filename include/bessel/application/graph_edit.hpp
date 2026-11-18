@@ -87,16 +87,31 @@ std::optional<GridCableProblem> gridCableProblem(const RigDocument &);
 // the grid rules (gridCableProblem is empty); older layouts are refused with
 // a reason. Every result follows the rules again, or the edit is refused.
 //
-// Draws a cable from one module to another. One end must be a grid cell; the
-// other may be the input or output marker, given as any node at that end (an
-// input / output endpoint is taken as the trim or adaptor next to it). With
-// to empty, the cable lands on a new shunt placed in the empty cell
-// shuntSlot. The same cable twice is refused.
+// Draws a cable from one module to another (or from the input marker, or to
+// the output marker, given as any node at that end: an input / output
+// endpoint is taken as the trim or adaptor next to it). The end lies in a
+// later column. As on the FM9, cables join neighbouring columns only: every
+// empty cell between the two ends takes a shunt, along the start's row, else
+// the end's, else the nearest other row. Shunts that already carry the same
+// signal are followed; a module or a shunt carrying another signal in the
+// way rules that row out. With to empty, the cable ends on a new shunt in the
+// empty cell shuntSlot. The same cable twice is refused.
 CodecResult<RigPreset> connectCable(const RigPreset &, std::string_view from, std::string_view to,
                                     std::int32_t shuntSlot = -1);
-// Removes the cable from -> to (endpoints taken as for connectCable). A shunt
-// left without any cable goes with it.
+// Whether the cable from -> to is drawn: directly, or through shunts only.
+bool cableDrawn(const RigPreset &, std::string_view from, std::string_view to);
+// Removes the cable from -> to (endpoints taken as for connectCable), with
+// the shunts of its run that then lead nowhere. A shunt left without any
+// cable goes too.
 CodecResult<RigPreset> disconnectCable(const RigPreset &, std::string_view from, std::string_view to);
+// The editor's gesture: removes the cable when it is drawn, else draws it.
+CodecResult<RigPreset> drawCable(const RigPreset &, std::string_view from, std::string_view to,
+                                 std::int32_t shuntSlot = -1);
+// Places node (a fresh instanceId, plain in/out ports, layoutSlot an empty
+// cell) on the grid with no cable, to be connected by drawing (FM9-style).
+// The rig then follows the grid cable rules.
+CodecResult<RigPreset> placeUnconnected(const RigPreset &, NodeSpec node,
+                                        std::optional<AssetReference> asset = std::nullopt);
 // Removes a module and keeps every cable: it becomes a shunt in its cell, so
 // the paths through it carry on (FM9's delete). A shunt is removed with its
 // cables. The module's identity, assets and controls go.
@@ -106,7 +121,8 @@ CodecResult<RigPreset> removeKeepingCables(const RigPreset &, std::string_view i
 CodecResult<RigPreset> replaceKeepingCables(const RigPreset &, std::string_view id, NodeSpec node,
                                             std::optional<AssetReference> asset = std::nullopt);
 // Which rules a rig follows. A rig "uses drawn cables" once a module feeds
-// or takes several cables or a shunt is placed; only those are held to the
+// or takes several cables, a shunt is placed or a module has no cable at
+// all; only those are held to the
 // grid cable rules. A plain chain keeps the chain rules (a cell is only where
 // a module is drawn; wrapping to the next row is fine), and a rig with Split
 // / Merge junctions its own.

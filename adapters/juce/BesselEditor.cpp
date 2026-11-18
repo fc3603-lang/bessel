@@ -70,7 +70,11 @@ void BesselEditor::ModuleButton::mouseDown(const juce::MouseEvent &event) {
     juce::Button::mouseDown(event);
 }
 void BesselEditor::ModuleButton::mouseDoubleClick(const juce::MouseEvent &event) {
-    if (isEnabled() && !event.mods.isPopupMenu() && !isLevel(instanceId)) owner_.toggleBypass(instanceId);
+    if (!isEnabled() || event.mods.isPopupMenu() || isLevel(instanceId)) return;
+    // A shunt has no bypass: as on an empty cell, it offers a module to put
+    // there, which keeps its cables.
+    if (owner_.isShunt(instanceId)) owner_.showReplaceMenu(instanceId);
+    else owner_.toggleBypass(instanceId);
 }
 void BesselEditor::ModuleButton::mouseDrag(const juce::MouseEvent &event) {
     if (menuClick_) return;
@@ -928,14 +932,14 @@ bool BesselEditor::requestAddModule(std::int32_t slot, const std::string &typeId
         const auto points = wirePoints(wire);
         if (!points.empty() && points.back() == outputPoint) last = &wire;
     }
-    const auto *target = through ? through : last;
-    if (!target) {
-        assetNote_ = "No connection to insert the module on.";
-        refreshFromProcessor();
-        return false;
-    }
-    return sendGraphEdit({EditorGraphEdit::Kind::insert, target->sourceId, target->destinationId, slot,
-                          typeId, assetPath}, state_.editToken);
+    if (through)
+        return sendGraphEdit({EditorGraphEdit::Kind::insert, through->sourceId, through->destinationId, slot,
+                              typeId, assetPath}, state_.editToken);
+    // Off the wires the module is placed with no cable, to be drawn; a rig
+    // whose layout takes no drawn cables puts it before the output instead.
+    return sendGraphEdit({EditorGraphEdit::Kind::add, last ? last->sourceId : std::string{},
+                          last ? last->destinationId : std::string{}, slot, typeId, assetPath},
+                         state_.editToken);
 }
 void BesselEditor::withModuleFile(const EditorModuleType &type, std::function<void(std::string)> then) {
     if (type.file.empty()) { then({}); return; }
@@ -1126,6 +1130,7 @@ bool drawnCables(const EditorState &state_) {
     };
     for (const auto &node : state_.nodes)
         if (node.typeId == "utility.shunt" ||
+            (node.slot >= 0 && in[node.instanceId] == 0 && out[node.instanceId] == 0) || // Placed with no cable.
             (!junction(node.instanceId) && (in[node.instanceId] > 1 || out[node.instanceId] > 1)))
             return true;
     return false;
@@ -1151,18 +1156,9 @@ bool BesselEditor::finishCable(const std::string &target, std::int32_t emptySlot
         return false;
     }
     const auto from = start.outgoing ? start.id : target, to = start.outgoing ? target : start.id;
-    // The same gesture over an existing cable removes it. A marker stands for
-    // the trim or adaptor drawn there.
-    const bool exists = !target.empty() && std::any_of(state_.connections.begin(), state_.connections.end(),
-        [&](const Connection &c) {
-            if (c.kind != PortKind::audio) return false;
-            const auto points = wirePoints(c);
-            const bool fromMatches = from == "in" ? !points.empty() && points.front() == inputPoint : c.sourceId == from;
-            const bool toMatches = to == "out" ? !points.empty() && points.back() == outputPoint : c.destinationId == to;
-            return fromMatches && toMatches;
-        });
-    return sendGraphEdit({exists ? EditorGraphEdit::Kind::disconnect : EditorGraphEdit::Kind::connect, from,
-                          exists || !target.empty() ? to : std::string{}, exists ? -1 : emptySlot, {}, {}},
+    // The processor removes the cable when it is drawn (the same gesture
+    // again), else draws it. A marker stands for the trim or adaptor there.
+    return sendGraphEdit({EditorGraphEdit::Kind::connect, from, to, target.empty() ? emptySlot : -1, {}, {}},
                          start.token);
 }
 void BesselEditor::syncCableHandles() {
@@ -1627,7 +1623,7 @@ void BesselEditor::paint(juce::Graphics &g) {
                          !state_.connections.empty();
     text("SIGNAL ROUTING", 24, 181, 190, 20, 10, true);
     text(state_.supportedGain ? cable_ ? "Click a module, empty cell, IN or OUT to end the cable  |  Esc: cancel"
-                              : "Click: add  |  +: draw a cable  |  double-click: bypass  |  drag: move"
+                              : "Click: add  |  +: draw a cable  |  double-click: bypass / fill a shunt  |  drag: move"
          : waiting ? "Waiting for audio from the host to finish loading"
                    : "Rig controls unavailable while loading or unsupported",
          150, 181, 310, 20, 10);
@@ -1698,10 +1694,19 @@ void BesselEditor::paint(juce::Graphics &g) {
             };
             // Outgoing: any later cell (an empty one takes a shunt); incoming:
             // only modules in earlier cells. The rules decide the rest.
+            // A module shows the port the cable takes: its input on the
+            // left, or its output on the right.
             for (std::int32_t slot = 0; slot < gridSlots; ++slot)
                 if (cable_->outgoing ? gridColumn(slot) > column : gridColumn(slot) < column && occupied(slot)) {
                     const auto c = cellCentre(slot);
-                    g.drawEllipse(c.x - 17, c.y - 17, 34, 34, 1.5f);
+                    if (!occupied(slot)) { g.drawEllipse(c.x - 17, c.y - 17, 34, 34, 1.5f); continue; }
+                    const auto x = c.x + (cable_->outgoing ? -31.f : 31.f);
+                    g.setColour(accent.withAlpha(.85f));
+                    g.fillEllipse(x - 6, c.y - 6, 12, 12);
+                    g.setColour(juce::Colours::black);
+                    g.drawLine(x - 3.5f, c.y, x + 3.5f, c.y, 1.5f);
+                    g.drawLine(x, c.y - 3.5f, x, c.y + 3.5f, 1.5f);
+                    g.setColour(accent.withAlpha(.3f));
                 }
             g.setColour(accent);
         }

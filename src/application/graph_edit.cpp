@@ -365,61 +365,207 @@ bool plainEnds(const NodeSpec &n) {
 }
 } // namespace
 
+namespace {
+const NodeSpec *nodeAt(const RigDocument &g, std::int32_t slot) {
+    for (const auto &n : g.nodes)
+        if (!unplaced(n) && n.layoutSlot == slot) return &n;
+    return nullptr;
+}
+std::vector<std::string_view> audioSources(const RigDocument &g, std::string_view id) {
+    std::vector<std::string_view> sources;
+    for (const auto &c : g.connections)
+        if (c.kind == PortKind::audio && c.destinationId == id) sources.push_back(c.sourceId);
+    return sources;
+}
+bool hasOutput(const RigDocument &g, std::string_view id) {
+    return std::any_of(g.connections.begin(), g.connections.end(),
+                       [&](const Connection &c) { return c.kind == PortKind::audio && c.sourceId == id; });
+}
+void removeShunt(RigPreset &p, std::string_view id) {
+    const std::string gone(id);
+    std::erase_if(p.graph.connections, [&](const Connection &c) { return c.sourceId == gone || c.destinationId == gone; });
+    std::erase_if(p.graph.nodes, [&](const NodeSpec &n) { return n.instanceId == gone; });
+    std::erase_if(p.modules, [&](const ModuleIdentity &m) { return m.instanceId == gone; });
+}
+// The drawn cable from -> to (already mapped by cableEnd): the direct one, or
+// the shortest run of cables through shunts. Empty when there is none.
+std::vector<Connection> cableRoute(const RigDocument &g, const std::string &from, const std::string &to) {
+    std::map<std::string, Connection> reachedBy; // Node -> the cable it was first reached by.
+    std::vector<std::string> queue{from};
+    for (std::size_t i = 0; i < queue.size(); ++i) {
+        const auto at = queue[i];
+        for (const auto &c : g.connections) {
+            if (c.kind != PortKind::audio || c.sourceId != at || c.destinationId == from ||
+                reachedBy.contains(c.destinationId))
+                continue;
+            // Only through shunts that carry this signal alone: one fed from
+            // elsewhere too is another path's.
+            const auto *next = find(g, c.destinationId);
+            if (c.destinationId != to && !(next && isShunt(*next) && audioSources(g, c.destinationId).size() == 1))
+                continue;
+            reachedBy.emplace(c.destinationId, c);
+            if (c.destinationId == to) {
+                std::vector<Connection> route;
+                for (std::string end = to; end != from; end = reachedBy.at(end).sourceId)
+                    route.insert(route.begin(), reachedBy.at(end));
+                return route;
+            }
+            queue.push_back(c.destinationId);
+        }
+    }
+    return {};
+}
+} // namespace
+
 CodecResult<RigPreset> connectCable(const RigPreset &p, std::string_view fromId, std::string_view toId,
                                     std::int32_t shuntSlot) {
     if (!uniqueIds(p.graph)) return fail<RigPreset>({}, "Duplicate module identity");
     if (const auto broken = cableRulesBroken(p.graph)) return fail<RigPreset>(std::string(fromId), *broken);
-    auto out = normalizeLayout(p);
-    const auto from = cableEnd(out.graph, fromId, false);
-    const auto *source = find(out.graph, from);
+    auto base = normalizeLayout(p);
+    const auto from = cableEnd(base.graph, fromId, false);
+    const auto *source = find(base.graph, from);
     if (!source || !plainEnds(*source) || portsOf(source->typeId) == Ports::sink)
         return fail<RigPreset>(std::string(fromId), "A cable starts at a module or the input");
+    const auto channels = source->channels;
+    const auto placedCell = [](const NodeSpec &n) { return unplaced(n) ? std::nullopt : std::optional{n.layoutSlot}; };
+    const auto fromCell = placedCell(*source);
+    // The end: a module or the output, or a new shunt in the empty cell shuntSlot.
     std::string to;
+    std::optional<std::int32_t> toCell;
     if (toId.empty()) {
         if (!validSlot(shuntSlot)) return fail<RigPreset>({}, "Choose an empty cell for the cable");
-        for (const auto &n : out.graph.nodes)
-            if (!unplaced(n) && n.layoutSlot == shuntSlot) return fail<RigPreset>(n.instanceId, "That cell is taken");
-        NodeSpec shunt{freshInstanceId(out.graph, "shunt"), "utility.shunt", source->channels};
-        shunt.layoutSlot = shuntSlot;
-        to = shunt.instanceId;
-        out.graph.nodes.push_back(shunt);
-        if (!out.modules.empty()) out.modules.push_back({shunt.instanceId, shunt.typeId});
-        source = find(out.graph, from); // The node list grew.
+        if (const auto *taken = nodeAt(base.graph, shuntSlot)) return fail<RigPreset>(taken->instanceId, "That cell is taken");
+        to = freshInstanceId(base.graph, "shunt");
+        toCell = shuntSlot;
     } else {
-        to = cableEnd(out.graph, toId, true);
+        to = cableEnd(base.graph, toId, true);
+        const auto *destination = find(base.graph, to);
+        if (!destination || !plainEnds(*destination) || portsOf(destination->typeId) == Ports::source)
+            return fail<RigPreset>(std::string(toId), "A cable ends at a module or the output");
+        if (destination->channels != channels)
+            return fail<RigPreset>(to, "The two ends carry different channel counts");
+        toCell = placedCell(*destination);
+        if (!cableRoute(base.graph, from, to).empty()) return fail<RigPreset>(to, "These two are already connected");
     }
-    const auto *destination = find(out.graph, to);
-    if (!destination || !plainEnds(*destination) || portsOf(destination->typeId) == Ports::source)
-        return fail<RigPreset>(std::string(toId), "A cable ends at a module or the output");
-    if (unplaced(*source) && unplaced(*destination))
-        return fail<RigPreset>(std::string(fromId), "One end of a cable is a grid cell");
-    if (source->channels != destination->channels)
-        return fail<RigPreset>(to, "The two ends carry different channel counts");
-    const Connection cable{from, "out", to, "in", PortKind::audio};
-    if (std::count(out.graph.connections.begin(), out.graph.connections.end(), cable) != 0)
-        return fail<RigPreset>(to, "These two are already connected");
-    out.graph.connections.push_back(cable);
-    if (const auto problem = gridCableProblem(out.graph)) return fail<RigPreset>(to, problem->reason);
-    return {std::move(out), {}};
+    for (const auto cell : {fromCell, toCell})
+        if (cell && !validSlot(*cell)) return fail<RigPreset>(to, "A module lies beyond the grid");
+    // The input side lies before the grid, the output side after it.
+    const auto fromColumn = fromCell ? gridColumn(*fromCell) : -1;
+    const auto toColumn = toCell ? gridColumn(*toCell) : gridColumns;
+    if (toColumn <= fromColumn)
+        return fail<RigPreset>(to, "Signal runs left to right: the cable ends in a later column");
+    // FM9-style: a cable joins neighbouring columns only, so the empty cells
+    // between the two ends take shunts. The run goes along the start's row,
+    // else the end's, else another; it may follow shunts that already carry
+    // the same signal, never ones that carry another.
+    std::vector<std::int32_t> rows;
+    const auto addRow = [&](std::int32_t row) { if (std::find(rows.begin(), rows.end(), row) == rows.end()) rows.push_back(row); };
+    if (fromCell) addRow(gridRow(*fromCell));
+    if (toCell) addRow(gridRow(*toCell));
+    const auto near = fromCell ? gridRow(*fromCell) : toCell ? gridRow(*toCell) : 0;
+    for (std::int32_t step = 0; step < gridRows; ++step)
+        for (const auto row : {near - step, near + step})
+            if (row >= 0 && row < gridRows) addRow(row);
+    std::optional<std::string> refusal;
+    for (const auto row : rows) {
+        auto out = base;
+        const auto addShunt = [&](std::string id, std::int32_t slot) {
+            NodeSpec shunt{std::move(id), "utility.shunt", channels};
+            shunt.layoutSlot = slot;
+            if (!out.modules.empty()) out.modules.push_back({shunt.instanceId, shunt.typeId});
+            out.graph.nodes.push_back(std::move(shunt));
+        };
+        if (toId.empty()) addShunt(to, shuntSlot);
+        std::string previous = from;
+        bool added = false;
+        std::optional<std::string> why;
+        for (auto column = fromColumn + 1; column < toColumn && !why; ++column) {
+            const auto slot = gridSlot(row, column);
+            const auto *at = nodeAt(out.graph, slot);
+            if (!at) {
+                const auto id = freshInstanceId(out.graph, "shunt");
+                addShunt(id, slot);
+                out.graph.connections.push_back({previous, "out", id, "in", PortKind::audio});
+                previous = id;
+                added = true;
+            } else if (!isShunt(*at)) {
+                why = "A module is in the way; place it elsewhere or draw the cable along another row";
+            } else if (const auto sources = audioSources(out.graph, at->instanceId);
+                       sources.size() == 1 && sources.front() == previous) {
+                previous = at->instanceId; // Already carries this signal.
+            } else if (sources.empty() && !hasOutput(out.graph, at->instanceId)) {
+                out.graph.connections.push_back({previous, "out", at->instanceId, "in", PortKind::audio});
+                previous = at->instanceId;
+                added = true;
+            } else {
+                why = "The cable would join another path at a shunt";
+            }
+        }
+        if (!why) {
+            const Connection last{previous, "out", to, "in", PortKind::audio};
+            if (std::count(out.graph.connections.begin(), out.graph.connections.end(), last) == 0)
+                out.graph.connections.push_back(last);
+            else if (!added)
+                why = "These two are already connected"; // Else the new shunts close a broken run.
+        }
+        if (!why)
+            if (const auto problem = gridCableProblem(out.graph)) why = problem->reason;
+        if (!why) return {std::move(out), {}};
+        if (!refusal) refusal = std::move(why);
+    }
+    return fail<RigPreset>(to, *refusal);
+}
+
+bool cableDrawn(const RigPreset &p, std::string_view fromId, std::string_view toId) {
+    const auto g = normalizeLayout(p).graph;
+    return !cableRoute(g, cableEnd(g, fromId, false), cableEnd(g, toId, true)).empty();
 }
 
 CodecResult<RigPreset> disconnectCable(const RigPreset &p, std::string_view fromId, std::string_view toId) {
     if (const auto broken = cableRulesBroken(p.graph)) return fail<RigPreset>(std::string(fromId), *broken);
     auto out = normalizeLayout(p);
-    const Connection cable{cableEnd(out.graph, fromId, false), "out", cableEnd(out.graph, toId, true), "in",
-                           PortKind::audio};
-    if (std::erase(out.graph.connections, cable) == 0)
-        return fail<RigPreset>(std::string(fromId), "No such cable");
-    for (const auto *end : {&cable.sourceId, &cable.destinationId}) {
-        const auto *n = find(out.graph, *end);
+    const auto from = cableEnd(out.graph, fromId, false), to = cableEnd(out.graph, toId, true);
+    const auto route = cableRoute(out.graph, from, to);
+    if (route.empty()) return fail<RigPreset>(std::string(fromId), "No such cable");
+    std::erase(out.graph.connections, route.back());
+    // Shunts of the run that now lead nowhere go too, back to where it
+    // parts from a path that carries on.
+    for (auto i = route.size() - 1; i-- > 0;) {
+        const auto &id = route[i].destinationId;
+        if (hasOutput(out.graph, id)) break;
+        removeShunt(out, id);
+    }
+    for (const auto &end : {from, to}) {
+        const auto *n = find(out.graph, end);
         const bool loose = n && isShunt(*n) &&
             std::none_of(out.graph.connections.begin(), out.graph.connections.end(),
-                         [&](const Connection &c) { return c.sourceId == *end || c.destinationId == *end; });
-        if (loose) {
-            std::erase_if(out.modules, [&](const ModuleIdentity &m) { return m.instanceId == *end; });
-            std::erase_if(out.graph.nodes, [&](const NodeSpec &x) { return x.instanceId == *end; });
-        }
+                         [&](const Connection &c) { return c.sourceId == end || c.destinationId == end; });
+        if (loose) removeShunt(out, end);
     }
+    return {std::move(out), {}};
+}
+
+CodecResult<RigPreset> drawCable(const RigPreset &p, std::string_view from, std::string_view to,
+                                 std::int32_t shuntSlot) {
+    if (!to.empty() && cableDrawn(p, from, to)) return disconnectCable(p, from, to);
+    return connectCable(p, from, to, shuntSlot);
+}
+
+CodecResult<RigPreset> placeUnconnected(const RigPreset &p, NodeSpec node, std::optional<AssetReference> asset) {
+    if (!uniqueIds(p.graph)) return fail<RigPreset>({}, "Duplicate module identity");
+    if (const auto broken = cableRulesBroken(p.graph)) return fail<RigPreset>(node.instanceId, *broken);
+    if (node.instanceId.empty() || find(p.graph, node.instanceId) || portsOf(node.typeId) != Ports::inOut)
+        return fail<RigPreset>(node.instanceId, "The new module needs a fresh identity and plain ports");
+    if (!validSlot(node.layoutSlot)) return fail<RigPreset>(node.instanceId, "Grid position out of range");
+    auto out = normalizeLayout(p);
+    if (const auto *taken = nodeAt(out.graph, node.layoutSlot)) return fail<RigPreset>(taken->instanceId, "That cell is taken");
+    if (!out.modules.empty()) out.modules.push_back({node.instanceId, node.typeId});
+    if (asset) {
+        asset->nodeId = node.instanceId;
+        out.assets.push_back(std::move(*asset));
+    }
+    out.graph.nodes.push_back(std::move(node));
+    if (const auto problem = gridCableProblem(out.graph)) return fail<RigPreset>(problem->cable.destinationId, problem->reason);
     return {std::move(out), {}};
 }
 
@@ -463,7 +609,10 @@ CodecResult<RigPreset> replaceKeepingCables(const RigPreset &p, std::string_view
 
 CodecResult<RigPreset> removeKeepingCables(const RigPreset &p, std::string_view id) {
     const auto *node = find(p.graph, id);
-    if (node && isShunt(*node)) return replaceKeepingCables(p, id, NodeSpec{}); // Gone with its cables.
+    const bool cabled = std::any_of(p.graph.connections.begin(), p.graph.connections.end(),
+                                    [&](const Connection &c) { return c.sourceId == id || c.destinationId == id; });
+    // A shunt goes with its cables; a module with no cable leaves the cell empty.
+    if (node && (isShunt(*node) || !cabled)) return replaceKeepingCables(p, id, NodeSpec{});
     NodeSpec shunt{freshInstanceId(p.graph, "shunt"), "utility.shunt", node ? node->channels : 1};
     return replaceKeepingCables(p, id, std::move(shunt));
 }
@@ -476,7 +625,9 @@ bool usesDrawnCables(const RigDocument &g) {
             ++in[c.destinationId];
         }
     return std::any_of(g.nodes.begin(), g.nodes.end(), [&](const NodeSpec &n) {
-        return isShunt(n) || (!isJunctionNode(n) && (in[n.instanceId] > 1 || out[n.instanceId] > 1));
+        // A module with no cable at all was placed on its own, FM9-style.
+        const bool loose = !unplaced(n) && in[n.instanceId] == 0 && out[n.instanceId] == 0;
+        return isShunt(n) || loose || (!isJunctionNode(n) && (in[n.instanceId] > 1 || out[n.instanceId] > 1));
     });
 }
 

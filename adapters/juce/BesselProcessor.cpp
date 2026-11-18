@@ -445,6 +445,16 @@ std::optional<ControlFrame> restoreOf(const HostState &state) {
 std::string diagnostic(const std::vector<Diagnostic> &errors) {
     return errors.empty() ? "preparation rejected" : errors.front().message;
 }
+// A new blank preset, as on the FM9: IN runs to OUT through a row of shunts,
+// so every cell of row A can take a module on the signal path.
+RigPreset blankRig(BusLayout layout) {
+    auto p = builtin(layout);
+    std::erase_if(p.graph.connections, [](const Connection &c) { return c.sourceId == "g"; });
+    for (auto &node : p.graph.nodes)
+        if (node.instanceId == "g") node.layoutSlot = offGridSlot;
+    auto drawn = connectCable(p, "in", "out");
+    return drawn ? std::move(*drawn.value) : builtin(layout); // It always draws; else the plain one.
+}
 void checkInterfaces(const RigPreset &preset, BusLayout layout) {
     std::array<bool, 2> outputs{};
     bool input = false;
@@ -1878,12 +1888,20 @@ bool BesselProcessor::requestEditorGraphEdit(EditorGraphEdit edit, NativeEditTok
     // Cables may start at the input trim and end at the output trim: those
     // stand for the IN / OUT markers and are not moved.
     const bool cable = edit.kind == Kind::connect || edit.kind == Kind::disconnect;
-    if ((!cable && edit.kind != Kind::insert && level(edit.first)) || insertsBehindOutput ||
-        (!cable && edit.kind != Kind::insert && edit.kind != Kind::move && level(edit.second))) {
+    // An add names, for its fallback insert, the wire into the output level.
+    const bool add = edit.kind == Kind::add || edit.kind == Kind::insert;
+    if ((!cable && !add && level(edit.first)) || insertsBehindOutput ||
+        (!cable && !add && edit.kind != Kind::move && level(edit.second))) {
         x.error = "The input and output levels stay where they are";
         return false;
     }
-    if (edit.kind == Kind::insert || edit.kind == Kind::replace) {
+    const bool loose = edit.kind == Kind::add && !gridCableProblem(preset.graph);
+    if (edit.kind == Kind::add && !loose) edit.kind = Kind::insert;
+    if (loose && (edit.slot < 0 || edit.slot >= gridSlots)) {
+        x.error = "Choose an empty cell for the module";
+        return false;
+    }
+    if (edit.kind == Kind::insert || edit.kind == Kind::replace || loose) {
         const auto types = editorModuleTypes();
         RigPreset base = preset;
         const auto type = std::find_if(types.begin(), types.end(),
@@ -1923,6 +1941,8 @@ bool BesselProcessor::requestEditorGraphEdit(EditorGraphEdit edit, NativeEditTok
                 std::erase_if(base.controls.hostSlots, [&](const HostSlot &slot) {
                     return slot.slot != 0 && slot.address.instanceId == edit.first;
                 });
+            } else if (loose) {
+                // Placed with no cable: nothing to split.
             } else if (edit.second.empty()) target = outgoingEdge(preset, edit.first);
             else {
                 const auto found = std::find_if(preset.graph.connections.begin(),
@@ -1952,7 +1972,7 @@ bool BesselProcessor::requestEditorGraphEdit(EditorGraphEdit edit, NativeEditTok
         };
         if (!type->file.empty())
             return x.startGraphJob(buses, shown, std::move(base), shown.ampPath, shown.cabPath, true,
-                [edit = std::move(edit), target, amp, keepCables, drop, before = preset.graph,
+                [edit = std::move(edit), target, amp, keepCables, loose, drop, before = preset.graph,
                  channels = buses.mainInputs](RigPreset &candidate) {
                     auto selected = readSelectedAsset(edit.assetPath, "");
                     // Replacing the picker's own "amp" / "cab" keeps that name.
@@ -1966,6 +1986,10 @@ bool BesselProcessor::requestEditorGraphEdit(EditorGraphEdit edit, NativeEditTok
                         adopt(replaceKeepingCables(candidate, edit.first, std::move(node),
                                                    std::move(selected.reference)), candidate);
                         drop(edit.first, candidate);
+                        return;
+                    }
+                    if (loose) {
+                        adopt(placeUnconnected(candidate, std::move(node), std::move(selected.reference)), candidate);
                         return;
                     }
                     adopt(insertNodeOnEdge(candidate, std::move(node), target,
@@ -1989,6 +2013,7 @@ bool BesselProcessor::requestEditorGraphEdit(EditorGraphEdit edit, NativeEditTok
         node.layoutSlot = edit.slot;
         const auto id = node.instanceId;
         auto inserted = keepCables ? replaceKeepingCables(base, edit.first, std::move(node))
+                      : loose      ? placeUnconnected(base, std::move(node))
                                    : insertNodeOnEdge(base, std::move(node), target);
         if (inserted && keepCables) drop(edit.first, *inserted.value);
         // A chosen cell decides the place in the chain; without one the
@@ -2031,7 +2056,7 @@ bool BesselProcessor::requestEditorGraphEdit(EditorGraphEdit edit, NativeEditTok
                                  "With drawn cables, add a parallel path by drawing a cable"}}}
                            : addParallelPath(preset, edit.first))
                 : edit.kind == Kind::unbranch ? removeParallelPath(preset, edit.first)
-                : edit.kind == Kind::connect ? connectCable(preset, edit.first, edit.second, edit.slot)
+                : edit.kind == Kind::connect ? drawCable(preset, edit.first, edit.second, edit.slot)
                 : edit.kind == Kind::disconnect ? disconnectCable(preset, edit.first, edit.second)
                 : removeNodeBridging(preset, edit.first);
     // With drawn cables, a module that cannot simply be bridged (several
@@ -2599,7 +2624,7 @@ bool BesselProcessor::requestEditorBlankRig(std::string *refusal) {
     // modules, no Scenes) and no library position is bound until it is
     // saved. The input level (the host's parameter 001) stays where it is.
     return x.startEditorJob(Impl::EditorJob::load, [&x, buses](std::uint64_t epoch) {
-        auto preset = builtin(buses);
+        auto preset = blankRig(buses);
         std::lock_guard commit(x.mutex);
         if (x.assetEpoch.load() != epoch) return;
         if (!x.engine) { x.layout = buses; x.spec = {48000, 128, 4}; }

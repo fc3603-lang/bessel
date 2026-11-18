@@ -63,10 +63,16 @@ struct EditorGraphEdit {
         branch,  // Give first a parallel path: Split before it, Merge after it.
         unbranch, // Remove the Split / Merge pair around first (a module or a
                   // junction) while one of its two paths holds no module.
-        connect,    // Draw a cable first -> second (FM9-style grid cables; the
-                    // IN / OUT markers by any node at that end). With second
-                    // empty it lands on a new shunt in the empty cell slot.
-        disconnect  // Remove the cable first -> second.
+        connect,    // The cable gesture first -> second (FM9-style grid cables;
+                    // the IN / OUT markers by any node at that end): removes
+                    // the cable when it is drawn, else draws it, filling the
+                    // empty cells between with shunts. With second empty it
+                    // lands on a new shunt in the empty cell slot.
+        disconnect, // Remove the cable first -> second.
+        add         // Add a typeId module at the empty cell slot with no
+                    // cable, to be drawn (FM9-style). Where the rig's layout
+                    // takes no drawn cables (Split / Merge, a wrapped chain) it
+                    // is inserted on first -> second instead, as insert does.
     } kind{Kind::swap};
     std::string first, second;
     std::int32_t slot{-1};

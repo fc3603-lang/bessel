@@ -49,6 +49,15 @@ bool insert(BesselProcessor &p, const char *type, const char *after, std::int32_
     if (accepted) waitEffects(p);
     return accepted;
 }
+// Adds a module to the serial chain at a cell off the wires (the cell
+// decides its place in the chain), as an off-wire add did before modules
+// could be placed with no cable.
+bool chainAt(BesselProcessor &p, const char *type, std::int32_t slot) {
+    for (const auto &c : p.readEditorState().connections)
+        if (c.sourceId != "in" && (c.destinationId == "level" || c.destinationId == "convert" || c.destinationId == "out"))
+            return insert(p, type, c.sourceId.c_str(), slot, c.destinationId.c_str());
+    return false;
+}
 // A one-sample 0.5 impulse response WAV (mono float) in a private directory.
 struct IrFile {
     std::filesystem::path directory, path;
@@ -954,7 +963,7 @@ BESSEL_TEST(editor_levels_sit_in_the_markers_in_decibels, "editor_effects") {
     // Modules go between the two: the grid holds only them, and nothing is
     // placed behind the output level or ahead of the input level.
     CHECK(editor.requestAddModule(0, "delay.digital")); step();
-    CHECK(editor.requestAddModule(31, "eq.three_band")); step();
+    CHECK(editor.requestAddModule(7, "eq.three_band")); step(); // On the wire delay -> output level.
     std::vector<std::string> order;
     for (const auto &node : p.readEditorState().nodes) order.push_back(node.instanceId);
     CHECK(order == std::vector<std::string>({"g", "delay", "eq", "level"}));
@@ -1401,13 +1410,13 @@ BESSEL_TEST(editor_add_cab_from_the_grid_prepared_and_unprepared, "editor_effect
         // Two cabs from the add menu: neither is the picker's first choice.
         CHECK(editor.requestAddModule(4, "cab", ir.path.string())); waitEffects(p);
         settle();
-        CHECK(editor.requestAddModule(12, "cab", ir.path.string())); waitEffects(p);
+        CHECK(editor.requestAddModule(6, "cab", ir.path.string())); waitEffects(p); // On the wire after cab.
         settle();
         const auto shown = p.readEditorState();
         std::vector<std::string> order;
         for (const auto &node : shown.nodes) order.push_back(node.instanceId);
         CHECK(order == std::vector<std::string>({"g", "cab", "cab2"}));
-        CHECK(shownNode(shown, "cab").slot == 4 && shownNode(shown, "cab2").slot == 12);
+        CHECK(shownNode(shown, "cab").slot == 4 && shownNode(shown, "cab2").slot == 6);
         CHECK(shownNode(shown, "cab").assetPath == std::filesystem::absolute(ir.path).lexically_normal().string());
         CHECK(shown.supportedGain && shown.editToken);
         if (prepared) {
@@ -1427,7 +1436,7 @@ BESSEL_TEST(editor_module_replace_keeps_cell_and_chain_position, "editor_effects
         BesselEditor editor(p);
         const auto settle = [&] { waitEffects(p); if (prepared) impulse(p); };
         CHECK(editor.requestAddModule(0, "dynamics.gate")); settle();
-        CHECK(editor.requestAddModule(12, "delay.digital")); settle();
+        CHECK(editor.requestAddModule(3, "delay.digital")); settle();
         CHECK(editor.requestAddModule(5, "eq.three_band")); settle();
         CHECK(p.requestEditorAutomation("delay", "time", true)); settle();
         {
@@ -1437,8 +1446,8 @@ BESSEL_TEST(editor_module_replace_keeps_cell_and_chain_position, "editor_effects
                 mapped = mapped || (parameter.id == "time" && parameter.hostSlot == 1);
             CHECK(mapped);
         }
-        // Cell 12 and then cell 5 lie on no wire, so both were appended:
-        // g -> gate -> delay (cell 12) -> eq (cell 5).
+        // Cells 3 and 5 lie on the wire into the output, so each went last:
+        // g -> gate -> delay (cell 3) -> eq (cell 5).
         CHECK(!editor.requestReplaceModule("g", "modulation.chorus"));  // Carries Host Slot 001.
         CHECK(!editor.requestReplaceModule("missing", "modulation.chorus"));
         CHECK(!editor.requestReplaceModule("eq", "cab"));               // Needs a file.
@@ -1454,7 +1463,7 @@ BESSEL_TEST(editor_module_replace_keeps_cell_and_chain_position, "editor_effects
         order.clear();
         for (const auto &node : shown.nodes) order.push_back(node.instanceId);
         CHECK(order == std::vector<std::string>({"g", "gate", "cab", "chorus"}));
-        CHECK(shownNode(shown, "cab").slot == 12 && shownNode(shown, "cab").typeId == "cab.ir");
+        CHECK(shownNode(shown, "cab").slot == 3 && shownNode(shown, "cab").typeId == "cab.ir");
         CHECK(shown.supportedGain && shown.editToken);
         for (const auto &node : shown.nodes)
             for (const auto &parameter : node.parameters) CHECK(parameter.hostSlot < 0);
@@ -1506,8 +1515,8 @@ BESSEL_TEST(editor_double_click_bypass_dims_module_and_wires_avoid_modules, "edi
     CHECK(editor.requestGraphEdit({Kind::place, "delay", {}, 16, {}, {}})); settle();
     CHECK(editor.requestGraphEdit({Kind::place, "reverb", {}, 2, {}, {}})); settle();
     CHECK(!editor.requestGraphEdit({Kind::place, "g", {}, 29, {}, {}})); // The input level stays in the IN marker.
-    CHECK(editor.requestAddModule(18, "eq.three_band")); settle();
-    CHECK(editor.requestAddModule(10, "dynamics.gate")); settle();
+    CHECK(chainAt(p, "eq.three_band", 18)); settle();
+    CHECK(chainAt(p, "dynamics.gate", 10)); settle();
     editor.refreshFromProcessor();
     const auto &shown = editor.shownState();
     const auto centre = [](std::int32_t slot) {
@@ -1559,9 +1568,19 @@ BESSEL_TEST(editor_move_to_a_cell_reorders_the_chain_and_cab_bypass_passes_dry, 
     // A cell in a lower row of an earlier column also comes earlier.
     CHECK(editor.requestGraphEdit({Kind::place, "drive", {}, 8, {}, {}})); settle();
     CHECK(order() == std::vector<std::string>({"g", "drive", "cab"})); // Never ahead of the input level.
-    // Adding at a cell puts the module where the cell is, wherever wires run.
+    // Off the wires, a cell takes the module with no cable (FM9-style): the
+    // chain and its sound stay as they were until a cable is drawn.
+    const auto before = impulse(p);
     CHECK(editor.requestAddModule(18, "delay.digital")); settle();
-    CHECK(order() == std::vector<std::string>({"g", "drive", "delay", "cab"}));
+    {
+        const auto shown = p.readEditorState();
+        CHECK(shownNode(shown, "delay").slot == 18);
+        CHECK(std::none_of(shown.connections.begin(), shown.connections.end(), [](const Connection &c) {
+            return c.sourceId == "delay" || c.destinationId == "delay";
+        }));
+        const auto after = impulse(p);
+        for (std::size_t i = 0; i < 8; ++i) CHECK_NEAR(after[i], before[i], 1e-6);
+    }
     editor.refreshFromProcessor();
     // Every wire now runs to the right: none doubles back.
     for (const auto &wire : editor.shownState().connections) {
@@ -2467,6 +2486,11 @@ BESSEL_TEST(editor_blank_preset_replaces_the_rig, "editor_effects") {
         waitEffects(p); if (prepared) { settle(p); settle(p); }
         const auto state = p.readEditorState();
         CHECK(std::none_of(state.nodes.begin(), state.nodes.end(), [](const EditorNode &n) { return n.instanceId == "gain"; }));
+        // As on the FM9: IN runs to OUT through a shunt in every cell of row A.
+        for (std::int32_t column = 0; column < gridColumns; ++column)
+            CHECK(std::any_of(state.nodes.begin(), state.nodes.end(), [&](const EditorNode &n) {
+                return n.typeId == "utility.shunt" && n.slot == gridSlot(0, column);
+            }));
         CHECK(!state.scenesEnabled && !state.activePresetSlot);
         CHECK_NEAR(state.requestedGain, level, 1e-5); // Kept.
         if (prepared) CHECK_NEAR(impulse(p)[0], level, 1e-4);
@@ -2525,11 +2549,25 @@ BESSEL_TEST(editor_plus_handles_draw_and_remove_cables, "editor_effects") {
     child("cableOut").onClick();
     click("module:gain2");
     CHECK_NEAR(impulse(p)[0], 2, 1e-5);
-    // From IN into gain2 would run along row A through gain: refused.
+    // From IN into gain2: row A holds gain and row B a shunt carrying gain's
+    // signal, so the run of shunts takes row C. gain2 takes 2 + 1.
+    const auto shuntsOnRow = [&](std::int32_t row) {
+        const auto nodes = p.readEditorState().nodes;
+        return std::count_if(nodes.begin(), nodes.end(), [&](const EditorNode &n) {
+            return n.typeId == "utility.shunt" && n.slot >= 0 && gridRow(n.slot) == row;
+        });
+    };
     click("module:gain2");
     child("cableIn").onClick();
-    CHECK(!editor.finishCable("in"));
-    CHECK(p.lastError().find("empty cells") != std::string::npos);
+    CHECK(editor.finishCable("in")); quiet();
+    CHECK_NEAR(impulse(p)[0], 3, 1e-5);
+    CHECK(shuntsOnRow(2) == 3);
+    // The same gesture again takes the cable away with its shunts.
+    click("module:gain2");
+    child("cableIn").onClick();
+    CHECK(editor.finishCable("in")); quiet();
+    CHECK_NEAR(impulse(p)[0], 2, 1e-5);
+    CHECK(shuntsOnRow(2) == 0);
     // Put shunt -> gain2 back (4), then IN also feeds the shunt along row B:
     // the shunt takes 2 + 1, gain2 takes 2 + 3.
     click("module:shunt");
@@ -2608,5 +2646,84 @@ BESSEL_TEST(editor_cable_mode_follows_the_pointer_and_the_rig, "editor_effects")
     const auto before = shunts();
     clickAt(cellPoint(gridSlot(2, 4)));
     CHECK(shunts() == before);
+    p.releaseResources();
+}
+
+// The FM9 way of building a rig: a module placed on an empty cell off the
+// wires has no cable; drawing from a module's output to it fills the empty
+// cells between with shunts (only across columns, so every segment is
+// horizontal or vertical); the same gesture again removes the run. On a
+// blank preset a shunt takes a module by Replace, keeping its cables.
+BESSEL_TEST(editor_cables_fill_shunts_and_modules_start_unconnected, "editor_effects") {
+    juce::ScopedJuceInitialiser_GUI gui;
+    BesselProcessor p;
+    p.prepareToPlay(48000, 128); CHECK(p.lastError().empty());
+    BesselEditor editor(p);
+    const auto step = [&] { waitEffects(p); settle(p); settle(p); editor.refreshFromProcessor(); };
+    const auto shunts = [&] {
+        const auto nodes = p.readEditorState().nodes;
+        return std::count_if(nodes.begin(), nodes.end(), [](const EditorNode &n) { return n.typeId == "utility.shunt"; });
+    };
+    CHECK(editor.requestAddModule(gridSlot(0, 1), "utility.gain")); step(); // On the IN -> OUT wire.
+    CHECK(p.requestEditorParameter("gain", "gain", 2)); step();
+    CHECK_NEAR(impulse(p)[0], 2, 1e-5);
+    // Below and to the right of it, off every wire: no cable, same sound.
+    CHECK(editor.requestAddModule(gridSlot(1, 3), "utility.gain")); step();
+    {
+        const auto shown = p.readEditorState();
+        CHECK(shownNode(shown, "gain2").slot == gridSlot(1, 3));
+        CHECK(std::none_of(shown.connections.begin(), shown.connections.end(), [](const Connection &c) {
+            return c.sourceId == "gain2" || c.destinationId == "gain2";
+        }));
+    }
+    CHECK(p.requestEditorParameter("gain2", "gain", 3)); step();
+    CHECK_NEAR(impulse(p)[0], 2, 1e-5);
+    // gain's output to gain2's input: one shunt in the empty cell between.
+    CHECK(editor.requestGraphEdit({EditorGraphEdit::Kind::connect, "gain", "gain2", -1, {}, {}})); step();
+    CHECK(shunts() == 1);
+    // gain2's output to OUT: shunts across the rest of row B. 2 + 2 * 3.
+    CHECK(editor.requestGraphEdit({EditorGraphEdit::Kind::connect, "gain2", "out", -1, {}, {}})); step();
+    CHECK(shunts() == 1 + (gridColumns - 4));
+    CHECK_NEAR(impulse(p)[0], 8, 1e-5);
+    for (const auto &wire : editor.shownState().connections) {
+        const auto points = editor.wirePoints(wire);
+        for (std::size_t i = 1; i < points.size(); ++i)
+            CHECK(points[i - 1].x == points[i].x || points[i - 1].y == points[i].y);
+    }
+    // The same gesture again: the cable and its shunt go.
+    CHECK(editor.requestGraphEdit({EditorGraphEdit::Kind::connect, "gain", "gain2", -1, {}, {}})); step();
+    CHECK(shunts() == gridColumns - 4);
+    CHECK_NEAR(impulse(p)[0], 2, 1e-5);
+    // With the output level in place (OUT clicked once), an off-wire add is
+    // still placed with no cable, an IR cab too.
+    CHECK(p.requestEditorOutputLevel(*p.readEditorState().editToken)); step();
+    IrFile ir;
+    CHECK(editor.requestAddModule(gridSlot(3, 8), "cab", ir.path.string())); step();
+    {
+        const auto shown = p.readEditorState();
+        const auto cab = std::find_if(shown.nodes.begin(), shown.nodes.end(), [](const EditorNode &n) {
+            return n.typeId == "cab.ir" && n.slot == gridSlot(3, 8);
+        });
+        CHECK(cab != shown.nodes.end());
+    }
+    // A cable never runs back to the same or an earlier column.
+    CHECK(!editor.requestGraphEdit({EditorGraphEdit::Kind::connect, "gain2", "gain", -1, {}, {}}));
+    // Blank preset: Replace on a shunt of row A puts a module on the path.
+    std::string why;
+    CHECK(p.requestEditorBlankRig(&why)); step();
+    std::string middle;
+    for (const auto &n : p.readEditorState().nodes)
+        if (n.typeId == "utility.shunt" && n.slot == gridSlot(0, 5)) middle = n.instanceId;
+    CHECK(!middle.empty());
+    CHECK(editor.requestReplaceModule(middle, "utility.gain")); step();
+    {
+        const auto shown = p.readEditorState();
+        const auto added = std::find_if(shown.nodes.begin(), shown.nodes.end(), [](const EditorNode &n) {
+            return n.typeId == "utility.gain" && n.slot == gridSlot(0, 5);
+        });
+        CHECK(added != shown.nodes.end());
+        CHECK(p.requestEditorParameter(added->instanceId, "gain", 4)); step();
+    }
+    CHECK_NEAR(impulse(p)[0] / p.readEditorState().requestedGain, 4, 1e-4);
     p.releaseResources();
 }
