@@ -3,6 +3,7 @@
 #include <cmath>
 #include <map>
 #include <optional>
+#include <set>
 #include <string>
 #include <vector>
 
@@ -263,9 +264,17 @@ struct Change {
         const bool complete = std::all_of(c.before.begin(), c.before.end(), [&](const Definition &d) {
             return stored.contains(d.id);
         });
+        // IDs the partial set stored, under their newer names; a stored older parameter that a
+        // step splits pins everything the split produced from it (mode and division from sync).
+        Values pinned;
+        for (const auto &[id, v] : stored)
+            pinned[std::string{c.newId(id)}] = v;
+        const bool split = std::any_of(stored.begin(), stored.end(), [&](const auto &e) {
+            return !find(c.after, c.newId(e.first));
+        });
         Values out;
         for (const auto &[id, v] : all)
-            if (complete || stored.contains(id) || b.at(id) != v)
+            if (complete || pinned.contains(id) || b.at(id) != v || (split && !find(c.before, id)))
                 out[id] = v;
         return out;
     }
@@ -336,22 +345,31 @@ struct Step {
                 continue;
             // A host slot on a parameter the step removes can no longer drive it; its value goes
             // into the base first, so the converted parameters keep the sound it set.
+            // It also overrode every Scene and Stomp value of that parameter, so those go too.
             auto base = take(doc.baseValues, instance);
+            std::vector<std::string> folded;
             for (const auto &slot : doc.hostSlots) {
                 const auto *old = find(c->before, slot.address.parameterId);
                 const float n = slot.normalizedValue;
                 if (slot.occupied && slot.targetValid && slot.address.instanceId == instance && old &&
-                    !find(c->after, c->newId(old->id)) && n >= 0 && n <= 1)
+                    !find(c->after, c->newId(old->id)) && n >= 0 && n <= 1) {
                     base[slot.address.parameterId] = old->minimum + n * (old->maximum - old->minimum);
+                    folded.push_back(slot.address.parameterId);
+                }
             }
+            const auto unfolded = [&](Values v) {
+                for (const auto &id : folded)
+                    v.erase(id);
+                return v;
+            };
             const Change change{*c, instance, base};
             for (auto &scene : doc.scenes) {
-                put(scene.values, instance, change.partial(take(scene.values, instance)));
+                put(scene.values, instance, change.partial(unfolded(take(scene.values, instance))));
                 std::erase_if(scene.bindings,
                               [&](ControlBinding &b) { return !change.target(b.target); });
             }
             for (auto &stomp : doc.stomps)
-                put(stomp.onValues, instance, change.partial(take(stomp.onValues, instance)));
+                put(stomp.onValues, instance, change.partial(unfolded(take(stomp.onValues, instance))));
             for (auto &m : doc.macros)
                 std::erase_if(m.targets, [&](BindingTarget &t) { return !change.target(t); });
             for (auto &slot : doc.hostSlots)
@@ -389,6 +407,16 @@ struct Step {
                     *p.sceneValue = newScene.at(id);
                 return false;
             });
+            // Binding readback follows renames; one on a removed parameter went with its binding.
+            std::erase_if(s.bindings, [&](BindingReadback &b) {
+                if (b.address.instanceId != instance)
+                    return false;
+                const auto id = std::string{c->newId(b.address.parameterId)};
+                if (!find(c->after, id))
+                    return true;
+                b.address.parameterId = id;
+                return false;
+            });
         }
     }
 };
@@ -406,10 +434,19 @@ bool migratePreset(RigPreset &p) {
 bool migrateDawState(DawState &d) {
     // The applied frame belongs to the committed rig and was written with its schema.
     const auto types = typesOf(d.committed);
+    const bool older = known(d.committed.schemaVersion);
     for (auto schema = d.committed.schemaVersion; known(schema); ++schema) {
         Step s{step(schema), types};
         s.document(d.applied.document);
         s.state(d.applied.state);
+    }
+    // A control source whose every binding went with a removed parameter leaves the readback too.
+    if (older) {
+        std::set<std::string, std::less<>> used;
+        for (const auto &scene : d.applied.document.scenes)
+            for (const auto &b : scene.bindings)
+                used.insert(b.sourceId);
+        std::erase_if(d.applied.state.sources, [&](const SourceReadback &x) { return !used.contains(x.id); });
     }
     bool changed = migratePreset(d.committed);
     if (d.recoveryDraft)

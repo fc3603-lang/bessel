@@ -1,5 +1,7 @@
+#include "bessel/control/control_runtime.hpp"
 #include "bessel/persistence/state_codec.hpp"
 #include "support/test_harness.hpp"
+#include <cstdio>
 using namespace bessel;
 BESSEL_TEST(version_strict_manifest_copy_and_future_rejection, "version") {
     RigPreset p;
@@ -36,9 +38,9 @@ BESSEL_TEST(version_strict_manifest_copy_and_future_rejection, "version") {
 namespace {
 // Rewrites an encoded preset as if an older schema had written it: the schema is the first
 // field of the payload, and the header carries the payload's checksum.
-std::string asSchema(std::string bytes, std::uint32_t schema) {
-    for (int i = 0; i < 4; ++i)
-        bytes[74 + i] = static_cast<char>((schema >> (8 * i)) & 255);
+std::string asSchema(std::string bytes, std::uint32_t schema, std::size_t at = 74) {
+    for (std::size_t i = 0; i < 4; ++i)
+        bytes[at + i] = static_cast<char>((schema >> (8 * i)) & 255);
     const auto sum = sha256(std::string_view{bytes}.substr(74));
     bytes.replace(10, 64, sum);
     return bytes;
@@ -101,6 +103,10 @@ BESSEL_TEST(version_schema_one_slots_follow_renames_and_splits, "version") {
     p.graph.connections = {{"in", "out", "clip", "in"}, {"clip", "out", "d", "in"}, {"d", "out", "out", "in"}};
     p.controls.baseValues = {{{"clip", "filter"}, 2}};
     p.controls.hostSlots = {{1, {"clip", "distortion"}, .4f}, {2, {"d", "sync"}, .6f}};
+    // The host slot overrode this Scene's sync before; after migration the Scene must not
+    // bring its own division back. Its value on the renamed distortion stays pinned.
+    p.controls.scenes = {{"A", {{{"d", "sync"}, 1}, {{"clip", "distortion"}, 0}}, {}}};
+    p.controls.defaultScene = "A";
     auto encoded = encodePreset(p);
     CHECK(encoded);
     auto old = decodePreset(asSchema(*encoded.value, 1));
@@ -116,5 +122,49 @@ BESSEL_TEST(version_schema_one_slots_follow_renames_and_splits, "version") {
     CHECK(!m.hostSlots[1].targetValid);
     CHECK(base(*old.value, "mode") == 1 && base(*old.value, "division") == 1);
     CHECK(base(*old.value, "sync") == -1000);
+    std::vector<std::string> scene;
+    for (const auto &v : m.scenes[0].values) scene.push_back(v.address.instanceId + "." + v.address.parameterId);
+    CHECK(scene == std::vector<std::string>{"clip.drive"});
     CHECK(encodePreset(*old.value));
+}
+
+// A schema-1 DAW state whose active Scene has a pedal binding on a renamed or split parameter
+// still restores: the binding readback follows the rename, or goes with the binding.
+BESSEL_TEST(version_schema_one_scene_bindings_restore, "version") {
+    struct Case { const char *type, *bound; std::vector<std::pair<const char *, float>> values; };
+    for (const auto &k : {Case{"drive.overdrive", "tone", {{"drive", 15}, {"tone", 4000}, {"level", 0}, {"input", 0}, {"bypass", 0}}},
+                          Case{"drive.hard_clip", "distortion", {{"distortion", 6}, {"filter", 4}, {"level", 0}, {"input", 0}, {"bypass", 0}}},
+                          Case{"drive.fuzz", "fuzz", {{"fuzz", 7}, {"tone", 5000}, {"level", 0}, {"input", 0}, {"bypass", 0}}},
+                          Case{"delay.digital", "sync", {{"time", 350}, {"feedback", .35f}, {"mix", .3f}, {"sync", 0}, {"bypass", 0}}}}) {
+        RigPreset p;
+        p.graph.rigId = "r";
+        p.graph.nodes = {{"in", "utility.input", 2}, {"fx", k.type, 2}, {"out", "utility.output", 2}};
+        p.graph.connections = {{"in", "out", "fx", "in"}, {"fx", "out", "out", "in"}};
+        ControlBinding b;
+        b.id = "b";
+        b.sourceId = "pedal";
+        b.target = {{"fx", k.bound}, 0, 1, 1};
+        b.takeover = TakeoverPolicy::immediate;
+        p.controls.scenes = {{"A", {}, {b}}};
+        p.controls.defaultScene = "A";
+        DawState d;
+        d.committed = p;
+        d.applied.generation = 1;
+        d.applied.document = p.controls;
+        d.applied.state.sceneId = "A";
+        for (auto [id, v] : k.values)
+            d.applied.state.parameters.push_back({{"fx", id}, v, v, std::nullopt, ControlSource::base});
+        d.applied.state.bindings.push_back({"b", {"fx", k.bound}, TakeoverState::offline, 0, 0});
+        d.applied.state.sources.push_back({"pedal", 0, false});
+        auto encoded = encodeDawState(d);
+        CHECK(encoded);
+        // The committed preset's schema follows the DAW state's own (4 bytes in).
+        auto old = decodeDawState(asSchema(*encoded.value, 1, 78));
+        CHECK(old && old.migrated);
+        auto restored = compileControl(old.value->committed, makeBuiltinCatalog(old.value->committed), {},
+                                       RigLoadMode::restoreDaw, old.value->applied);
+        if (!restored)
+            for (auto &x : restored.diagnostics) std::fprintf(stderr, "%s: %s\n", k.type, x.message.c_str());
+        CHECK(restored);
+    }
 }

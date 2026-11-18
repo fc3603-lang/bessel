@@ -2859,3 +2859,25 @@ BESSEL_TEST(editor_extra_inputs_and_outputs_follow_the_rows, "editor_effects") {
     }
     p.releaseResources();
 }
+
+// A count (Chorus voices) is a stepped knob of whole numbers.
+BESSEL_TEST(editor_chorus_voices_is_a_stepped_knob, "editor_effects") {
+    juce::ScopedJuceInitialiser_GUI gui;
+    BesselProcessor p;
+    p.prepareToPlay(48000, 128); CHECK(p.lastError().empty());
+    BesselEditor editor(p);
+    CHECK(insert(p, "modulation.chorus", "g"));
+    impulse(p);
+    const auto find = [&](const juce::String &id) -> juce::Component * {
+        for (auto *child : editor.getChildren()) if (child->getComponentID() == id) return child;
+        return nullptr;
+    };
+    editor.refreshFromProcessor();
+    dynamic_cast<juce::Button *>(find("module:chorus"))->onClick(); editor.refreshFromProcessor();
+    auto *voices = dynamic_cast<juce::Slider *>(find("param:voices"));
+    CHECK(voices && voices->isVisible() && voices->getInterval() == 1);
+    CHECK(voices->getMinimum() == 1 && voices->getMaximum() == 4 && voices->getValue() == 2);
+    voices->setValue(3, juce::sendNotificationSync); impulse(p);
+    CHECK(shownValue(p, "chorus", "voices") == 3);
+    p.releaseResources();
+}

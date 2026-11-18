@@ -766,8 +766,10 @@ void BesselEditor::configureKnobs(const EditorNode *selected, bool show) {
     if (selected && show)
         for (const auto &parameter : selected->parameters) {
             if (parameter.id == "bypass") bypass = &parameter;
-            // A choice is a stepped knob that names its positions.
-            else if ((!parameter.discrete || !parameter.choices.empty()) && continuous.size() < knobCount)
+            // A choice is a stepped knob that names its positions; a count (Chorus voices) is a
+            // stepped knob of numbers. On/off switches other than bypass get no knob.
+            else if ((!parameter.discrete || !parameter.choices.empty() ||
+                      parameter.maximum - parameter.minimum > 1) && continuous.size() < knobCount)
                 continuous.push_back(&parameter);
         }
     std::string signature = selected && show ? selected->instanceId + "/" + selected->typeId : std::string{};
@@ -801,7 +803,7 @@ void BesselEditor::configureKnobs(const EditorNode *selected, bool show) {
                 const auto choice = choices.indexOf(text.trim(), true);
                 return choice >= 0 ? static_cast<double>(minimum) + choice : text.getDoubleValue();
             };
-            knob.setRange(parameter.minimum, parameter.maximum, choices.isEmpty() ? 0 : 1);
+            knob.setRange(parameter.minimum, parameter.maximum, parameter.discrete ? 1 : 0);
             knob.setDoubleClickReturnValue(true, parameter.defaultValue);
             knob.setValue(parameter.value, juce::dontSendNotification);
             knob.updateText();
