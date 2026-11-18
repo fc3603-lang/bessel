@@ -56,14 +56,16 @@ float along(const ParameterDefinition &d, float position) {
 }
 
 // in -> g -> fx -> out, stereo. The parameters take turns: every third is stored, the next is
-// driven by a host slot, the next relies on the schema-1 default. Scene A overrides the first.
+// driven by a host slot, the next relies on the schema-1 default; `rotation` shifts the turns so
+// each parameter is seen in every role. Scene A overrides the first; with `macro`, a macro at
+// mid travel drives the first parameter left at its default.
 // The DAW state comes from a control snapshot (which stores every value); the preset-library
 // file is the rig as written, so it keeps the defaults implicit.
 struct Legacy {
     HostState daw;
     RigPreset library;
 };
-Legacy legacyState(std::string_view type) {
+Legacy legacyState(std::string_view type, std::size_t rotation = 0, bool macro = false) {
     RigPreset p;
     p.graph.rigId = "legacy-" + std::string{type};
     p.graph.nodes = {{"in", "utility.input", 2},
@@ -80,18 +82,34 @@ Legacy legacyState(std::string_view type) {
     constexpr std::array<float, 4> positions{.7f, .2f, .85f, .4f};
     std::uint32_t slot = 1;
     for (std::size_t i = 0; i < defs.size(); ++i) {
-        if (i % 3 == 0)
+        if ((i + rotation) % 3 == 0)
             p.controls.baseValues.push_back({{"fx", defs[i].id}, along(defs[i], .3f)});
-        else if (i % 3 == 1) {
+        else if ((i + rotation) % 3 == 1) {
             p.controls.hostSlots.push_back({slot, {"fx", defs[i].id}, positions[slot % 4]});
             ++slot;
         }
     }
     p.controls.scenes = {{"A", {{{"fx", defs[0].id}, along(defs[0], .65f)}}, {}}, {"B", {}, {}}};
     p.controls.defaultScene = "A";
+    // The macro drives the first parameter left at its default, so no host slot owns it.
+    const ParameterDefinition *free = nullptr;
+    for (std::size_t i = 0; i < defs.size() && !free; ++i)
+        if ((i + rotation) % 3 == 2) free = &defs[i];
+    macro = macro && free;
+    if (macro)
+        p.controls.macros = {{"m", {{{"fx", free->id}, along(*free, .2f), along(*free, .8f), 1}}}};
     auto control = compileControl(p, makeBuiltinCatalog(p));
     CHECK(control);
     control.control->activate(3, nullptr);
+    if (macro) {
+        ControlCommand command;
+        command.generation = 3;
+        command.sequence = 1;
+        command.kind = ControlCommandKind::macro;
+        command.id = "m";
+        command.value = .5f;
+        CHECK(control.control->apply(command) == ControlOutcome::applied);
+    }
     control.control->publish();
     auto frame = control.control->snapshot();
     CHECK(frame);
@@ -130,53 +148,89 @@ std::vector<float> render(const std::string &hostState) {
 }
 } // namespace
 
+namespace {
+// One stored sample set. The first was written with rotation 0; the rotated sets add a macro
+// and keep a separate render for the library file, which carries no macro position.
+struct FixtureSet {
+    const char *directory, *suffix;
+    std::size_t rotation;
+    bool macro;
+};
+constexpr std::array<FixtureSet, 3> fixtureSets{{{"v1-state", "", 0, false},
+                                                 {"v1-state-rotated", "-r1", 1, true},
+                                                 {"v1-state-rotated", "-r2", 2, true}}};
+std::vector<float> floats(const std::string &bytes) {
+    std::vector<float> out(bytes.size() / sizeof(float));
+    std::memcpy(out.data(), bytes.data(), out.size() * sizeof(float));
+    return out;
+}
+void same(std::string_view what, const std::vector<float> &audio, const std::vector<float> &golden) {
+    CHECK(audio.size() == golden.size());
+    CHECK(golden.size() == std::size_t{blocks} * blockFrames * 2);
+    float worst = 0, peak = 0;
+    for (std::size_t i = 0; i < std::min(audio.size(), golden.size()); ++i) {
+        worst = std::max(worst, std::abs(audio[i] - golden[i]));
+        peak = std::max(peak, std::abs(golden[i]));
+    }
+    if (worst > 1e-5f)
+        std::fprintf(stderr, "%s differs by %g (peak %g)\n", std::string{what}.c_str(), worst, peak);
+    CHECK(worst <= 1e-5f);
+    CHECK(peak > 1e-3f); // The render is not silence.
+}
+} // namespace
+
+// Writing: BESSEL_WRITE_V1_FIXTURES=<directory name> writes only that set, so a later run can
+// never overwrite another set with states of a newer schema.
 BESSEL_TEST(legacy_v1_states_open_and_sound_the_same, "legacy_state") {
-    const bool write = std::getenv("BESSEL_WRITE_V1_FIXTURES") != nullptr;
-    if (write) std::filesystem::create_directories(fixtureDir);
-    for (auto type : legacyTypes) {
-        const auto statePath = fixtureDir / fileName(type, ".hoststate");
-        const auto renderPath = fixtureDir / fileName(type, ".f32");
-        const auto presetPath = fixtureDir / fileName(type, ".preset");
-        if (write) {
-            const auto legacy = legacyState(type);
-            auto bytes = encodeHostState(legacy.daw);
-            CHECK(bytes);
-            writeFile(statePath, *bytes.value);
-            auto preset = encodePreset(legacy.library);
-            CHECK(preset);
-            writeFile(presetPath, *preset.value);
-            auto audio = render(*bytes.value);
-            writeFile(renderPath, {reinterpret_cast<const char *>(audio.data()),
-                                   audio.size() * sizeof(float)});
+    const char *writeSet = std::getenv("BESSEL_WRITE_V1_FIXTURES");
+    for (const auto &set : fixtureSets) {
+        const auto dir = fixtureDir.parent_path() / set.directory;
+        const bool write = writeSet && std::string_view{writeSet} == set.directory;
+        if (writeSet && !write)
             continue;
-        }
-        const auto state = readFile(statePath);
-        const auto golden = readFile(renderPath);
-        CHECK(!state.empty());
-        CHECK(golden.size() == std::size_t{blocks} * blockFrames * 2 * sizeof(float));
-        auto decoded = decodeHostState(state);
-        CHECK(decoded);
-        // A preset-library file of the same rig, opened and handed to a fresh instance.
-        auto preset = decodePreset(readFile(presetPath));
-        CHECK(preset);
-        HostState fromLibrary{*preset.value};
-        fromLibrary.hostValues = decoded.value->hostValues;
-        auto libraryBytes = encodeHostState(fromLibrary);
-        CHECK(libraryBytes);
-        for (const auto &audio : {render(state), render(*libraryBytes.value)}) {
-        CHECK(audio.size() * sizeof(float) == golden.size());
-        float worst = 0, peak = 0;
-        for (std::size_t i = 0; i < audio.size(); ++i) {
-            float expected{};
-            std::memcpy(&expected, golden.data() + i * sizeof(float), sizeof(float));
-            worst = std::max(worst, std::abs(audio[i] - expected));
-            peak = std::max(peak, std::abs(expected));
-        }
-        if (worst > 1e-5f)
-            std::fprintf(stderr, "%s differs by %g (peak %g)\n", std::string{type}.c_str(),
-                         worst, peak);
-        CHECK(worst <= 1e-5f);
-        CHECK(peak > 1e-3f); // The render is not silence.
+        if (write)
+            std::filesystem::create_directories(dir);
+        for (auto type : legacyTypes) {
+            const auto name = [&](const char *extension) {
+                return dir / fileName(type, std::string{set.suffix} + extension);
+            };
+            const auto what = std::string{type} + set.suffix;
+            if (write) {
+                const auto legacy = legacyState(type, set.rotation, set.macro);
+                auto bytes = encodeHostState(legacy.daw);
+                CHECK(bytes);
+                writeFile(name(".hoststate"), *bytes.value);
+                auto preset = encodePreset(legacy.library);
+                CHECK(preset);
+                writeFile(name(".preset"), *preset.value);
+                HostState library{legacy.library};
+                library.hostValues = legacy.daw.hostValues;
+                auto libraryBytes = encodeHostState(library);
+                CHECK(libraryBytes);
+                for (auto [file, state] : {std::pair{".f32", &*bytes.value},
+                                           std::pair{".library.f32", &*libraryBytes.value}}) {
+                    if (!set.macro && std::string_view{file} == ".library.f32")
+                        continue; // Without a macro the library file sounds like the DAW state.
+                    auto audio = render(*state);
+                    writeFile(name(file), {reinterpret_cast<const char *>(audio.data()),
+                                           audio.size() * sizeof(float)});
+                }
+                continue;
+            }
+            const auto state = readFile(name(".hoststate"));
+            CHECK(!state.empty());
+            auto decoded = decodeHostState(state);
+            CHECK(decoded);
+            same(what, render(state), floats(readFile(name(".f32"))));
+            // The preset-library file of the same rig, opened and handed to a fresh instance.
+            auto preset = decodePreset(readFile(name(".preset")));
+            CHECK(preset);
+            HostState library{*preset.value};
+            library.hostValues = decoded.value->hostValues;
+            auto libraryBytes = encodeHostState(library);
+            CHECK(libraryBytes);
+            same(what + " library", render(*libraryBytes.value),
+                 floats(readFile(name(set.macro ? ".library.f32" : ".f32"))));
         }
     }
 }
