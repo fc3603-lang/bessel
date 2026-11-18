@@ -133,4 +133,26 @@ BESSEL_TEST(editor_snapshot_writes_review_images, "editor_snapshot") {
     tunerEditor.refreshFromProcessor();
     save(tunerEditor, directory, "11-scenes");
     tuned.releaseResources();
+
+    // Drawn cables: a dual path (drive -> shunt on row B -> reverb) beside
+    // the row-A chain, the drive selected with its + handles, a cable being
+    // drawn from the delay.
+    BesselProcessor cabled;
+    BesselEditor cableEditor(cabled);
+    CHECK(cableEditor.requestAddModule(1, "drive.overdrive")); wait(cabled);
+    CHECK(cableEditor.requestAddModule(4, "delay.digital")); wait(cabled);
+    CHECK(cableEditor.requestAddModule(7, "reverb.room")); wait(cabled);
+    cableEditor.refreshFromProcessor();
+    CHECK(cableEditor.requestGraphEdit({Kind::connect, "drive", {}, 10, {}, {}})); wait(cabled);
+    CHECK(cableEditor.requestGraphEdit({Kind::connect, "shunt", "reverb", -1, {}, {}})); wait(cabled);
+    cableEditor.refreshFromProcessor();
+    for (auto *child : cableEditor.getChildren())
+        if (child->getComponentID() == "module:drive") dynamic_cast<juce::Button *>(child)->onClick();
+    cableEditor.refreshFromProcessor();
+    save(cableEditor, directory, "12-cables");
+    for (auto *child : cableEditor.getChildren())
+        if (child->getComponentID() == "module:delay") dynamic_cast<juce::Button *>(child)->onClick();
+    cableEditor.refreshFromProcessor();
+    CHECK(cableEditor.startCable(true));
+    save(cableEditor, directory, "13-drawing-a-cable");
 }

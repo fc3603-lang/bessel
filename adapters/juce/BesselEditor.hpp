@@ -26,6 +26,17 @@ class BesselEditor final : public juce::AudioProcessorEditor, private juce::Time
     bool openLibrary(const juce::String &folder);
     void mouseUp(const juce::MouseEvent &) override;
     bool keyPressed(const juce::KeyPress &) override;
+    // Drawing a cable (FM9-style grid cables). startCable begins at the
+    // selected module (outgoing: from its right side; else into its left
+    // side); the next module, empty cell (outgoing only: a shunt is placed
+    // there) or IN / OUT marker clicked is the other end. Over an existing
+    // cable the same gesture removes it. False when nothing was sent.
+    bool startCable(bool outgoing);
+    bool finishCable(const std::string &target, std::int32_t emptySlot = -1);
+    bool cableActive() const { return cable_.has_value(); }
+    // The shown rig uses drawn cables: a shunt, or a module feeding or taking
+    // several cables. Its wires follow the cable rules' geometry.
+    bool cablesDrawn() const { return cablesDrawn_; }
     // Steps back or forward through this session's rig edits.
     bool requestUndo(bool redo);
     bool requestScene(std::uint32_t index); // One of the editorSceneCount Scenes.
@@ -106,6 +117,17 @@ class BesselEditor final : public juce::AudioProcessorEditor, private juce::Time
     juce::Point<int> dragAt_;
     bool dragging_{};
     juce::TextButton swapPrev_{"< Move"}, swapNext_{"Move >"};
+    // The + handles beside the selected module, and the cable being drawn.
+    struct CableStart {
+        std::string id;
+        bool outgoing{};
+        NativeEditToken token; // The rig it was started on: a changed rig refuses it.
+    };
+    bool cablesDrawn_{}; // cablesDrawn() for state_, worked out once per refresh.
+    std::optional<CableStart> cable_;
+    juce::TextButton cableOut_{"+"}, cableIn_{"+"};
+    bool isShunt(std::string_view instanceId) const;
+    void syncCableHandles(); // Shows and places the + handles.
     juce::TextButton undo_{"Undo"}, redo_{"Redo"};
     std::array<juce::TextButton, editorSceneCount> scenes_;
     // Tuner: a layer over the whole editor while the Tuner button is on. It

@@ -3,6 +3,7 @@
 #include "bessel/application/graph_edit.hpp"
 #include "bessel/modules/effects.hpp"
 #include <cctype>
+#include <map>
 #include <cmath>
 #include <vector>
 
@@ -102,6 +103,15 @@ bool BesselEditor::ModuleButton::keyPressed(const juce::KeyPress &key) {
 }
 void BesselEditor::ModuleButton::paintButton(juce::Graphics &g, bool over, bool down) {
     const auto area = getLocalBounds().toFloat();
+    if (owner_.isShunt(instanceId)) { // A shunt is a small dot on its cable.
+        g.setColour(isEnabled() ? accent : accent.withAlpha(.45f));
+        g.fillEllipse(area.withSizeKeepingCentre(12, 12));
+        if (getToggleState() || hasKeyboardFocus(true) || over) {
+            g.setColour(getToggleState() ? ink : accent);
+            g.drawEllipse(area.withSizeKeepingCentre(22, 22), 2.f);
+        }
+        return;
+    }
     // A bypassed module is dimmed: the signal passes it unchanged.
     const auto body = bypassed ? juce::Colour(0xffb9b4aa) : accent;
     g.setColour(isEnabled() ? down ? body.darker(.15f) : over ? body.brighter(.12f) : body
@@ -211,6 +221,16 @@ BesselEditor::BesselEditor(BesselProcessor &processor)
     tunerOverlay_.setAlwaysOnTop(true); // Module buttons added later go beneath it.
     addChildComponent(tunerOverlay_);
     tunerOverlay_.sync();
+    for (auto *handle : {&cableOut_, &cableIn_}) {
+        handle->setClickingTogglesState(false);
+        addChildComponent(*handle);
+    }
+    cableOut_.setComponentID("cableOut");
+    cableIn_.setComponentID("cableIn");
+    cableOut_.setTooltip("Draw a cable from this module (click its end: a module, an empty cell or OUT)");
+    cableIn_.setTooltip("Draw a cable into this module (click its start: a module or IN)");
+    cableOut_.onClick = [this] { startCable(true); };
+    cableIn_.onClick = [this] { startCable(false); };
     library_.setComponentID("presetLibrary");
     preset_.setComponentID("presetSelector");
     save_.setComponentID("presetSave");
@@ -647,6 +667,9 @@ void BesselEditor::selectOutputLevel() {
     selectModule(outputLevelId);
 }
 void BesselEditor::selectModule(const std::string &id) {
+    // While a cable is being drawn, a click on another module ends it there.
+    if (cable_ && cable_->id != id) { finishCable(id); return; }
+    if (cable_) { cable_.reset(); repaint(); }
     const auto current = processor_.readEditorState();
     const bool exists = std::any_of(current.nodes.begin(), current.nodes.end(),
         [&](const EditorNode &node) { return node.instanceId == id; }) ||
@@ -824,6 +847,16 @@ std::vector<juce::Point<float>> BesselEditor::wirePoints(const Connection &wire)
                            [&](const EditorJunction &j) { return j.instanceId == id; });
     };
     const bool fromJunction = junction(wire.sourceId), toJunction = junction(wire.destinationId);
+    // Drawn cables follow the cable rules: along the source's row (from IN,
+    // the destination's), stepping rows in the gap just before the
+    // destination (into OUT, in the gap after the last column).
+    if (!fromJunction && !toJunction && cablesDrawn()) {
+        if (from->y == to->y) return {*from, *to};
+        const auto gap = *from == inputPoint ? gridLeft - gridStepX / 2
+                       : *to == outputPoint ? gridLeft + (static_cast<float>(gridColumns) - .5f) * gridStepX
+                                            : to->x - gridStepX / 2;
+        return {*from, {gap, from->y}, {gap, to->y}, *to};
+    }
     std::vector<juce::Point<float>> points;
     if (fromJunction && toJunction && wire.sourcePort == "b") {
         // An empty second path runs along the next row, where modules can be
@@ -1002,6 +1035,7 @@ bool BesselEditor::requestUndo(bool redo) {
     return accepted;
 }
 bool BesselEditor::keyPressed(const juce::KeyPress &key) {
+    if (cable_ && key.isKeyCode(juce::KeyPress::escapeKey)) { cable_.reset(); syncCableHandles(); repaint(); return true; }
     // Only when the editor itself has the key: a host that takes Cmd+Z for
     // its own undo never delivers it here.
     const auto mods = key.getModifiers();
@@ -1012,6 +1046,7 @@ bool BesselEditor::keyPressed(const juce::KeyPress &key) {
     return false;
 }
 void BesselEditor::showModuleMenu(const std::string &id) {
+    cable_.reset();
     selectModule(id);
     const auto *node = shownNode(id);
     if (!node || !state_.editToken || chooserActive_ || presetDialogOpen_) return;
@@ -1030,8 +1065,9 @@ void BesselEditor::showModuleMenu(const std::string &id) {
     menu.addSeparator();
     // A second path beside this module; modules are then added on it by
     // clicking a cell on its wire.
-    menu.addItem(1002, "Add parallel path");
-    menu.addItem(1003, "Remove parallel path", !state_.junctions.empty());
+    // Parallel paths are drawn with the + handles; an older Split / Merge
+    // path can still be removed.
+    if (!state_.junctions.empty()) menu.addItem(1003, "Remove parallel path");
     menu.addSeparator();
     menu.addItem(removeItem, "Remove", id != "g");
     auto &button = moduleButton(id);
@@ -1040,7 +1076,6 @@ void BesselEditor::showModuleMenu(const std::string &id) {
             if (!safe || safe->closing_ || result < 1) return;
             if (result == 1000) { safe->toggleBypass(id); return; }
             if (result == 1004) { safe->showReplaceMenu(id); return; }
-            if (result == 1002) { safe->requestGraphEdit({EditorGraphEdit::Kind::branch, id, {}, -1, {}, {}}); return; }
             if (result == 1003) { safe->requestGraphEdit({EditorGraphEdit::Kind::unbranch, id, {}, -1, {}, {}}); return; }
             if (result == 1001) {
                 // "amp" / "cab" keep their file-picker contract.
@@ -1076,15 +1111,109 @@ bool BesselEditor::replaceAndSelect(const std::string &id, const std::string &ty
     if (accepted) { pendingSlot_ = slot; refreshFromProcessor(); }
     return accepted;
 }
+bool BesselEditor::isShunt(std::string_view id) const {
+    const auto *node = shownNode(id);
+    return node && node->typeId == "utility.shunt";
+}
+namespace {
+bool drawnCables(const EditorState &state_) {
+    std::map<std::string, int> in, out;
+    for (const auto &c : state_.connections)
+        if (c.kind == PortKind::audio) { ++out[c.sourceId]; ++in[c.destinationId]; }
+    const auto junction = [&](const std::string &id) {
+        return std::any_of(state_.junctions.begin(), state_.junctions.end(),
+                           [&](const EditorJunction &j) { return j.instanceId == id; });
+    };
+    for (const auto &node : state_.nodes)
+        if (node.typeId == "utility.shunt" ||
+            (!junction(node.instanceId) && (in[node.instanceId] > 1 || out[node.instanceId] > 1)))
+            return true;
+    return false;
+}
+} // namespace
+bool BesselEditor::startCable(bool outgoing) {
+    if (!state_.supportedGain || !state_.editToken) return false;
+    if (cable_ && cable_->id == selected_ && cable_->outgoing == outgoing) cable_.reset(); // Again: cancel.
+    else cable_ = CableStart{selected_, outgoing, *state_.editToken};
+    syncCableHandles();
+    repaint();
+    return cable_.has_value();
+}
+bool BesselEditor::finishCable(const std::string &target, std::int32_t emptySlot) {
+    if (!cable_) return false;
+    const auto start = *cable_;
+    cable_.reset();
+    syncCableHandles();
+    repaint();
+    if (target.empty() && !start.outgoing) {
+        presetNote_ = {};
+        assetNote_ = "A cable into a module starts at a module or IN";
+        return false;
+    }
+    const auto from = start.outgoing ? start.id : target, to = start.outgoing ? target : start.id;
+    // The same gesture over an existing cable removes it. A marker stands for
+    // the trim or adaptor drawn there.
+    const bool exists = !target.empty() && std::any_of(state_.connections.begin(), state_.connections.end(),
+        [&](const Connection &c) {
+            if (c.kind != PortKind::audio) return false;
+            const auto points = wirePoints(c);
+            const bool fromMatches = from == "in" ? !points.empty() && points.front() == inputPoint : c.sourceId == from;
+            const bool toMatches = to == "out" ? !points.empty() && points.back() == outputPoint : c.destinationId == to;
+            return fromMatches && toMatches;
+        });
+    return sendGraphEdit({exists ? EditorGraphEdit::Kind::disconnect : EditorGraphEdit::Kind::connect, from,
+                          exists || !target.empty() ? to : std::string{}, exists ? -1 : emptySlot, {}, {}},
+                         start.token);
+}
+void BesselEditor::syncCableHandles() {
+    const auto *node = shownNode(selected_);
+    // Not on an older Split / Merge layout, which takes no drawn cables.
+    const bool editable = state_.supportedGain && !state_.editorBusy && !state_.pending && node &&
+                          state_.editToken && state_.junctions.empty() && !chooserActive_ && !presetDialogOpen_;
+    const bool onGrid = node && node->slot >= 0;
+    const bool out = editable && (onGrid || selected_ == inputLevelId);
+    const bool in = editable && (onGrid || selected_ == outputLevelId);
+    cableOut_.setVisible(out);
+    cableIn_.setVisible(in);
+    cableOut_.setToggleState(cable_ && cable_->outgoing, juce::dontSendNotification);
+    cableIn_.setToggleState(cable_ && !cable_->outgoing, juce::dontSendNotification);
+    if (!out && !in) return;
+    const auto centre = selected_ == inputLevelId ? inputPoint : selected_ == outputLevelId ? outputPoint
+                                                                  : cellCentre(node->slot);
+    const auto sx = getWidth() / 1000.0f, sy = getHeight() / 760.0f;
+    const float reach = isShunt(selected_) ? 16.f : selected_ == inputLevelId || selected_ == outputLevelId ? 30.f : 33.f;
+    const auto place = [&](juce::Component &handle, float x) {
+        const juce::Rectangle<int> bounds(juce::roundToInt((x - 9) * sx), juce::roundToInt((centre.y - 9) * sy),
+                                          juce::roundToInt(18 * sx), juce::roundToInt(18 * sy));
+        if (handle.getBounds() == bounds) return; // Unchanged: no reordering on every refresh.
+        handle.setBounds(bounds);
+        handle.toFront(false); // Above the module buttons around it.
+    };
+    place(cableOut_, centre.x + reach);
+    place(cableIn_, centre.x - reach);
+}
 void BesselEditor::mouseUp(const juce::MouseEvent &event) {
     // A plain click on an empty cell opens the add menu for that cell.
     if (event.eventComponent != this || !event.mouseWasClicked() || !state_.editToken ||
         chooserActive_ || presetDialogOpen_) return;
     const auto sx = getWidth() / 1000.0f, sy = getHeight() / 760.0f;
     const juce::Point<float> design(event.getPosition().x / sx, event.getPosition().y / sy);
-    // The IN and OUT markers hold the input and output level.
+    // The IN and OUT markers hold the input and output level; while a cable
+    // is being drawn they are its other end.
+    if (cable_ && inputPoint.getDistanceFrom(design) <= 22) { finishCable("in"); return; }
+    if (cable_ && outputPoint.getDistanceFrom(design) <= 22) { finishCable("out"); return; }
     if (inputPoint.getDistanceFrom(design) <= 22) { selectModule(inputLevelId); return; }
     if (outputPoint.getDistanceFrom(design) <= 22) { selectOutputLevel(); return; }
+    if (cable_) {
+        // Anywhere in a module's cell is that module, as for a drop.
+        const auto slot = cellAt(event.getPosition());
+        const auto at = std::find_if(state_.nodes.begin(), state_.nodes.end(),
+                                     [&](const EditorNode &n) { return slot >= 0 && n.slot == slot; });
+        if (at != state_.nodes.end()) finishCable(at->instanceId);
+        else if (slot >= 0) finishCable({}, slot);
+        else { cable_.reset(); syncCableHandles(); repaint(); } // A click elsewhere ends it.
+        return;
+    }
     // A click on a fork or join offers to remove that parallel path.
     for (const auto &junction : state_.junctions)
         if (const auto point = pointOf(junction.instanceId, junction.split);
@@ -1134,6 +1263,7 @@ BesselEditor::ModuleButton *BesselEditor::moduleAt(juce::Point<int> position,
     return nullptr;
 }
 void BesselEditor::beginDrag(ModuleButton &button) {
+    if (cable_) { cable_.reset(); syncCableHandles(); repaint(); } // A drag is not a cable's end.
     dragId_ = button.instanceId;
     dragToken_ = state_.editToken;
     dragging_ = false;
@@ -1187,6 +1317,14 @@ void BesselEditor::refreshFromProcessor() {
     if (!read.contended) lastFullReadMs_ = readAt;
     const bool held = read.contended && !state_.contended && readAt - lastFullReadMs_ <= contendedHoldMs;
     if (!held) state_ = std::move(read);
+    cablesDrawn_ = drawnCables(state_);
+    // A cable being drawn ends when its rig changed (another token) or its
+    // start is gone: it belonged to the rig it was started on.
+    if (cable_ && !held && (!state_.editToken || *state_.editToken != cable_->token ||
+                            !(shownNode(cable_->id) || cable_->id == inputLevelId))) {
+        cable_.reset();
+        repaint();
+    }
     // The preset library folder chosen last: remembered once it opens,
     // reopened once in a window whose processor has none.
     if (!held && !state_.contended) {
@@ -1453,6 +1591,7 @@ void BesselEditor::resized() {
     }
     bounds(assetState_, 212, 693, 764, 36);
     bounds(setupNote_, 500, 66, 478, 40);
+    syncCableHandles();
 }
 void BesselEditor::paint(juce::Graphics &g) {
     g.fillAll(paper);
@@ -1487,7 +1626,8 @@ void BesselEditor::paint(juce::Graphics &g) {
     const bool waiting = !state_.supportedGain && (state_.pending || state_.assetLoading) &&
                          !state_.connections.empty();
     text("SIGNAL ROUTING", 24, 181, 190, 20, 10, true);
-    text(state_.supportedGain ? "Click: add  |  double-click: bypass  |  right-click: menu  |  drag: move"
+    text(state_.supportedGain ? cable_ ? "Click a module, empty cell, IN or OUT to end the cable  |  Esc: cancel"
+                              : "Click: add  |  +: draw a cable  |  double-click: bypass  |  drag: move"
          : waiting ? "Waiting for audio from the host to finish loading"
                    : "Rig controls unavailable while loading or unsupported",
          150, 181, 310, 20, 10);
@@ -1518,12 +1658,52 @@ void BesselEditor::paint(juce::Graphics &g) {
                 [&](const EditorJunction &j) { return j.instanceId == wire.destinationId; });
             if (length > 1 && !intoJunction) {
                 const auto unit = (end - before) / length;
-                const auto tip = end - unit * (end == outputPoint ? 21.f : 28.f);
+                const auto tip = end - unit * (end == outputPoint ? 21.f : isShunt(wire.destinationId) ? 7.f : 25.f);
                 const juce::Point<float> normal{-unit.y, unit.x};
                 juce::Path head;
                 head.addTriangle(tip, tip - unit * 8.f + normal * 4.5f, tip - unit * 8.f - normal * 4.5f);
                 g.fillPath(head);
             }
+        }
+        // With drawn cables, a module or shunt missing its input or output
+        // cable is marked where the signal stops.
+        if (cablesDrawn())
+            for (const auto &node : state_.nodes) {
+                if (node.slot < 0) continue;
+                const auto c = cellCentre(node.slot);
+                const auto has = [&](bool in) {
+                    return std::any_of(state_.connections.begin(), state_.connections.end(), [&](const Connection &w) {
+                        return (in ? w.destinationId : w.sourceId) == node.instanceId;
+                    });
+                };
+                const float r = node.typeId == "utility.shunt" ? 9.f : 27.f;
+                g.setColour(juce::Colour(0xffc0392b));
+                for (const bool in : {true, false})
+                    if (!has(in)) {
+                        const auto x = c.x + (in ? -r : r);
+                        g.drawLine(x - 4, c.y - 4, x + 4, c.y + 4, 2);
+                        g.drawLine(x - 4, c.y + 4, x + 4, c.y - 4, 2);
+                    }
+                g.setColour(accent);
+            }
+        // While a cable is drawn, the cells it may end in are ringed.
+        if (cable_) {
+            const auto *from = shownNode(cable_->id);
+            const auto column = cable_->id == inputLevelId ? -1
+                              : cable_->id == outputLevelId ? gridColumns
+                              : from && from->slot >= 0 ? gridColumn(from->slot) : -1;
+            g.setColour(accent.withAlpha(.3f));
+            const auto occupied = [&](std::int32_t slot) {
+                return std::any_of(state_.nodes.begin(), state_.nodes.end(), [&](const EditorNode &n) { return n.slot == slot; });
+            };
+            // Outgoing: any later cell (an empty one takes a shunt); incoming:
+            // only modules in earlier cells. The rules decide the rest.
+            for (std::int32_t slot = 0; slot < gridSlots; ++slot)
+                if (cable_->outgoing ? gridColumn(slot) > column : gridColumn(slot) < column && occupied(slot)) {
+                    const auto c = cellCentre(slot);
+                    g.drawEllipse(c.x - 17, c.y - 17, 34, 34, 1.5f);
+                }
+            g.setColour(accent);
         }
         // Forks and joins: a dot where the paths part and meet.
         for (const auto &junction : state_.junctions)
@@ -1551,7 +1731,7 @@ void BesselEditor::paint(juce::Graphics &g) {
         g.setColour(ink);
         g.setFont(juce::FontOptions(juce::jmax(11.0f, 10.0f * 1000 / getWidth())));
         for (const auto &node : state_.nodes) {
-            if (node.slot < 0) continue;
+            if (node.slot < 0 || node.typeId == "utility.shunt") continue;
             const auto c = cellCentre(node.slot);
             const auto title = moduleTitle(node);
             // The name sits on a paper strip so a wire in the gap stays behind it.

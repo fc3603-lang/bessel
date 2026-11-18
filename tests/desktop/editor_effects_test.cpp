@@ -1178,11 +1178,18 @@ BESSEL_TEST(editor_busy_moments_do_not_flicker_controls_off, "editor_effects") {
             std::this_thread::sleep_for(std::chrono::microseconds(200));
         }
     });
+    // Only busy moments shorter than the editor's hold (500 ms) must not
+    // flicker; a processor busy for longer is shown as busy on purpose. A
+    // slow (sanitizer) build can make the host's saves overlap for that long.
     int contended = 0, flickers = 0;
+    double lastFree = juce::Time::getMillisecondCounterHiRes();
     for (int i = 0; i < 400; ++i) {
-        contended += p.readEditorState().contended ? 1 : 0;
+        const bool busy = p.readEditorState().contended;
+        contended += busy ? 1 : 0;
+        const auto now = juce::Time::getMillisecondCounterHiRes();
+        if (!busy) lastFree = now;
         editor.refreshFromProcessor();
-        flickers += model->isEnabled() && drive->isEnabled() ? 0 : 1;
+        if (now - lastFree < 400) flickers += model->isEnabled() && drive->isEnabled() ? 0 : 1;
     }
     stop = true; host.join();
     CHECK(saves.load() > 0);
@@ -2467,4 +2474,139 @@ BESSEL_TEST(editor_blank_preset_replaces_the_rig, "editor_effects") {
         CHECK(!state.canUndo);
         if (prepared) p.releaseResources();
     }
+}
+
+// Step 3: cables drawn with the + handles. Select a module, press its +,
+// click the other end: an empty cell (a shunt goes there), a module or a
+// marker. The same gesture over an existing cable removes it; Esc cancels.
+// Cables across rows step in the gap just before their destination.
+BESSEL_TEST(editor_plus_handles_draw_and_remove_cables, "editor_effects") {
+    juce::ScopedJuceInitialiser_GUI gui;
+    BesselProcessor p;
+    p.prepareToPlay(48000, 128); CHECK(p.lastError().empty());
+    BesselEditor editor(p);
+    const auto step = [&] { waitEffects(p); settle(p); settle(p); editor.refreshFromProcessor(); };
+    CHECK(editor.requestAddModule(gridSlot(0, 1), "utility.gain")); step();
+    CHECK(editor.requestAddModule(gridSlot(0, 3), "utility.gain")); step();
+    CHECK(p.requestEditorParameter("gain", "gain", 2)); step();
+    CHECK_NEAR(impulse(p)[0], 2, 1e-5);
+    const auto child = [&](const juce::String &id) -> juce::Button & {
+        for (auto *c : editor.getChildren())
+            if (c->getComponentID() == id) return *dynamic_cast<juce::Button *>(c);
+        throw std::runtime_error("no component " + id.toStdString());
+    };
+    // Waits without failing on the last refusal's message (checked below).
+    const auto quiet = [&] {
+        for (int i = 0; i < 25000 && p.readEditorState().editorBusy; ++i) std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        settle(p); settle(p); editor.refreshFromProcessor();
+    };
+    const auto click = [&](const juce::String &id) { child(id).onClick(); quiet(); };
+    click("module:gain");
+    CHECK(child("cableOut").isVisible() && child("cableIn").isVisible());
+    CHECK(editor.startCable(true) && editor.cableActive());
+    CHECK(editor.finishCable({}, gridSlot(1, 2))); step(); // A shunt in row B, column 3.
+    CHECK(!editor.cableActive());
+    click("module:shunt");
+    child("cableOut").onClick();
+    CHECK(editor.cableActive());
+    click("module:gain2"); // gain2 takes 2 + 2.
+    CHECK_NEAR(impulse(p)[0], 4, 1e-5);
+    CHECK(editor.cablesDrawn());
+    // shunt -> gain2 steps from row B to row A in the gap before gain2.
+    for (const auto &wire : editor.shownState().connections)
+        if (wire.sourceId == "shunt" && wire.destinationId == "gain2") {
+            const auto points = editor.wirePoints(wire);
+            CHECK(points.size() == 4);
+            CHECK(std::abs(points[1].x - (cellPoint(gridSlot(0, 3)).x - cellStep / 2)) < 1);
+            CHECK(std::abs(points[1].y - cellPoint(gridSlot(1, 2)).y) < 1 && std::abs(points[2].y - cellTop) < 1);
+        }
+    // Again over the same cable: removed (the shunt keeps its input, 2 left).
+    click("module:shunt");
+    child("cableOut").onClick();
+    click("module:gain2");
+    CHECK_NEAR(impulse(p)[0], 2, 1e-5);
+    // From IN into gain2 would run along row A through gain: refused.
+    click("module:gain2");
+    child("cableIn").onClick();
+    CHECK(!editor.finishCable("in"));
+    CHECK(p.lastError().find("empty cells") != std::string::npos);
+    // Put shunt -> gain2 back (4), then IN also feeds the shunt along row B:
+    // the shunt takes 2 + 1, gain2 takes 2 + 3.
+    click("module:shunt");
+    child("cableOut").onClick();
+    click("module:gain2");
+    CHECK_NEAR(impulse(p)[0], 4, 1e-5);
+    click("module:shunt");
+    child("cableIn").onClick();
+    CHECK(editor.finishCable("in")); quiet();
+    CHECK_NEAR(impulse(p)[0], 5, 1e-5);
+    // Esc cancels; a cable into a module never starts at an empty cell.
+    click("module:gain");
+    CHECK(editor.startCable(true));
+    CHECK(editor.keyPressed(juce::KeyPress(juce::KeyPress::escapeKey)) && !editor.cableActive());
+    click("module:gain2");
+    CHECK(editor.startCable(false));
+    CHECK(!editor.finishCable({}, gridSlot(2, 0)));
+    p.releaseResources();
+}
+
+// Cable mode through the editor's own mouse handling: an empty cell takes a
+// shunt; anywhere in a module's cell (not only its circle) is that module;
+// a click outside the grid cancels; a rig change (undo) ends cable mode, and
+// a gesture begun on the old rig never edits the new one.
+BESSEL_TEST(editor_cable_mode_follows_the_pointer_and_the_rig, "editor_effects") {
+    juce::ScopedJuceInitialiser_GUI gui;
+    BesselProcessor p;
+    p.prepareToPlay(48000, 128); CHECK(p.lastError().empty());
+    BesselEditor editor(p);
+    editor.setSize(1000, 760); // Design units are pixels.
+    const auto quiet = [&] {
+        for (int i = 0; i < 25000 && p.readEditorState().editorBusy; ++i) std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        settle(p); settle(p); editor.refreshFromProcessor();
+    };
+    CHECK(editor.requestAddModule(gridSlot(0, 1), "utility.gain")); quiet();
+    CHECK(editor.requestAddModule(gridSlot(0, 3), "utility.gain")); quiet();
+    const auto child = [&](const juce::String &id) -> juce::Button & {
+        for (auto *c : editor.getChildren())
+            if (c->getComponentID() == id) return *dynamic_cast<juce::Button *>(c);
+        throw std::runtime_error("no component " + id.toStdString());
+    };
+    const auto clickAt = [&](juce::Point<float> at) {
+        const auto time = juce::Time::getCurrentTime();
+        editor.mouseUp(juce::MouseEvent(juce::Desktop::getInstance().getMainMouseSource(), at, juce::ModifierKeys{},
+                                        1.f, 0.f, 0.f, 0.f, 0.f, &editor, &editor, time, at, time, 1, false));
+        quiet();
+    };
+    const auto shunts = [&] {
+        const auto nodes = p.readEditorState().nodes;
+        return std::count_if(nodes.begin(), nodes.end(), [](const EditorNode &n) { return n.typeId == "utility.shunt"; });
+    };
+    // gain -> a shunt in row B, column 3 (a click on the empty cell).
+    child("module:gain").onClick(); quiet();
+    CHECK(editor.startCable(true));
+    clickAt(cellPoint(gridSlot(1, 2)));
+    CHECK(shunts() == 1 && !editor.cableActive());
+    // shunt -> gain2, clicked off gain2's circle but in its cell.
+    child("module:shunt").onClick(); quiet();
+    CHECK(editor.startCable(true));
+    clickAt(cellPoint(gridSlot(0, 3)) + juce::Point<float>(30, 28));
+    {
+        const auto wires = p.readEditorState().connections;
+        CHECK(std::any_of(wires.begin(), wires.end(), [](const Connection &c) { return c.sourceId == "shunt" && c.destinationId == "gain2"; }));
+    }
+    // A click outside the grid cancels.
+    child("module:gain").onClick(); quiet();
+    CHECK(editor.startCable(true));
+    clickAt({500, 700});
+    CHECK(!editor.cableActive());
+    // Undo while drawing: cable mode ends, and a later click on an empty
+    // cell (which would have made a shunt) adds nothing.
+    child("module:gain").onClick(); quiet();
+    CHECK(editor.startCable(true));
+    CHECK(editor.requestUndo(false)); quiet();
+    CHECK(!editor.cableActive());
+    const auto before = shunts();
+    clickAt(cellPoint(gridSlot(2, 4)));
+    CHECK(shunts() == before);
+    p.releaseResources();
 }
