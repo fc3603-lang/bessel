@@ -54,8 +54,11 @@ inline constexpr std::uint32_t delayCrossfadeFrames = 1024;
 inline constexpr double driveBassCutHz = 120.0;
 // drive.overdrive: fixed gain ahead of the clipper, so that the drive knob
 // works where a guitar's own level is (peaks around -30 to -12 dBFS); the
-// knob adds 0..36 dB on top.
-inline constexpr float overdriveInputDb = 20.f;
+// knob (0-10) adds 0..36 dB on top.
+inline constexpr float overdriveInputDb = 20.f, overdriveDbPerStep = 3.6f;
+// All drive models: the level range, and the "low_cut" bottom that switches it off.
+inline constexpr float driveLevelMinimumDb = -60.f, driveLevelMaximumDb = 24.f;
+inline constexpr double driveLowCutOffHz = 20.0;
 // All drive models: the output is scaled so that a 1 kHz sine of this peak
 // (about -26 dBFS, a typical guitar peak) leaves the clipper at the same peak
 // whatever the drive setting. The drive knob then changes the distortion far
@@ -76,8 +79,12 @@ inline constexpr double chorusCentreMs = 7.0;
 inline constexpr float chorusDepthMs = 5.f;
 // modulation.phaser "stages" choices.
 inline constexpr std::array<std::uint32_t, 5> phaserStageCounts{2, 4, 6, 8, 12};
-// reverb.room: longest pre-delay.
-inline constexpr double reverbPredelayMaximumMs = 200.0;
+// reverb.room: longest pre-delay; the damping corner at 0 % and 100 %; the
+// bottoms of "early" and "low_cut", which switch those off.
+inline constexpr double reverbPredelayMaximumMs = 250.0;
+inline constexpr double reverbDampingTopHz = 20000.0, reverbDampingBottomHz = 1000.0;
+inline constexpr float reverbEarlyOffDb = -60.f;
+inline constexpr double reverbLowCutOffHz = 20.0;
 
 void registerEffects(ModuleRegistry &);
 

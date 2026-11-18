@@ -372,8 +372,8 @@ BESSEL_TEST(editor_effects_full_chain_neutral_settings_and_project_roundtrip, "e
     auto shown = p.readEditorState();
     CHECK(shown.nodes.size() == 8);
     for (std::size_t i = 0; i < chain.size(); ++i) CHECK(shown.nodes[i + 1].instanceId == chain[i].second);
-    CHECK(shownNode(shown, "comp").parameters.size() == 6 && shownNode(shown, "reverb").parameters.size() == 5);
-    CHECK(shownValue(p, "reverb", "decay") == 1.8f && shownValue(p, "drive", "drive") == 15);
+    CHECK(shownNode(shown, "comp").parameters.size() == 6 && shownNode(shown, "reverb").parameters.size() == 7);
+    CHECK(shownValue(p, "reverb", "decay") == 1.8f && shownValue(p, "drive", "drive") == 3);
     // Neutral settings: the chain passes an impulse through untouched.
     CHECK(p.requestEditorParameter("gate", "bypass", 1));
     CHECK(p.requestEditorParameter("comp", "ratio", 1));
@@ -393,10 +393,10 @@ BESSEL_TEST(editor_effects_full_chain_neutral_settings_and_project_roundtrip, "e
     CHECK(p.requestEditorParameter("delay", "time", 1));
     CHECK(p.requestEditorParameter("delay", "mix", 40));
     CHECK(p.requestEditorParameter("reverb", "predelay", 0));
-    CHECK(p.requestEditorParameter("reverb", "mix", .6f));
+    CHECK(p.requestEditorParameter("reverb", "mix", 60));
     juce::AudioBuffer<float> audio(2, 128); juce::MidiBuffer midi;
     audio.clear(); p.processBlock(audio, midi);
-    CHECK(shownValue(p, "reverb", "mix") == .6f && shownValue(p, "comp", "ratio") == 8);
+    CHECK(shownValue(p, "reverb", "mix") == 60 && shownValue(p, "comp", "ratio") == 8);
     juce::MemoryBlock project; p.getStateInformation(project);
     const auto render = [&](BesselProcessor &target) {
         target.releaseResources();

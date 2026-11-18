@@ -398,19 +398,31 @@ std::vector<float> lowNoise(std::size_t frames, std::size_t active, double rate,
 // (odd harmonics only) and oversampling keeps folded-back harmonics out of the
 // audible band. Small-signal gain = input gain 20 + drive + level + output
 // scaling, where the scaling is 0.05 / tanh(0.05 * total drive gain): at drive
-// 20 that is 0.05 / tanh(5) = -26.02 dB, so 20 + 20 - 6 - 26.02 = 7.98 dB.
+// 20 dB that is 0.05 / tanh(5) = -26.02 dB, so 20 + 20 - 6 - 26.02 = 7.98 dB.
+// The knob is 0-10 at 3.6 dB a step and tone 0-100 % from 500 Hz to 12 kHz
+// (log), so these are written as the dB and Hz they stand for.
+namespace {
+// Reverb damping in percent for a corner frequency (20 kHz at 0 %, 1 kHz at 100 %, log).
+ParameterEvent damping(double hz) {
+    return set("damping", static_cast<float>(100 * std::log(hz / 20000) / std::log(1000.0 / 20000)));
+}
+ParameterEvent overdriveDb(float db) { return set("drive", db / overdriveDbPerStep); }
+ParameterEvent overdriveTone(double hz) {
+    return set("tone", static_cast<float>(100 * std::log(hz / 500) / std::log(24.0)));
+}
+} // namespace
 BESSEL_TEST(effects_drive_gain_ceiling_symmetry_and_aliasing, "effects") {
     for (const double rate : {44100.0, 48000.0, 96000.0}) {
         const auto span = static_cast<std::size_t>(rate / 10); // Whole periods at every rate.
         Rendered quiet("drive.overdrive", 1, rate);
         const auto small = sine(1000, rate, static_cast<std::size_t>(rate), 1e-4f);
-        const auto linear = quiet.run({small}, {set("drive", 20), set("level", -6), set("tone", 12000)});
+        const auto linear = quiet.run({small}, {overdriveDb(20), set("level", -6), overdriveTone(12000)});
         // 1 kHz sits between the 120 Hz bass cut (-0.06 dB) and the tone filter.
         CHECK_NEAR(db(component(linear[0], 1000, rate, span) / 1e-4), 7.98, .25);
 
         Rendered loud("drive.overdrive", 1, rate);
         const auto clipped = loud.run({sine(1000, rate, static_cast<std::size_t>(rate), .5f)},
-                                      {set("drive", 36), set("level", -6), set("tone", 12000)});
+                                      {overdriveDb(36), set("level", -6), overdriveTone(12000)});
         float peak = 0;
         for (auto sample : clipped[0]) peak = std::max(peak, std::abs(sample));
         // Bounded by level x scaling: -6 dB x 0.05 / tanh(0.05 x 631) = 0.02506, filter ripple aside.
@@ -425,21 +437,29 @@ BESSEL_TEST(effects_drive_gain_ceiling_symmetry_and_aliasing, "effects") {
     // (45 kHz) would fold to 3 kHz at roughly -25 dB; it must be far below.
     // Drive 0 is 20 dB of gain into the clipper (the fixed input gain).
     Rendered alias("drive.overdrive");
-    const auto out = alias.run({sine(5000, 48000, 48000, .5f)}, {set("drive", 0), set("tone", 12000)});
+    const auto out = alias.run({sine(5000, 48000, 48000, .5f)}, {set("drive", 0), overdriveTone(12000)});
     const double first = component(out[0], 5000, 48000, 4800);
     CHECK(component(out[0], 15000, 48000, 4800) > first * .05); // Real harmonics are kept.
     CHECK(db(component(out[0], 3000, 48000, 4800) / first) < -60);
     CHECK(db(component(out[0], 13000, 48000, 4800) / first) < -45); // 7th (35 kHz) folded.
     // The bass cut removes lows before clipping; tone removes highs after it.
     Rendered bass("drive.overdrive");
-    const auto low = bass.run({sine(30, 48000, 48000, 1e-4f)}, {set("drive", 20), set("level", -6), set("tone", 12000)});
+    const auto low = bass.run({sine(30, 48000, 48000, 1e-4f)}, {overdriveDb(20), set("level", -6), overdriveTone(12000)});
     CHECK_NEAR(db(component(low[0], 30, 48000, 9600) / 1e-4), 7.98 - 12.3, .3);
     Rendered dark("drive.overdrive");
-    const auto high = dark.run({sine(4000, 48000, 48000, 1e-4f)}, {set("drive", 20), set("level", -6), set("tone", 1000)});
+    const auto high = dark.run({sine(4000, 48000, 48000, 1e-4f)}, {overdriveDb(20), set("level", -6), overdriveTone(1000)});
     CHECK(db(component(high[0], 4000, 48000, 4800) / 1e-4) < 7.98 - 10);
     const auto stats = dark.engine.stats().invalidEvents;
-    dark.run({{0, 0}}, {set("drive", 37), set("tone", 100), set("level", 7)});
-    CHECK(dark.engine.stats().invalidEvents == stats + 3);
+    dark.run({{0, 0}}, {set("drive", 10.5f), set("tone", 101), set("level", 25), set("level", -61),
+                        set("low_cut", 19), set("low_cut", 1001)});
+    CHECK(dark.engine.stats().invalidEvents == stats + 6);
+    // Low cut ahead of the clipper: at 1 kHz a one-pole high-pass leaves 100 Hz at
+    // 100 / sqrt(100^2 + 1000^2) = -20.04 dB against the same chain with it off.
+    Rendered open("drive.overdrive"), cut("drive.overdrive");
+    const auto lowTone = sine(100, 48000, 48000, 1e-4f);
+    const auto a = open.run({lowTone}, {overdriveDb(20), overdriveTone(12000)});
+    const auto b = cut.run({lowTone}, {overdriveDb(20), overdriveTone(12000), set("low_cut", 1000)});
+    CHECK_NEAR(db(component(b[0], 100, 48000, 9600) / component(a[0], 100, 48000, 9600)), -20.04, .3);
 }
 
 // Static curve: out = threshold + (in - threshold) / ratio above the
@@ -579,7 +599,7 @@ BESSEL_TEST(effects_reverb_decay_time_damping_predelay_and_dry_path, "effects") 
         const auto frames = static_cast<std::size_t>(rate * (decay * .5 + 1));
         Rendered r("reverb.room", 2);
         const auto burst = lowNoise(frames, 2400, rate, 600);
-        const auto out = r.run({burst, burst}, {set("decay", decay), set("damping", 16000), set("mix", 1),
+        const auto out = r.run({burst, burst}, {set("decay", decay), damping(16000), set("mix", 100),
                                                set("predelay", 0)});
         const auto early = static_cast<std::size_t>(rate * .4);
         const auto late = early + static_cast<std::size_t>(rate * decay * .5);
@@ -593,7 +613,7 @@ BESSEL_TEST(effects_reverb_decay_time_damping_predelay_and_dry_path, "effects") 
     Rendered damped("reverb.room");
     std::vector<float> click(96000, 0.f);
     click[0] = 1;
-    auto out = damped.run({click}, {set("decay", 3), set("damping", 1500), set("mix", 1), set("predelay", 0)});
+    auto out = damped.run({click}, {set("decay", 3), damping(1500), set("mix", 100), set("predelay", 0)});
     const auto brightness = [&](std::size_t begin) {
         double high = 0, all = 0;
         for (std::size_t n = begin + 1; n < begin + 9600; ++n) {
@@ -608,7 +628,7 @@ BESSEL_TEST(effects_reverb_decay_time_damping_predelay_and_dry_path, "effects") 
 
     // Pre-delay: nothing wet arrives before it, something does soon after.
     Rendered late("reverb.room");
-    out = late.run({click}, {set("predelay", 50), set("mix", 1)});
+    out = late.run({click}, {set("predelay", 50), set("mix", 100)});
     CHECK(out[0][0] == 1);
     for (std::size_t n = 1; n < 2400; ++n) CHECK(out[0][n] == 0);
     bool arrived = false;
@@ -621,25 +641,47 @@ BESSEL_TEST(effects_reverb_decay_time_damping_predelay_and_dry_path, "effects") 
     for (std::size_t n = 0; n < input.size(); ++n) CHECK(out[0][n] == input[n] && out[1][n] == input[n]);
     Rendered longest("reverb.room", 2);
     const auto noise = lowNoise(480000, 480000, rate, 4000);
-    out = longest.run({noise, noise}, {set("decay", 10), set("damping", 16000), set("mix", 1)});
+    out = longest.run({noise, noise}, {set("decay", 10), damping(16000), set("mix", 100)});
     for (auto sample : out[0]) CHECK(std::abs(sample) < 8);
-    CHECK(longest.engine.tailFrames() == 480000);
+    CHECK(longest.engine.tailFrames() == 960000); // 20 s, the longest decay.
     const auto stats = longest.engine.stats().invalidEvents;
-    longest.run({{0, 0}, {0, 0}}, {set("decay", .1f), set("damping", 500), set("predelay", 201), set("mix", 2)});
-    CHECK(longest.engine.stats().invalidEvents == stats + 4);
+    longest.run({{0, 0}, {0, 0}}, {set("decay", .1f), set("decay", 21), set("damping", 101), set("predelay", 251),
+                                   set("mix", 101), set("early", -61), set("early", .5f), set("low_cut", 19),
+                                   set("low_cut", 501)});
+    CHECK(longest.engine.stats().invalidEvents == stats + 9);
+
+    // Early reflections: the first tap, 7.3 ms (350 frames) after the pre-delay, arrives
+    // long before the network's shortest line (29.7 ms); at the -60 dB bottom they are off.
+    for (const float earlyDb : {0.f, -60.f}) {
+        Rendered reflect("reverb.room");
+        const auto hit = reflect.run({click}, {set("predelay", 0), set("early", earlyDb), set("mix", 100),
+                                               set("low_cut", 20)})[0];
+        for (std::size_t n = 1; n < 350; ++n) CHECK(hit[n] == 0);
+        if (earlyDb == 0) CHECK_NEAR(hit[350], .5f, 1e-6); // tap gain .5 at 0 dB
+        else CHECK(hit[350] == 0);
+    }
+    // Low cut on the wet signal: a one-pole high-pass at 500 Hz takes 50 Hz down about 20 dB
+    // against the same reverb with it off.
+    const auto hum = sine(50, rate, 96000, .5f);
+    Rendered full("reverb.room"), thin("reverb.room");
+    const auto wide = full.run({hum}, {set("mix", 100), set("low_cut", 20)})[0];
+    const auto cut = thin.run({hum}, {set("mix", 100), set("low_cut", 500)})[0];
+    std::vector<float> wetFull(wide.size()), wetCut(cut.size());
+    for (std::size_t n = 0; n < hum.size(); ++n) { wetFull[n] = wide[n] - hum[n]; wetCut[n] = cut[n] - hum[n]; }
+    CHECK(db(rms(wetCut, 48000, 48000) / rms(wetFull, 48000, 48000)) < -15);
 }
 
 // The three drive models. Expected small-signal figures come from the circuit
 // values each model is described by (see effects.cpp), evaluated here by hand.
 BESSEL_TEST(effects_mid_boost_lifts_mids_over_clean_lows_and_clips_evenly, "effects") {
     // drive 5: R = 301 k, gain 64.0 above 720 Hz, added to the clean signal;
-    // tone 10 is a 3.2 kHz low-pass. 60 Hz: |1 + 64.0 * 0.083 at 85 deg| = 14.8 dB.
+    // tone 100 % is a 3.2 kHz low-pass. 60 Hz: |1 + 64.0 * 0.083 at 85 deg| = 14.8 dB.
     // 1 kHz: |1 + 64.0 * 0.811 * 0.995 at 30 deg| = 34.4 dB, less 0.4 dB of tone.
     // The output scaling, 0.05 / (0.05 + tanh(64.0 * 0.05)) = -26.42 dB, comes
     // off both: -11.62 and 7.58 dB.
     for (const double rate : {44100.0, 48000.0, 96000.0}) {
         const auto frames = static_cast<std::size_t>(rate), span = static_cast<std::size_t>(rate / 10);
-        const std::vector<ParameterEvent> clean{set("drive", 5), set("tone", 10), set("level", 0)};
+        const std::vector<ParameterEvent> clean{set("drive", 5), set("tone", 100), set("level", 0)};
         Rendered low("drive.mid_boost", 1, rate), mid("drive.mid_boost", 1, rate);
         const double lows = db(component(low.run({sine(60, rate, frames, 1e-5f)}, clean)[0], 60, rate, span) / 1e-5);
         const double mids = db(component(mid.run({sine(1000, rate, frames, 1e-5f)}, clean)[0], 1000, rate, span) / 1e-5);
@@ -649,7 +691,7 @@ BESSEL_TEST(effects_mid_boost_lifts_mids_over_clean_lows_and_clips_evenly, "effe
         // signal, then scaled by 0.05 / (0.05 + tanh(117.2 * 0.05)) = 0.0476;
         // symmetric clipping adds no even harmonics and no DC.
         Rendered loud("drive.mid_boost", 1, rate);
-        const auto out = loud.run({sine(1000, rate, frames, .5f)}, {set("drive", 10), set("tone", 10), set("level", 0)})[0];
+        const auto out = loud.run({sine(1000, rate, frames, .5f)}, {set("drive", 10), set("tone", 100), set("level", 0)})[0];
         float peak = 0;
         for (std::size_t n = frames / 2; n < frames; ++n) peak = std::max(peak, std::abs(out[n]));
         CHECK(peak < 1.6f * .0476f && peak > .9f * .0476f);
@@ -661,11 +703,11 @@ BESSEL_TEST(effects_mid_boost_lifts_mids_over_clean_lows_and_clips_evenly, "effe
     // Tone: the low-pass moves from 720 Hz to 3.2 kHz.
     Rendered dark("drive.mid_boost"), bright("drive.mid_boost");
     const auto a = dark.run({sine(5000, 48000, 48000, 1e-5f)}, {set("drive", 5), set("tone", 0), set("level", 0)})[0];
-    const auto b = bright.run({sine(5000, 48000, 48000, 1e-5f)}, {set("drive", 5), set("tone", 10), set("level", 0)})[0];
+    const auto b = bright.run({sine(5000, 48000, 48000, 1e-5f)}, {set("drive", 5), set("tone", 100), set("level", 0)})[0];
     // |LP 720 Hz| against |LP 3.2 kHz| at 5 kHz: -16.9 dB against -5.4 dB.
     CHECK_NEAR(db(component(a, 5000, 48000, 4800) / component(b, 5000, 48000, 4800)), -11.5, .8);
     const auto invalid = dark.engine.stats().invalidEvents;
-    dark.run({{0, 0}}, {set("drive", 10.5f), set("tone", -1), set("level", 7)});
+    dark.run({{0, 0}}, {set("drive", 10.5f), set("tone", -1), set("level", 25)});
     CHECK(dark.engine.stats().invalidEvents == invalid + 3);
 }
 BESSEL_TEST(effects_hard_clip_gain_emphasis_filter_and_square_like_clipping, "effects") {
@@ -673,7 +715,7 @@ BESSEL_TEST(effects_hard_clip_gain_emphasis_filter_and_square_like_clipping, "ef
     const auto frames = static_cast<std::size_t>(rate), span = static_cast<std::size_t>(rate / 10);
     const auto small = [&](double hz, float distortion, float filter) {
         Rendered r("drive.hard_clip", 1, rate);
-        const auto out = r.run({sine(hz, rate, frames, 1e-6f)}, {set("distortion", distortion), set("filter", filter), set("level", 0)})[0];
+        const auto out = r.run({sine(hz, rate, frames, 1e-6f)}, {set("drive", distortion), set("tone", 100 - filter * 10), set("level", 0)})[0];
         return db(component(out, hz, rate, span) / 1e-6);
     };
     // Distortion 0 is unity gain into the clipper: at 300 Hz only the 60 Hz cut
@@ -687,11 +729,12 @@ BESSEL_TEST(effects_hard_clip_gain_emphasis_filter_and_square_like_clipping, "ef
     CHECK_NEAR(small(300, 5, 0) - small(300, 0, 0), 18.79, .2);
     // Well above 1.5 kHz the emphasis reaches |1 + 9 * 0.969 at 14 deg| = 19.7 dB.
     CHECK_NEAR(small(6000, 0, 0) - small(300, 0, 0), 13.1, .6);
-    // Filter is reverse-acting: 32 kHz at 0, 475 Hz at 10 (-18.6 dB at 4 kHz).
+    // Tone runs dark to bright, the old filter knob turned round: 32 kHz at 100 %,
+    // 475 Hz at 0 % (-18.6 dB at 4 kHz). The helper takes the old 0-10 filter value.
     CHECK_NEAR(small(4000, 0, 10) - small(4000, 0, 0), -18.5, .7);
     // Driven: a hard, symmetric clip - bounded, square-like, no even harmonics.
     Rendered loud("drive.hard_clip", 1, 48000);
-    const auto out = loud.run({sine(500, 48000, 48000, .5f)}, {set("distortion", 8), set("filter", 0), set("level", 0)})[0];
+    const auto out = loud.run({sine(500, 48000, 48000, .5f)}, {set("drive", 8), set("tone", 100), set("level", 0)})[0];
     float peak = 0;
     for (std::size_t n = 24000; n < 48000; ++n) peak = std::max(peak, std::abs(out[n]));
     CHECK(peak < 1.4f * .05f && peak > .8f * .05f); // Scaling 0.05 / shape(251 * 0.05) = 0.05.
@@ -701,23 +744,23 @@ BESSEL_TEST(effects_hard_clip_gain_emphasis_filter_and_square_like_clipping, "ef
     CHECK(component(out, 1000, 48000, 4800) < first * 1e-3);
     // 5 kHz driven hard: the 9th harmonic would fold to 3 kHz without oversampling.
     Rendered alias("drive.hard_clip");
-    const auto folded = alias.run({sine(5000, 48000, 48000, .5f)}, {set("distortion", 6), set("filter", 0)})[0];
+    const auto folded = alias.run({sine(5000, 48000, 48000, .5f)}, {set("drive", 6), set("tone", 100)})[0];
     // Eight times oversampling leaves the 153rd harmonic (765 kHz) as the first
     // to land there: about -41 dB for a clip this hard, against -31 dB at four
     // times. Not inaudible in principle; an antialiased clipper would do better.
     CHECK(db(component(folded, 3000, 48000, 4800) / component(folded, 5000, 48000, 4800)) < -38);
     const auto invalid = alias.engine.stats().invalidEvents;
-    alias.run({{0, 0}}, {set("distortion", 11), set("filter", 10.1f), set("level", -31)});
+    alias.run({{0, 0}}, {set("drive", 11), set("tone", 101), set("level", -61)});
     CHECK(alias.engine.stats().invalidEvents == invalid + 3);
 }
 BESSEL_TEST(effects_fuzz_clips_one_side_first_without_offset_or_noise_of_its_own, "effects") {
     for (const double rate : {44100.0, 48000.0, 96000.0}) {
         const auto frames = static_cast<std::size_t>(rate), span = static_cast<std::size_t>(rate / 10);
-        // Fuzz 0 is a gain of 10. At 0.06 in, the wave swings 0.6 either side of
+        // Drive 0 is a gain of 10. At 0.06 in, the wave swings 0.6 either side of
         // the -0.2 resting point: the lower half runs into the -0.35 limit, the
         // upper half stays far from 1 - a lopsided wave with a strong second harmonic.
         Rendered fuzz("drive.fuzz", 1, rate);
-        const auto out = fuzz.run({sine(220, rate, frames, .06f)}, {set("fuzz", 0), set("tone", 10000), set("level", 0)})[0];
+        const auto out = fuzz.run({sine(220, rate, frames, .06f)}, {set("drive", 0), set("tone", 100), set("level", 0)})[0];
         const double first = component(out, 220, rate, span);
         CHECK(component(out, 440, rate, span) > first * .2);
         // Far below the limits it is nearly linear: gain 10 times the slope at
@@ -725,34 +768,34 @@ BESSEL_TEST(effects_fuzz_clips_one_side_first_without_offset_or_noise_of_its_own
         // output scaling 0.05 / (tanh(0.3) + 0.35 tanh(0.2 / 0.35)) = -19.50 dB
         // comes off: -2.20 dB.
         Rendered soft("drive.fuzz", 1, rate);
-        const auto small = soft.run({sine(220, rate, frames, .002f)}, {set("fuzz", 0), set("tone", 10000), set("level", 0)})[0];
+        const auto small = soft.run({sine(220, rate, frames, .002f)}, {set("drive", 0), set("tone", 100), set("level", 0)})[0];
         CHECK(component(small, 440, rate, span) < component(small, 220, rate, span) * .02);
         CHECK_NEAR(db(component(small, 220, rate, span) / .002), -2.20, .4);
         // Driven hard it stays bounded: the clipped swing (at most 1 up from the
-        // -0.181 resting point) times the output scaling at fuzz 10,
+        // -0.181 resting point) times the output scaling at drive 10,
         // 0.05 / (tanh(1000 x 0.05 - 0.2) + 0.181) = 0.0424, filter ripple aside.
         Rendered hard("drive.fuzz", 1, rate);
-        const auto loud = hard.run({sine(220, rate, frames, .5f)}, {set("fuzz", 10), set("tone", 10000), set("level", 0)})[0];
+        const auto loud = hard.run({sine(220, rate, frames, .5f)}, {set("drive", 10), set("tone", 100), set("level", 0)})[0];
         for (std::size_t n = frames / 2; n < frames; ++n) CHECK(std::abs(loud[n]) < 1.18f * .0424f * 1.35f);
         // The bias offset is blocked.
         CHECK(std::abs(component(out, 0, rate, span)) < 2e-3);
     }
     // Silence in, silence out: the biased stage adds nothing by itself.
     Rendered idle("drive.fuzz");
-    const auto quiet = idle.run({std::vector<float>(48000, 0.f)}, {set("fuzz", 10), set("level", 6)})[0];
+    const auto quiet = idle.run({std::vector<float>(48000, 0.f)}, {set("drive", 10), set("level", 6)})[0];
     for (std::size_t n = 0; n < quiet.size(); ++n) CHECK(std::abs(quiet[n]) < 1e-6f);
-    // Tone is a plain low-pass in Hz.
+    // Tone is a plain low-pass, 1 kHz at 0 % to 10 kHz at 100 % (log).
     Rendered dark("drive.fuzz"), open("drive.fuzz");
-    const auto a = dark.run({sine(8000, 48000, 48000, 1e-6f)}, {set("fuzz", 0), set("tone", 1000), set("level", 0)})[0];
-    const auto b = open.run({sine(8000, 48000, 48000, 1e-6f)}, {set("fuzz", 0), set("tone", 10000), set("level", 0)})[0];
+    const auto a = dark.run({sine(8000, 48000, 48000, 1e-6f)}, {set("drive", 0), set("tone", 0), set("level", 0)})[0];
+    const auto b = open.run({sine(8000, 48000, 48000, 1e-6f)}, {set("drive", 0), set("tone", 100), set("level", 0)})[0];
     // |LP 1 kHz| against |LP 10 kHz| at 8 kHz: -18.1 dB against -2.1 dB.
     CHECK_NEAR(db(component(a, 8000, 48000, 4800) / component(b, 8000, 48000, 4800)), -16, 1.2);
     // 5 kHz driven: the 10th harmonic (50 kHz) would fold to 2 kHz.
     Rendered alias("drive.fuzz");
-    const auto folded = alias.run({sine(5000, 48000, 48000, .2f)}, {set("fuzz", 5), set("tone", 10000)})[0];
+    const auto folded = alias.run({sine(5000, 48000, 48000, .2f)}, {set("drive", 5), set("tone", 100)})[0];
     CHECK(db(component(folded, 2000, 48000, 4800) / component(folded, 5000, 48000, 4800)) < -45);
     const auto invalid = alias.engine.stats().invalidEvents;
-    alias.run({{0, 0}}, {set("fuzz", -1), set("tone", 900), set("level", 6.5f)});
+    alias.run({{0, 0}}, {set("drive", -1), set("tone", -1), set("level", 24.5f)});
     CHECK(alias.engine.stats().invalidEvents == invalid + 3);
 }
 
@@ -765,10 +808,10 @@ BESSEL_TEST(effects_fuzz_clips_one_side_first_without_offset_or_noise_of_its_own
 // staying almost clean for most of its travel.
 BESSEL_TEST(effects_drive_knobs_change_distortion_not_mainly_loudness, "effects") {
     struct Model { const char *type, *knob, *tone; float toneOpen, low, high; };
-    for (const auto &m : {Model{"drive.overdrive", "drive", "tone", 12000, 0, 36},
-                          Model{"drive.mid_boost", "drive", "tone", 10, 0, 10},
-                          Model{"drive.hard_clip", "distortion", "filter", 0, 0, 10},
-                          Model{"drive.fuzz", "fuzz", "tone", 10000, 0, 10}}) {
+    for (const auto &m : {Model{"drive.overdrive", "drive", "tone", 100, 0, 10},
+                          Model{"drive.mid_boost", "drive", "tone", 100, 0, 10},
+                          Model{"drive.hard_clip", "drive", "tone", 100, 0, 10},
+                          Model{"drive.fuzz", "drive", "tone", 100, 0, 10}}) {
         double quietest = 1e9, loudest = -1e9, previous = -1;
         for (int step = 0; step <= 4; ++step) {
             const float value = m.low + (m.high - m.low) * static_cast<float>(step) / 4;
@@ -820,10 +863,8 @@ BESSEL_TEST(drive_sweep_prints_loudness_and_distortion_per_knob_position, "drive
                     db(peak), 10 * std::log10(power / inPower), 100 * std::sqrt(harmonics) / component(tail, hz, rate, span));
     };
     for (const float peak : {.03f, .1f}) {
-        for (float d : {0.f, 6.f, 12.f, 18.f, 24.f, 30.f, 36.f}) measure("drive.overdrive", "drive", d, peak);
-        for (float d : {0.f, 2.f, 4.f, 6.f, 8.f, 10.f}) measure("drive.mid_boost", "drive", d, peak);
-        for (float d : {0.f, 2.f, 4.f, 6.f, 8.f, 10.f}) measure("drive.hard_clip", "distortion", d, peak);
-        for (float d : {0.f, 2.f, 4.f, 6.f, 8.f, 10.f}) measure("drive.fuzz", "fuzz", d, peak);
+        for (const char *type : {"drive.overdrive", "drive.mid_boost", "drive.hard_clip", "drive.fuzz"})
+            for (float d : {0.f, 2.f, 4.f, 6.f, 8.f, 10.f}) measure(type, "drive", d, peak);
     }
     CHECK(true);
 }
@@ -833,7 +874,7 @@ BESSEL_TEST(effects_tremolo_swings_the_level_between_one_and_one_minus_depth, "e
         // A steady input shows the gain itself: 1 - depth (0.5 - 0.5 cos).
         Rendered tremolo("modulation.tremolo", 2, rate);
         const std::vector<float> steady(static_cast<std::size_t>(2 * rate), 1.f);
-        const auto out = tremolo.run({steady, steady}, {set("rate", 5), set("depth", .6f)});
+        const auto out = tremolo.run({steady, steady}, {set("rate", 5), set("depth", 60)});
         float low = 2, high = 0; double mean = 0;
         const auto from = static_cast<std::size_t>(rate);
         for (std::size_t n = from; n < out[0].size(); ++n) {
@@ -850,8 +891,42 @@ BESSEL_TEST(effects_tremolo_swings_the_level_between_one_and_one_minus_depth, "e
     const auto input = sine(440, 48000, 4800);
     CHECK(flat.run({input}, {set("depth", 0)})[0] == input);
     const auto invalid = flat.engine.stats().invalidEvents;
-    flat.run({{0, 0}}, {set("rate", .4f), set("depth", 1.1f)});
-    CHECK(flat.engine.stats().invalidEvents == invalid + 2);
+    flat.run({{0, 0}}, {set("rate", .04f), set("depth", 101), set("mode", 2), set("waveform", 3),
+                        set("waveform", .5f), set("phase", 181)});
+    CHECK(flat.engine.stats().invalidEvents == invalid + 6);
+
+    const std::vector<float> steady(96000, 1.f);
+    const auto range = [](const std::vector<float> &v) {
+        float lo = 2, hi = -1;
+        for (std::size_t n = 48000; n < v.size(); ++n) { lo = std::min(lo, v[n]); hi = std::max(hi, v[n]); }
+        return std::pair{lo, hi};
+    };
+    // Phase 180: the sides alternate. For a sine u(t + half) = 1 - u(t), so the two gains
+    // always add up to 2 - depth.
+    Rendered alternate("modulation.tremolo", 2);
+    auto out = alternate.run({steady, steady}, {set("depth", 60), set("phase", 180)});
+    for (std::size_t n = 48000; n < out[0].size(); ++n) CHECK_NEAR(out[0][n] + out[1][n], 1.4f, 1e-5);
+    // Square: only the two levels 1 and 1 - depth.
+    Rendered square("modulation.tremolo");
+    out = square.run({steady}, {set("depth", 60), set("waveform", 2)});
+    for (std::size_t n = 0; n < out[0].size(); ++n) CHECK(out[0][n] == 1.f || std::abs(out[0][n] - .4f) < 1e-6f);
+    CHECK_NEAR(range(out[0]).first, .4f, 1e-6);
+    CHECK(range(out[0]).second == 1.f);
+    // Triangle: straight ramps, the mean half way between 1 and 1 - depth.
+    Rendered triangle("modulation.tremolo");
+    out = triangle.run({steady}, {set("rate", 4), set("depth", 60), set("waveform", 1)});
+    double mean = 0;
+    for (std::size_t n = 48000; n < 96000; ++n) mean += out[0][n];
+    CHECK_NEAR(mean / 48000, .7, 2e-3);
+    CHECK_NEAR(range(out[0]).first, .4f, 2e-3);
+    // Auto-pan, depth 100 %: the image swings fully from side to side, the near side stays at
+    // unity, and a mono node is left as it is.
+    Rendered pan("modulation.tremolo", 2);
+    out = pan.run({steady, steady}, {set("mode", 1), set("depth", 100)});
+    for (std::size_t n = 48000; n < out[0].size(); ++n) CHECK(std::max(out[0][n], out[1][n]) == 1.f);
+    CHECK(range(out[0]).first < .01f && range(out[1]).first < .01f);
+    Rendered monoPan("modulation.tremolo");
+    CHECK(monoPan.run({input}, {set("mode", 1), set("depth", 100)})[0] == input);
 }
 BESSEL_TEST(effects_phaser_notches_follow_the_corner_and_feedback_adds_a_peak, "effects") {
     const double rate = 48000, corner = 600;

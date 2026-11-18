@@ -361,15 +361,38 @@ float onePole(double hz, double rate) noexcept {
     return 1.f - static_cast<float>(std::exp(-2 * std::numbers::pi * hz / rate));
 }
 
+// All drive models: "low_cut", a one-pole high-pass ahead of the clipper, off
+// at its 20 Hz bottom.
+struct DriveLowCut {
+    float a{}; // 0 = off
+    std::array<float, maxChannels> x{}, y{};
+    bool set(float hz, double rate) noexcept {
+        if (!(hz >= driveLowCutOffHz && hz <= 1000)) return false;
+        a = hz <= driveLowCutOffHz ? 0.f : static_cast<float>(1.0 / (1.0 + 2 * std::numbers::pi * hz / rate));
+        return true;
+    }
+    float tick(float v, std::size_t c) noexcept {
+        if (a == 0) return v;
+        const float high = a * (y[c] + v - x[c]);
+        x[c] = v; y[c] = high;
+        return high;
+    }
+    void clear() noexcept { x = {}; y = {}; }
+};
+double overdriveToneHz(float percent) noexcept { return 500.0 * std::pow(24.0, percent / 100.0); }
+double fuzzToneHz(float percent) noexcept { return 1000.0 * std::pow(10.0, percent / 100.0); }
+
 // -------------------------------------------------------------- drive.overdrive
-// Bass cut -> drive -> tanh at 4x the sample rate -> tone low-pass -> level.
+// Low cut -> bass cut -> drive -> tanh at 4x the sample rate -> tone low-pass
+// -> level. Drive 0-10 adds 0-36 dB ahead of the clipper; tone 0-100 % sweeps
+// the low-pass from 500 Hz to 12 kHz on a log scale.
 // The symmetric clipper adds odd harmonics only. Up- and down-sampling use
 // 8th-order Butterworth low-passes (minimum phase, so no reported latency).
 class Overdrive final : public Effect {
   public:
     Overdrive(const NodeSpec &node, const ProcessSpec &spec) : Effect(node, spec), rate_(spec.sampleRate) {
-        drive_.snap(dbToGain(15 + overdriveInputDb)); level_.snap(1);
-        tone_ = onePole(4000, rate_);
+        drive_.snap(dbToGain(3 * overdriveDbPerStep + overdriveInputDb)); level_.snap(1);
+        tone_ = onePole(overdriveToneHz(50), rate_);
         bassCut_ = static_cast<float>(1.0 / (1.0 + 2 * std::numbers::pi * driveBassCutHz / rate_));
         constexpr std::array<double, 4> q{0.50979558, 0.60134489, 0.89997622, 2.56291545};
         const double cutoff = std::min(20000.0, rate_ * 0.45);
@@ -385,7 +408,7 @@ class Overdrive final : public Effect {
             const float drive = drive_.next();
             const float level = level_.next() * driveReferencePeak / std::tanh(drive * driveReferencePeak);
             for (std::size_t c = 0; c < channels_; ++c) {
-                const float x = in[c][f] * lineIn_;
+                const float x = lowCut_.tick(in[c][f] * lineIn_, c);
                 const float cut = bassCut_ * (cutY_[c] + x - cutX_[c]);
                 cutX_[c] = x; cutY_[c] = cut;
                 float sample = 0;
@@ -403,15 +426,16 @@ class Overdrive final : public Effect {
     }
     bool set(std::string_view id, float value, std::uint32_t frames) noexcept override {
         if (id == "input") return setInput(value, lineIn_, lineOut_);
-        if (id == "drive") { if (!inside(value, 0, 36)) return false; drive_.set(dbToGain(value + overdriveInputDb), frames); }
-        else if (id == "tone") { if (!inside(value, 500, 12000)) return false; tone_ = onePole(std::min<double>(value, rate_ * 0.45), rate_); }
-        else if (id == "level") { if (!inside(value, -30, 6)) return false; level_.set(dbToGain(value), frames); }
+        if (id == "drive") { if (!inside(value, 0, 10)) return false; drive_.set(dbToGain(value * overdriveDbPerStep + overdriveInputDb), frames); }
+        else if (id == "low_cut") return lowCut_.set(value, rate_);
+        else if (id == "tone") { if (!inside(value, 0, 100)) return false; tone_ = onePole(std::min(overdriveToneHz(value), rate_ * 0.45), rate_); }
+        else if (id == "level") { if (!inside(value, driveLevelMinimumDb, driveLevelMaximumDb)) return false; level_.set(dbToGain(value), frames); }
         else return false;
         return true;
     }
     void clear() noexcept override {
         drive_.snap(drive_.target); level_.snap(level_.target);
-        cutX_ = {}; cutY_ = {}; toneY_ = {};
+        cutX_ = {}; cutY_ = {}; toneY_ = {}; lowCut_.clear();
         for (auto &stage : up_) stage.clear();
         for (auto &stage : down_) stage.clear();
     }
@@ -421,6 +445,7 @@ class Overdrive final : public Effect {
     float tone_{}, bassCut_{};
     std::array<float, maxChannels> cutX_{}, cutY_{}, toneY_{};
     std::array<Biquad, 4> up_, down_;
+    DriveLowCut lowCut_;
 };
 
 // ---------------------------------------------------------- dynamics.compressor
@@ -548,11 +573,16 @@ class Chorus final : public Effect {
 // Pre-delay -> two Schroeder all-passes per input channel -> eight-line
 // feedback delay network with a Householder (energy preserving) mixing matrix.
 // Each line loses exactly the level that gives the requested 60 dB decay time;
-// a one-pole low-pass per line shortens the decay of high frequencies.
-// out = in + mix * wet.
+// a one-pole low-pass per line shortens the decay of high frequencies
+// ("damping" 0-100 %: corner 20 kHz down to 1 kHz on a log scale). Early
+// reflections are six taps of the pre-delayed input, alternating sides,
+// "early" dB (off at its -60 dB bottom). The wet sum passes a one-pole
+// high-pass at "low_cut" (off at its 20 Hz bottom). out = in + mix * wet.
 constexpr std::array<double, 8> reverbLineMs{29.7, 37.1, 41.1, 43.7, 47.3, 53.9, 59.3, 61.7};
 constexpr std::array<double, 4> reverbAllpassMs{5.1, 7.9, 5.9, 8.9}; // Two per channel.
 constexpr float reverbAllpassGain = .6f;
+constexpr std::array<double, 6> reverbEarlyMs{7.3, 11.9, 17.1, 23.3, 29.9, 37.1};
+constexpr std::array<float, 6> reverbEarlyGain{.5f, .43f, .36f, .3f, .25f, .2f};
 std::uint32_t msFrames(double ms, double rate) {
     return std::max<std::uint32_t>(1, static_cast<std::uint32_t>(std::lround(ms * rate / 1000.0)));
 }
@@ -566,16 +596,26 @@ class Reverb final : public Effect {
         };
         for (std::size_t i = 0; i < lines_.size(); ++i) claim(lines_[i], msFrames(reverbLineMs[i], rate_));
         for (std::size_t i = 0; i < allpasses_.size(); ++i) claim(allpasses_[i], msFrames(reverbAllpassMs[i], rate_));
-        for (auto &line : predelays_) claim(line, msFrames(reverbPredelayMaximumMs, rate_) + 1);
+        for (auto &line : predelays_)
+            claim(line, msFrames(reverbPredelayMaximumMs + reverbEarlyMs.back(), rate_) + 1);
         memory_.assign(total, 0.f);
-        mix_.snap(.25f);
-        predelay_ = msFrames(10, rate_);
-        damping_ = onePole(6000, rate_);
+        for (std::size_t k = 0; k < early_.size(); ++k) early_[k] = msFrames(reverbEarlyMs[k], rate_);
+        mix_.snap(.2f); early_level_.snap(dbToGain(-9));
+        predelay_ = msFrames(20, rate_);
+        setDamping(45);
+        setLowCut(100);
         setDecay(1.8f);
     }
 
   private:
     struct Line { std::size_t offset{}; std::uint32_t length{}, cursor{}; };
+    void setDamping(float percent) noexcept {
+        const double hz = reverbDampingTopHz * std::pow(reverbDampingBottomHz / reverbDampingTopHz, percent / 100.0);
+        damping_ = onePole(std::min(hz, rate_ * 0.45), rate_);
+    }
+    void setLowCut(float hz) noexcept {
+        lowCut_ = hz <= reverbLowCutOffHz ? 0.f : static_cast<float>(1.0 / (1.0 + 2 * std::numbers::pi * hz / rate_));
+    }
     void setDecay(float seconds) noexcept {
         for (std::size_t i = 0; i < lines_.size(); ++i)
             gains_[i] = static_cast<float>(std::pow(10.0, -3.0 * lines_[i].length / (rate_ * seconds)));
@@ -584,11 +624,18 @@ class Reverb final : public Effect {
     void render(const float *const *in, float *const *out, std::uint32_t frames) noexcept override {
         float *memory = memory_.data();
         for (std::uint32_t f = 0; f < frames; ++f) {
-            std::array<float, maxChannels> fed{};
+            std::array<float, maxChannels> fed{}, early{};
+            const float earlyLevel = early_level_.next();
             for (std::size_t c = 0; c < channels_; ++c) {
                 auto &pre = predelays_[c];
                 memory[pre.offset + pre.cursor] = in[c][f];
-                float x = memory[pre.offset + (pre.cursor + pre.length - predelay_) % pre.length];
+                const auto at = [&](std::uint32_t back) {
+                    return memory[pre.offset + (pre.cursor + pre.length - back) % pre.length];
+                };
+                float x = at(predelay_);
+                if (earlyOn_)
+                    for (std::size_t k = 0; k < early_.size(); ++k)
+                        early[channels_ == 2 ? (k + c) & 1 : 0] += reverbEarlyGain[k] * at(predelay_ + early_[k]);
                 step(pre);
                 for (std::size_t k = 0; k < 2; ++k) {
                     auto &allpass = allpasses_[c * 2 + k];
@@ -617,25 +664,39 @@ class Reverb final : public Effect {
                 step(lines_[i]);
             }
             const float mix = mix_.next();
-            out[0][f] = in[0][f] + mix * left * .25f;
-            if (channels_ == 2) out[1][f] = in[1][f] + mix * right * .25f;
+            std::array<float, 2> wet{left * .25f, right * .25f};
+            for (std::size_t c = 0; c < channels_; ++c) {
+                if (earlyOn_) wet[c] += earlyLevel * early[c];
+                if (lowCut_ != 0) { // One-pole high-pass on the wet sum.
+                    const float high = lowCut_ * (cutY_[c] + wet[c] - cutX_[c]);
+                    cutX_[c] = wet[c]; cutY_[c] = high;
+                    wet[c] = high;
+                }
+                out[c][f] = in[c][f] + mix * wet[c];
+            }
         }
     }
     bool set(std::string_view id, float value, std::uint32_t frames) noexcept override {
-        if (id == "decay") { if (!inside(value, .2f, 10)) return false; setDecay(value); }
-        else if (id == "damping") { if (!inside(value, 1000, 16000)) return false; damping_ = onePole(std::min<double>(value, rate_ * 0.45), rate_); }
+        if (id == "decay") { if (!inside(value, .2f, 20)) return false; setDecay(value); }
+        else if (id == "damping") { if (!inside(value, 0, 100)) return false; setDamping(value); }
         else if (id == "predelay") {
             if (!inside(value, 0, static_cast<float>(reverbPredelayMaximumMs))) return false;
             predelay_ = static_cast<std::uint32_t>(std::lround(value * rate_ / 1000.0));
         }
-        else if (id == "mix") { if (!inside(value, 0, 1)) return false; mix_.set(value, frames); }
+        else if (id == "early") {
+            if (!inside(value, reverbEarlyOffDb, 0)) return false;
+            earlyOn_ = value > reverbEarlyOffDb;
+            early_level_.set(earlyOn_ ? dbToGain(value) : 0.f, frames);
+        }
+        else if (id == "low_cut") { if (!inside(value, static_cast<float>(reverbLowCutOffHz), 500)) return false; setLowCut(value); }
+        else if (id == "mix") { if (!inside(value, 0, 100)) return false; mix_.set(value / 100, frames); }
         else return false;
         return true;
     }
     void clear() noexcept override {
         std::fill(memory_.begin(), memory_.end(), 0.f);
-        damped_ = {};
-        mix_.snap(mix_.target);
+        damped_ = {}; cutX_ = {}; cutY_ = {};
+        mix_.snap(mix_.target); early_level_.snap(early_level_.target);
     }
     double rate_;
     std::array<Line, 8> lines_;
@@ -643,37 +704,64 @@ class Reverb final : public Effect {
     std::array<Line, maxChannels> predelays_;
     std::vector<float> memory_;
     std::array<float, 8> gains_{}, damped_{};
-    float damping_{};
+    std::array<std::uint32_t, 6> early_{};
+    std::array<float, maxChannels> cutX_{}, cutY_{};
+    float damping_{}, lowCut_{};
+    bool earlyOn_{true};
     std::uint32_t predelay_{};
-    Ramp mix_;
+    Ramp mix_, early_level_;
 };
 
 // ---------------------------------------------------------- modulation.tremolo
-// Amplitude modulation by a sine: the level swings between 1 and 1 - depth.
+// An LFO u running 0 -> 1 -> 0 each cycle: sine .5 - .5 cos, triangle, or a
+// square (0 for the first half, 1 for the second). Tremolo: each channel's
+// level is 1 - depth * u, the second channel "phase" degrees later.
+// Auto-pan (stereo only): the position p = depth * (2u - 1) runs from left to
+// right; the far side is lowered by |p|, the near side kept, so the centre is
+// unity on both sides.
 class Tremolo final : public Effect {
   public:
     Tremolo(const NodeSpec &node, const ProcessSpec &spec) : Effect(node, spec), rate_(spec.sampleRate) {
-        depth_.snap(.6f);
-        increment_ = 2 * std::numbers::pi * 5 / rate_;
+        depth_.snap(.5f);
+        increment_ = 2 * std::numbers::pi * 4 / rate_;
     }
 
   private:
+    float lfo(double phase) const noexcept {
+        if (phase >= 2 * std::numbers::pi) phase -= 2 * std::numbers::pi;
+        if (waveform_ == 1) return static_cast<float>(phase < std::numbers::pi ? phase / std::numbers::pi : 2 - phase / std::numbers::pi);
+        if (waveform_ == 2) return phase < std::numbers::pi ? 0.f : 1.f;
+        return static_cast<float>(.5 - .5 * std::cos(phase));
+    }
     void render(const float *const *in, float *const *out, std::uint32_t frames) noexcept override {
         for (std::uint32_t f = 0; f < frames; ++f) {
-            const float gain = 1 - depth_.next() * static_cast<float>(.5 - .5 * std::cos(phase_));
-            for (std::size_t c = 0; c < channels_; ++c) out[c][f] = in[c][f] * gain;
+            const float depth = depth_.next();
+            if (pan_ && channels_ == 2) {
+                const float position = depth * (2 * lfo(phase_) - 1);
+                out[0][f] = in[0][f] * std::min(1.f, 1 - position);
+                out[1][f] = in[1][f] * std::min(1.f, 1 + position);
+            } else if (pan_) {
+                out[0][f] = in[0][f];
+            } else
+                for (std::size_t c = 0; c < channels_; ++c)
+                    out[c][f] = in[c][f] * (1 - depth * lfo(c == 0 ? phase_ : phase_ + spread_));
             phase_ += increment_;
             if (phase_ >= 2 * std::numbers::pi) phase_ -= 2 * std::numbers::pi;
         }
     }
     bool set(std::string_view id, float value, std::uint32_t frames) noexcept override {
-        if (id == "rate") { if (!inside(value, .5f, 20)) return false; increment_ = 2 * std::numbers::pi * value / rate_; }
-        else if (id == "depth") { if (!inside(value, 0, 1)) return false; depth_.set(value, frames); }
+        if (id == "mode") { if (value != 0 && value != 1) return false; pan_ = value == 1; }
+        else if (id == "rate") { if (!inside(value, .05f, 20)) return false; increment_ = 2 * std::numbers::pi * value / rate_; }
+        else if (id == "waveform") { if (!inside(value, 0, 2) || value != std::floor(value)) return false; waveform_ = static_cast<int>(value); }
+        else if (id == "depth") { if (!inside(value, 0, 100)) return false; depth_.set(value / 100, frames); }
+        else if (id == "phase") { if (!inside(value, 0, 180)) return false; spread_ = value * std::numbers::pi / 180; }
         else return false;
         return true;
     }
     void clear() noexcept override { phase_ = 0; depth_.snap(depth_.target); }
-    double rate_, increment_{}, phase_{};
+    double rate_, increment_{}, phase_{}, spread_{};
+    bool pan_{};
+    int waveform_{};
     Ramp depth_;
 };
 
@@ -847,7 +935,7 @@ template <DriveKind kind> class DriveModel final : public Effect {
         emphasis_ = referenceEmphasis(); // Worked out here, never on the audio thread.
         level_.snap(1);
         setAmount(kind == DriveKind::midBoost ? 5.f : kind == DriveKind::hardClip ? 6.f : 7.f, 0);
-        setTone(kind == DriveKind::midBoost ? 5.f : kind == DriveKind::hardClip ? 4.f : 5000.f);
+        setTone(50);
     }
 
   private:
@@ -882,7 +970,7 @@ template <DriveKind kind> class DriveModel final : public Effect {
             for (std::size_t c = 0; c < channels_; ++c) {
                 float sample = 0;
                 for (std::uint32_t phase = 0; phase < factor; ++phase) {
-                    float x = phase == 0 ? in[c][f] * lineIn_ * static_cast<float>(factor) : 0.f;
+                    float x = phase == 0 ? lowCut_.tick(in[c][f] * lineIn_, c) * static_cast<float>(factor) : 0.f;
                     for (auto &stage : up_) x = stage.tick(x, c);
                     // One-pole high-pass on the oversampled signal.
                     const float high = first_ * (firstY_[c] + x - firstX_[c]);
@@ -919,28 +1007,29 @@ template <DriveKind kind> class DriveModel final : public Effect {
         } else if (kind == DriveKind::hardClip) gain_.set(static_cast<float>(std::pow(10.0, 3 * d)), frames);
         else gain_.set(static_cast<float>(std::pow(10.0, 1 + 2 * d)), frames);
     }
-    void setTone(float value) noexcept {
-        double hz = value;
-        if (kind == DriveKind::midBoost) hz = 720.0 * std::pow(3200.0 / 720.0, value / 10.0);
-        if (kind == DriveKind::hardClip) hz = 1.0 / (2 * std::numbers::pi * (1.5e3 + value / 10.0 * 100e3) * 3.3e-9);
+    // Tone 0-100 %, dark to bright: the mid boost's tone pot (720 Hz-3.2 kHz),
+    // the hard clipper's filter pot turned the other way (its resistance grows
+    // as the sound darkens), the fuzz's low-pass from 1 kHz to 10 kHz.
+    void setTone(float percent) noexcept {
+        double hz = fuzzToneHz(percent);
+        if (kind == DriveKind::midBoost) hz = 720.0 * std::pow(3200.0 / 720.0, percent / 100.0);
+        if (kind == DriveKind::hardClip)
+            hz = 1.0 / (2 * std::numbers::pi * (1.5e3 + (100 - percent) / 100.0 * 100e3) * 3.3e-9);
         tone_ = onePole(std::min(hz, rate_ * 0.45), rate_);
     }
     bool set(std::string_view id, float value, std::uint32_t frames) noexcept override {
-        const auto amount = kind == DriveKind::midBoost ? "drive" : kind == DriveKind::hardClip ? "distortion" : "fuzz";
-        const auto tone = kind == DriveKind::hardClip ? "filter" : "tone";
         if (id == "input") return setInput(value, lineIn_, lineOut_);
-        if (id == amount) { if (!inside(value, 0, 10)) return false; setAmount(value, frames); }
-        else if (id == tone) {
-            if (kind == DriveKind::fuzz ? !inside(value, 1000, 10000) : !inside(value, 0, 10)) return false;
-            setTone(value);
-        } else if (id == "level") { if (!inside(value, -30, 6)) return false; level_.set(dbToGain(value), frames); }
+        if (id == "drive") { if (!inside(value, 0, 10)) return false; setAmount(value, frames); }
+        else if (id == "low_cut") return lowCut_.set(value, rate_);
+        else if (id == "tone") { if (!inside(value, 0, 100)) return false; setTone(value); }
+        else if (id == "level") { if (!inside(value, driveLevelMinimumDb, driveLevelMaximumDb)) return false; level_.set(dbToGain(value), frames); }
         else return false;
         return true;
     }
     void clear() noexcept override {
         gain_.snap(gain_.target); level_.snap(level_.target);
         firstX_ = {}; firstY_ = {}; secondX_ = {}; secondY_ = {}; loopY_ = {}; toneY_ = {};
-        blockX_ = {}; blockY_ = {};
+        blockX_ = {}; blockY_ = {}; lowCut_.clear();
         for (auto &stage : up_) stage.clear();
         for (auto &stage : down_) stage.clear();
     }
@@ -951,6 +1040,7 @@ template <DriveKind kind> class DriveModel final : public Effect {
     std::array<float, maxChannels> firstX_{}, firstY_{}, secondX_{}, secondY_{}, loopY_{}, toneY_{},
         blockX_{}, blockY_{};
     std::array<Biquad, 4> up_, down_;
+    DriveLowCut lowCut_;
 };
 
 constexpr std::array<EffectTypeInfo, 13> types{{{"dynamics.gate", "Noise Gate", "Dynamics", "GATE"},
@@ -1002,24 +1092,28 @@ std::vector<ParameterDefinition> effectParameters(std::string_view typeId) {
         return {{"threshold", "dB", -80, 0, -18, 1, 0, false}, {"ratio", "ratio", 1, 20, 3, 1, 0, false},
                 {"attack", "ms", .1f, 200, 20, 1, 0, false}, {"release", "ms", 5, 2000, 100, 1, 0, false},
                 {"makeup", "dB", -24, 24, 0, 1, 64, false}, bypass};
-    if (typeId == "drive.overdrive")
-        return {{"drive", "dB", 0, 36, 15, 1, 64, false}, {"tone", "Hz", 500, 12000, 4000, 1, 0, false},
-                {"level", "dB", -30, 6, 0, 1, 64, false}, driveInput, bypass};
-    if (typeId == "drive.mid_boost")
-        return {{"drive", "ratio", 0, 10, 5, 1, 64, false}, {"tone", "ratio", 0, 10, 5, 1, 0, false},
-                {"level", "dB", -30, 6, 0, 1, 64, false}, driveInput, bypass};
-    if (typeId == "drive.hard_clip")
-        return {{"distortion", "ratio", 0, 10, 6, 1, 64, false}, {"filter", "ratio", 0, 10, 4, 1, 0, false},
-                {"level", "dB", -30, 6, 0, 1, 64, false}, driveInput, bypass};
-    if (typeId == "drive.fuzz")
-        return {{"fuzz", "ratio", 0, 10, 7, 1, 64, false}, {"tone", "Hz", 1000, 10000, 5000, 1, 0, false},
-                {"level", "dB", -30, 6, 0, 1, 64, false}, driveInput, bypass};
+    // Drive models (parameter index): drive 0-10, low cut (off at 20 Hz), tone 0-100 % dark to
+    // bright, level -60..+24 dB. The drive starts where each model sits best.
+    const auto drive = [&](float amount) {
+        return std::vector<ParameterDefinition>{
+            {"drive", "ratio", 0, 10, amount, 1, 64, false},
+            {"low_cut", "Hz", static_cast<float>(driveLowCutOffHz), 1000, static_cast<float>(driveLowCutOffHz), 1, 0, false},
+            {"tone", "%", 0, 100, 50, 1, 0, false},
+            {"level", "dB", driveLevelMinimumDb, driveLevelMaximumDb, 0, 1, 64, false}, driveInput, bypass};
+    };
+    if (typeId == "drive.overdrive") return drive(3);
+    if (typeId == "drive.mid_boost") return drive(5);
+    if (typeId == "drive.hard_clip") return drive(6);
+    if (typeId == "drive.fuzz") return drive(7);
     if (typeId == "modulation.chorus")
         return {{"voices", "count", 1, 4, 2, 1, 0, true}, {"rate", "Hz", .05f, 10, .6f, 1, 0, false},
                 {"depth", "%", 0, 100, 25, 1, 64, false}, {"phase", "°", 0, 180, 90, 1, 0, false},
                 {"mix", "%", 0, 100, 25, 1, 64, false}, bypass};
     if (typeId == "modulation.tremolo")
-        return {{"rate", "Hz", .5f, 20, 5, 1, 0, false}, {"depth", "ratio", 0, 1, .6f, 1, 64, false}, bypass};
+        return {{"mode", "choice", 0, 1, 0, 1, 0, true}, // Tremolo, Auto-pan.
+                {"rate", "Hz", .05f, 20, 4, 1, 0, false},
+                {"waveform", "choice", 0, 2, 0, 1, 0, true}, // Sine, Triangle, Square.
+                {"depth", "%", 0, 100, 50, 1, 64, false}, {"phase", "°", 0, 180, 0, 1, 0, false}, bypass};
     if (typeId == "modulation.phaser")
         return {{"stages", "choice", 0, 4, 1, 1, 0, true}, // 2, 4, 6, 8, 12.
                 {"rate", "Hz", .05f, 10, .4f, 1, 0, false}, {"centre", "Hz", 100, 4000, 800, 1, 0, false},
@@ -1030,9 +1124,11 @@ std::vector<ParameterDefinition> effectParameters(std::string_view typeId) {
                 {"rate", "Hz", .02f, 10, .2f, 1, 0, false}, {"depth", "%", 0, 100, 40, 1, 64, false},
                 {"feedback", "%", -95, 95, 25, 1, 64, false}, {"mix", "%", 0, 100, 50, 1, 64, false}, bypass};
     if (typeId == "reverb.room")
-        return {{"decay", "s", .2f, 10, 1.8f, 1, 0, false}, {"damping", "Hz", 1000, 16000, 6000, 1, 0, false},
-                {"predelay", "ms", 0, static_cast<float>(reverbPredelayMaximumMs), 10, 1, 0, false},
-                {"mix", "ratio", 0, 1, .25f, 1, 64, false}, bypass};
+        return {{"predelay", "ms", 0, static_cast<float>(reverbPredelayMaximumMs), 20, 1, 0, false},
+                {"decay", "s", .2f, 20, 1.8f, 1, 0, false}, {"damping", "%", 0, 100, 45, 1, 0, false},
+                {"early", "dB", reverbEarlyOffDb, 0, -9, 1, 64, false},
+                {"low_cut", "Hz", static_cast<float>(reverbLowCutOffHz), 500, 100, 1, 0, false},
+                {"mix", "%", 0, 100, 20, 1, 64, false}, bypass};
     if (typeId == "delay.digital")
         return {{"mode", "choice", 0, 1, 0, 1, 0, true}, // Free, Sync.
                 {"time", "ms", 1, static_cast<float>(delayMaximumMs), 375, 1, 0, false},
@@ -1050,11 +1146,15 @@ std::span<const std::string_view> effectParameterChoices(std::string_view typeId
         "1/16", "1/8", "1/8 dotted", "1/4", "1/2", "1/8 triplet"};
     static constexpr std::array<std::string_view, 2> gateMode{"Gate", "Expander"};
     static constexpr std::array<std::string_view, 5> phaserStages{"2", "4", "6", "8", "12"};
+    static constexpr std::array<std::string_view, 2> tremoloMode{"Tremolo", "Auto-pan"};
+    static constexpr std::array<std::string_view, 3> tremoloWave{"Sine", "Triangle", "Square"};
     static constexpr std::array<std::string_view, 2> driveInput{"Instrument", "Line"};
     if (typeId == "delay.digital" && parameterId == "mode") return delayMode;
     if (typeId == "delay.digital" && parameterId == "division") return delayDivision;
     if (typeId == "dynamics.gate" && parameterId == "mode") return gateMode;
     if (typeId == "modulation.phaser" && parameterId == "stages") return phaserStages;
+    if (typeId == "modulation.tremolo" && parameterId == "mode") return tremoloMode;
+    if (typeId == "modulation.tremolo" && parameterId == "waveform") return tremoloWave;
     if (typeId.starts_with("drive.") && parameterId == "input") return driveInput;
     return {};
 }
@@ -1074,7 +1174,7 @@ void registerEffects(ModuleRegistry &registry) {
         return static_cast<std::uint64_t>(node.channels) *
                (static_cast<std::uint64_t>(std::ceil(flangerMaximumMs * 2 * spec.sampleRate / 1000.0)) + 8);
     });
-    add<Reverb>(registry, "reverb.room", 10);
+    add<Reverb>(registry, "reverb.room", 20);
     add<DigitalDelay>(registry, "delay.digital", 10, [](const NodeSpec &node, const ProcessSpec &spec) {
         return static_cast<std::uint64_t>(node.channels) * delayLineFrames(spec);
     });

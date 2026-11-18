@@ -22,8 +22,22 @@ struct TypeChange {
     // Turns a complete set of older values into a complete set of newer ones (rename, split,
     // unit change, new parameters). Null keeps the values.
     void (*convert)(Values &) = nullptr;
+    // Older ID -> newer ID for parameters that only changed name (and maybe unit): host slots,
+    // bindings and readback entries follow them instead of losing their target.
+    std::vector<std::pair<std::string_view, std::string_view>> renamed{};
+    std::string_view newId(std::string_view id) const {
+        for (const auto &[from, to] : renamed)
+            if (from == id)
+                return to;
+        return id;
+    }
 };
 
+// The schema-2 drive parameters (drive starting at `amount`).
+std::vector<Definition> driveAfter(float amount) {
+    return {{"drive", 0, 10, amount}, {"low_cut", 20, 1000, 20}, {"tone", 0, 100, 50},
+            {"level", -60, 24, 0},     {"input", 0, 1, 0},       {"bypass", 0, 1, 0}};
+}
 // Fraction -> percent, kept inside the newer range against float rounding.
 void percent(Values &v, std::string_view id, float lo, float hi) {
     auto &x = v.at(std::string{id});
@@ -113,7 +127,80 @@ const std::vector<TypeChange> &step(std::uint32_t from) {
              v["mix"] = 50;
              percent(v, "depth", 0, 100);
              percent(v, "feedback", -95, 95);
-         }}};
+         }},
+        // Reverb: damping in Hz becomes percent on the 20 kHz -> 1 kHz log scale; the new early
+        // reflections and wet low cut start off (their bottom values); mix becomes percent.
+        {"reverb.room",
+         {{"decay", .2f, 10, 1.8f}, {"damping", 1000, 16000, 6000}, {"predelay", 0, 200, 10},
+          {"mix", 0, 1, .25f}, {"bypass", 0, 1, 0}},
+         {{"predelay", 0, 250, 20}, {"decay", .2f, 20, 1.8f}, {"damping", 0, 100, 45},
+          {"early", -60, 0, -9}, {"low_cut", 20, 500, 100}, {"mix", 0, 100, 20},
+          {"bypass", 0, 1, 0}},
+         [](Values &v) {
+             auto &d = v.at("damping");
+             d = std::clamp(static_cast<float>(100 * std::log(d / 20000.0) / std::log(1000.0 / 20000.0)), 0.f, 100.f);
+             v["early"] = -60;
+             v["low_cut"] = 20;
+             percent(v, "mix", 0, 100);
+         }},
+        // Tremolo gains auto-pan, waveform and phase; the old one is a sine tremolo at 0 degrees.
+        {"modulation.tremolo",
+         {{"rate", .5f, 20, 5}, {"depth", 0, 1, .6f}, {"bypass", 0, 1, 0}},
+         {{"mode", 0, 1, 0}, {"rate", .05f, 20, 4}, {"waveform", 0, 2, 0}, {"depth", 0, 100, 50},
+          {"phase", 0, 180, 0}, {"bypass", 0, 1, 0}},
+         [](Values &v) {
+             v["mode"] = 0;
+             v["waveform"] = 0;
+             v["phase"] = 0;
+             percent(v, "depth", 0, 100);
+         }},
+        // Drive models share drive 0-10, low cut (new, off at 20 Hz), tone 0-100 % dark to bright
+        // and level -60..+24 dB. Overdrive drive was 0-36 dB (3.6 dB a step) and tone
+        // 500 Hz-12 kHz (log); the mid boost's tone was 0-10; the hard clipper's "distortion" and
+        // "filter" (0-10, dark at 10) become drive and tone; the fuzz's "fuzz" becomes drive and its
+        // tone 1-10 kHz (log) percent.
+        {"drive.overdrive",
+         {{"drive", 0, 36, 15}, {"tone", 500, 12000, 4000}, {"level", -30, 6, 0}, {"input", 0, 1, 0},
+          {"bypass", 0, 1, 0}},
+         driveAfter(3),
+         [](Values &v) {
+             v.at("drive") = std::clamp(v.at("drive") / 3.6f, 0.f, 10.f);
+             auto &t = v.at("tone");
+             t = std::clamp(static_cast<float>(100 * std::log(t / 500.0) / std::log(24.0)), 0.f, 100.f);
+             v["low_cut"] = 20;
+         }},
+        {"drive.mid_boost",
+         {{"drive", 0, 10, 5}, {"tone", 0, 10, 5}, {"level", -30, 6, 0}, {"input", 0, 1, 0},
+          {"bypass", 0, 1, 0}},
+         driveAfter(5),
+         [](Values &v) {
+             v.at("tone") = std::clamp(v.at("tone") * 10, 0.f, 100.f);
+             v["low_cut"] = 20;
+         }},
+        {"drive.hard_clip",
+         {{"distortion", 0, 10, 6}, {"filter", 0, 10, 4}, {"level", -30, 6, 0}, {"input", 0, 1, 0},
+          {"bypass", 0, 1, 0}},
+         driveAfter(6),
+         [](Values &v) {
+             v["drive"] = v.at("distortion");
+             v["tone"] = std::clamp(100 - v.at("filter") * 10, 0.f, 100.f);
+             v.erase("distortion");
+             v.erase("filter");
+             v["low_cut"] = 20;
+         },
+         {{"distortion", "drive"}, {"filter", "tone"}}},
+        {"drive.fuzz",
+         {{"fuzz", 0, 10, 7}, {"tone", 1000, 10000, 5000}, {"level", -30, 6, 0}, {"input", 0, 1, 0},
+          {"bypass", 0, 1, 0}},
+         driveAfter(7),
+         [](Values &v) {
+             v["drive"] = v.at("fuzz");
+             v.erase("fuzz");
+             auto &t = v.at("tone");
+             t = std::clamp(static_cast<float>(100 * std::log10(t / 1000.0)), 0.f, 100.f);
+             v["low_cut"] = 20;
+         },
+         {{"fuzz", "drive"}}}};
     static const std::vector<TypeChange> none;
     return from == 1 ? one : none;
 }
@@ -182,10 +269,11 @@ struct Change {
                 out[id] = v;
         return out;
     }
-    // One parameter set to `value`, the rest at the base; nothing if the step removes it.
+    // One parameter set to `value`, the rest at the base, read under its newer ID; nothing
+    // if the step removes it.
     std::optional<float> one(std::string_view id, float value) const {
         const auto all = over({{std::string{id}, value}});
-        auto v = all.find(id);
+        auto v = all.find(c.newId(id));
         return v == all.end() ? std::nullopt : std::optional{v->second};
     }
     // A binding range on a parameter the step removes is dropped.
@@ -198,6 +286,7 @@ struct Change {
             return false;
         t.minimum = *lo;
         t.maximum = *hi;
+        t.address.parameterId = std::string{c.newId(t.address.parameterId)};
         return true;
     }
     // A host position is a 0-1 place on the parameter's range; keep the value it pointed at.
@@ -208,12 +297,13 @@ struct Change {
         const auto *old = find(c.before, id);
         if (slot.address.instanceId != instance || !old || !(n >= 0 && n <= 1))
             return; // An invalid position is left for validation to reject.
-        const auto *d = find(c.after, id);
+        const auto *d = find(c.after, c.newId(id));
         auto value = one(id, old->minimum + n * (old->maximum - old->minimum));
         if (!d || !value) {
             slot.targetValid = false;
             return;
         }
+        slot.address.parameterId = std::string{d->id};
         if (d->maximum != d->minimum)
             slot.normalizedValue =
                 std::clamp((*value - d->minimum) / (d->maximum - d->minimum), 0.f, 1.f);
@@ -251,7 +341,7 @@ struct Step {
                 const auto *old = find(c->before, slot.address.parameterId);
                 const float n = slot.normalizedValue;
                 if (slot.occupied && slot.targetValid && slot.address.instanceId == instance && old &&
-                    !find(c->after, old->id) && n >= 0 && n <= 1)
+                    !find(c->after, c->newId(old->id)) && n >= 0 && n <= 1)
                     base[slot.address.parameterId] = old->minimum + n * (old->maximum - old->minimum);
             }
             const Change change{*c, instance, base};
@@ -289,9 +379,10 @@ struct Step {
             std::erase_if(s.parameters, [&](ParameterReadback &p) {
                 if (p.address.instanceId != instance)
                     return false;
-                const auto &id = p.address.parameterId;
+                const auto id = std::string{c->newId(p.address.parameterId)};
                 if (!newEffective.contains(id))
                     return true;
+                p.address.parameterId = id;
                 p.baseValue = newBase.at(id);
                 p.effectiveValue = newEffective.at(id);
                 if (p.sceneValue)
