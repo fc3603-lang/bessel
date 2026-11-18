@@ -53,7 +53,12 @@
   - 颤音相位 180° 时两侧增益之和恒为 2 − 深度；方波只有两档电平；三角波平均值为 1 − 深度/2；自动声像近侧保持单位增益，单声道节点不受影响；
   - Overdrive 低切 1 kHz 时，100 Hz 衰减 20.04 dB；
   - 越界值一律拒绝，不截断。
-- 构建矩阵见下方。
+- 构建矩阵（审查修正后，提交 e782818）：
+  - core debug／asan／tsan 各 31 个全部通过；
+  - desktop-amp debug、asan 各 47 个全部通过；
+  - desktop-macos-debug 43 个全部通过；
+  - Release 44 个全部通过；
+  - desktop-amp-tsan 47 个中 46 个通过。失败的仍是已知的偶发防闪烁测试 `editor_busy_moments_do_not_flicker_controls_off`，单独再跑一次也失败。审查修正之前的一轮矩阵里，8 个配置全部通过。这个问题按规定另行诊断，见路线图。
 
 ## 审查修正
 
