@@ -3283,7 +3283,7 @@ std::vector<ParameterDefinition> effectParameters(std::string_view typeId) {
         return d;
     }
     if (typeId == "routing.multiplexer") // Multiplexer (21): A-D, crossfaded.
-        return {{"select", "choice", 0, 3, 0, 1, 0, true}, {"fade", "ms", 0, 100, 10, 1, 0, false}, bypass};
+        return {{"select", "segment", 0, 3, 0, 1, 0, true}, {"fade", "ms", 0, 100, 10, 1, 0, false}, bypass};
     if (typeId == "routing.crossover") // Crossover (06): 12, 24 or 48 dB/oct.
         return {{"freq", "Hz", 40, 8000, 180, 1, 64, false, true}, {"slope", "choice", 0, 2, 1, 1, 0, true},
                 {"low_level", "dB", -60, 12, 0, 1, 64, false},     {"high_level", "dB", -60, 12, 0, 1, 64, false},

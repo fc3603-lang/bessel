@@ -2774,3 +2774,26 @@ BESSEL_TEST(control_map_moves_a_choice_in_equal_segments, "effects") {
     };
     CHECK(at(0) == 0 && at(31) == 0 && at(32) == 1 && at(63) == 1 && at(64) == 2 && at(95) == 2 && at(96) == 3 && at(127) == 3);
 }
+// Every other choice still rounds (saved projects map a source position again on restore):
+// a filter type (five choices) at 60 % of a CC is the third (2), not the fourth.
+BESSEL_TEST(control_map_rounds_other_choices, "effects") {
+    RigPreset p;
+    p.graph = effectRig("filter.basic", 1);
+    p.controls.bindings = {{"map", midiCcSourceId(1, 21), {{"fx", "type"}, 0, 4, 1}, "", TakeoverPolicy::immediate}};
+    auto control = compileControl(p, makeBuiltinCatalog(p));
+    CHECK(control);
+    control.control->activate(1, nullptr);
+    ControlCommand command;
+    command.generation = 1;
+    command.sequence = 1;
+    command.kind = ControlCommandKind::physical;
+    command.id = midiCcSourceId(1, 21);
+    command.value = .6f;
+    CHECK(control.control->apply(command) == ControlOutcome::applied);
+    control.control->publish();
+    float value = -1;
+    const auto frame = control.control->snapshot(); // Kept: the loop reads into it.
+    for (const auto &v : frame->state.parameters)
+        if (v.address == ParameterAddress{"fx", "type"}) value = v.effectiveValue;
+    CHECK(value == 2);
+}
