@@ -24,4 +24,12 @@ inline constexpr double cabSilentEnergy = 1e-12;
 [[nodiscard]] std::uint64_t cabStateSamples(const NodeSpec &, const CabImpulse &);
 // Prepare off the audio thread. Coefficients are copied and immutable thereafter.
 [[nodiscard]] ModuleDefinition makeCabModule(const NodeSpec &, const ProcessSpec &, const CabImpulse &);
+// IR Player (16, "ir.player"): the file's response as it is (not normalised, unlike the Cab),
+// at the host rate (resampleCabImpulse). "channel" picks the kernel: Left, Right or Match (the
+// file's left on the left, right on the right; on a one-channel node its left). A one-channel
+// file is the same kernel everywhere. Every kernel the choice can reach keeps running, so a
+// change crossfades over irPlayerChannelFadeFrames; "level" (dB) is applied after.
+inline constexpr std::uint32_t irPlayerChannelFadeFrames = 1024;
+[[nodiscard]] std::uint64_t irPlayerStateSamples(const NodeSpec &, const CabImpulse &);
+[[nodiscard]] ModuleDefinition makeIrPlayerModule(const NodeSpec &, const ProcessSpec &, const CabImpulse &);
 } // namespace bessel

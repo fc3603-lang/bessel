@@ -121,7 +121,7 @@ CodecResult<ModuleRegistry> preparePresetRegistry(const RigPreset &preset) {
         if (!checked) return {std::nullopt, std::move(checked.diagnostics)};
         const auto &p = *checked.value;
         auto registry = makeBuiltinRegistry();
-        std::map<std::string, std::shared_ptr<const CabImpulse>, std::less<>> cabs;
+        std::map<std::string, std::shared_ptr<const CabImpulse>, std::less<>> cabs, players;
 #if BESSEL_ENABLE_NAM
         using NamModel = decltype(decodeNamLstm(std::string_view{}));
         std::map<std::string, std::shared_ptr<const NamModel>, std::less<>> amps;
@@ -130,7 +130,8 @@ CodecResult<ModuleRegistry> preparePresetRegistry(const RigPreset &preset) {
 #endif
         for (const auto &node : p.graph.nodes) {
             currentNode = node.instanceId;
-            if (node.typeId == "cab.ir" || node.typeId == "amp.nam.lstm" || node.typeId == "amp.nam.wavenet") {
+            if (node.typeId == "cab.ir" || node.typeId == "ir.player" || node.typeId == "amp.nam.lstm" ||
+                node.typeId == "amp.nam.wavenet") {
                 const auto count = std::count_if(p.assets.begin(), p.assets.end(),
                     [&](const auto &a) { return a.nodeId == node.instanceId; });
                 require(count == 1, "Cab/Amp node requires exactly one asset");
@@ -147,6 +148,8 @@ CodecResult<ModuleRegistry> preparePresetRegistry(const RigPreset &preset) {
                 [&](const auto &n) { return n.instanceId == asset.nodeId; });
             if (node->typeId == "cab.ir")
                 cabs.emplace(asset.nodeId, std::make_shared<const CabImpulse>(normalizeCabImpulse(decodeCabWav(bytes))));
+            else if (node->typeId == "ir.player") // As the file holds it: no normalising.
+                players.emplace(asset.nodeId, std::make_shared<const CabImpulse>(decodeCabWav(bytes)));
             else if (node->typeId == "amp.nam.lstm" || node->typeId == "amp.nam.wavenet") {
 #if BESSEL_ENABLE_NAM
                 if (node->typeId == "amp.nam.lstm")
@@ -158,6 +161,17 @@ CodecResult<ModuleRegistry> preparePresetRegistry(const RigPreset &preset) {
 #endif
             }
         }
+        registry.add("ir.player", [players](const NodeSpec &node, const ProcessSpec &spec) {
+            const auto found = players.find(node.instanceId);
+            require(found != players.end(), "IR Player file was not prepared for this node");
+            return makeBypassable(node.channels, spec,
+                makeIrPlayerModule(node, spec, resampleCabImpulse(*found->second, spec.sampleRate)));
+        }, [players](const NodeSpec &node, const ProcessSpec &spec) {
+            const auto found = players.find(node.instanceId);
+            require(found != players.end(), "IR Player file was not prepared for this node");
+            return irPlayerStateSamples(node, resampleCabImpulse(*found->second, spec.sampleRate)) +
+                bypassStateSamples(node.channels, spec, 0);
+        });
         registry.add("cab.ir", [cabs](const NodeSpec &node, const ProcessSpec &spec) {
             const auto found = cabs.find(node.instanceId);
             require(found != cabs.end(), "Cab asset was not prepared for this node");

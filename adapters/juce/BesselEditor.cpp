@@ -28,7 +28,8 @@ bool isLevel(const std::string &id) {
     return false;
 }
 bool isAmp(const std::string &type) { return type.rfind("amp.", 0) == 0; }
-bool isCab(const std::string &type) { return type == "cab.ir"; }
+// File-backed impulse responses: the Cab and the IR Player both take a WAV file.
+bool isCab(const std::string &type) { return type == "cab.ir" || type == "ir.player"; }
 // Stable component IDs: the three original modules keep their established IDs.
 juce::String moduleComponentId(const std::string &id) {
     if (id == "g") return "moduleGain";
@@ -38,6 +39,7 @@ juce::String moduleComponentId(const std::string &id) {
 }
 juce::String moduleCaption(const std::string &type) {
     if (isAmp(type)) return "AMP";
+    if (type == "ir.player") return "IR";
     if (isCab(type)) return "CAB";
     for (const auto &effect : bessel::effectTypes())
         if (effect.typeId == type) return juce::String(std::string(effect.caption));

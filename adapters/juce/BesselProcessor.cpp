@@ -176,7 +176,7 @@ void addOutputLevel(RigPreset &candidate, std::uint32_t channels) {
 bool isAmpType(const std::string &type) {
     return type == "amp.nam.lstm" || type == "amp.nam.wavenet";
 }
-bool needsAsset(const std::string &type) { return isAmpType(type) || type == "cab.ir"; }
+bool needsAsset(const std::string &type) { return isAmpType(type) || type == "cab.ir" || type == "ir.player"; }
 // Parameters the editor edits directly. Utility Gain "g" is driven by Host
 // Slot 001 instead, so it exposes none here.
 std::vector<ParameterDefinition> editableParameters(const NodeSpec &node) {
@@ -662,7 +662,8 @@ void applyNamedAsset(RigPreset &candidate, const char *id, bool amp, const std::
         return;
     }
     auto selected = readSelectedAsset(path, id);
-    node->typeId = amp ? ampTypeOf(selected.bytes) : std::string("cab.ir");
+    // An IR Player stays one; the file only replaces its response.
+    if (amp || node->typeId != "ir.player") node->typeId = amp ? ampTypeOf(selected.bytes) : std::string("cab.ir");
     std::erase_if(candidate.assets, [&](const AssetReference &a) { return a.nodeId == id; });
     candidate.assets.push_back(std::move(selected.reference));
 }
@@ -2094,8 +2095,8 @@ bool BesselProcessor::requestEditorModuleAsset(const std::string &instanceId, st
         expected != x.editToken()) return false;
     const auto *node = findNode(preset, instanceId.c_str());
     const bool amp = node && isAmpType(node->typeId);
-    if (!node || path.empty() || (!amp && node->typeId != "cab.ir")) {
-        x.error = "Only a NAM amp or Cab IR module takes a file";
+    if (!node || path.empty() || (!amp && node->typeId != "cab.ir" && node->typeId != "ir.player")) {
+        x.error = "Only a NAM amp, Cab IR or IR Player module takes a file";
         return false;
     }
     if (amp && !BESSEL_ENABLE_NAM) {
@@ -2213,6 +2214,9 @@ bool BesselProcessor::requestEditorGraphEdit(EditorGraphEdit edit, NativeEditTok
             return false;
         }
         const bool amp = edit.typeId == "amp";
+        // The file-backed entries: "amp" (NAM), "cab" (Cab IR) and "ir.player".
+        const std::string fileType = edit.typeId == "cab" ? "cab.ir" : edit.typeId;
+        const std::string filePrefix = amp ? "amp" : edit.typeId == "cab" ? "cab" : "ir";
         if (amp && !BESSEL_ENABLE_NAM) {
             x.error = "NAM support is not available in this build";
             return false;
@@ -2226,13 +2230,13 @@ bool BesselProcessor::requestEditorGraphEdit(EditorGraphEdit edit, NativeEditTok
         };
         if (!type->file.empty())
             return x.startGraphJob(buses, shown, std::move(base), shown.ampPath, shown.cabPath, true,
-                [edit = std::move(edit), target, amp, keepCables, loose, drop, before = preset.graph,
-                 channels = buses.mainInputs](RigPreset &candidate) {
+                [edit = std::move(edit), target, amp, fileType, filePrefix, keepCables, loose, drop,
+                 before = preset.graph, channels = buses.mainInputs](RigPreset &candidate) {
                     auto selected = readSelectedAsset(edit.assetPath, "");
                     // Replacing the picker's own "amp" / "cab" keeps that name.
-                    const bool sameName = keepCables && edit.first == (amp ? "amp" : "cab");
-                    NodeSpec node{sameName ? edit.first : freshInstanceId(candidate.graph, amp ? "amp" : "cab"),
-                                  amp ? ampTypeOf(selected.bytes) : std::string("cab.ir"), channels};
+                    const bool sameName = keepCables && edit.first == filePrefix;
+                    NodeSpec node{sameName ? edit.first : freshInstanceId(candidate.graph, filePrefix),
+                                  amp ? ampTypeOf(selected.bytes) : fileType, channels};
                     node.layoutSlot = edit.slot;
                     selected.reference.nodeId = node.instanceId;
                     const auto id = node.instanceId;
@@ -2390,7 +2394,8 @@ juce::String editorModuleTitle(const std::string &instanceId, const std::string 
             if (typeId == "utility.gain" && instanceId == interfaceLevelId(input, pair))
                 return juce::String(input ? "IN" : "OUT") + juce::String(pair + 1) + " Level";
     juce::String title = typeId == "utility.gain" ? "Utility Gain"
-        : isAmpType(typeId) ? "NAM Amp" : typeId == "cab.ir" ? "Cab IR" : juce::String(typeId);
+        : isAmpType(typeId) ? "NAM Amp" : typeId == "cab.ir" ? "Cab IR" : typeId == "ir.player" ? "IR Player"
+        : juce::String(typeId);
     bool catalogued = false;
     for (const auto &type : BesselProcessor::editorModuleTypes())
         if (type.typeId == typeId && type.file.empty() && type.typeId != "utility.gain") {
@@ -2429,7 +2434,8 @@ juce::String editorParameterCaption(const std::string &id) {
     return words.substring(0, 1).toUpperCase() + words.substring(1);
 }
 std::vector<EditorModuleType> BesselProcessor::editorModuleTypes() {
-    std::vector<EditorModuleType> types{{"amp", "NAM Amp", "Amp", "nam"}, {"cab", "Cab IR", "Cab", "wav"}};
+    std::vector<EditorModuleType> types{{"amp", "NAM Amp", "Amp", "nam"}, {"cab", "Cab IR", "Cab", "wav"},
+                                        {"ir.player", "IR Player", "Cab", "wav"}};
     for (const auto &effect : effectTypes())
         types.push_back({std::string(effect.typeId), std::string(effect.title),
                          std::string(effect.category), {}});

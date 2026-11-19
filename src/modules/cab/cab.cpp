@@ -1,4 +1,5 @@
 #include "bessel/modules/cab.hpp"
+#include "bessel/modules/effects.hpp"
 
 #include <algorithm>
 #include <array>
@@ -125,6 +126,84 @@ class CabProcessor final : public Processor {
     Fourier fft_;
     std::vector<Convolver> channels_;
 };
+class IrPlayerProcessor final : public Processor {
+  public:
+    IrPlayerProcessor(std::uint32_t channels, const CabImpulse &impulse)
+        : channels_(channels), kernels_(static_cast<std::uint32_t>(impulse.channels.size())) {
+        convolvers_.reserve(static_cast<std::size_t>(channels_) * kernels_);
+        for (std::uint32_t c = 0; c < channels_; ++c)
+            for (std::uint32_t k = 0; k < kernels_; ++k) convolvers_.emplace_back(impulse.channels[k], fft_);
+        level_.snap(1);
+    }
+    void process(std::span<const ConstAudioPort> inputs, std::span<const AudioPort> outputs,
+                 std::uint32_t frames) noexcept override {
+        for (std::uint32_t f = 0; f < frames; ++f) {
+            std::array<float, 2> x{};
+            for (std::uint32_t c = 0; c < channels_; ++c) x[c] = inputs[0].channels[c][f];
+            // A changed choice crossfades from the kernels in use to the new ones.
+            if (fade_ == 0 && pending_ != mode_) { from_ = mode_; mode_ = pending_; fade_ = irPlayerChannelFadeFrames; }
+            const float t = fade_ ? 1 - static_cast<float>(fade_) / irPlayerChannelFadeFrames : 1;
+            if (fade_) --fade_;
+            const float gain = level_.next();
+            for (std::uint32_t c = 0; c < channels_; ++c) {
+                std::array<float, 2> heard{};
+                for (std::uint32_t k = 0; k < kernels_; ++k) heard[k] = convolvers_[c * kernels_ + k].tick(x[c], fft_);
+                const float now = heard[kernel(mode_, c)];
+                const float y = t < 1 ? heard[kernel(from_, c)] + (now - heard[kernel(from_, c)]) * t : now;
+                outputs[0].channels[c][f] = y * gain;
+            }
+        }
+    }
+    void reset() noexcept override {
+        for (auto &convolver : convolvers_) convolver.reset();
+        mode_ = from_ = pending_; fade_ = 0;
+        level_.snap(level_.target);
+    }
+    bool setParameter(std::string_view id, float value) noexcept override { return setParameterSmooth(id, value, 0); }
+    bool setParameterSmooth(std::string_view id, float value, std::uint32_t frames) noexcept override {
+        if (!std::isfinite(value)) return false;
+        if (id == "channel") {
+            if (value < 0 || value > 2 || std::trunc(value) != value) return false;
+            pending_ = static_cast<int>(value);
+            if (frames == 0) { mode_ = from_ = pending_; fade_ = 0; } // Loading: at once.
+            return true;
+        }
+        if (id == "level") {
+            if (!(value >= -60 && value <= 12)) return false;
+            const float gain = std::pow(10.f, value / 20);
+            if (frames == 0) level_.snap(gain); else level_.set(gain, frames);
+            return true;
+        }
+        return false;
+    }
+
+  private:
+    struct Glide {
+        float current{1}, target{1}, step{};
+        std::uint32_t remaining{};
+        void snap(float v) noexcept { current = target = v; remaining = 0; }
+        void set(float v, std::uint32_t frames) noexcept {
+            target = v; remaining = frames; step = (v - current) / static_cast<float>(frames);
+        }
+        float next() noexcept {
+            if (remaining) { current += step; if (--remaining == 0) current = target; }
+            return current;
+        }
+    };
+    // Left 0, Right 1, Match 2.
+    std::uint32_t kernel(int mode, std::uint32_t channel) const noexcept {
+        if (kernels_ == 1) return 0;
+        if (mode == 0) return 0;
+        if (mode == 1) return 1;
+        return channels_ == 2 ? channel : 0;
+    }
+    std::uint32_t channels_, kernels_;
+    Fourier fft_;
+    std::vector<Convolver> convolvers_;
+    int mode_{2}, from_{2}, pending_{2};
+    std::uint32_t fade_{};
+    Glide level_;
+};
 } // namespace
 
 CabImpulse normalizeCabImpulse(CabImpulse impulse) {
@@ -231,5 +310,37 @@ ModuleDefinition makeCabModule(const NodeSpec &node, const ProcessSpec &spec, co
     descriptor.outputs = {{"out", node.channels, PortKind::audio}};
     descriptor.tailFrames = static_cast<std::uint32_t>(longest - 1);
     return {std::move(descriptor), std::make_unique<CabProcessor>(node.channels, impulse)};
+}
+std::uint64_t irPlayerStateSamples(const NodeSpec &node, const CabImpulse &impulse) {
+    if (impulse.channels.empty()) return 0;
+    std::uint64_t bytes = sizeof(IrPlayerProcessor) + node.channels * impulse.channels.size() * sizeof(Convolver);
+    for (const auto &channel : impulse.channels) {
+        const auto count = channel.size() > blockSize ? (channel.size() - blockSize + blockSize - 1) / blockSize : 0;
+        bytes += node.channels * 2 * count * sizeof(Spectrum);
+    }
+    return (bytes + sizeof(float) - 1) / sizeof(float);
+}
+
+ModuleDefinition makeIrPlayerModule(const NodeSpec &node, const ProcessSpec &spec, const CabImpulse &impulse) {
+    if (!std::isfinite(spec.sampleRate) || spec.sampleRate <= 0 || spec.sampleRate > 768000 ||
+        spec.maxBlockFrames == 0 || spec.maxBlockFrames > 1'048'576 || spec.maxChannels == 0 ||
+        spec.maxChannels > 64 || (node.channels != 1 && node.channels != 2) || node.channels > spec.maxChannels)
+        throw std::invalid_argument("invalid IR Player process specification");
+    if (impulse.sampleRate != spec.sampleRate || impulse.channels.empty() || impulse.channels.size() > 2)
+        throw std::invalid_argument("IR Player file sample rate or channel count mismatch");
+    std::size_t longest = 0;
+    for (const auto &channel : impulse.channels) {
+        if (channel.empty() || channel.size() > cabMaximumFrames ||
+            !std::all_of(channel.begin(), channel.end(), [](float x) { return std::isfinite(x); }))
+            throw std::invalid_argument("IR Player file must contain 1..65536 finite samples per channel");
+        longest = std::max(longest, channel.size());
+    }
+    ModuleDescriptor descriptor;
+    descriptor.inputs = {{"in", node.channels, PortKind::audio}};
+    descriptor.outputs = {{"out", node.channels, PortKind::audio}};
+    descriptor.tailFrames = static_cast<std::uint32_t>(longest - 1);
+    for (auto &definition : effectParameters("ir.player"))
+        if (definition.id != "bypass") descriptor.parameters.push_back(std::move(definition));
+    return {std::move(descriptor), std::make_unique<IrPlayerProcessor>(node.channels, impulse)};
 }
 } // namespace bessel

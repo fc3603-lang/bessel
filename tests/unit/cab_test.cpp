@@ -213,3 +213,107 @@ BESSEL_TEST(cab_ir_is_played_at_unit_energy, "cab") {
     for (std::size_t n = 12000; n < 24000; ++n) { sum += double(out[0][n]) * out[0][n]; ++count; }
     CHECK_NEAR(10 * std::log10(sum / count), levels[1], .05);
 }
+
+// ---------------------------------------------------------------- IR Player (16)
+namespace {
+NodeSpec playerNode(unsigned channels) { NodeSpec n; n.instanceId = "ir"; n.typeId = "ir.player"; n.channels = channels; return n; }
+// Two different responses, louder than unit energy (the player must not normalise them).
+CabImpulse stereoFile() {
+    CabImpulse h; h.sampleRate = 48000;
+    h.channels = {std::vector<float>(300), std::vector<float>(300)};
+    for (std::size_t k = 0; k < 300; ++k) {
+        h.channels[0][k] = 2.f * std::exp(-float(k) / 40) * (k % 2 ? -1.f : 1.f);
+        h.channels[1][k] = 1.5f * std::exp(-float(k) / 90);
+    }
+    return h;
+}
+// Spec 16 check: a low-level unit pulse into a wet-only player gives the chosen response
+// scaled by the pulse, at 0 dB.
+Signal pulseThrough(unsigned channels, const CabImpulse &file, float choice) {
+    auto module = makeIrPlayerModule(playerNode(channels), {48000, 128, 2}, file);
+    CHECK(module.processor->setParameter("channel", choice));
+    Signal in(channels, std::vector<float>(512, 0.f));
+    for (auto &c : in) c[3] = .01f;
+    return render(*module.processor, in, {128, 7, 64});
+}
+void responseIs(const std::vector<float> &out, const std::vector<float> &h) {
+    for (std::size_t n = 0; n < out.size(); ++n) {
+        const double expected = n >= 3 && n - 3 < h.size() ? .01 * h[n - 3] : 0;
+        CHECK_NEAR(out[n], expected, 1e-6);
+    }
+}
+}
+BESSEL_TEST(ir_player_plays_the_chosen_channel_as_recorded, "cab") {
+    const auto file = stereoFile();
+    auto y = pulseThrough(2, file, 2); // Match: left to left, right to right.
+    responseIs(y[0], file.channels[0]); responseIs(y[1], file.channels[1]);
+    y = pulseThrough(2, file, 0); // Left on both sides.
+    responseIs(y[0], file.channels[0]); responseIs(y[1], file.channels[0]);
+    y = pulseThrough(2, file, 1); // Right on both sides.
+    responseIs(y[0], file.channels[1]); responseIs(y[1], file.channels[1]);
+    y = pulseThrough(1, file, 2); // One channel: Match is the left.
+    responseIs(y[0], file.channels[0]);
+    y = pulseThrough(1, file, 1);
+    responseIs(y[0], file.channels[1]);
+    CabImpulse mono; mono.channels = {file.channels[1]};
+    for (const float choice : {0.f, 1.f, 2.f}) { // One-channel file: the same response everywhere.
+        y = pulseThrough(2, mono, choice);
+        responseIs(y[0], mono.channels[0]); responseIs(y[1], mono.channels[0]);
+    }
+}
+BESSEL_TEST(ir_player_level_channel_change_and_allocation, "cab") {
+    const auto file = stereoFile();
+    {
+        auto module = makeIrPlayerModule(playerNode(1), {48000, 128, 2}, file);
+        CHECK(module.processor->setParameter("level", -6.0206f));
+        Signal in(1, std::vector<float>(512, 0.f)); in[0][3] = .01f;
+        auto y = render(*module.processor, in, {128});
+        for (std::size_t n = 0; n < 300; ++n) CHECK_NEAR(y[0][n + 3], .005 * file.channels[0][n], 1e-6);
+        CHECK(!module.processor->setParameter("channel", 3) && !module.processor->setParameter("channel", .5f));
+        CHECK(!module.processor->setParameter("level", 13) && !module.processor->setParameter("depth", 1));
+        const auto &d = module.descriptor.parameters;
+        CHECK(d.size() == 2 && d[0].id == "channel" && d[1].id == "level");
+    }
+    // Changing channel while a tone plays crossfades: no step larger than the settled ones.
+    auto module = makeIrPlayerModule(playerNode(1), {48000, 128, 2}, file);
+    Signal tone(1, std::vector<float>(9600));
+    for (std::size_t n = 0; n < tone[0].size(); ++n) tone[0][n] = .1f * std::sin(2 * 3.14159265f * 300 * float(n) / 48000);
+    const auto before = render(*module.processor, tone, {128});
+    CHECK(module.processor->setParameterSmooth("channel", 1, 64));
+    std::size_t allocations, deallocations;
+    Signal after(1, std::vector<float>(tone[0].size()));
+    {
+        AllocationProbe probe;
+        for (std::size_t at = 0; at < tone[0].size(); at += 128) {
+            const float *ip[1]{tone[0].data() + at};
+            float *op[1]{after[0].data() + at};
+            const ConstAudioPort i{std::span<const float *const>(ip, 1)};
+            const AudioPort o{std::span<float *const>(op, 1)};
+            module.processor->process({&i, 1}, {&o, 1}, 128);
+        }
+        CHECK(module.processor->setParameterSmooth("level", -60, 64));
+        CHECK(module.processor->setParameterSmooth("level", 12, 64));
+        module.processor->reset();
+        allocations = allocationCount; deallocations = deallocationCount;
+    }
+    CHECK(allocations == 0 && deallocations == 0);
+    float baseline = 0, step = 0;
+    // The two responses differ in level: the larger settled step of the two is the reference.
+    for (std::size_t n = 4801; n < before[0].size(); ++n)
+        baseline = std::max({baseline, std::abs(before[0][n] - before[0][n - 1]), std::abs(after[0][n] - after[0][n - 1])});
+    for (std::size_t n = 1; n < after[0].size(); ++n) step = std::max(step, std::abs(after[0][n] - after[0][n - 1]));
+    CHECK(step < baseline * 3);
+}
+BESSEL_TEST(ir_player_rejects_invalid_files_and_specs, "cab") {
+    const auto bad = [](const NodeSpec &n, const ProcessSpec &s, const CabImpulse &h) {
+        bool threw = false;
+        try { auto ignored = makeIrPlayerModule(n, s, h); } catch (const std::invalid_argument &) { threw = true; }
+        CHECK(threw);
+    };
+    auto file = stereoFile();
+    bad(playerNode(3), {48000, 128, 4}, file);
+    bad(playerNode(1), {44100, 128, 2}, file);
+    CabImpulse empty; bad(playerNode(1), {48000, 128, 2}, empty);
+    file.channels[1][4] = std::numeric_limits<float>::infinity();
+    bad(playerNode(2), {48000, 128, 2}, file);
+}

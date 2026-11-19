@@ -2613,6 +2613,8 @@ std::vector<ParameterDefinition> effectParameters(std::string_view typeId) {
     // {id, unit, minimum, maximum, default, schemaVersion, smoothingFrames, discrete}
     const ParameterDefinition bypass{"bypass", "boolean", 0, 1, 0, 1, 0, true};
     const ParameterDefinition driveInput{"input", "choice", 0, 1, 0, 1, 0, true}; // Instrument, Line.
+    if (typeId == "ir.player") // IR Player (16): Left, Right, Match.
+        return {{"channel", "choice", 0, 2, 2, 1, 0, true}, {"level", "dB", -60, 12, 0, 1, 64, false}, bypass};
     if (typeId == "amp.nam.lstm" || typeId == "amp.nam.wavenet") // The NAM panel (23).
         return {{"input", "dB", -24, 24, 0, 1, 64, false},   {"gain", "dB", -24, 24, 0, 1, 64, false},
                 {"tight", "%", 0, 100, 0, 1, 64, false},     {"bass", "dB", -12, 12, 0, 1, 64, false},
@@ -2830,6 +2832,8 @@ std::span<const std::string_view> effectParameterChoices(std::string_view typeId
     static constexpr std::array<std::string_view, 5> filterType{"Low-pass", "High-pass", "Band-pass", "Low shelf",
                                                                 "High shelf"};
     if (typeId == "filter.basic" && parameterId == "type") return filterType;
+    static constexpr std::array<std::string_view, 3> irChannel{"Left", "Right", "Match"};
+    if (typeId == "ir.player" && parameterId == "channel") return irChannel;
     static constexpr std::array<std::string_view, 3> wahAuto{"Off", "Heel", "Motion"};
     static constexpr std::array<std::string_view, 5> vowels{"A", "E", "I", "O", "U"};
     if (typeId == "filter.wah" && parameterId == "auto") return wahAuto;

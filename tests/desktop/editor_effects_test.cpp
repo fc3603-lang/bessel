@@ -127,7 +127,7 @@ BESSEL_TEST(editor_effects_catalog_lists_addable_modules, "editor_effects") {
     const auto types = BesselProcessor::editorModuleTypes();
     std::vector<std::string> ids;
     for (const auto &type : types) ids.push_back(type.typeId);
-    CHECK(ids == std::vector<std::string>({"amp", "cab", "dynamics.gate", "dynamics.compressor",
+    CHECK(ids == std::vector<std::string>({"amp", "cab", "ir.player", "dynamics.gate", "dynamics.compressor",
                                            "drive.overdrive", "drive.mid_boost", "drive.hard_clip",
                                            "drive.fuzz", "eq.parametric", "eq.graphic", "filter.basic",
                                            "filter.wah", "filter.formant", "dynamics.multiband",
@@ -137,12 +137,13 @@ BESSEL_TEST(editor_effects_catalog_lists_addable_modules, "editor_effects") {
                                            "modulation.chorus",
                                            "modulation.tremolo", "modulation.phaser", "modulation.flanger",
                                            "delay.digital", "reverb.room", "utility.gain"}));
-    CHECK(types[0].file == "nam" && types[1].file == "wav" && types[2].file.empty());
-    CHECK(types[28].title == "Digital Delay" && types[28].category == "Delay");
-    CHECK(types[29].title == "Reverb" && types[29].category == "Reverb");
-    CHECK(types[17].title == "Multitap Delay" && types[17].category == "Delay");
-    CHECK(types[10].title == "Filter" && types[10].category == "Filter");
-    CHECK(types[5].title == "Mid Boost Overdrive" && types[5].category == "Drive");
+    CHECK(types[0].file == "nam" && types[1].file == "wav" && types[2].file == "wav" && types[3].file.empty());
+    CHECK(types[2].title == "IR Player" && types[2].category == "Cab");
+    CHECK(types[29].title == "Digital Delay" && types[29].category == "Delay");
+    CHECK(types[30].title == "Reverb" && types[30].category == "Reverb");
+    CHECK(types[18].title == "Multitap Delay" && types[18].category == "Delay");
+    CHECK(types[11].title == "Filter" && types[11].category == "Filter");
+    CHECK(types[6].title == "Mid Boost Overdrive" && types[6].category == "Drive");
 }
 
 // Unprepared edits live in the configured document and must reach the DSP on
@@ -3286,4 +3287,40 @@ BESSEL_TEST(processor_program_change_recalls_a_library_position, "editor_effects
     program(127); // Past 120: nothing, not 001 again.
     CHECK(!hasDelay() && p.lastProgramChange() == 0 && p.readEditorState().activePresetSlot == 0u);
     p.releaseResources();
+}
+
+// The IR Player (16) from the add menu: its own module ("ir"), the file played as recorded
+// (0.5, not raised to unit energy as the Cab does), Channel and Level on its panel, kept as an IR
+// Player through a new file and a project restore.
+BESSEL_TEST(editor_add_ir_player_plays_file_as_recorded, "editor_effects") {
+    juce::ScopedJuceInitialiser_GUI gui;
+    IrFile ir, other;
+    BesselProcessor p;
+    p.prepareToPlay(48000, 128);
+    BesselEditor editor(p);
+    CHECK(editor.requestAddModule(4, "ir.player", ir.path.string())); waitEffects(p);
+    impulse(p);
+    const auto shown = p.readEditorState();
+    const auto &player = shownNode(shown, "ir");
+    CHECK(player.typeId == "ir.player" && player.slot == 4);
+    CHECK(player.parameters.size() == 3 && player.parameters[0].id == "channel" &&
+          player.parameters[0].choices.size() == 3 && player.parameters[0].value == 2);
+    CHECK(player.parameters[1].id == "level" && player.parameters[2].id == "bypass");
+    CHECK_NEAR(impulse(p)[0], .5f, 1e-6);
+    CHECK(p.requestEditorParameter("ir", "level", -6.0206f)); waitEffects(p);
+    impulse(p);
+    CHECK_NEAR(impulse(p)[0], .25f, 1e-5);
+    auto token = p.readEditorState().editToken;
+    CHECK(token && p.requestEditorModuleAsset("ir", other.path.string(), *token)); waitEffects(p);
+    impulse(p);
+    CHECK(shownNode(p.readEditorState(), "ir").typeId == "ir.player");
+    CHECK(shownNode(p.readEditorState(), "ir").assetPath == std::filesystem::absolute(other.path).lexically_normal().string());
+    juce::MemoryBlock project; p.getStateInformation(project);
+    BesselProcessor restored;
+    restored.setStateInformation(project.getData(), static_cast<int>(project.getSize()));
+    CHECK(restored.lastError().empty());
+    restored.prepareToPlay(48000, 128); CHECK(restored.lastError().empty());
+    CHECK(shownNode(restored.readEditorState(), "ir").typeId == "ir.player");
+    CHECK_NEAR(impulse(restored)[0], .25f, 1e-5);
+    p.releaseResources(); restored.releaseResources();
 }
