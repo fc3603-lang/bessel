@@ -22,6 +22,9 @@ class MainContent final : public juce::Component, private juce::Timer {
         inputLabel_.setText("Input device", juce::dontSendNotification);
         outputLabel_.setText("Output device", juce::dontSendNotification);
         input_.setTextToShowWhenEmpty("Default input", juce::Colours::grey);
+        midiLabel_.setText("MIDI input", juce::dontSendNotification);
+        midiInput_.setTextToShowWhenEmpty("None (type the MIDI device's name)", juce::Colours::grey);
+        midiInput_.setTooltip("For the Control Map: opened with the audio device on Enable audio");
         output_.setTextToShowWhenEmpty("Default output", juce::Colours::grey);
         rateLabel_.setText("Sample rate", juce::dontSendNotification);
         blockLabel_.setText("Buffer", juce::dontSendNotification);
@@ -63,11 +66,12 @@ class MainContent final : public juce::Component, private juce::Timer {
         disable_.setButtonText("Disable audio");
         for (auto *component : std::initializer_list<juce::Component *>{
                  &status_, &detail_, &inputLabel_, &input_, &outputLabel_,
-                 &output_, &rateLabel_, &rate_, &blockLabel_, &block_, &routingLabel_, &routing_,
-                 &apply_, &enable_, &disable_})
+                 &output_, &midiLabel_, &midiInput_, &rateLabel_, &rate_, &blockLabel_, &block_,
+                 &routingLabel_, &routing_, &apply_, &enable_, &disable_})
             settingsPanel_.addAndMakeVisible(component);
         input_.onTextChange = [this] { changed(); };
         output_.onTextChange = [this] { changed(); };
+        midiInput_.onTextChange = [this] { changed(); };
         rate_.onChange = [this] { changed(); };
         block_.onChange = [this] { changed(); };
         routing_.onChange = [this] {
@@ -78,6 +82,7 @@ class MainContent final : public juce::Component, private juce::Timer {
             DeviceSettings settings;
             settings.inputName = input_.getText().toStdString();
             settings.outputName = output_.getText().toStdString();
+            settings.midiInputName = midiInput_.getText().trim().toStdString();
             settings.sampleRate = rate_.getSelectedId();
             settings.bufferFrames = static_cast<std::uint32_t>(block_.getSelectedId());
             settings.inputChannels = routing_.getSelectedId() == 3 ? 2 : 1;
@@ -125,6 +130,7 @@ class MainContent final : public juce::Component, private juce::Timer {
         };
         row(inputLabel_, input_);
         row(outputLabel_, output_);
+        row(midiLabel_, midiInput_);
         auto line = area.removeFromTop(56);
         auto first = line.removeFromLeft(170), second = line.removeFromLeft(170);
         rateLabel_.setBounds(first.removeFromTop(24));
@@ -158,8 +164,8 @@ class MainContent final : public juce::Component, private juce::Timer {
         settingsPanel_.setVisible(settingsVisible_);
         for (auto *component : std::initializer_list<juce::Component *>{
                  &status_, &detail_, &inputLabel_, &input_, &outputLabel_, &output_,
-                 &rateLabel_, &rate_, &blockLabel_, &block_, &routingLabel_, &routing_,
-                 &apply_, &enable_, &disable_})
+                 &midiLabel_, &midiInput_, &rateLabel_, &rate_, &blockLabel_, &block_,
+                 &routingLabel_, &routing_, &apply_, &enable_, &disable_})
             component->setVisible(settingsVisible_);
         const bool active =
             session_.state() == DeviceSessionState::active && backend_.isStreaming();
@@ -169,13 +175,15 @@ class MainContent final : public juce::Component, private juce::Timer {
         juce::String shared;
         for (const auto &conflict : backend_.conflicts()) shared << "  " << conflict;
         const auto details =
-            active                  ? backend_.description() + shared
+            active                  ? backend_.description() +
+                                          (backend_.midiInputName().isNotEmpty()
+                                               ? " | MIDI " + backend_.midiInputName() : juce::String{}) + shared
             : uiError_.isNotEmpty() ? uiError_
             : applied_ ? juce::String("Settings ready. Enable audio when your devices are ready.")
                        : juce::String("Choose your settings and apply them. Audio stays off.");
         detail_.setText(details, juce::dontSendNotification);
         for (auto *component : std::initializer_list<juce::Component *>{
-                 &input_, &output_, &rate_, &block_, &routing_, &apply_})
+                 &input_, &output_, &midiInput_, &rate_, &block_, &routing_, &apply_})
             component->setEnabled(!active);
         mappingLabel_.setVisible(settingsVisible_);
         const auto inputNames = backend_.channelNames(true), outputNames = backend_.channelNames(false);
@@ -236,14 +244,14 @@ class MainContent final : public juce::Component, private juce::Timer {
                 if (selected) box.setSelectedId(selected, juce::dontSendNotification);
             }
     }
-    BesselProcessor processor_{BesselProcessor::Interfaces::standalone};
+    BesselProcessor processor_{BesselProcessor::Interfaces::standalone, true};
     BesselEditor editor_;
     SettingsPanel settingsPanel_;
     JuceDeviceBackend backend_;
     DeviceSession session_;
-    juce::Label status_, detail_, inputLabel_, outputLabel_, rateLabel_,
+    juce::Label status_, detail_, inputLabel_, outputLabel_, midiLabel_, rateLabel_,
         blockLabel_, routingLabel_;
-    juce::TextEditor input_, output_;
+    juce::TextEditor input_, output_, midiInput_;
     juce::ComboBox rate_, block_, routing_;
     juce::TextButton apply_, enable_, disable_;
     juce::Label mappingLabel_;
@@ -289,7 +297,7 @@ int main(int argc, char *argv[]) {
     // The offline device-closed check needs no AppKit/WindowServer connection.
     // Normal launches use the standard JUCE application entry and real window.
     if (argc == 2 && std::string_view(argv[1]) == "--verify-closed") {
-        bessel::desktop::BesselProcessor processor(bessel::desktop::BesselProcessor::Interfaces::standalone);
+        bessel::desktop::BesselProcessor processor(bessel::desktop::BesselProcessor::Interfaces::standalone, true);
         bessel::desktop::JuceDeviceBackend backend(processor);
         bessel::desktop::DeviceSession session(backend);
         const bool closed = session.state() == bessel::desktop::DeviceSessionState::closed &&

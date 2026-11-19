@@ -12,7 +12,10 @@ namespace bessel::desktop {
 // The processor must be the Standalone one (all interface pairs). Each
 // logical pair IN1-IN4 / OUT1-OUT4 reads from / plays to the device channels
 // a ChannelRouting gives it; device outputs no pair uses stay silent.
-class StandaloneBridge final : public juce::AudioIODeviceCallback {
+// MIDI from the input device (handleIncomingMidiMessage, its own thread) goes
+// through a fixed lock-free queue to the next audio callback, which hands it
+// to processBlock: one producer, one consumer, no lock and no allocation.
+class StandaloneBridge final : public juce::AudioIODeviceCallback, public juce::MidiInputCallback {
   public:
     explicit StandaloneBridge(BesselProcessor &processor) noexcept;
     // The routing the next device start prepares with (set before start).
@@ -31,6 +34,9 @@ class StandaloneBridge final : public juce::AudioIODeviceCallback {
                                           const juce::AudioIODeviceCallbackContext &) override;
     void audioDeviceAboutToStart(juce::AudioIODevice *) override;
     void audioDeviceStopped() override;
+    void handleIncomingMidiMessage(juce::MidiInput *, const juce::MidiMessage &) override;
+    // Short messages the queue dropped because it was full (non-RT read).
+    std::uint64_t droppedMidi() const noexcept;
 
   private:
     BesselProcessor &processor_;
@@ -41,6 +47,11 @@ class StandaloneBridge final : public juce::AudioIODeviceCallback {
     std::array<std::array<int, 2>, devicePairs> inputChannels_{}, outputChannels_{};
     int frames_{};
     std::array<std::atomic<float>, devicePairs> inputPeaks_{}, outputPeaks_{};
+    static constexpr int midiCapacity = 1024;
+    juce::AbstractFifo midiFifo_{midiCapacity};
+    std::array<std::array<std::uint8_t, 3>, midiCapacity> midiQueue_{};
+    std::array<std::uint8_t, midiCapacity> midiSizes_{};
+    std::atomic<std::uint64_t> droppedMidi_{};
     std::atomic<bool> ready_{};
     std::string error_;
 };

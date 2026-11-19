@@ -3155,3 +3155,45 @@ BESSEL_TEST(editor_without_midi_input_has_no_learn, "editor_effects") {
     CHECK(!learn || !learn->isVisible());
     p.releaseResources();
 }
+
+// Program Change n recalls library position n + 1 with no editor open; past
+// 120 or onto an empty position nothing happens (no wrap to 001).
+BESSEL_TEST(processor_program_change_recalls_a_library_position, "editor_effects") {
+    EffectsBank bank;
+    BesselProcessor p(BesselProcessor::Interfaces::plugin, true);
+    CHECK(p.requestEditorBank((bank.root / "library").string())); waitEffects(p);
+    CHECK(insert(p, "delay.digital", "g"));
+    CHECK(p.requestEditorSavePreset(1, "With delay", {}, false)); waitEffects(p);
+    const auto token = p.readEditorState().editToken; CHECK(token);
+    CHECK(p.requestEditorGraphEdit({Kind::remove, "delay", {}, -1, {}, {}}, *token)); waitEffects(p);
+    CHECK(p.requestEditorSavePreset(0, "Plain", {}, false)); waitEffects(p);
+    p.prepareToPlay(48000, 128); CHECK(p.lastError().empty());
+    const auto program = [&](int number) {
+        juce::AudioBuffer<float> audio(2, 128);
+        juce::MidiBuffer midi;
+        midi.addEvent(juce::MidiMessage::programChange(1, number), 0);
+        p.processBlock(audio, midi);
+        for (int i = 0; i < 100; ++i) { // The worker looks every 20 ms.
+            juce::MidiBuffer none;
+            audio.clear();
+            p.processBlock(audio, none);
+            std::this_thread::sleep_for(std::chrono::milliseconds(5));
+        }
+        waitEffects(p); settle(p); settle(p);
+    };
+    const auto hasDelay = [&] {
+        const auto state = p.readEditorState();
+        return std::any_of(state.nodes.begin(), state.nodes.end(),
+                           [](const EditorNode &n) { return n.instanceId == "delay"; });
+    };
+    CHECK(!hasDelay());
+    program(1); // Position 002.
+    CHECK(hasDelay() && p.lastProgramChange() == 1);
+    CHECK(p.readEditorState().activePresetSlot == 1u);
+    program(0); // Position 001.
+    CHECK(!hasDelay() && p.lastProgramChange() == 0);
+    program(5);   // Empty position: nothing.
+    program(127); // Past 120: nothing, not 001 again.
+    CHECK(!hasDelay() && p.lastProgramChange() == 0 && p.readEditorState().activePresetSlot == 0u);
+    p.releaseResources();
+}

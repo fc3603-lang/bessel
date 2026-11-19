@@ -254,3 +254,53 @@ BESSEL_TEST(standalone_processor_has_every_pair_and_the_plugin_keeps_its_buses, 
     CHECK(interfaceAvailable(false, 3, {2, 2, 2, 2, 3}));
     CHECK(!interfaceAvailable(true, 4, {2, 2, 2, 2, 3}));
 }
+
+// MIDI from the input device reaches the Control Map on the next audio
+// callback: CC 7 on channel 1 drives g gain 0..2 (immediate), so the output is
+// the input times 2 x value / 127. (g itself belongs to Host Slot 001, the
+// input level, so a second gain h is mapped.)
+BESSEL_TEST(standalone_midi_input_reaches_the_control_map_without_allocation, "standalone") {
+    RigPreset p;
+    p.graph.rigId = "midi";
+    p.graph.nodes = {{"in", "utility.input", 2}, {"g", "utility.gain", 2}, {"out", "utility.output", 2}};
+    p.graph.connections = {{"in", "out", "g", "in"}, {"g", "out", "out", "in"}};
+    p.controls.baseValues = {{{"g", "gain"}, 1}};
+    p.controls.hostSlots = {{0, {"g", "gain"}, .53125f}};
+    std::array<float, 64> left{}, right{}, outL{}, outR{};
+    const float *in[] = {left.data(), right.data()};
+    float *out[] = {outL.data(), outR.data()};
+    BesselProcessor second(BesselProcessor::Interfaces::standalone, true);
+    p.graph.nodes.push_back({"h", "utility.gain", 2});
+    p.graph.connections = {{"in", "out", "g", "in"}, {"g", "out", "h", "in"}, {"h", "out", "out", "in"}};
+    p.controls.baseValues.push_back({{"h", "gain"}, 1});
+    p.controls.bindings = {{"m", midiCcSourceId(1, 7), {{"h", "gain"}, 0, 2, 1}, "", TakeoverPolicy::immediate}};
+    restore(second, HostState{p});
+    StandaloneBridge routed(second);
+    CHECK(routed.prepare(48000, 64, 2, 2));
+    const auto run = [&] {
+        for (int block = 0; block < 4; ++block) {
+            left.fill(.5f);
+            right.fill(.5f);
+            routed.audioDeviceIOCallbackWithContext(in, 2, out, 2, 64, {});
+        }
+        return outL[63];
+    };
+    CHECK_NEAR(run(), .5f, 1e-5);
+    routed.handleIncomingMidiMessage(nullptr, juce::MidiMessage::controllerEvent(1, 7, 127));
+    {
+        AllocationProbe probe;
+        left.fill(.5f);
+        right.fill(.5f);
+        routed.audioDeviceIOCallbackWithContext(in, 2, out, 2, 64, {});
+    }
+    CHECK(allocationCount == 0 && deallocationCount == 0);
+    CHECK_NEAR(run(), 1.f, 1e-5); // .5 x 2.
+    routed.handleIncomingMidiMessage(nullptr, juce::MidiMessage::controllerEvent(2, 7, 0)); // Other channel.
+    CHECK_NEAR(run(), 1.f, 1e-5);
+    // A full queue drops (and counts) instead of waiting.
+    for (int i = 0; i < 1100; ++i)
+        routed.handleIncomingMidiMessage(nullptr, juce::MidiMessage::controllerEvent(1, 7, 64));
+    CHECK(routed.droppedMidi() > 0);
+    CHECK_NEAR(run(), 2 * 64.f / 127 * .5f, 1e-5);
+    routed.stop();
+}

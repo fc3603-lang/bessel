@@ -4,6 +4,7 @@
 #include "bessel/application/serial_asset_order.hpp"
 #include <juce_audio_processors/juce_audio_processors.h>
 #include <array>
+#include <thread>
 #include <atomic>
 #include <memory>
 
@@ -273,6 +274,12 @@ class BesselProcessor final : public juce::AudioProcessor {
     // The last MIDI CC processBlock saw: (count << 32) | midiCcKey, 0 before
     // any. Learn waits for the count to change. Lock-free; any thread.
     std::uint64_t lastMidiCc() const noexcept;
+    // MIDI Program Change n (0-127, any channel) recalls library position
+    // n + 1 (PC 0 = 001); one past 120 or an empty position is ignored,
+    // never wrapped. Handled by a processor-owned worker that runs while the
+    // processor is prepared (with or without an editor), latest PC first.
+    // The last one acted on, or -1; for tests and the editor's note.
+    std::int32_t lastProgramChange() const noexcept;
     bool requestEditorAutomation(const std::string &instanceId, const std::string &parameterId,
                                  bool assign);
     // Brackets a knob drag for the host (touch/latch automation). The end call
@@ -298,6 +305,9 @@ class BesselProcessor final : public juce::AudioProcessor {
 
   private:
     static BusesProperties busesFor(Interfaces);
+    void startProgramChanges();
+    void stopProgramChanges() noexcept; // Joins; call before taking the processor's locks.
+    std::jthread programChanges_;
     Interfaces interfaces_;
     bool midiInput_;
     void render(juce::AudioBuffer<float> &, bool idle);

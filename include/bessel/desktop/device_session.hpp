@@ -22,6 +22,9 @@ struct DeviceSettings {
     double sampleRate{48000};
     std::uint32_t bufferFrames{128}, inputChannels{2}, outputChannels{2};
     std::array<std::int32_t, devicePairs> inputStarts{0, -1, -1, -1}, outputStarts{0, -1, -1, -1};
+    // MIDI input device opened with the audio device (for the Control Map);
+    // empty: none.
+    std::string midiInputName;
 };
 // Device channels the settings need, for a device with this many channels:
 // open these. error names the first pair that starts past the device.

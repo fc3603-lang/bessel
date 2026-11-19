@@ -772,9 +772,14 @@ struct BesselProcessor::Impl {
     std::size_t physicalCount{};
     std::uint32_t ccHeard{};
     std::atomic<std::uint64_t> lastCc{};
+    std::atomic<std::int32_t> pendingProgram{-1}, actedProgram{-1};
     void takeMidi(const juce::MidiBuffer &midi) noexcept {
         for (const auto metadata : midi) {
             const auto message = metadata.getMessage();
+            if (message.isProgramChange()) {
+                pendingProgram.store(message.getProgramChangeNumber(), std::memory_order_release);
+                continue;
+            }
             if (!message.isController()) continue;
             const auto key = midiCcKey(static_cast<std::uint32_t>(message.getChannel()),
                                        static_cast<std::uint32_t>(message.getControllerNumber()));
@@ -1411,6 +1416,7 @@ BesselProcessor::BesselProcessor(Interfaces interfaces, bool midiInput)
     impl_->configured.hostValues[0] = .53125f;
 }
 BesselProcessor::~BesselProcessor() {
+    stopProgramChanges();
     impl_->alive->store(false);
     std::lock_guard lifecycle(impl_->assetLifecycle);
     impl_->cancelAndJoinAssetWork();
@@ -1429,6 +1435,7 @@ bool BesselProcessor::isBusesLayoutSupported(const BusesLayout &buses) const {
     return isSupported(layoutOf(buses));
 }
 void BesselProcessor::prepareToPlay(double rate, int block) {
+    stopProgramChanges(); // Joined before the locks below; restarted once prepared.
     impl_->tunerRate.store(0, std::memory_order_release); // No reading across a rate change.
     impl_->tunerOutputGain = 1; // Callbacks are stopped here.
     for (std::uint32_t n = 0; n < Impl::tunerFrames; ++n)
@@ -1518,12 +1525,15 @@ void BesselProcessor::prepareToPlay(double rate, int block) {
         x.settledFrames = 0;
         x.clock.reset();
         x.error.clear();
+        // Its first look is after this returns: it takes the locks held here.
+        startProgramChanges();
     } catch (const std::exception &e) {
         x.error = e.what();
         x.shutdown();
     }
 }
 void BesselProcessor::releaseResources() {
+    stopProgramChanges();
     auto &x = *impl_;
     std::lock_guard lifecycle(x.assetLifecycle);
     x.cancelAndJoinAssetWork();
@@ -2654,6 +2664,41 @@ bool BesselProcessor::requestEditorOutputLevel(NativeEditToken expected) {
     x.nextHistory = Impl::History::none; // Not a step: it changes nothing audible.
     return x.startGraphJob(buses, shown, x.historyPoint(), shown.ampPath, shown.cabPath, false,
         [channels = buses.mainInputs](RigPreset &candidate) { addOutputLevel(candidate, channels); });
+}
+std::int32_t BesselProcessor::lastProgramChange() const noexcept {
+    return impl_->actedProgram.load(std::memory_order_acquire);
+}
+void BesselProcessor::stopProgramChanges() noexcept {
+    if (programChanges_.joinable()) {
+        programChanges_.request_stop();
+        programChanges_.join();
+    }
+}
+void BesselProcessor::startProgramChanges() {
+    if (!midiInput_ || programChanges_.joinable()) return;
+    impl_->pendingProgram.store(-1);
+    programChanges_ = std::jthread([this](std::stop_token stop) {
+        auto &x = *impl_;
+        int attempts = 0;
+        while (!stop.stop_requested()) {
+            std::this_thread::sleep_for(std::chrono::milliseconds(20));
+            const auto program = x.pendingProgram.load(std::memory_order_acquire);
+            if (program < 0) { attempts = 0; continue; }
+            const auto slot = static_cast<std::uint32_t>(program);
+            const auto drop = [&] {
+                auto expected = program; // A newer PC that came meanwhile stays.
+                x.pendingProgram.compare_exchange_strong(expected, -1);
+                attempts = 0;
+            };
+            const auto shown = readEditorState();
+            if (slot >= presetBankSlotCount || !shown.bank || !shown.bank->slots[slot]) { drop(); continue; }
+            std::string refusal;
+            if (requestEditorLoadPreset(slot, shown.bank->slots[slot]->token, &refusal)) {
+                x.actedProgram.store(program, std::memory_order_release);
+                drop();
+            } else if (++attempts > 50) drop(); // Still busy after a second: give it up.
+        }
+    });
 }
 std::uint64_t BesselProcessor::lastMidiCc() const noexcept {
     return impl_->lastCc.load(std::memory_order_acquire);

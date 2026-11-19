@@ -27,7 +27,8 @@ bool valid(const DeviceSettings &settings) noexcept {
     return std::isfinite(settings.sampleRate) && settings.sampleRate >= 8000 &&
            settings.sampleRate <= 384000 && settings.bufferFrames >= 1 &&
            settings.bufferFrames <= 1048576 && channels && validName(settings.inputName) &&
-           validName(settings.outputName) && starts(settings.inputStarts) && starts(settings.outputStarts);
+           validName(settings.outputName) && validName(settings.midiInputName) &&
+           starts(settings.inputStarts) && starts(settings.outputStarts);
 }
 } // namespace
 

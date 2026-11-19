@@ -72,12 +72,22 @@ std::string JuceDeviceBackend::open(const DeviceSettings &settings) {
         return routing.error;
     conflicts_ = routing.conflicts;
     bridge_.configure(std::move(routing));
+    // MIDI devices too are listed only now, on Enable audio.
+    if (!settings.midiInputName.empty()) {
+        for (const auto &device : juce::MidiInput::getAvailableDevices())
+            if (device.name.toStdString() == settings.midiInputName) {
+                midiInput_ = juce::MidiInput::openDevice(device.identifier, &bridge_);
+                break;
+            }
+        if (!midiInput_) return "MIDI input " + settings.midiInputName + " was not found";
+    }
     return {};
 }
 std::string JuceDeviceBackend::start() {
     if (!isOpen())
         return "No audio device is open";
     device_->start(&bridge_);
+    if (midiInput_) midiInput_->start();
     if (!bridge_.ready())
         return bridge_.error().empty() ? "Audio processor did not prepare" : bridge_.error();
     if (!isStreaming())
@@ -85,6 +95,7 @@ std::string JuceDeviceBackend::start() {
     return {};
 }
 void JuceDeviceBackend::stop() noexcept {
+    if (midiInput_) midiInput_->stop(); // No more messages into the bridge's queue.
     if (device_)
         device_->stop(); // joins the native callback before releasing the processor
     bridge_.stop();
@@ -93,6 +104,7 @@ void JuceDeviceBackend::close() noexcept {
     stop();
     if (device_)
         device_->close();
+    midiInput_.reset();
     device_.reset();
     type_.reset();
     conflicts_.clear();
@@ -101,6 +113,7 @@ bool JuceDeviceBackend::hasDevice() const noexcept { return device_ != nullptr; 
 bool JuceDeviceBackend::isOpen() const noexcept { return device_ && device_->isOpen(); }
 bool JuceDeviceBackend::isStreaming() const noexcept { return device_ && device_->isPlaying(); }
 StandaloneBridge &JuceDeviceBackend::bridge() noexcept { return bridge_; }
+juce::String JuceDeviceBackend::midiInputName() const { return midiInput_ ? midiInput_->getName() : juce::String{}; }
 const std::vector<std::string> &JuceDeviceBackend::conflicts() const noexcept { return conflicts_; }
 juce::StringArray JuceDeviceBackend::channelNames(bool input) const {
     if (!isOpen()) return {};

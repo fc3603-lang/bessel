@@ -22,11 +22,13 @@ class JuceDeviceBackend final : public DeviceBackend {
     StandaloneBridge &bridge() noexcept;
     const std::vector<std::string> &conflicts() const noexcept;
     juce::StringArray channelNames(bool input) const;
+    juce::String midiInputName() const; // The open MIDI input, or empty.
 
   private:
     StandaloneBridge bridge_;
     std::unique_ptr<juce::AudioIODeviceType> type_;
     std::unique_ptr<juce::AudioIODevice> device_;
     std::vector<std::string> conflicts_;
+    std::unique_ptr<juce::MidiInput> midiInput_; // Opened with the audio device, when one is named.
 };
 } // namespace bessel::desktop

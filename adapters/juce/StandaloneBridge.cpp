@@ -51,6 +51,7 @@ bool StandaloneBridge::prepare(double rate, int frames, const ChannelRouting &ro
             }
         scratch_.setSize(std::max(processor_.getTotalNumInputChannels(), processor_.getTotalNumOutputChannels()),
                          frames);
+        midi_.ensureSize(static_cast<std::size_t>(midiCapacity) * 16); // Room for a full queue.
         frames_ = frames;
         routing_ = routing;
         for (auto *peaks : {&inputPeaks_, &outputPeaks_})
@@ -120,6 +121,18 @@ void StandaloneBridge::audioDeviceIOCallbackWithContext(
                 raise(inputPeaks_[pair], peak);
             }
         juce::AudioBuffer<float> view(scratch_.getArrayOfWritePointers(), scratch_.getNumChannels(), count);
+        // Everything that arrived since the last block, at its start.
+        midi_.clear();
+        if (offset == 0) {
+            const auto scope = midiFifo_.read(midiFifo_.getNumReady());
+            const auto take = [&](int start, int size) {
+                for (int i = start; i < start + size; ++i)
+                    midi_.addEvent(midiQueue_[static_cast<std::size_t>(i)].data(),
+                                   midiSizes_[static_cast<std::size_t>(i)], 0);
+            };
+            take(scope.startIndex1, scope.blockSize1);
+            take(scope.startIndex2, scope.blockSize2);
+        }
         processor_.processBlock(view, midi_);
         for (int c = 0; c < channels; ++c)
             std::fill_n(out[c] + offset, count, 0.0f);
@@ -150,4 +163,19 @@ void StandaloneBridge::audioDeviceAboutToStart(juce::AudioIODevice *device) {
     }
 }
 void StandaloneBridge::audioDeviceStopped() { stop(); }
+void StandaloneBridge::handleIncomingMidiMessage(juce::MidiInput *, const juce::MidiMessage &message) {
+    const auto size = message.getRawDataSize();
+    if (size < 1 || size > 3) return; // Channel messages only; no SysEx.
+    const auto scope = midiFifo_.write(1);
+    if (scope.blockSize1 + scope.blockSize2 == 0) {
+        droppedMidi_.fetch_add(1, std::memory_order_relaxed);
+        return;
+    }
+    const auto index = static_cast<std::size_t>(scope.blockSize1 ? scope.startIndex1 : scope.startIndex2);
+    std::copy_n(message.getRawData(), size, midiQueue_[index].data());
+    midiSizes_[index] = static_cast<std::uint8_t>(size);
+}
+std::uint64_t StandaloneBridge::droppedMidi() const noexcept {
+    return droppedMidi_.load(std::memory_order_relaxed);
+}
 } // namespace bessel::desktop
