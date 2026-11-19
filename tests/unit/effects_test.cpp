@@ -1913,7 +1913,7 @@ BESSEL_TEST(effects_reverb_type_change_keeps_predelay_and_right_input, "effects"
 
 // The rotary's width moves a microphone, and with it the Doppler delay: a quick move would bend
 // the pitch. A 1 kHz tone (all horn) at Slow: right after width 0 -> 100 % no period between
-// zero crossings strays from 48 samples much further than the slow Doppler alone makes it.
+// zero crossings strays from 48 samples by more than 3 % (the old 64-frame move: 26 %).
 BESSEL_TEST(effects_rotary_width_change_does_not_chirp, "effects") {
     const double rate = 48000;
     const auto farthest = [](const std::vector<float> &x, std::size_t from) {
@@ -1958,4 +1958,43 @@ BESSEL_TEST(effects_rotary_brake_with_equal_speeds, "effects") {
     }
     CHECK(high > .02);
     CHECK(high - low < high * .1);
+    // Released back to Slow (= Fast), it turns again within about the acceleration time.
+    Rendered again("modulation.rotary", 2, rate);
+    again.run({tone, tone}, {set("slow", 2), set("fast", 2), set("accel", .5f), set("decel", .5f), set("crossover", 300),
+                             set("speed", 2)});
+    const auto z = again.run({tone, tone}, {set("speed", 0)})[0];
+    // In the second second the horn is at 2 Hz: its level swings about twice (at the old
+    // 0.1 Hz-per-acceleration-time rate it would still be below 0.5 Hz: no full swing).
+    std::vector<double> envelope(z.size());
+    e = 0;
+    for (std::size_t n = 0; n < z.size(); ++n) { e += (std::abs(z[n]) - e) * k; envelope[n] = e; }
+    low = 1e9; high = 0;
+    for (std::size_t n = static_cast<std::size_t>(rate); n < z.size(); ++n) {
+        low = std::min(low, envelope[n]); high = std::max(high, envelope[n]);
+    }
+    int rises = 0;
+    bool below = false;
+    for (std::size_t n = static_cast<std::size_t>(rate); n < z.size(); ++n) {
+        if (envelope[n] < low + (high - low) * .3) below = true;
+        else if (below && envelope[n] > low + (high - low) * .7) { ++rises; below = false; }
+    }
+    CHECK(rises >= 1);
+}
+
+// Going back to the playing reverb type during the fade-out cancels the change: the tail is
+// kept (it fades back in) instead of the space starting empty.
+BESSEL_TEST(effects_reverb_type_change_cancelled_keeps_tail, "effects") {
+    const double rate = 48000;
+    Rendered r("reverb.room", 1, rate);
+    const auto burst = lowNoise(rate, 4800, 48000, 8000);
+    r.run({burst}, {set("mix", 100), set("decay", 4), set("predelay", 0)});
+    const std::vector<float> silent(240, 0.f); // 5 ms into the 40 ms fade-out.
+    r.run({silent}, {set("type", 1)});
+    const auto kept = r.run({std::vector<float>(48000, 0.f)}, {set("type", 0)})[0];
+    Rendered fresh("reverb.room", 1, rate);
+    fresh.run({burst}, {set("mix", 100), set("decay", 4), set("predelay", 0)});
+    fresh.run({silent}, {set("type", 1)});
+    const auto restarted = fresh.run({std::vector<float>(48000, 0.f)}, {set("type", 1)})[0];
+    CHECK(rms(kept, 4800, 9600) > .001);
+    CHECK(rms(kept, 4800, 9600) > rms(restarted, 4800, 9600) * 10);
 }

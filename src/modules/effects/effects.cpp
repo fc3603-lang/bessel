@@ -1153,8 +1153,9 @@ class Rotary final : public Effect {
         for (std::uint32_t f = 0; f < frames; ++f) {
             if (f % 16 == 0 && crossover_.moving()) { crossover_.advance(16); design(); }
             const float goal = target();
-            // Braking covers the fast speed in the deceleration time.
-            const float step = (goal == 0 ? std::max(fastHz_, .1f) : span) /
+            // Braking, and starting again from below Slow, cover the fast speed in the
+            // deceleration / acceleration time; Slow <-> Fast covers the difference.
+            const float step = (goal == 0 || hornHz_ < slowHz_ ? std::max(fastHz_, .1f) : span) /
                                static_cast<float>((goal > hornHz_ ? accelS_ : decelS_) * rate_);
             hornHz_ = approach(hornHz_, goal, step);
             drumHz_ = approach(drumHz_, goal * bassRatio_, step * bassRatio_);
