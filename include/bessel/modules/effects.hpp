@@ -57,6 +57,11 @@ inline constexpr std::array<std::string_view, geqBands> geqIds{"band_31", "band_
 inline constexpr double geqQ = 1.4142135623730951;
 // volume.pan: the bottom of its volume, heel and toe levels, which is silence.
 inline constexpr float volumeMuteDb = -80.f;
+// volume.pan, Log curve: a silent heel or toe counts as this level along the travel (the
+// bottom of the manual's -60..+12 dB), so the pedal is silent only at that very end.
+inline constexpr float volumeCurveFloorDb = -60.f;
+// dynamics.multiband: how long (ms) a crossover change glides (on a log scale).
+inline constexpr double multibandGlideMs = 100.0;
 // filter.wah: the crossfade (ms) of its auto-engage.
 inline constexpr double wahFadeMs = 10.0;
 // filter.formant: formants of a sung bass voice (Csound's vowel table):

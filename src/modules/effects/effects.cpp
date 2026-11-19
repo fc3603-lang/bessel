@@ -540,30 +540,42 @@ class MultibandCompressor final : public Effect {
   private:
     struct Band {
         float thresholdDb{-18}, ratio{1}, attackMs{20}, releaseMs{120};
-        float attack{}, release{}, envelope{}, gain{1};
+        float attack{}, release{}, decay{}, envelope{}, gain{1};
         void configure(double rate) noexcept {
             attack = 1.f - static_cast<float>(std::exp(-1.0 / (attackMs * 0.001 * rate)));
             release = 1.f - static_cast<float>(std::exp(-1.0 / (releaseMs * 0.001 * rate)));
+            decay = 1.f - release;
         }
-        // The gain for this sample from the band's peak.
+        // The gain for this sample: the peak (held, falling at the release rate) sets the target,
+        // and the gain moves to it at the attack rate going down, the release rate coming up, so
+        // a threshold or ratio change never jumps.
         float step(float peak) noexcept {
-            envelope += (peak - envelope) * (peak > envelope ? attack : release);
+            envelope = std::max(peak, envelope * decay);
             if (envelope < 1e-20f) envelope = 0;
-            if (ratio <= 1) return gain = 1;
-            const float level = envelope > 0 ? 20.f * std::log10(envelope) : -200.f;
-            const float over = level - thresholdDb;
-            return gain = over > 0 ? std::pow(10.f, -over * (1.f - 1.f / ratio) / 20.f) : 1.f;
+            float target = 1;
+            if (ratio > 1 && envelope > 0) {
+                const float over = 20.f * std::log10(envelope) - thresholdDb;
+                if (over > 0) target = std::pow(10.f, -over * (1.f - 1.f / ratio) / 20.f);
+            }
+            gain += (target - gain) * (target < gain ? attack : release);
+            return gain;
         }
     };
+    static constexpr std::uint32_t chunk = 16;
     void design() noexcept {
-        const double high = std::min<double>(highHz_, rate_ * 0.45);
-        const double low = std::min<double>(lowHz_, high * 0.8);
+        // The glides run on log2 of the frequency.
+        const double high = std::min<double>(std::exp2(highHz_.current), rate_ * 0.45);
+        const double low = std::min<double>(std::exp2(lowHz_.current), high * 0.8);
         lowLp_.design(rate_, low, false); lowHp_.design(rate_, low, true);
         midLp_.design(rate_, high, false); midHp_.design(rate_, high, true);
         apLp_.design(rate_, high, false); apHp_.design(rate_, high, true);
     }
     void render(const float *const *in, float *const *out, std::uint32_t frames) noexcept override {
         for (std::uint32_t f = 0; f < frames; ++f) {
+            if (f % chunk == 0 && (lowHz_.moving() || highHz_.moving())) {
+                lowHz_.advance(chunk); highHz_.advance(chunk);
+                design();
+            }
             std::array<std::array<float, maxChannels>, 3> split{};
             std::array<float, 3> peaks{};
             for (std::size_t c = 0; c < channels_; ++c) {
@@ -581,8 +593,10 @@ class MultibandCompressor final : public Effect {
         }
     }
     bool set(std::string_view id, float value, std::uint32_t) noexcept override {
-        if (id == "low_x") { if (!inside(value, 40, 1500)) return false; lowHz_ = value; design(); return true; }
-        if (id == "high_x") { if (!inside(value, 300, 12000)) return false; highHz_ = value; design(); return true; }
+        // Crossovers glide (a jump of the filters would burst).
+        const auto glide = static_cast<std::uint32_t>(multibandGlideMs * 0.001 * rate_);
+        if (id == "low_x") { if (!inside(value, 40, 1500)) return false; lowHz_.set(std::log2(value), glide); return true; }
+        if (id == "high_x") { if (!inside(value, 300, 12000)) return false; highHz_.set(std::log2(value), glide); return true; }
         if (id.size() < 3 || id[1] != '_') return false;
         const std::size_t b = id[0] == 'l' ? 0 : id[0] == 'm' ? 1 : id[0] == 'h' ? 2 : 3;
         if (b == 3) return false;
@@ -599,9 +613,11 @@ class MultibandCompressor final : public Effect {
     void clear() noexcept override {
         for (auto *f : {&lowLp_, &lowHp_, &midLp_, &midHp_, &apLp_, &apHp_}) f->clear();
         for (auto &band : bands_) { band.envelope = 0; band.gain = 1; }
+        lowHz_.snap(lowHz_.target); highHz_.snap(highHz_.target);
+        design();
     }
     double rate_;
-    float lowHz_{140}, highHz_{2500};
+    Ramp lowHz_{7.1292830f, 7.1292830f}, highHz_{11.287712f, 11.287712f}; // log2 140, log2 2500.
     Lr4 lowLp_, lowHp_, midLp_, midHp_, apLp_, apHp_;
     std::array<Band, 3> bands_;
 };
@@ -623,33 +639,39 @@ class DynamicDistortion final : public Effect {
 
   private:
     void configure() noexcept {
-        const float g = dbToGain(overdriveInputDb + drive_ * overdriveDbPerStep);
+        const float g = dbToGain(overdriveInputDb + drive_.current * overdriveDbPerStep);
         makeup_ = driveReferencePeak / std::tanh(g * driveReferencePeak);
     }
     void render(const float *const *in, float *const *out, std::uint32_t frames) noexcept override {
         for (std::uint32_t f = 0; f < frames; ++f) {
+            if (f % 16 == 0 && drive_.moving()) { drive_.advance(16); configure(); }
+            const float response = response_.next();
             float peak = 0;
             for (std::size_t c = 0; c < channels_; ++c) peak = std::max(peak, std::abs(in[c][f]));
             envelope_ += (peak - envelope_) * (peak > envelope_ ? attack_ : release_);
             if (envelope_ < 1e-20f) envelope_ = 0;
             const float envelopeDb = envelope_ > 1e-6f ? 20.f * std::log10(envelope_) : -120.f;
-            const float driveDb = overdriveInputDb + drive_ * overdriveDbPerStep +
-                                  std::clamp(response_ * .6f * (envelopeDb + 30.f), -24.f, 24.f);
+            const float driveDb = overdriveInputDb + drive_.current * overdriveDbPerStep +
+                                  std::clamp(response * .6f * (envelopeDb + 30.f), -24.f, 24.f);
             const float g = dbToGain(driveDb), level = level_.next();
             for (std::size_t c = 0; c < channels_; ++c) out[c][f] = std::tanh(g * in[c][f]) * makeup_ * level;
         }
     }
     bool set(std::string_view id, float value, std::uint32_t frames) noexcept override {
-        if (id == "drive") { if (!inside(value, 0, 10)) return false; drive_ = value; configure(); }
-        else if (id == "response") { if (!inside(value, 0, 100)) return false; response_ = value / 100; }
+        if (id == "drive") { if (!inside(value, 0, 10)) return false; drive_.set(value, std::max(frames, 64u)); }
+        else if (id == "response") { if (!inside(value, 0, 100)) return false; response_.set(value / 100, std::max(frames, 64u)); }
         else if (id == "level") { if (!inside(value, -60, 12)) return false; level_.set(dbToGain(value), frames); }
         else return false;
         return true;
     }
-    void clear() noexcept override { envelope_ = 0; level_.snap(level_.target); }
+    void clear() noexcept override {
+        envelope_ = 0;
+        level_.snap(level_.target); drive_.snap(drive_.target); response_.snap(response_.target);
+        configure();
+    }
     double rate_;
-    float drive_{2}, response_{.5f}, attack_{}, release_{}, envelope_{}, makeup_{1};
-    Ramp level_;
+    float attack_{}, release_{}, envelope_{}, makeup_{1};
+    Ramp level_, drive_{2, 2}, response_{.5f, .5f};
 };
 
 // stereo.enhancer (10): mid / side width (100 % as it is, 0 % mid only, 200 %
@@ -707,7 +729,11 @@ class VolumePan final : public Effect {
         float pedal;
         if (linear_) pedal = amplitude(heelDb_) + (amplitude(toeDb_) - amplitude(heelDb_)) * t;
         else if ((t == 0 && heelDb_ <= volumeMuteDb) || (t == 1 && toeDb_ <= volumeMuteDb)) pedal = 0;
-        else pedal = dbToGain(heelDb_ + (toeDb_ - heelDb_) * t);
+        else {
+            // A silent end counts as the -60 dB of the manual's range along the way.
+            const float heel = std::max(heelDb_, volumeCurveFloorDb), toe = std::max(toeDb_, volumeCurveFloorDb);
+            pedal = dbToGain(heel + (toe - heel) * t);
+        }
         return amplitude(volumeDb_) * pedal;
     }
     void render(const float *const *in, float *const *out, std::uint32_t frames) noexcept override {

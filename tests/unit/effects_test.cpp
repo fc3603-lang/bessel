@@ -453,9 +453,43 @@ BESSEL_TEST(effects_multiband_compressor_bands, "effects") {
     const std::vector<ParameterEvent> high{set("h_threshold", -24), set("h_ratio", 20), set("h_attack", 1)};
     CHECK(settledDb(8000, high) < -10);
     CHECK(std::abs(settledDb(100, high)) < .1);
-    // The low crossover kept below the high one: a 1500 Hz low crossover over a 300 Hz high one
-    // still sums flat.
-    CHECK(std::abs(settledDb(700, {set("low_x", 1500), set("high_x", 300)})) < .05);
+    // The low crossover is kept at most 0.8 x the high one: with it set to 1500 Hz over a 300 Hz
+    // high crossover, the low band ends near 240 Hz, so a 1000 Hz tone is no longer in it and a
+    // strongly compressed low band leaves it alone (it would be in the low band at 1500 Hz).
+    std::vector<ParameterEvent> clamped{set("low_x", 1500), set("high_x", 300)};
+    for (auto &e : low) clamped.push_back(e);
+    for (auto &e : clamped) if (e.parameterId == "l_ratio") e.value = 20;
+    CHECK(std::abs(settledDb(1000, clamped)) < .3);
+    CHECK(settledDb(60, clamped) < -6);
+}
+
+// Changes to these modules glide: no step much larger than the signal's own sample-to-sample
+// change (an 8 x margin) when a crossover, threshold, drive or response changes at once (as a
+// Scene switch or a typed value does).
+BESSEL_TEST(effects_dynamics_parameter_changes_do_not_click, "effects") {
+    const double rate = 48000;
+    const auto largestStep = [](const std::vector<float> &x, std::size_t from) {
+        float worst = 0;
+        for (std::size_t n = from + 1; n < x.size(); ++n) worst = std::max(worst, std::abs(x[n] - x[n - 1]));
+        return worst;
+    };
+    const auto check = [&](const char *type, double hz, float amplitude, std::vector<ParameterEvent> before,
+                           std::vector<ParameterEvent> change) {
+        Rendered r(type, 1, rate);
+        const auto settle = r.run({sine(hz, rate, 24000, amplitude)}, std::move(before))[0];
+        const float baseline = largestStep(settle, 12000);
+        const auto after = r.run({sine(hz, rate, 4800, amplitude)}, std::move(change))[0];
+        CHECK(largestStep(after, 0) < baseline * 8 + 1e-4f);
+        float peak = 0;
+        for (const float v : after) peak = std::max(peak, std::abs(v));
+        if (!(peak < amplitude * 2)) std::fprintf(stderr, "%s %g Hz: peak %g\n", type, hz, peak);
+        CHECK(peak < amplitude * 2);
+    };
+    check("dynamics.multiband", 50, .9f, {set("low_x", 1500)}, {set("low_x", 40)});
+    check("dynamics.multiband", 400, .9f, {set("high_x", 12000)}, {set("high_x", 300)});
+    check("dynamics.multiband", 60, .5f, {set("l_ratio", 20), set("l_threshold", 0)}, {set("l_threshold", -40)});
+    check("distortion.dynamic", 220, .3f, {set("drive", 0)}, {set("drive", 10)});
+    check("distortion.dynamic", 220, .01f, {set("response", 0)}, {set("response", 100)});
 }
 
 // distortion.dynamic (09): with no dynamic response, soft and hard playing are clipped by the
@@ -520,6 +554,9 @@ BESSEL_TEST(effects_volume_pan_pedal_and_pan, "effects") {
     CHECK_NEAR(20 * std::log10(level({set("volume", -6)}).first), -6, 1e-3);
     CHECK(level({set("volume", volumeMuteDb)}).first == 0);
     CHECK(level({set("pedal", 0)}).first == 0); // Heel: silence by default.
+    // Along the way a silent heel counts as -60 dB: half way to a 0 dB toe is -30 dB.
+    CHECK_NEAR(20 * std::log10(level({set("pedal", 50)}).first), -30, 1e-3);
+    CHECK_NEAR(20 * std::log10(level({set("pedal", 25)}).first), -45, 1e-3);
     CHECK_NEAR(20 * std::log10(level({set("pedal", 50), set("heel", -40)}).first), -20, 1e-3);
     CHECK_NEAR(level({set("pedal", 50), set("curve", 0)}).first, .5f, 1e-5); // Linear, mute to 0 dB.
     CHECK_NEAR(level({set("pedal", 25), set("heel", -12), set("toe", -12)}).first, dbToGainForTest(-12), 1e-5);
