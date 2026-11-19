@@ -2015,19 +2015,20 @@ struct StandIn final : Processor {
 };
 struct Panel {
     ModuleDefinition module;
-    explicit Panel(float limit = 1e9f, std::uint32_t latency = 0) {
+    std::size_t block{128};
+    explicit Panel(float limit = 1e9f, std::uint32_t latency = 0, double rate = 48000) {
         ModuleDefinition inner;
         inner.descriptor.inputs = {{"in", 1, PortKind::audio}};
         inner.descriptor.outputs = {{"out", 1, PortKind::audio}};
         inner.descriptor.latencyFrames = latency;
         inner.processor = std::make_unique<StandIn>(limit);
-        module = makeAmpPanel(1, {48000, 128, 1}, std::move(inner));
+        module = makeAmpPanel(1, {rate, 128, 1}, std::move(inner));
     }
     std::vector<float> run(const std::vector<float> &x, std::vector<std::pair<const char *, float>> set = {}) {
         for (auto [id, value] : set) CHECK(module.processor->setParameterSmooth(id, value, 64));
         std::vector<float> y(x.size());
-        for (std::size_t at = 0; at < x.size(); at += 128) {
-            const auto n = static_cast<std::uint32_t>(std::min<std::size_t>(128, x.size() - at));
+        for (std::size_t at = 0; at < x.size(); at += block) {
+            const auto n = static_cast<std::uint32_t>(std::min<std::size_t>(block, x.size() - at));
             const float *in[1]{x.data() + at};
             float *out[1]{y.data() + at};
             const ConstAudioPort ip{std::span<const float *const>(in, 1)};
@@ -2141,4 +2142,36 @@ BESSEL_TEST(amp_panel_does_not_allocate, "effects") {
     }
     CHECK(allocations == 0 && deallocations == 0);
     for (const float v : x) CHECK(std::isfinite(v));
+}
+
+// Back to neutral glides too, at small host blocks (16 frames): a band returning to 0 dB keeps
+// running rather than cutting off its filter's ringing. A value set at once (no smoothing) is
+// the new response at once, also on a band already on. No stage misbehaves at 8 kHz.
+BESSEL_TEST(amp_panel_returns_to_neutral_and_sets_at_once, "effects") {
+    for (auto [id, hz] : std::vector<std::pair<const char *, double>>{{"bass", 60}, {"mid", 750}, {"treble", 4000}, {"presence", 6000}}) {
+        for (const float from : {12.f, -12.f}) {
+            Panel p;
+            p.block = 16;
+            const auto x = sine(hz, 48000, 9600, .5f);
+            p.run(x, {{id, std::string_view{id} == "presence" ? from / 2 : from}});
+            const auto settled = p.run(x);
+            const auto back = p.run(x, {{id, 0}});
+            float baseline = 0, step = 0;
+            for (std::size_t n = 1; n < x.size(); ++n) {
+                baseline = std::max({baseline, std::abs(settled[n] - settled[n - 1]), std::abs(x[n] - x[n - 1])});
+                step = std::max(step, std::abs(back[n] - back[n - 1]));
+            }
+            if (!(step < baseline * 1.5f)) std::fprintf(stderr, "panel %s back from %g: step %g baseline %g\n", id, from, step, baseline);
+            CHECK(step < baseline * 1.5f);
+        }
+    }
+    Panel p;
+    p.gain(40, {{"bass", 6}});
+    CHECK(p.module.processor->setParameter("bass", 12));
+    const auto x = sine(40, 48000, 48000, .1f);
+    const auto y = p.run(x);
+    CHECK_NEAR(db(rms(y, 24000, 24000) / rms(x, 24000, 24000)), Panel().gain(40, {{"bass", 12}}), .05);
+    Panel low(1e9f, 0, 8000);
+    const auto quiet = sine(500, 8000, 8000, .1f);
+    for (const float v : low.run(quiet, {{"presence", 6}, {"treble", 12}, {"tight", 100}})) CHECK(std::isfinite(v));
 }

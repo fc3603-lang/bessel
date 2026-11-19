@@ -2473,8 +2473,8 @@ class AmpPanel final : public Processor {
     AmpPanel(std::uint32_t channels, const ProcessSpec &spec, std::unique_ptr<Processor> inner)
         : channels_(channels), block_(spec.maxBlockFrames), rate_(spec.sampleRate), inner_(std::move(inner)),
           buffer_(static_cast<std::size_t>(channels) * block_), wet_(static_cast<std::size_t>(channels) * block_),
-          tightCoefficient_(static_cast<float>(std::tan(std::numbers::pi * ampTightHz / rate_) /
-                                              (1 + std::tan(std::numbers::pi * ampTightHz / rate_)))) {
+          tightCoefficient_(static_cast<float>(std::tan(std::numbers::pi * std::min(ampTightHz, rate_ * 0.45) / rate_) /
+                                              (1 + std::tan(std::numbers::pi * std::min(ampTightHz, rate_ * 0.45) / rate_)))) {
         pre_.snap(1); level_.snap(1); tight_.snap(0);
         for (auto &b : bands_) b.db.snap(0);
     }
@@ -2530,6 +2530,7 @@ class AmpPanel final : public Processor {
                     if (!inside(value, -limit, limit)) return false;
                     // A slow glide: a biquad redesigned in large steps would click.
                     bands_[i].db.set(value, smooth ? std::max(smooth, static_cast<std::uint32_t>(ampToneGlideMs * 0.001 * rate_)) : 0);
+                    if (!smooth) design(i); // At once: the new response now.
                     return true;
                 }
             return false;
@@ -2547,9 +2548,10 @@ class AmpPanel final : public Processor {
     void design(std::size_t i) noexcept {
         auto &b = bands_[i];
         const double db = b.db.current;
-        if (i == 0) b.filter.shelf(rate_, ampBassHz, db, false);
-        else if (i == 1) b.filter.peaking(rate_, ampMidHz, ampMidQ, db);
-        else b.filter.shelf(rate_, i == 2 ? ampTrebleHz : ampPresenceHz, db, true);
+        const auto below = [&](double hz) { return std::min(hz, rate_ * 0.45); };
+        if (i == 0) b.filter.shelf(rate_, below(ampBassHz), db, false);
+        else if (i == 1) b.filter.peaking(rate_, below(ampMidHz), ampMidQ, db);
+        else b.filter.shelf(rate_, below(i == 2 ? ampTrebleHz : ampPresenceHz), db, true);
     }
     // Input trim, gain and Tight, in place on the staged input.
     void front(std::uint32_t count) noexcept {
@@ -2576,10 +2578,9 @@ class AmpPanel final : public Processor {
     void back(std::uint32_t count) noexcept {
         for (std::size_t i = 0; i < bands_.size(); ++i) {
             auto &b = bands_[i];
-            if (!b.db.moving() && b.db.current == 0) {
-                if (b.on) { b.on = false; b.filter.clear(); }
-                continue;
-            }
+            // A band never moved is skipped; once on it keeps running (cutting its state off when
+            // it returns to 0 dB would click), until reset.
+            if (!b.on && !b.db.moving() && b.db.current == 0) continue;
             if (!b.on) { b.on = true; b.filter.clear(); design(i); }
             for (std::uint32_t f = 0; f < count; ++f) {
                 if (f % 16 == 0 && b.db.moving()) { b.db.advance(16); design(i); }
