@@ -11,6 +11,7 @@ using namespace bessel::test;
 
 namespace {
 double db(double ratio); // Defined with the other measuring helpers below.
+float dbToGainForTest(float db) { return std::pow(10.f, db / 20.f); }
 RigDocument effectRig(const std::string &type, std::uint32_t channels = 1) {
     auto rig = identity(channels);
     auto fx = node("fx", "gain", channels);
@@ -56,7 +57,7 @@ double gainDb(Rendered &r, double hz, double rate, std::vector<ParameterEvent> e
 // The descriptor, the static definitions and the builtin catalog must agree,
 // or an editor would show ranges the audio module does not accept.
 BESSEL_TEST(effects_catalog_matches_compiled_descriptors, "effects") {
-    CHECK(effectTypes().size() == 17);
+    CHECK(effectTypes().size() == 21);
     CHECK(effectParameters("eq.three_band").empty()); // Became eq.parametric (schema 5).
     CHECK(effectParameters("utility.gain").empty() && effectParameters("unknown").empty());
     for (const auto &type : effectTypes()) {
@@ -425,6 +426,109 @@ BESSEL_TEST(effects_formant_vowels, "effects") {
     // The first formant moves on a log scale: halfway from A (600) to I (250) peaks near 387 Hz.
     const double mid = std::sqrt(600.0 * 250.0);
     CHECK(at({set("mix", 100), set("position", 50)}, mid) > at({set("mix", 100), set("position", 50)}, 600) + 3);
+}
+
+// dynamics.multiband (20): at 1:1 the three bands add back to the input's
+// level at every frequency (Linkwitz-Riley); a band compresses only what lies
+// in it: a loud low tone above the low band's threshold comes down by
+// (over) x (1 - 1/ratio), a tone in another band is untouched.
+BESSEL_TEST(effects_multiband_compressor_bands, "effects") {
+    const double rate = 48000;
+    for (const double hz : {50.0, 140.0, 600.0, 2500.0, 8000.0}) {
+        Rendered flat("dynamics.multiband", 1, rate);
+        CHECK(std::abs(gainDb(flat, hz, rate, {})) < .05);
+    }
+    // A 30 Hz sine of amplitude 0.25 (peak -12 dBFS), well inside the low band (at 60 Hz some
+    // 3 % of it would still pass the mid band): 12 dB over a -24 dB threshold at 4:1 comes down
+    // by 9 dB once settled; a 6 kHz tone with the same setting is untouched.
+    const auto settledDb = [&](double hz, std::vector<ParameterEvent> events) {
+        Rendered r("dynamics.multiband", 1, rate);
+        return gainDb(r, hz, rate, std::move(events));
+    };
+    // A long release holds the detector at the tone's peak (a short one dips between peaks).
+    const std::vector<ParameterEvent> low{set("l_threshold", -24), set("l_ratio", 4), set("l_attack", 1),
+                                          set("l_release", 2000)};
+    CHECK_NEAR(settledDb(30, low), -9, .3);
+    CHECK(std::abs(settledDb(6000, low)) < .1);
+    const std::vector<ParameterEvent> high{set("h_threshold", -24), set("h_ratio", 20), set("h_attack", 1)};
+    CHECK(settledDb(8000, high) < -10);
+    CHECK(std::abs(settledDb(100, high)) < .1);
+    // The low crossover kept below the high one: a 1500 Hz low crossover over a 300 Hz high one
+    // still sums flat.
+    CHECK(std::abs(settledDb(700, {set("low_x", 1500), set("high_x", 300)})) < .05);
+}
+
+// distortion.dynamic (09): with no dynamic response, soft and hard playing are clipped by the
+// same drive; with full response the louder note is driven harder, so its waveform's crest
+// factor (peak / RMS) drops further toward a square wave's 1. Level moves the output in dB.
+BESSEL_TEST(effects_dynamic_distortion_follows_playing, "effects") {
+    const double rate = 48000;
+    const auto crest = [&](float amplitude, float response) {
+        Rendered r("distortion.dynamic", 1, rate);
+        const auto out = r.run({sine(220, rate, 24000, amplitude)},
+                               {set("drive", 0), set("response", response)})[0];
+        double peak = 0, sum = 0;
+        for (std::size_t n = 12000; n < out.size(); ++n) {
+            peak = std::max(peak, std::abs(static_cast<double>(out[n])));
+            sum += static_cast<double>(out[n]) * out[n];
+        }
+        return peak / std::sqrt(sum / 12000);
+    };
+    const double softNone = crest(.01f, 0), hardNone = crest(.1f, 0);
+    const double softFull = crest(.01f, 100), hardFull = crest(.1f, 100);
+    CHECK(hardFull < hardNone - .02); // Full response: the loud note more square.
+    CHECK(softFull > softNone - .005);  // The soft one is no harder for it (below -30 dBFS).
+    CHECK(softNone > hardNone);       // A louder note clips more anyway.
+    Rendered a("distortion.dynamic", 1, rate), b("distortion.dynamic", 1, rate);
+    const double base = gainDb(a, 1000, rate, {set("response", 0)});
+    CHECK_NEAR(gainDb(b, 1000, rate, {set("response", 0), set("level", -9)}), base - 9, .01);
+}
+
+// stereo.enhancer (10): mid / side width, balance and mix on a left-only input (L 1, R 0:
+// mid 0.5, side 0.5). Width 0: both 0.5; 200: L 1.5, R -0.5. Identical channels have no side.
+BESSEL_TEST(effects_stereo_enhancer_width_balance_mix, "effects") {
+    const auto out = [](std::vector<ParameterEvent> events, float l, float r) {
+        Rendered x("stereo.enhancer", 2);
+        const auto y = x.run({std::vector<float>(256, l), std::vector<float>(256, r)}, std::move(events));
+        return std::pair{y[0].back(), y[1].back()};
+    };
+    auto [l, r] = out({}, 1, 0);
+    CHECK_NEAR(l, 1, 1e-6); CHECK_NEAR(r, 0, 1e-6);
+    std::tie(l, r) = out({set("width", 0)}, 1, 0);
+    CHECK_NEAR(l, .5f, 1e-5); CHECK_NEAR(r, .5f, 1e-5);
+    std::tie(l, r) = out({set("width", 200)}, 1, 0);
+    CHECK_NEAR(l, 1.5f, 1e-5); CHECK_NEAR(r, -.5f, 1e-5);
+    std::tie(l, r) = out({set("width", 200)}, .4f, .4f);
+    CHECK_NEAR(l, .4f, 1e-6); CHECK_NEAR(r, .4f, 1e-6);
+    std::tie(l, r) = out({set("balance", 100)}, .4f, .4f);
+    CHECK_NEAR(l, 0, 1e-6); CHECK_NEAR(r, .4f, 1e-6);
+    std::tie(l, r) = out({set("balance", -50)}, .4f, .4f);
+    CHECK_NEAR(l, .4f, 1e-6); CHECK_NEAR(r, .2f, 1e-5);
+    std::tie(l, r) = out({set("width", 0), set("mix", 0)}, 1, 0);
+    CHECK_NEAR(l, 1, 1e-6); CHECK_NEAR(r, 0, 1e-6);
+}
+
+// volume.pan (40): volume in dB with silence at its bottom; the pedal from heel to toe (log
+// curve: along dB; linear: along gain), with silence possible at either end; pan.
+BESSEL_TEST(effects_volume_pan_pedal_and_pan, "effects") {
+    const auto level = [](std::vector<ParameterEvent> events, std::uint32_t channels = 1) {
+        Rendered x("volume.pan", channels);
+        const auto y = x.run({std::vector<float>(512, .5f), std::vector<float>(512, .5f)}, std::move(events));
+        return std::pair{y[0].back() / .5f, channels > 1 ? y[1].back() / .5f : 0.f};
+    };
+    CHECK_NEAR(level({}).first, 1, 1e-6); // Pedal 100 % at a 0 dB toe: as it is.
+    CHECK_NEAR(20 * std::log10(level({set("volume", -6)}).first), -6, 1e-3);
+    CHECK(level({set("volume", volumeMuteDb)}).first == 0);
+    CHECK(level({set("pedal", 0)}).first == 0); // Heel: silence by default.
+    CHECK_NEAR(20 * std::log10(level({set("pedal", 50), set("heel", -40)}).first), -20, 1e-3);
+    CHECK_NEAR(level({set("pedal", 50), set("curve", 0)}).first, .5f, 1e-5); // Linear, mute to 0 dB.
+    CHECK_NEAR(level({set("pedal", 25), set("heel", -12), set("toe", -12)}).first, dbToGainForTest(-12), 1e-5);
+    // Swapped ends reverse the pedal.
+    CHECK(level({set("pedal", 100), set("heel", 0), set("toe", volumeMuteDb)}).first == 0);
+    auto [l, r] = level({set("pan", 100)}, 2);
+    CHECK_NEAR(l, 0, 1e-6); CHECK_NEAR(r, 1, 1e-6);
+    std::tie(l, r) = level({set("pan", -50)}, 2);
+    CHECK_NEAR(l, 1, 1e-6); CHECK_NEAR(r, .5f, 1e-5);
 }
 
 // Frequencies are on a log scale: the middle of a knob, host slot or MIDI

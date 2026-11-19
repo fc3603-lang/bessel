@@ -510,6 +510,231 @@ class Formant final : public Effect {
     std::array<float, 3> levels_{};
 };
 
+float dbToGain(float db) noexcept;
+// Linkwitz-Riley 4th order: two Butterworth sections (Q 1/sqrt(2)) in series.
+// A low and a high one at the same corner sum to an all-pass (flat level).
+struct Lr4 {
+    Biquad a, b;
+    void design(double rate, double hz, bool high) noexcept {
+        const double q = 0.70710678118654752;
+        if (high) { a.highpass(rate, hz, q); b.highpass(rate, hz, q); }
+        else { a.lowpass(rate, hz, q); b.lowpass(rate, hz, q); }
+    }
+    float tick(float x, std::size_t c) noexcept { return b.tick(a.tick(x, c), c); }
+    void clear() noexcept { a.clear(); b.clear(); }
+};
+
+// dynamics.multiband (20): three bands split at the low and high crossovers
+// (Linkwitz-Riley 4th order; the low band also passes the high crossover's
+// all-pass, so at 1:1 the bands sum to a flat level). Each band has a peak
+// compressor: above its threshold its level rises 1 / ratio as much; attack
+// and release are the detector's times. The low crossover stays below the
+// high one (at most 0.8 x it).
+class MultibandCompressor final : public Effect {
+  public:
+    MultibandCompressor(const NodeSpec &node, const ProcessSpec &spec) : Effect(node, spec), rate_(spec.sampleRate) {
+        for (auto &band : bands_) band.configure(rate_);
+        design();
+    }
+
+  private:
+    struct Band {
+        float thresholdDb{-18}, ratio{1}, attackMs{20}, releaseMs{120};
+        float attack{}, release{}, envelope{}, gain{1};
+        void configure(double rate) noexcept {
+            attack = 1.f - static_cast<float>(std::exp(-1.0 / (attackMs * 0.001 * rate)));
+            release = 1.f - static_cast<float>(std::exp(-1.0 / (releaseMs * 0.001 * rate)));
+        }
+        // The gain for this sample from the band's peak.
+        float step(float peak) noexcept {
+            envelope += (peak - envelope) * (peak > envelope ? attack : release);
+            if (envelope < 1e-20f) envelope = 0;
+            if (ratio <= 1) return gain = 1;
+            const float level = envelope > 0 ? 20.f * std::log10(envelope) : -200.f;
+            const float over = level - thresholdDb;
+            return gain = over > 0 ? std::pow(10.f, -over * (1.f - 1.f / ratio) / 20.f) : 1.f;
+        }
+    };
+    void design() noexcept {
+        const double high = std::min<double>(highHz_, rate_ * 0.45);
+        const double low = std::min<double>(lowHz_, high * 0.8);
+        lowLp_.design(rate_, low, false); lowHp_.design(rate_, low, true);
+        midLp_.design(rate_, high, false); midHp_.design(rate_, high, true);
+        apLp_.design(rate_, high, false); apHp_.design(rate_, high, true);
+    }
+    void render(const float *const *in, float *const *out, std::uint32_t frames) noexcept override {
+        for (std::uint32_t f = 0; f < frames; ++f) {
+            std::array<std::array<float, maxChannels>, 3> split{};
+            std::array<float, 3> peaks{};
+            for (std::size_t c = 0; c < channels_; ++c) {
+                const float x = in[c][f];
+                const float lowIn = lowLp_.tick(x, c), rest = lowHp_.tick(x, c);
+                split[0][c] = apLp_.tick(lowIn, c) + apHp_.tick(lowIn, c); // All-pass at the high corner.
+                split[1][c] = midLp_.tick(rest, c);
+                split[2][c] = midHp_.tick(rest, c);
+                for (std::size_t b = 0; b < 3; ++b) peaks[b] = std::max(peaks[b], std::abs(split[b][c]));
+            }
+            std::array<float, 3> gains{};
+            for (std::size_t b = 0; b < 3; ++b) gains[b] = bands_[b].step(peaks[b]);
+            for (std::size_t c = 0; c < channels_; ++c)
+                out[c][f] = split[0][c] * gains[0] + split[1][c] * gains[1] + split[2][c] * gains[2];
+        }
+    }
+    bool set(std::string_view id, float value, std::uint32_t) noexcept override {
+        if (id == "low_x") { if (!inside(value, 40, 1500)) return false; lowHz_ = value; design(); return true; }
+        if (id == "high_x") { if (!inside(value, 300, 12000)) return false; highHz_ = value; design(); return true; }
+        if (id.size() < 3 || id[1] != '_') return false;
+        const std::size_t b = id[0] == 'l' ? 0 : id[0] == 'm' ? 1 : id[0] == 'h' ? 2 : 3;
+        if (b == 3) return false;
+        auto &band = bands_[b];
+        const auto name = id.substr(2);
+        if (name == "threshold") { if (!inside(value, -80, 0)) return false; band.thresholdDb = value; }
+        else if (name == "ratio") { if (!inside(value, 1, 20)) return false; band.ratio = value; }
+        else if (name == "attack") { if (!inside(value, .1f, 200)) return false; band.attackMs = value; }
+        else if (name == "release") { if (!inside(value, 5, 2000)) return false; band.releaseMs = value; }
+        else return false;
+        band.configure(rate_);
+        return true;
+    }
+    void clear() noexcept override {
+        for (auto *f : {&lowLp_, &lowHp_, &midLp_, &midHp_, &apLp_, &apHp_}) f->clear();
+        for (auto &band : bands_) { band.envelope = 0; band.gain = 1; }
+    }
+    double rate_;
+    float lowHz_{140}, highHz_{2500};
+    Lr4 lowLp_, lowHp_, midLp_, midHp_, apLp_, apHp_;
+    std::array<Band, 3> bands_;
+};
+
+// distortion.dynamic (09): a soft clipper whose drive follows the playing. The
+// base drive (0-10) adds 3.6 dB a step over a fixed 20 dB; the dynamic
+// response adds up to 0.6 dB of drive for each dB the input envelope (2 ms
+// attack, 80 ms release) is above -30 dBFS, or takes it away below. The
+// output is scaled so that a -26 dBFS peak at the base drive leaves at the
+// same peak, then the level.
+class DynamicDistortion final : public Effect {
+  public:
+    DynamicDistortion(const NodeSpec &node, const ProcessSpec &spec) : Effect(node, spec), rate_(spec.sampleRate) {
+        attack_ = 1.f - static_cast<float>(std::exp(-1.0 / (0.002 * rate_)));
+        release_ = 1.f - static_cast<float>(std::exp(-1.0 / (0.080 * rate_)));
+        level_.snap(1);
+        configure();
+    }
+
+  private:
+    void configure() noexcept {
+        const float g = dbToGain(overdriveInputDb + drive_ * overdriveDbPerStep);
+        makeup_ = driveReferencePeak / std::tanh(g * driveReferencePeak);
+    }
+    void render(const float *const *in, float *const *out, std::uint32_t frames) noexcept override {
+        for (std::uint32_t f = 0; f < frames; ++f) {
+            float peak = 0;
+            for (std::size_t c = 0; c < channels_; ++c) peak = std::max(peak, std::abs(in[c][f]));
+            envelope_ += (peak - envelope_) * (peak > envelope_ ? attack_ : release_);
+            if (envelope_ < 1e-20f) envelope_ = 0;
+            const float envelopeDb = envelope_ > 1e-6f ? 20.f * std::log10(envelope_) : -120.f;
+            const float driveDb = overdriveInputDb + drive_ * overdriveDbPerStep +
+                                  std::clamp(response_ * .6f * (envelopeDb + 30.f), -24.f, 24.f);
+            const float g = dbToGain(driveDb), level = level_.next();
+            for (std::size_t c = 0; c < channels_; ++c) out[c][f] = std::tanh(g * in[c][f]) * makeup_ * level;
+        }
+    }
+    bool set(std::string_view id, float value, std::uint32_t frames) noexcept override {
+        if (id == "drive") { if (!inside(value, 0, 10)) return false; drive_ = value; configure(); }
+        else if (id == "response") { if (!inside(value, 0, 100)) return false; response_ = value / 100; }
+        else if (id == "level") { if (!inside(value, -60, 12)) return false; level_.set(dbToGain(value), frames); }
+        else return false;
+        return true;
+    }
+    void clear() noexcept override { envelope_ = 0; level_.snap(level_.target); }
+    double rate_;
+    float drive_{2}, response_{.5f}, attack_{}, release_{}, envelope_{}, makeup_{1};
+    Ramp level_;
+};
+
+// stereo.enhancer (10): mid / side width (100 % as it is, 0 % mid only, 200 %
+// twice the side), then balance (centre: both as they are; to one side the
+// other falls linearly to silence at 100 %), mixed with the input. A
+// one-channel node passes as it is (no side, no sides).
+class StereoEnhancer final : public Effect {
+  public:
+    StereoEnhancer(const NodeSpec &node, const ProcessSpec &spec) : Effect(node, spec) {
+        width_.snap(1); balance_.snap(0); mix_.snap(1);
+    }
+
+  private:
+    void render(const float *const *in, float *const *out, std::uint32_t frames) noexcept override {
+        for (std::uint32_t f = 0; f < frames; ++f) {
+            const float width = width_.next(), balance = balance_.next(), mix = mix_.next();
+            if (channels_ < 2) { out[0][f] = in[0][f]; continue; }
+            const float l = in[0][f], r = in[1][f];
+            const float mid = (l + r) * .5f, side = (l - r) * .5f * width;
+            float wl = mid + side, wr = mid - side;
+            wl *= balance > 0 ? 1 - balance : 1.f;
+            wr *= balance < 0 ? 1 + balance : 1.f;
+            out[0][f] = l + (wl - l) * mix;
+            out[1][f] = r + (wr - r) * mix;
+        }
+    }
+    bool set(std::string_view id, float value, std::uint32_t frames) noexcept override {
+        if (id == "width") { if (!inside(value, 0, 200)) return false; width_.set(value / 100, frames); }
+        else if (id == "balance") { if (!inside(value, -100, 100)) return false; balance_.set(value / 100, frames); }
+        else if (id == "mix") { if (!inside(value, 0, 100)) return false; mix_.set(value / 100, frames); }
+        else return false;
+        return true;
+    }
+    void clear() noexcept override { width_.snap(width_.target); balance_.snap(balance_.target); mix_.snap(mix_.target); }
+    Ramp width_, balance_, mix_;
+};
+
+// volume.pan (40): volume (its -80 dB bottom is silence) times the pedal's
+// gain, then pan. The pedal position (0-100 %, the parameter a Control Map
+// entry drives) goes from the heel level to the toe level (either may be
+// silence at the -80 dB bottom): along dB with the Log volume curve, along
+// linear gain with the Linear curve; the ends are the same either way. Pan
+// on a stereo node: centre leaves both, to one side the other falls linearly
+// to silence; a one-channel node has nothing to pan.
+class VolumePan final : public Effect {
+  public:
+    VolumePan(const NodeSpec &node, const ProcessSpec &spec) : Effect(node, spec) {
+        gain_.snap(1); pan_.snap(0);
+    }
+
+  private:
+    static float amplitude(float db) noexcept { return db <= volumeMuteDb ? 0.f : dbToGain(db); }
+    float target() const noexcept {
+        const float t = pedal_ / 100;
+        float pedal;
+        if (linear_) pedal = amplitude(heelDb_) + (amplitude(toeDb_) - amplitude(heelDb_)) * t;
+        else if ((t == 0 && heelDb_ <= volumeMuteDb) || (t == 1 && toeDb_ <= volumeMuteDb)) pedal = 0;
+        else pedal = dbToGain(heelDb_ + (toeDb_ - heelDb_) * t);
+        return amplitude(volumeDb_) * pedal;
+    }
+    void render(const float *const *in, float *const *out, std::uint32_t frames) noexcept override {
+        for (std::uint32_t f = 0; f < frames; ++f) {
+            const float gain = gain_.next(), pan = pan_.next();
+            if (channels_ < 2) { out[0][f] = in[0][f] * gain; continue; }
+            out[0][f] = in[0][f] * gain * (pan > 0 ? 1 - pan : 1.f);
+            out[1][f] = in[1][f] * gain * (pan < 0 ? 1 + pan : 1.f);
+        }
+    }
+    bool set(std::string_view id, float value, std::uint32_t frames) noexcept override {
+        if (id == "volume") { if (!inside(value, volumeMuteDb, 12)) return false; volumeDb_ = value; }
+        else if (id == "pedal") { if (!inside(value, 0, 100)) return false; pedal_ = value; }
+        else if (id == "heel") { if (!inside(value, volumeMuteDb, 12)) return false; heelDb_ = value; }
+        else if (id == "toe") { if (!inside(value, volumeMuteDb, 12)) return false; toeDb_ = value; }
+        else if (id == "curve") { if (value != 0 && value != 1) return false; linear_ = value == 0; }
+        else if (id == "pan") { if (!inside(value, -100, 100)) return false; pan_.set(value / 100, frames); return true; }
+        else return false;
+        gain_.set(target(), std::max(frames, 64u)); // Every gain change glides.
+        return true;
+    }
+    void clear() noexcept override { gain_.snap(target()); pan_.snap(pan_.target); }
+    float volumeDb_{0}, pedal_{100}, heelDb_{volumeMuteDb}, toeDb_{0};
+    bool linear_{};
+    Ramp gain_, pan_;
+};
+
 float onePole(double hz, double rate) noexcept;
 
 // ---------------------------------------------------------------- delay.digital
@@ -1366,7 +1591,7 @@ template <DriveKind kind> class DriveModel final : public Effect {
     DriveLowCut lowCut_;
 };
 
-constexpr std::array<EffectTypeInfo, 17> types{{{"dynamics.gate", "Noise Gate", "Dynamics", "GATE"},
+constexpr std::array<EffectTypeInfo, 21> types{{{"dynamics.gate", "Noise Gate", "Dynamics", "GATE"},
                                                {"dynamics.compressor", "Compressor", "Dynamics", "COMP"},
                                                {"drive.overdrive", "Overdrive", "Drive", "DRIVE"},
                                                {"drive.mid_boost", "Mid Boost Overdrive", "Drive", "MIDOD"},
@@ -1377,6 +1602,10 @@ constexpr std::array<EffectTypeInfo, 17> types{{{"dynamics.gate", "Noise Gate", 
                                                {"filter.basic", "Filter", "Filter", "FILTER"},
                                                {"filter.wah", "Wah", "Filter", "WAH"},
                                                {"filter.formant", "Formant", "Filter", "VOWEL"},
+                                               {"dynamics.multiband", "Multiband Comp", "Dynamics", "MBCOMP"},
+                                               {"distortion.dynamic", "Dynamic Distortion", "Distortion", "DYNDST"},
+                                               {"stereo.enhancer", "Stereo Enhancer", "Stereo", "WIDE"},
+                                               {"volume.pan", "Volume/Pan", "Utility", "VOL"},
                                                {"modulation.chorus", "Chorus", "Modulation", "CHORUS"},
                                                {"modulation.tremolo", "Tremolo", "Modulation", "TREM"},
                                                {"modulation.phaser", "Phaser", "Modulation", "PHASER"},
@@ -1419,6 +1648,30 @@ std::vector<ParameterDefinition> effectParameters(std::string_view typeId) {
                 {"freq", "Hz", 20, 20000, 1000, 1, 64, false, true},
                 {"q", "ratio", .25f, 16, .70710678f, 1, 64, false},
                 {"gain", "dB", -18, 18, 0, 1, 64, false}, bypass};
+    if (typeId == "dynamics.multiband") {
+        std::vector<ParameterDefinition> out{{"low_x", "Hz", 40, 1500, 140, 1, 0, false, true},
+                                             {"high_x", "Hz", 300, 12000, 2500, 1, 0, false, true}};
+        for (const auto *band : {"l_", "m_", "h_"}) {
+            const std::string b = band;
+            out.push_back({b + "threshold", "dB", -80, 0, -18, 1, 0, false});
+            out.push_back({b + "ratio", "ratio", 1, 20, 1, 1, 0, false});
+            out.push_back({b + "attack", "ms", .1f, 200, 20, 1, 0, false});
+            out.push_back({b + "release", "ms", 5, 2000, 120, 1, 0, false});
+        }
+        out.push_back(bypass);
+        return out;
+    }
+    if (typeId == "distortion.dynamic")
+        return {{"drive", "ratio", 0, 10, 2, 1, 0, false}, {"response", "%", 0, 100, 50, 1, 0, false},
+                {"level", "dB", -60, 12, 0, 1, 64, false}, bypass};
+    if (typeId == "stereo.enhancer")
+        return {{"width", "%", 0, 200, 100, 1, 64, false}, {"balance", "%", -100, 100, 0, 1, 64, false},
+                {"mix", "%", 0, 100, 100, 1, 64, false}, bypass};
+    if (typeId == "volume.pan")
+        return {{"volume", "dB", volumeMuteDb, 12, 0, 1, 0, false}, {"pan", "%", -100, 100, 0, 1, 64, false},
+                {"pedal", "%", 0, 100, 100, 1, 0, false}, {"heel", "dB", volumeMuteDb, 12, volumeMuteDb, 1, 0, false},
+                {"toe", "dB", volumeMuteDb, 12, 0, 1, 0, false},
+                {"curve", "choice", 0, 1, 1, 1, 0, true}, bypass}; // Linear gain, Log volume.
     if (typeId == "filter.wah")
         return {{"position", "%", 0, 100, 50, 1, 64, false},
                 {"heel", "Hz", 100, 4000, 350, 1, 64, false, true},
@@ -1524,6 +1777,8 @@ std::span<const std::string_view> effectParameterChoices(std::string_view typeId
     static constexpr std::array<std::string_view, 3> wahAuto{"Off", "Heel", "Motion"};
     static constexpr std::array<std::string_view, 5> vowels{"A", "E", "I", "O", "U"};
     if (typeId == "filter.wah" && parameterId == "auto") return wahAuto;
+    static constexpr std::array<std::string_view, 2> volumeCurve{"Linear gain", "Log volume"};
+    if (typeId == "volume.pan" && parameterId == "curve") return volumeCurve;
     if (typeId == "filter.formant" && (parameterId == "vowel_a" || parameterId == "vowel_b")) return vowels;
     if (typeId == "eq.parametric" && parameterId.size() > 3) {
         const auto name = parameterId.substr(3);
@@ -1554,6 +1809,10 @@ void registerEffects(ModuleRegistry &registry) {
     add<BasicFilter>(registry, "filter.basic", 0);
     add<Wah>(registry, "filter.wah", 0);
     add<Formant>(registry, "filter.formant", 0);
+    add<MultibandCompressor>(registry, "dynamics.multiband", 0);
+    add<DynamicDistortion>(registry, "distortion.dynamic", 0);
+    add<StereoEnhancer>(registry, "stereo.enhancer", 0);
+    add<VolumePan>(registry, "volume.pan", 0);
     add<Chorus>(registry, "modulation.chorus", 1);
     add<Tremolo>(registry, "modulation.tremolo", 0);
     add<Phaser>(registry, "modulation.phaser", 1);

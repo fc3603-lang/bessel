@@ -55,6 +55,8 @@ inline constexpr std::array<double, geqBands> geqCentresHz{31.5, 63, 125, 250, 5
 inline constexpr std::array<std::string_view, geqBands> geqIds{"band_31", "band_63", "band_125", "band_250", "band_500",
                                                               "band_1k", "band_2k", "band_4k", "band_8k", "band_16k"};
 inline constexpr double geqQ = 1.4142135623730951;
+// volume.pan: the bottom of its volume, heel and toe levels, which is silence.
+inline constexpr float volumeMuteDb = -80.f;
 // filter.wah: the crossfade (ms) of its auto-engage.
 inline constexpr double wahFadeMs = 10.0;
 // filter.formant: formants of a sung bass voice (Csound's vowel table):

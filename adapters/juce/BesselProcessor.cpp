@@ -2407,6 +2407,12 @@ juce::String editorModuleTitle(const std::string &instanceId, const std::string 
 juce::String editorParameterCaption(const std::string &id) {
     if (id == "level_a") return "Upper path";
     if (id == "level_b") return "Lower path";
+    // Multiband compressor: its crossovers and "l_" / "m_" / "h_" band parameters.
+    if (id == "low_x") return "Low crossover";
+    if (id == "high_x") return "High crossover";
+    if (id.size() > 2 && id[1] == '_' && (id[0] == 'l' || id[0] == 'm' || id[0] == 'h'))
+        return juce::String(id[0] == 'l' ? "Low " : id[0] == 'm' ? "Mid " : "High ") +
+               juce::String(id.substr(2)).replaceCharacter('_', ' ');
     // Graphic EQ "band_<centre>": the centre ("31.5 Hz", "1 kHz").
     if (id.rfind("band_", 0) == 0) {
         const auto centre = juce::String(id.substr(5));
