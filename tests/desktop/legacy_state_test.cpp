@@ -40,6 +40,16 @@ constexpr std::array<std::string_view, 13> legacyTypes{
     "modulation.tremolo", "modulation.phaser",  "modulation.flanger", "delay.digital",
     "reverb.room"};
 
+// The 31 effect types of the schema-5 build of step 8 (v5-state): fixed, so types added later
+// do not look for samples that build never wrote.
+constexpr std::array<std::string_view, 31> schema5Types{
+    "head.clean",        "head.edge",          "head.high_gain",     "dynamics.gate",      "dynamics.compressor",
+    "drive.overdrive",   "drive.mid_boost",    "drive.hard_clip",    "drive.fuzz",         "eq.parametric",
+    "eq.graphic",        "filter.basic",       "filter.wah",         "filter.formant",     "dynamics.multiband",
+    "distortion.dynamic", "stereo.enhancer",   "volume.pan",         "delay.multitap",     "delay.tentap",
+    "delay.dense",       "delay.matrix",       "modulation.ring",    "modulation.rotary",  "filter.resonator",
+    "modulation.chorus", "modulation.tremolo", "modulation.phaser",  "modulation.flanger", "delay.digital",
+    "reverb.room"};
 std::string fileName(std::string_view type, std::string_view suffix) {
     std::string name{type};
     for (auto &c : name)
@@ -224,10 +234,7 @@ BESSEL_TEST(legacy_v1_states_open_and_sound_the_same, "legacy_state") {
         if (write)
             std::filesystem::create_directories(dir);
         std::vector<std::string_view> types(legacyTypes.begin(), legacyTypes.end());
-        if (set.allTypes) {
-            types.clear();
-            for (const auto &t : effectTypes()) types.push_back(t.typeId);
-        }
+        if (set.allTypes) types.assign(schema5Types.begin(), schema5Types.end());
         for (auto type : types) {
             const auto name = [&](const char *extension) {
                 return dir / fileName(type, std::string{set.suffix} + extension);
@@ -512,5 +519,99 @@ BESSEL_TEST(legacy_asset_panel_states_open_and_sound_the_same, "legacy_state") {
             continue;
         }
         same(kind, render(relocated(readFile(name(".hoststate")), panelDir)), floats(readFile(name(".f32"))));
+    }
+}
+
+// Schema-6 rigs written by the build of step 8 before step 9 (ports): a Cab with both
+// microphones in Dual (B on its own file at -3 dB, 1.2 ms later, panned), and a rig with drawn
+// cables where two parallel branches (a drive and a chorus) sum into the output on their own.
+// A Scene and a host slot each hold one value. Written with BESSEL_WRITE_V1_FIXTURES=v6-state.
+namespace {
+const std::filesystem::path v6Dir = fixtureDir.parent_path() / "v6-state";
+std::string syntheticIrB() {
+    std::vector<float> samples(256);
+    for (std::size_t n = 0; n < samples.size(); ++n)
+        samples[n] = .4f * std::exp(-static_cast<float>(n) / 25) * std::sin(2 * 3.14159265f * .11f * static_cast<float>(n + 1));
+    const auto size = static_cast<std::uint32_t>(samples.size() * 4);
+    std::string bytes = "RIFF";
+    little(bytes, 36 + size, 4);
+    bytes += "WAVEfmt ";
+    little(bytes, 16, 4); little(bytes, 3, 2); little(bytes, 1, 2); little(bytes, 48000, 4);
+    little(bytes, 48000 * 4, 4); little(bytes, 4, 2); little(bytes, 32, 2);
+    bytes += "data";
+    little(bytes, size, 4);
+    for (const float v : samples) little(bytes, std::bit_cast<std::uint32_t>(v), 4);
+    return bytes;
+}
+RigPreset v6Rig(std::string_view kind) {
+    RigPreset p;
+    p.graph.rigId = "legacy-v6-" + std::string{kind};
+    p.controls.baseValues = {{{"g", "gain"}, 1}};
+    p.controls.hostSlots = {{0, {"g", "gain"}, .53125f}};
+    if (kind == "cab_dual") {
+        p.graph.nodes = {{"in", "utility.input", 2}, {"g", "utility.gain", 2}, {"cab", "cab.ir", 2}, {"out", "utility.output", 2}};
+        p.graph.connections = {{"in", "out", "g", "in"}, {"g", "out", "cab", "in"}, {"cab", "out", "out", "in"}};
+        for (auto [id, v] : std::vector<std::pair<const char *, float>>{{"b_level", -3}, {"b_delay", 1.2f}, {"b_pan", 20}, {"a_pan", -20}})
+            p.controls.baseValues.push_back({{"cab", id}, v});
+        p.controls.scenes = {{"A", {{{"cab", "mode"}, 1}}, {}}, {"B", {{{"cab", "mode"}, 0}}, {}}};
+        p.controls.hostSlots.push_back({1, {"cab", "b_level"}, (-3.f + 60) / 72});
+        p.assets = {{"cab", "cab.wav", sha256(syntheticIr())}, {"cab", "cab-b.wav", sha256(syntheticIrB()), "b"}};
+    } else { // Drawn cables: g feeds a drive (row 1) and a chorus (row 2); both reach the output.
+        p.graph.nodes = {{"in", "utility.input", 2}, {"g", "utility.gain", 2}, {"drive", "drive.overdrive", 2},
+                         {"chorus", "modulation.chorus", 2}, {"out", "utility.output", 2}};
+        p.graph.nodes[2].layoutSlot = 1;
+        p.graph.nodes[3].layoutSlot = 14;
+        p.graph.connections = {{"in", "out", "g", "in"},         {"g", "out", "drive", "in"}, {"g", "out", "chorus", "in"},
+                               {"drive", "out", "out", "in"},    {"chorus", "out", "out", "in"}};
+        p.controls.baseValues.push_back({{"drive", "drive"}, 6});
+        p.controls.baseValues.push_back({{"chorus", "mix"}, 100});
+        p.controls.scenes = {{"A", {{{"drive", "level"}, -12}}, {}}, {"B", {}, {}}};
+        p.controls.hostSlots.push_back({1, {"chorus", "rate"}, .3f});
+    }
+    p.controls.defaultScene = "A";
+    return p;
+}
+} // namespace
+
+BESSEL_TEST(legacy_schema6_states_open_and_sound_the_same, "legacy_state") {
+    const char *writeSet = std::getenv("BESSEL_WRITE_V1_FIXTURES");
+    const bool write = writeSet && std::string_view{writeSet} == "v6-state";
+    if (writeSet && !write) return;
+    if (write) {
+        std::filesystem::create_directories(v6Dir);
+        writeFile(v6Dir / "cab.wav", syntheticIr());
+        writeFile(v6Dir / "cab-b.wav", syntheticIrB());
+    }
+    for (const std::string_view kind : {"cab_dual", "parallel_cables"}) {
+        const auto name = [&](const char *extension) { return v6Dir / (std::string{kind} + extension); };
+        if (write) {
+            auto p = v6Rig(kind);
+            auto control = compileControl(p, makeBuiltinCatalog(p));
+            CHECK(control);
+            control.control->activate(3, nullptr);
+            control.control->publish();
+            auto frame = control.control->snapshot();
+            CHECK(frame);
+            HostState state{makeDawState(p, *frame)};
+            for (const auto &s : p.controls.hostSlots) state.hostValues[s.slot] = s.normalizedValue;
+            auto bytes = encodeHostState(state);
+            CHECK(bytes);
+            writeFile(name(".hoststate"), *bytes.value);
+            auto preset = encodePreset(p);
+            CHECK(preset);
+            writeFile(name(".preset"), *preset.value);
+            const auto audio = render(relocated(*bytes.value, v6Dir));
+            writeFile(name(".f32"), {reinterpret_cast<const char *>(audio.data()), audio.size() * sizeof(float)});
+            continue;
+        }
+        const auto golden = floats(readFile(name(".f32")));
+        same(kind, render(relocated(readFile(name(".hoststate")), v6Dir)), golden);
+        auto decoded = decodeHostState(readFile(name(".hoststate")));
+        CHECK(decoded);
+        const auto &daw = std::get<DawState>(decoded.value->core);
+        if (kind == "cab_dual")
+            CHECK(daw.committed.assets.size() == 2 && daw.committed.assets[1].role == "b");
+        else
+            CHECK(daw.committed.graph.connections.size() == 5);
     }
 }
