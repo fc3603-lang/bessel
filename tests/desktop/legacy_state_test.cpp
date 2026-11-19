@@ -1,7 +1,8 @@
 // Saved states from before parameter schema 2 must still open and sound the same.
 //
 // The files in tests/fixtures/v1-state* were written by schema-1 code (c0560d7) and those in
-// v2-state by the schema-2 build a0b8ee8 (only Compressor converted), each with
+// v2-state by the schema-2 build a0b8ee8 (only Compressor converted), v3-state by the
+// schema-3 build f0902ea (before the Control Map field of schema 4), each with
 // BESSEL_WRITE_V1_FIXTURES=<directory>. Later versions cannot regenerate them: the writer
 // produces states of whatever schema the code it runs in has.
 #include "BesselProcessor.hpp"
@@ -157,13 +158,15 @@ struct FixtureSet {
     std::size_t rotation;
     bool macro;
 };
-constexpr std::array<FixtureSet, 4> fixtureSets{{{"v1-state", "", 0, false},
+constexpr std::array<FixtureSet, 5> fixtureSets{{{"v1-state", "", 0, false},
                                                  {"v1-state-rotated", "-r1", 1, true},
                                                  {"v1-state-rotated", "-r2", 2, true},
-                                                 {"v2-state", "", 1, true}}};
-// The schema-2 Delay renders 1.7 s, long enough for two repeats of its 600 ms time.
+                                                 {"v2-state", "", 1, true},
+                                                 {"v3-state", "", 2, true}}};
+// The schema-2 and later Delays render 1.7 s, long enough for two repeats of their 600 ms time.
 int blocksFor(const FixtureSet &set, std::string_view type) {
-    return std::string_view{set.directory} == "v2-state" && type == "delay.digital" ? 320 : blocks;
+    const std::string_view directory{set.directory};
+    return directory != "v1-state" && directory != "v1-state-rotated" && type == "delay.digital" ? 320 : blocks;
 }
 std::vector<float> floats(const std::string &bytes) {
     std::vector<float> out(bytes.size() / sizeof(float));
