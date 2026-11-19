@@ -497,6 +497,15 @@ BESSEL_TEST(effects_dynamics_parameter_changes_do_not_click, "effects") {
     check("delay.dense", 220, .3f, {set("mix", 50)}, {set("span", 3000)});
     check("delay.tentap", 220, .3f, {set("mix", 50)}, {set("spacing", 400)});
     check("delay.matrix", 220, .3f, {set("mix", 50)}, {set("time", 1200)});
+    // The tap layout crossfades too: count, spacing shape, levels and width.
+    check("delay.tentap", 220, .3f, {set("mix", 50), set("distribution", 1)}, {set("taps", 8)});
+    check("delay.tentap", 220, .3f, {set("mix", 50)}, {set("distribution", 2)});
+    check("delay.tentap", 220, .3f, {set("mix", 50), set("first", 0)}, {set("first", -30)});
+    check("delay.tentap", 220, .3f, {set("mix", 50)}, {set("decay", 12)});
+    check("delay.dense", 220, .3f, {set("mix", 50)}, {set("taps", 64)});
+    check("delay.dense", 220, .3f, {set("mix", 50)}, {set("spacing", 1)});
+    check("delay.dense", 220, .3f, {set("mix", 50)}, {set("last", -60)});
+    check("delay.dense", 220, .3f, {set("mix", 50)}, {set("width", 100)});
 }
 
 // distortion.dynamic (09): with no dynamic response, soft and hard playing are clipped by the
@@ -652,6 +661,20 @@ BESSEL_TEST(effects_dense_delay_taps_and_envelope, "effects") {
     for (int n = 1; n <= 4; ++n)
         CHECK_NEAR(echoAround(out[0], 4800.0 * n), .5f * std::pow(10.f, -18.f * (n - 1) / 3 / 20), 1e-4);
     CHECK(energyAfter(out[0], 19210) < 1e-9);
+    // Spacing: "Dense first" (前密后疏) puts the narrow gaps at the start, "Dense last" at the end.
+    const auto times = [&](float spacing) {
+        const auto y = impulseThrough("delay.dense", 1, 30000, {set("taps", 5), set("span", 500), set("mix", 100),
+                                                                set("last", 0), set("spacing", spacing)});
+        std::vector<double> t;
+        for (std::size_t n = 1; n + 1 < y[0].size(); ++n)
+            if (y[0][n] > 1e-4f && y[0][n] >= y[0][n - 1] && y[0][n] > y[0][n + 1]) t.push_back(static_cast<double>(n));
+        return t;
+    };
+    const auto first = times(1), last = times(2);
+    CHECK(first.size() == 5 && last.size() == 5);
+    CHECK(first[1] - first[0] < first[4] - first[3]);
+    CHECK(last[1] - last[0] > last[4] - last[3]);
+    CHECK(std::abs(first[4] - 24000) <= 1 && std::abs(last[4] - 24000) <= 1);
 }
 
 // delay.matrix (27): with no feedback and no diffusion, the four lines give one echo each at
@@ -687,6 +710,19 @@ BESSEL_TEST(effects_matrix_delay_lines_feedback_pitch, "effects") {
     CHECK(up880 > up440 * 4);
     const auto [flat440, flat880] = tail(0);
     CHECK(flat440 > flat880 * 4);
+    // Only the recirculation is shifted: with no feedback the single round of echoes keeps
+    // the note (440 Hz), pitch or not.
+    Rendered once("delay.matrix", 1);
+    auto note = sine(440, 48000, 24000, .25f);
+    std::fill(note.begin() + 2400, note.end(), 0.f);
+    const auto y = once.run({note}, {set("feedback", 0), set("pitch", 12), set("mix", 100), set("diffusion", 0)})[0];
+    const auto power = [&](double hz) {
+        double s1 = 0, s2 = 0;
+        const double k = 2 * std::cos(2 * std::numbers::pi * hz / 48000);
+        for (std::size_t n = 9600; n < 19200; ++n) { const double s0 = y[n] + k * s1 - s2; s2 = s1; s1 = s0; }
+        return s1 * s1 + s2 * s2 - k * s1 * s2;
+    };
+    CHECK(power(440) > power(880) * 100);
 }
 
 // Frequencies are on a log scale: the middle of a knob, host slot or MIDI

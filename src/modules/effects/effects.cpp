@@ -859,7 +859,10 @@ class MultitapDelay final : public Effect {
                 const float delayed = w < 1 ? tap.line.read(tap.frames.old) * (1 - w) + tap.line.read(tap.frames.now) * w
                                             : tap.line.read(tap.frames.now);
                 const float level = tap.level.next(), pan = tap.pan.next(), feedback = tap.feedback.next();
-                tap.line.push(mono + delayed * feedback);
+                // An off tap's line is fed silence, so switching it on brings back no old tail.
+                float x = tap.on ? mono + delayed * feedback : 0.f;
+                if (std::abs(x) < 1e-20f) x = 0; // No subnormals in a dying tail.
+                tap.line.push(x);
                 if (!tap.on) continue;
                 const auto g = channels_ < 2 ? std::array<float, 2>{1, 1} : balanceGains(pan); // Mono: no pan.
                 wet[0] += delayed * level * g[0];
@@ -907,138 +910,182 @@ class MultitapDelay final : public Effect {
     Ramp mix_;
 };
 
-// Where tap n of `count` (1-based) falls within `span`, for a spacing: even (n / count),
-// denser toward the end (sqrt: wide gaps first) or toward the start (squared: narrow first).
-// The last tap is at the span either way.
-double tapPlace(int n, int count, int spacing) noexcept {
-    const double x = static_cast<double>(n) / count;
-    return spacing == 1 ? std::sqrt(x) : spacing == 2 ? x * x : x;
+// The taps of a multi-tap line: where each reads (frames after the push) and its left /
+// right gains, worked out when a setting changes (no per-sample pow or sqrt). A new layout
+// crossfades in over delayCrossfadeFrames, so changing the count, spacing, levels or pan of
+// the taps never clicks. A change while one fade runs starts when it ends.
+struct TapLayout {
+    int count{};
+    std::array<float, 64> at{}, left{}, right{};
+};
+struct LayoutFade {
+    TapLayout now, old, next;
+    bool pending{};
+    std::uint32_t left{};
+    void snap(const TapLayout &layout) noexcept { now = old = next = layout; pending = false; left = 0; }
+    void set(const TapLayout &layout) noexcept { next = layout; pending = true; }
+    float step() noexcept {
+        if (left == 0) {
+            if (!pending) return 1.f;
+            old = now; now = next; pending = false; left = delayCrossfadeFrames;
+        }
+        return 1.f - static_cast<float>(--left) / static_cast<float>(delayCrossfadeFrames);
+    }
+};
+std::array<float, 2> readTaps(const TapLine &line, const TapLayout &layout) noexcept {
+    std::array<float, 2> wet{};
+    for (int n = 0; n < layout.count; ++n) {
+        const float tap = line.read(layout.at[static_cast<std::size_t>(n)] + 1.f);
+        wet[0] += tap * layout.left[static_cast<std::size_t>(n)];
+        wet[1] += tap * layout.right[static_cast<std::size_t>(n)];
+    }
+    return wet;
+}
+// The wet sum of a fading layout, mixed with the dry input.
+void renderTaps(const TapLine &line, LayoutFade &fade, Ramp &mix, const float *const *in, float *const *out,
+                std::uint32_t f, std::size_t channels) noexcept {
+    const float w = fade.step();
+    auto wet = readTaps(line, fade.now);
+    if (w < 1) {
+        const auto before = readTaps(line, fade.old);
+        for (std::size_t c = 0; c < 2; ++c) wet[c] = before[c] * (1 - w) + wet[c] * w;
+    }
+    const float amount = mix.next();
+    if (channels < 2) wet[0] = (wet[0] + wet[1]) * .5f;
+    for (std::size_t c = 0; c < channels; ++c) out[c][f] = in[c][f] * (1 - amount) + wet[c] * amount;
 }
 
 // delay.tentap (36): up to ten echoes on one line at n x spacing (even), or rearranged within
 // the same last time (Accelerating: gaps shrink; Decelerating: gaps grow). The first is at
 // the first-tap level, each next one `decay` dB lower. Pan: centre, alternating hard left /
-// right (the first left), or left to right across the taps.
+// right (the first left), or left to right across the taps; a one-channel node has no pan.
 class TenTapDelay final : public Effect {
   public:
     TenTapDelay(const NodeSpec &node, const ProcessSpec &spec)
         : Effect(node, spec), rate_(spec.sampleRate), line_(framesFor(tenTapMaximumMs, rate_)) {
         mix_.snap(.25f);
-        spacingFrames_.snap(static_cast<float>(spacing()));
+        fade_.snap(layout());
     }
     void setTempo(double beatsPerMinute) noexcept override {
         if (!(beatsPerMinute > 0) || beatsPerMinute == tempo_) return;
         tempo_ = beatsPerMinute;
-        spacingFrames_.set(static_cast<float>(spacing()));
+        if (synced_) fade_.set(layout());
     }
 
   private:
-    double spacing() const noexcept {
+    TapLayout layout() const noexcept {
         const double ms = synced_ ? std::min(500.0, delayDivisionBeats[static_cast<std::size_t>(division_)] * 60000.0 / tempo_)
                                   : spacingMs_;
-        return ms * rate_ / 1000.0;
+        const double last = ms * rate_ / 1000.0 * count_;
+        TapLayout l;
+        l.count = count_;
+        for (int n = 1; n <= count_; ++n) {
+            const auto i = static_cast<std::size_t>(n - 1);
+            const double x = static_cast<double>(n) / count_;
+            l.at[i] = static_cast<float>(last * (distribution_ == 1 ? std::sqrt(x) : distribution_ == 2 ? x * x : x));
+            const float level = dbToGain(firstDb_ - decayDb_ * static_cast<float>(n - 1));
+            float pan = 0;
+            if (panMode_ == 1) pan = n % 2 ? -1.f : 1.f;
+            else if (panMode_ == 2 && count_ > 1) pan = -1.f + 2.f * static_cast<float>(n - 1) / static_cast<float>(count_ - 1);
+            const auto g = channels_ < 2 ? std::array<float, 2>{1, 1} : balanceGains(pan);
+            l.left[i] = level * g[0];
+            l.right[i] = level * g[1];
+        }
+        return l;
     }
     void render(const float *const *in, float *const *out, std::uint32_t frames) noexcept override {
         for (std::uint32_t f = 0; f < frames; ++f) {
             float mono = 0;
             for (std::size_t c = 0; c < channels_; ++c) mono += in[c][f];
+            heard_ = heard_ || mono != 0;
             line_.push(mono / static_cast<float>(channels_));
-            const float w = spacingFrames_.step();
-            std::array<float, 2> wet{};
-            for (int n = 1; n <= count_; ++n) {
-                const auto at = [&](float spacing) {
-                    return line_.read(static_cast<float>(spacing * static_cast<float>(count_) * tapPlace(n, count_, distribution_)) + 1.f);
-                };
-                const float tap = w < 1 ? at(spacingFrames_.old) * (1 - w) + at(spacingFrames_.now) * w : at(spacingFrames_.now);
-                const float level = dbToGain(firstDb_ - decayDb_ * static_cast<float>(n - 1));
-                float pan = 0;
-                if (panMode_ == 1) pan = n % 2 ? -1.f : 1.f;
-                else if (panMode_ == 2 && count_ > 1) pan = -1.f + 2.f * static_cast<float>(n - 1) / static_cast<float>(count_ - 1);
-                const auto g = channels_ < 2 ? std::array<float, 2>{1, 1} : balanceGains(pan); // Mono: no pan.
-                wet[0] += tap * level * g[0];
-                wet[1] += tap * level * g[1];
-            }
-            const float mix = mix_.next();
-            if (channels_ < 2) wet[0] = (wet[0] + wet[1]) * .5f;
-            for (std::size_t c = 0; c < channels_; ++c) out[c][f] = in[c][f] * (1 - mix) + wet[c] * mix;
+            renderTaps(line_, fade_, mix_, in, out, f, channels_);
         }
     }
     bool set(std::string_view id, float value, std::uint32_t frames) noexcept override {
         const auto whole = [&](float top) { return inside(value, 0, top) && std::trunc(value) == value; };
-        if (id == "taps") { if (!inside(value, 1, 10) || std::trunc(value) != value) return false; count_ = static_cast<int>(value); return true; }
-        if (id == "spacing") { if (!inside(value, 10, 500)) return false; spacingMs_ = value; }
+        if (id == "mix") { if (!inside(value, 0, 100)) return false; mix_.set(value / 100, frames); return true; }
+        if (id == "taps") { if (!inside(value, 1, 10) || std::trunc(value) != value) return false; count_ = static_cast<int>(value); }
+        else if (id == "spacing") { if (!inside(value, 10, 500)) return false; spacingMs_ = value; }
         else if (id == "sync") { if (!whole(1)) return false; synced_ = value == 1; }
         else if (id == "division") { if (!whole(delayDivisionBeats.size() - 1)) return false; division_ = static_cast<int>(value); }
-        else if (id == "distribution") { if (!whole(2)) return false; distribution_ = static_cast<int>(value); return true; }
-        else if (id == "first") { if (!inside(value, -60, 0)) return false; firstDb_ = value; return true; }
-        else if (id == "decay") { if (!inside(value, 0, 12)) return false; decayDb_ = value; return true; }
-        else if (id == "pan_mode") { if (!whole(2)) return false; panMode_ = static_cast<int>(value); return true; }
-        else if (id == "mix") { if (!inside(value, 0, 100)) return false; mix_.set(value / 100, frames); return true; }
+        else if (id == "distribution") { if (!whole(2)) return false; distribution_ = static_cast<int>(value); }
+        else if (id == "first") { if (!inside(value, -60, 0)) return false; firstDb_ = value; }
+        else if (id == "decay") { if (!inside(value, 0, 12)) return false; decayDb_ = value; }
+        else if (id == "pan_mode") { if (!whole(2)) return false; panMode_ = static_cast<int>(value); }
         else return false;
-        spacingFrames_.set(static_cast<float>(spacing()));
+        // Nothing heard yet (the line is silent): no fade is needed.
+        if (heard_) fade_.set(layout()); else fade_.snap(layout());
         return true;
     }
-    void clear() noexcept override { line_.clear(); spacingFrames_.snap(spacingFrames_.target); mix_.snap(mix_.target); }
+    void clear() noexcept override { line_.clear(); fade_.snap(layout()); mix_.snap(mix_.target); heard_ = false; }
     double rate_, tempo_{120};
     TapLine line_;
     int count_{5}, distribution_{0}, panMode_{1}, division_{3};
     bool synced_{};
     float spacingMs_{120}, firstDb_{-3}, decayDb_{2};
-    FadeTime spacingFrames_;
+    LayoutFade fade_;
     Ramp mix_;
+    bool heard_{};
 };
 
-// delay.dense (18): 2-64 taps across the span (even, denser at the start, denser at the end),
-// the first at 0 dB and the last at its level, in dB along the taps; all scaled by
-// 1 / sqrt(taps) so a sustained note keeps about its loudness however many there are. With
-// width, the taps alternate left / right that far.
+// delay.dense (18): 2-64 taps across the span: even, dense first (前密后疏: narrow gaps at the
+// start, squared places) or dense last (sqrt places); the first at 0 dB and the last at its
+// level, in dB along the taps, all scaled by 1 / sqrt(taps) so a sustained note keeps about
+// its loudness however many there are. With width, the taps alternate left / right that far.
 class DenseDelay final : public Effect {
   public:
     DenseDelay(const NodeSpec &node, const ProcessSpec &spec)
         : Effect(node, spec), rate_(spec.sampleRate), line_(framesFor(denseMaximumMs, rate_)) {
         mix_.snap(.25f);
-        spanFrames_.snap(static_cast<float>(150 * rate_ / 1000));
+        fade_.snap(layout());
     }
 
   private:
-    void render(const float *const *in, float *const *out, std::uint32_t frames) noexcept override {
+    TapLayout layout() const noexcept {
+        TapLayout l;
+        l.count = count_;
         const float scale = 1.f / std::sqrt(static_cast<float>(count_));
+        for (int n = 1; n <= count_; ++n) {
+            const auto i = static_cast<std::size_t>(n - 1);
+            const double x = static_cast<double>(n) / count_;
+            l.at[i] = static_cast<float>(spanMs_ * rate_ / 1000.0 * (spacing_ == 1 ? x * x : spacing_ == 2 ? std::sqrt(x) : x));
+            const float level = dbToGain(lastDb_ * static_cast<float>(n - 1) / static_cast<float>(count_ - 1)) * scale;
+            const auto g = channels_ < 2 ? std::array<float, 2>{1, 1} : balanceGains(n % 2 ? -width_ : width_);
+            l.left[i] = level * g[0];
+            l.right[i] = level * g[1];
+        }
+        return l;
+    }
+    void render(const float *const *in, float *const *out, std::uint32_t frames) noexcept override {
         for (std::uint32_t f = 0; f < frames; ++f) {
             float mono = 0;
             for (std::size_t c = 0; c < channels_; ++c) mono += in[c][f];
+            heard_ = heard_ || mono != 0;
             line_.push(mono / static_cast<float>(channels_));
-            const float w = spanFrames_.step();
-            std::array<float, 2> wet{};
-            for (int n = 1; n <= count_; ++n) {
-                const auto at = [&](float span) { return line_.read(static_cast<float>(span * tapPlace(n, count_, spacing_)) + 1.f); };
-                const float tap = w < 1 ? at(spanFrames_.old) * (1 - w) + at(spanFrames_.now) * w : at(spanFrames_.now);
-                const float level = dbToGain(lastDb_ * static_cast<float>(n - 1) / static_cast<float>(count_ - 1)) * scale;
-                const auto g = channels_ < 2 ? std::array<float, 2>{1, 1} : balanceGains(n % 2 ? -width_ : width_);
-                wet[0] += tap * level * g[0];
-                wet[1] += tap * level * g[1];
-            }
-            const float mix = mix_.next();
-            if (channels_ < 2) wet[0] = (wet[0] + wet[1]) * .5f;
-            for (std::size_t c = 0; c < channels_; ++c) out[c][f] = in[c][f] * (1 - mix) + wet[c] * mix;
+            renderTaps(line_, fade_, mix_, in, out, f, channels_);
         }
     }
     bool set(std::string_view id, float value, std::uint32_t frames) noexcept override {
+        if (id == "mix") { if (!inside(value, 0, 100)) return false; mix_.set(value / 100, frames); return true; }
         if (id == "taps") { if (!inside(value, 2, 64) || std::trunc(value) != value) return false; count_ = static_cast<int>(value); }
-        else if (id == "span") { if (!inside(value, 10, denseMaximumMs)) return false; spanFrames_.set(static_cast<float>(value * rate_ / 1000)); }
+        else if (id == "span") { if (!inside(value, 10, denseMaximumMs)) return false; spanMs_ = value; }
         else if (id == "spacing") { if (!inside(value, 0, 2) || std::trunc(value) != value) return false; spacing_ = static_cast<int>(value); }
         else if (id == "last") { if (!inside(value, -60, 0)) return false; lastDb_ = value; }
         else if (id == "width") { if (!inside(value, 0, 100)) return false; width_ = value / 100; }
-        else if (id == "mix") { if (!inside(value, 0, 100)) return false; mix_.set(value / 100, frames); }
         else return false;
+        // Nothing heard yet (the line is silent): no fade is needed.
+        if (heard_) fade_.set(layout()); else fade_.snap(layout());
         return true;
     }
-    void clear() noexcept override { line_.clear(); spanFrames_.snap(spanFrames_.target); mix_.snap(mix_.target); }
+    void clear() noexcept override { line_.clear(); fade_.snap(layout()); mix_.snap(mix_.target); heard_ = false; }
     double rate_;
     TapLine line_;
     int count_{16}, spacing_{0};
-    float lastDb_{-18}, width_{.5f};
-    FadeTime spanFrames_;
+    float spanMs_{150}, lastDb_{-18}, width_{.5f};
+    LayoutFade fade_;
     Ramp mix_;
+    bool heard_{};
 };
 
 // A pitch shifter for a recirculating signal: two read heads sweep a short window at
@@ -1074,8 +1121,9 @@ struct PitchShifter {
 
 // delay.matrix (27): four lines (time, and three at their ratios of it) whose outputs feed
 // back through a lossless 4 x 4 mixing matrix (Householder: d - sum(d) / 2) times the
-// feedback. Each line's input passes two all-pass diffusers (gain 0.6) blended in by the
-// diffusion (none at 0), a one-pole high cut and, when set, the pitch shift. Out: lines 1 + 3 left, 2 + 4
+// feedback; when set, the pitch shift acts on that recirculated part only. Each line's input
+// then passes two all-pass diffusers (gain 0.6) blended in by the diffusion (none at 0) and
+// a one-pole high cut. Out: lines 1 + 3 left, 2 + 4
 // right (both on a mono node), each pair x 0.5; dry x (1 - mix) + wet x mix.
 class MatrixDelay final : public Effect {
   public:
@@ -1128,7 +1176,10 @@ class MatrixDelay final : public Effect {
             }
             for (std::size_t k = 0; k < 4; ++k) {
                 auto &line = lines_[k];
-                float x = mono + feedback * (d[k] - sum * .5f);
+                // Only the recirculated signal is pitch-shifted: the first echo keeps the note.
+                float back = feedback * (d[k] - sum * .5f);
+                if (pitch_ != 0) back = line.shifter.tick(back, ratio);
+                float x = mono + back;
                 // Two all-passes (y = -g x + z, z' = x + g y), blended in by the diffusion: at 0
                 // the input passes as it is (an all-pass alone would still delay it).
                 float diffused = x;
@@ -1140,9 +1191,8 @@ class MatrixDelay final : public Effect {
                 }
                 x += (diffused - x) * diffusion;
                 line.cut += (x - line.cut) * cutCoefficient_;
-                x = line.cut;
-                if (pitch_ != 0) x = line.shifter.tick(x, ratio);
-                line.line.push(x);
+                if (std::abs(line.cut) < 1e-20f) line.cut = 0; // No subnormals in a dying tail.
+                line.line.push(line.cut);
             }
             const float left = (d[0] + d[2]) * .5f, right = (d[1] + d[3]) * .5f;
             if (channels_ < 2) out[0][f] = in[0][f] * (1 - mix) + (left + right) * .5f * mix;
@@ -1160,7 +1210,11 @@ class MatrixDelay final : public Effect {
             retime();
         } else if (id == "diffusion") { if (!inside(value, 0, 100)) return false; diffusion_.set(value / 100, frames); }
         else if (id == "feedback") { if (!inside(value, 0, 95)) return false; feedback_.set(value / 100, frames); }
-        else if (id == "pitch") { if (!inside(value, -12, 12)) return false; pitch_ = value; }
+        else if (id == "pitch") {
+            if (!inside(value, -12, 12)) return false;
+            if (pitch_ == 0 && value != 0) for (auto &line : lines_) line.shifter.clear(); // Nothing stale.
+            pitch_ = value;
+        }
         else if (id == "high_cut") { if (!inside(value, 1000, 20000)) return false; setHighCut(value); }
         else if (id == "mix") { if (!inside(value, 0, 100)) return false; mix_.set(value / 100, frames); }
         else return false;
