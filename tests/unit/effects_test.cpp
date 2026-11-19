@@ -56,7 +56,7 @@ double gainDb(Rendered &r, double hz, double rate, std::vector<ParameterEvent> e
 // The descriptor, the static definitions and the builtin catalog must agree,
 // or an editor would show ranges the audio module does not accept.
 BESSEL_TEST(effects_catalog_matches_compiled_descriptors, "effects") {
-    CHECK(effectTypes().size() == 13);
+    CHECK(effectTypes().size() == 15);
     CHECK(effectParameters("eq.three_band").empty()); // Became eq.parametric (schema 5).
     CHECK(effectParameters("utility.gain").empty() && effectParameters("unknown").empty());
     for (const auto &type : effectTypes()) {
@@ -296,6 +296,62 @@ BESSEL_TEST(effects_parametric_eq_bands_at_three_sample_rates, "effects") {
     const auto stats = ramped.engine.stats().invalidEvents;
     ramped.run({{0, 0}}, {set("b1_gain", 19), set("b6_freq", 100)});
     CHECK(ramped.engine.stats().invalidEvents == stats + 2);
+}
+
+// filter.basic (11), from the filter definitions: a Butterworth-Q low- or
+// high-pass is -3 dB at its corner and flat far inside its pass band; a
+// band-pass is 0 dB at its centre and falls away from it, more with a higher
+// Q; a shelf reaches its gain far from its corner and half of it there.
+BESSEL_TEST(effects_filter_types_at_three_sample_rates, "effects") {
+    for (const double rate : {44100.0, 48000.0, 96000.0}) {
+        const auto at = [&](std::vector<ParameterEvent> events, double hz) {
+            Rendered r("filter.basic", 1, rate);
+            return gainDb(r, hz, rate, std::move(events));
+        };
+        CHECK_NEAR(at({}, 1000), -3.01, .05); // Default: low-pass at 1 kHz, Q 0.707.
+        CHECK(std::abs(at({}, 60)) < .05);
+        CHECK_NEAR(at({set("type", 1), set("freq", 300)}, 300), -3.01, .05);
+        CHECK(std::abs(at({set("type", 1), set("freq", 300)}, 8000)) < .05);
+        CHECK_NEAR(at({set("type", 2), set("freq", 800), set("q", 4)}, 800), 0, .02);
+        const double wide = at({set("type", 2), set("freq", 800), set("q", 1)}, 200);
+        const double narrow = at({set("type", 2), set("freq", 800), set("q", 8)}, 200);
+        CHECK(wide < -6 && narrow < wide - 12);
+        CHECK_NEAR(at({set("type", 3), set("freq", 200), set("gain", -12)}, 25), -12, .5);
+        CHECK_NEAR(at({set("type", 3), set("freq", 200), set("gain", -12)}, 200), -6, .1);
+        CHECK(std::abs(at({set("type", 4), set("freq", 3000), set("gain", 8)}, 100)) < .1);
+        CHECK_NEAR(at({set("type", 4), set("freq", 3000), set("gain", 8)}, 3000), 4, .1);
+        // Q does nothing to a shelf, gain nothing to a pass filter.
+        CHECK_NEAR(at({set("type", 3), set("freq", 200), set("gain", -12), set("q", 9)}, 200), -6, .1);
+        CHECK_NEAR(at({set("gain", 12)}, 1000), -3.01, .05);
+    }
+}
+
+// eq.graphic (15): flat at 0 dB; a band boosts exactly its gain at its own
+// centre; the level moves everything; a band past 0.45 x the sample rate is
+// left out rather than piled onto another frequency.
+BESSEL_TEST(effects_graphic_eq_bands_and_level, "effects") {
+    for (const double rate : {44100.0, 48000.0, 96000.0}) {
+        Rendered flat("eq.graphic", 1, rate);
+        std::vector<float> input(4096);
+        for (std::size_t n = 0; n < input.size(); ++n)
+            input[n] = static_cast<float>(std::sin(n * .37) * .4 + std::sin(n * .011) * .3);
+        const auto same = flat.run({input});
+        for (std::size_t n = 0; n < input.size(); ++n) CHECK_NEAR(same[0][n], input[n], 2e-6);
+        const auto at = [&](std::vector<ParameterEvent> events, double hz) {
+            Rendered r("eq.graphic", 1, rate);
+            return gainDb(r, hz, rate, std::move(events));
+        };
+        for (std::size_t b = 0; b < geqBands; ++b)
+            CHECK_NEAR(at({set(geqIds[b], b % 2 ? 6.f : -9.f)}, geqCentresHz[b]), b % 2 ? 6 : -9, .05);
+        // One octave away a full boost is half (in dB) or less, two octaves away small.
+        const double octave = at({set("band_1k", 12)}, 2000), two = at({set("band_1k", 12)}, 4000);
+        CHECK(octave < 6.5 && octave > 2 && two < 1.5);
+        CHECK_NEAR(at({set("level", -6)}, 300), -6, .01);
+        CHECK_NEAR(at({set("level", 12), set("band_250", -12)}, 250), 0, .05);
+    }
+    // At 32 kHz the 16 kHz band (past 14.4 kHz) has no effect anywhere.
+    Rendered low("eq.graphic", 1, 32000);
+    CHECK(std::abs(gainDb(low, 12000, 32000, {set("band_16k", 12)})) < .01);
 }
 
 // Frequencies are on a log scale: the middle of a knob, host slot or MIDI

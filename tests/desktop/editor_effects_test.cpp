@@ -129,11 +129,13 @@ BESSEL_TEST(editor_effects_catalog_lists_addable_modules, "editor_effects") {
     for (const auto &type : types) ids.push_back(type.typeId);
     CHECK(ids == std::vector<std::string>({"amp", "cab", "dynamics.gate", "dynamics.compressor",
                                            "drive.overdrive", "drive.mid_boost", "drive.hard_clip",
-                                           "drive.fuzz", "eq.parametric", "modulation.chorus",
+                                           "drive.fuzz", "eq.parametric", "eq.graphic", "filter.basic",
+                                           "modulation.chorus",
                                            "modulation.tremolo", "modulation.phaser", "modulation.flanger",
                                            "delay.digital", "reverb.room", "utility.gain"}));
     CHECK(types[0].file == "nam" && types[1].file == "wav" && types[2].file.empty());
-    CHECK(types[13].title == "Digital Delay" && types[13].category == "Delay");
+    CHECK(types[15].title == "Digital Delay" && types[15].category == "Delay");
+    CHECK(types[10].title == "Filter" && types[10].category == "Filter");
     CHECK(types[5].title == "Mid Boost Overdrive" && types[5].category == "Drive");
 }
 

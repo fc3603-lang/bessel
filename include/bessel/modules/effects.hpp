@@ -48,6 +48,13 @@ inline constexpr double flangerMaximumMs = 15.0;
 // eq.parametric: five bands; their starting frequencies (Hz).
 inline constexpr std::size_t peqBands = 5;
 inline constexpr std::array<float, peqBands> peqDefaultHz{80, 250, 800, 2500, 8000};
+// eq.graphic: the ten fixed centres (Hz), their parameter IDs, and the Q of
+// every band (sqrt(2): one octave between the -3 dB points of a full boost).
+inline constexpr std::size_t geqBands = 10;
+inline constexpr std::array<double, geqBands> geqCentresHz{31.5, 63, 125, 250, 500, 1000, 2000, 4000, 8000, 16000};
+inline constexpr std::array<std::string_view, geqBands> geqIds{"band_31", "band_63", "band_125", "band_250", "band_500",
+                                                              "band_1k", "band_2k", "band_4k", "band_8k", "band_16k"};
+inline constexpr double geqQ = 1.4142135623730951;
 // delay.digital: longest delay time and the frames a time change crossfades over.
 inline constexpr double delayMaximumMs = 4000.0;
 inline constexpr std::uint32_t delayCrossfadeFrames = 1024;

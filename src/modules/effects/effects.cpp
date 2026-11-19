@@ -125,6 +125,10 @@ struct Biquad {
         const double w = 2 * std::numbers::pi * hz / rate, alpha = std::sin(w) / (2 * q), c = std::cos(w);
         normalise((1 + c) / 2, -(1 + c), (1 + c) / 2, 1 + alpha, -2 * c, 1 - alpha);
     }
+    void bandpass(double rate, double hz, double q) noexcept { // 0 dB at the centre.
+        const double w = 2 * std::numbers::pi * hz / rate, alpha = std::sin(w) / (2 * q), c = std::cos(w);
+        normalise(alpha, 0, -alpha, 1 + alpha, -2 * c, 1 - alpha);
+    }
     void peaking(double rate, double hz, double q, double db) noexcept {
         const double a = std::pow(10.0, db / 40.0), w = 2 * std::numbers::pi * hz / rate;
         const double alpha = std::sin(w) / (2 * q), c = std::cos(w);
@@ -226,6 +230,122 @@ class ParametricEq final : public Effect {
     }
     double rate_;
     std::array<Band, peqBands> bands_;
+};
+
+// filter.basic (11): one biquad: Low-pass, High-pass, Band-pass (0 dB at the
+// centre; Q for these three) or Low / High shelf (slope 1; gain for these).
+// Frequency, Q and gain glide; frequency stays below 0.45 x the sample rate.
+class BasicFilter final : public Effect {
+  public:
+    BasicFilter(const NodeSpec &node, const ProcessSpec &spec) : Effect(node, spec), rate_(spec.sampleRate) {
+        freq_.snap(1000); q_.snap(.70710678f); gain_.snap(0);
+        design();
+    }
+
+  private:
+    static constexpr std::uint32_t chunk = 16;
+    void design() noexcept {
+        const double hz = std::min<double>(freq_.current, rate_ * 0.45);
+        switch (type_) {
+        case 0: filter_.lowpass(rate_, hz, q_.current); break;
+        case 1: filter_.highpass(rate_, hz, q_.current); break;
+        case 2: filter_.bandpass(rate_, hz, q_.current); break;
+        case 3: filter_.shelf(rate_, hz, gain_.current, false); break;
+        default: filter_.shelf(rate_, hz, gain_.current, true); break;
+        }
+    }
+    void render(const float *const *in, float *const *out, std::uint32_t frames) noexcept override {
+        for (std::uint32_t done = 0; done < frames;) {
+            const auto count = std::min(chunk, frames - done);
+            if (freq_.moving() || q_.moving() || gain_.moving()) {
+                freq_.advance(count); q_.advance(count); gain_.advance(count);
+                design();
+            }
+            for (std::size_t c = 0; c < channels_; ++c)
+                for (std::uint32_t f = done; f < done + count; ++f) out[c][f] = filter_.tick(in[c][f], c);
+            done += count;
+        }
+    }
+    bool set(std::string_view id, float value, std::uint32_t frames) noexcept override {
+        if (id == "type") { if (!inside(value, 0, 4) || std::trunc(value) != value) return false; type_ = static_cast<int>(value); }
+        else if (id == "freq") { if (!inside(value, 20, 20000)) return false; freq_.set(value, frames); }
+        else if (id == "q") { if (!inside(value, .25f, 16)) return false; q_.set(value, frames); }
+        else if (id == "gain") { if (!inside(value, -18, 18)) return false; gain_.set(value, frames); }
+        else return false;
+        if (!(freq_.moving() || q_.moving() || gain_.moving())) design();
+        return true;
+    }
+    void clear() noexcept override {
+        freq_.snap(freq_.target); q_.snap(q_.target); gain_.snap(gain_.target);
+        filter_.clear();
+        design();
+    }
+    double rate_;
+    int type_{0};
+    Ramp freq_, q_, gain_;
+    Biquad filter_;
+};
+
+// eq.graphic (15): ten octave-wide peaks (Q sqrt(2), one octave between the
+// -3 dB points of a full boost) at fixed centres, then a level. A band whose
+// centre is not below 0.45 x the sample rate is left out.
+class GraphicEq final : public Effect {
+  public:
+    GraphicEq(const NodeSpec &node, const ProcessSpec &spec) : Effect(node, spec), rate_(spec.sampleRate) {
+        for (std::size_t b = 0; b < geqBands; ++b) {
+            gains_[b].snap(0);
+            used_[b] = geqCentresHz[b] < rate_ * 0.45;
+            design(b);
+        }
+        level_.snap(1);
+    }
+
+  private:
+    static constexpr std::uint32_t chunk = 16;
+    void design(std::size_t b) noexcept {
+        if (used_[b]) bands_[b].peaking(rate_, geqCentresHz[b], geqQ, gains_[b].current);
+    }
+    void render(const float *const *in, float *const *out, std::uint32_t frames) noexcept override {
+        for (std::uint32_t done = 0; done < frames;) {
+            const auto count = std::min(chunk, frames - done);
+            for (std::size_t b = 0; b < geqBands; ++b)
+                if (gains_[b].moving()) { gains_[b].advance(count); design(b); }
+            for (std::uint32_t f = done; f < done + count; ++f) {
+                const float level = level_.next();
+                for (std::size_t c = 0; c < channels_; ++c) {
+                    float x = in[c][f];
+                    for (std::size_t b = 0; b < geqBands; ++b)
+                        if (used_[b]) x = bands_[b].tick(x, c);
+                    out[c][f] = x * level;
+                }
+            }
+            done += count;
+        }
+    }
+    bool set(std::string_view id, float value, std::uint32_t frames) noexcept override {
+        if (id == "level") {
+            if (!inside(value, -24, 12)) return false;
+            level_.set(std::pow(10.f, value / 20.f), frames);
+            return true;
+        }
+        for (std::size_t b = 0; b < geqBands; ++b)
+            if (id == geqIds[b]) {
+                if (!inside(value, -12, 12)) return false;
+                gains_[b].set(value, frames);
+                if (!frames) design(b);
+                return true;
+            }
+        return false;
+    }
+    void clear() noexcept override {
+        for (std::size_t b = 0; b < geqBands; ++b) { gains_[b].snap(gains_[b].target); bands_[b].clear(); design(b); }
+        level_.snap(level_.target);
+    }
+    double rate_;
+    std::array<Ramp, geqBands> gains_;
+    std::array<Biquad, geqBands> bands_;
+    std::array<bool, geqBands> used_{};
+    Ramp level_;
 };
 
 float onePole(double hz, double rate) noexcept;
@@ -1084,13 +1204,15 @@ template <DriveKind kind> class DriveModel final : public Effect {
     DriveLowCut lowCut_;
 };
 
-constexpr std::array<EffectTypeInfo, 13> types{{{"dynamics.gate", "Noise Gate", "Dynamics", "GATE"},
+constexpr std::array<EffectTypeInfo, 15> types{{{"dynamics.gate", "Noise Gate", "Dynamics", "GATE"},
                                                {"dynamics.compressor", "Compressor", "Dynamics", "COMP"},
                                                {"drive.overdrive", "Overdrive", "Drive", "DRIVE"},
                                                {"drive.mid_boost", "Mid Boost Overdrive", "Drive", "MIDOD"},
                                                {"drive.hard_clip", "Hard Clip Distortion", "Drive", "DIST"},
                                                {"drive.fuzz", "Fuzz", "Drive", "FUZZ"},
                                                {"eq.parametric", "Parametric EQ", "EQ", "PEQ"},
+                                               {"eq.graphic", "Graphic EQ", "EQ", "GEQ"},
+                                               {"filter.basic", "Filter", "Filter", "FILTER"},
                                                {"modulation.chorus", "Chorus", "Modulation", "CHORUS"},
                                                {"modulation.tremolo", "Tremolo", "Modulation", "TREM"},
                                                {"modulation.phaser", "Phaser", "Modulation", "PHASER"},
@@ -1128,6 +1250,18 @@ std::vector<ParameterDefinition> effectParameters(std::string_view typeId) {
                 {"threshold", "dB", -90, 0, -55, 1, 0, false}, {"ratio", "ratio", 1, 20, 4, 1, 0, false},
                 {"attack", "ms", .1f, 100, 2, 1, 0, false}, {"hold", "ms", 0, 1000, 40, 1, 0, false},
                 {"release", "ms", 1, 3000, 150, 1, 0, false}, bypass};
+    if (typeId == "filter.basic")
+        return {{"type", "choice", 0, 4, 0, 1, 0, true}, // Low-pass, High-pass, Band-pass, Low shelf, High shelf.
+                {"freq", "Hz", 20, 20000, 1000, 1, 64, false, true},
+                {"q", "ratio", .25f, 16, .70710678f, 1, 64, false},
+                {"gain", "dB", -18, 18, 0, 1, 64, false}, bypass};
+    if (typeId == "eq.graphic") {
+        std::vector<ParameterDefinition> out;
+        for (const auto id : geqIds) out.push_back({std::string{id}, "dB", -12, 12, 0, 1, 64, false});
+        out.push_back({"level", "dB", -24, 12, 0, 1, 64, false});
+        out.push_back(bypass);
+        return out;
+    }
     if (typeId == "eq.parametric") {
         std::vector<ParameterDefinition> out;
         for (std::size_t b = 0; b < peqBands; ++b) {
@@ -1207,6 +1341,9 @@ std::span<const std::string_view> effectParameterChoices(std::string_view typeId
     static constexpr std::array<std::string_view, 2> offOn{"Off", "On"};
     static constexpr std::array<std::string_view, 5> peqType{"Peak", "Low shelf", "High shelf", "High-pass", "Low-pass"};
     static constexpr std::array<std::string_view, 2> peqSlope{"12 dB/oct", "24 dB/oct"};
+    static constexpr std::array<std::string_view, 5> filterType{"Low-pass", "High-pass", "Band-pass", "Low shelf",
+                                                                "High shelf"};
+    if (typeId == "filter.basic" && parameterId == "type") return filterType;
     if (typeId == "eq.parametric" && parameterId.size() > 3) {
         const auto name = parameterId.substr(3);
         if (name == "on") return offOn;
@@ -1232,6 +1369,8 @@ void registerEffects(ModuleRegistry &registry) {
     add<DriveModel<DriveKind::hardClip>>(registry, "drive.hard_clip", 0);
     add<DriveModel<DriveKind::fuzz>>(registry, "drive.fuzz", 0);
     add<ParametricEq>(registry, "eq.parametric", 0);
+    add<GraphicEq>(registry, "eq.graphic", 0);
+    add<BasicFilter>(registry, "filter.basic", 0);
     add<Chorus>(registry, "modulation.chorus", 1);
     add<Tremolo>(registry, "modulation.tremolo", 0);
     add<Phaser>(registry, "modulation.phaser", 1);

@@ -2405,6 +2405,12 @@ juce::String editorModuleTitle(const std::string &instanceId, const std::string 
 juce::String editorParameterCaption(const std::string &id) {
     if (id == "level_a") return "Upper path";
     if (id == "level_b") return "Lower path";
+    // Graphic EQ "band_<centre>": the centre ("31.5 Hz", "1 kHz").
+    if (id.rfind("band_", 0) == 0) {
+        const auto centre = juce::String(id.substr(5));
+        if (centre == "31") return "31.5 Hz";
+        return centre.endsWith("k") ? centre.dropLastCharacters(1) + " kHz" : centre + " Hz";
+    }
     // Parametric EQ "b<n>_<name>": "Band <n> <name>".
     if (id.size() > 3 && id[0] == 'b' && id[1] >= '1' && id[1] <= '9' && id[2] == '_')
         return "Band " + juce::String::charToString(id[1]) + " " + juce::String(id.substr(3)).replaceCharacter('_', ' ');

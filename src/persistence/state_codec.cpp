@@ -587,7 +587,7 @@ template <class T> CodecResult<T> decode(std::string_view bytes, char kind) {
 void applyGraph(RigPreset &p, const std::vector<ParameterValue> &values) {
     for (auto &v : values)
         for (auto &n : p.graph.nodes)
-            if (n.instanceId == v.address.instanceId && v.address.parameterId == "gain")
+            if (n.instanceId == v.address.instanceId && n.typeId == "utility.gain" && v.address.parameterId == "gain")
                 n.gain = v.value;
 }
 } // namespace

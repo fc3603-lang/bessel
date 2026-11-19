@@ -194,7 +194,8 @@ std::vector<ParameterSpec> RuntimePlan::parameterCatalog() const {
     for (const auto &node : impl_->nodes) {
         for (const auto &parameter : node.definition.descriptor.parameters) {
             // Parameters that start from a value stored on the node itself.
-            float initial = parameter.id == "gain" ? node.spec.gain : parameter.defaultValue;
+            float initial = node.spec.typeId == "utility.gain" && parameter.id == "gain" ? node.spec.gain
+                                                                                      : parameter.defaultValue;
             if (node.spec.typeId == "utility.merge" && (parameter.id == "level_a" || parameter.id == "level_b"))
                 initial = std::clamp(node.spec.mixGains[parameter.id == "level_a" ? 0 : 1],
                                      parameter.minimum, parameter.maximum);
@@ -217,7 +218,8 @@ bool RuntimePlan::matchesParameterCatalog(std::span<const ParameterSpec> catalog
                 return false;
             const auto &entry = catalog[index++];
             // Parameters that start from a value stored on the node itself.
-            float initial = parameter.id == "gain" ? node.spec.gain : parameter.defaultValue;
+            float initial = node.spec.typeId == "utility.gain" && parameter.id == "gain" ? node.spec.gain
+                                                                                      : parameter.defaultValue;
             if (node.spec.typeId == "utility.merge" && (parameter.id == "level_a" || parameter.id == "level_b"))
                 initial = std::clamp(node.spec.mixGains[parameter.id == "level_a" ? 0 : 1],
                                      parameter.minimum, parameter.maximum);
