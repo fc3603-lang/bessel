@@ -670,7 +670,8 @@ RequestOutcome RealtimeEngine::postParameter(std::uint64_t g, std::string_view i
 
 void RealtimeEngine::process(AudioBlockView block, std::span<const ParameterEvent> events,
                              const ProcessContext &context,
-                             std::span<const HostValueEvent> hostValues) noexcept {
+                             std::span<const HostValueEvent> hostValues,
+                             std::span<const PhysicalEvent> physical) noexcept {
     realtime::Scope scope;
     auto &p = *impl_;
     if (!block.frames)
@@ -740,7 +741,7 @@ void RealtimeEngine::process(AudioBlockView block, std::span<const ParameterEven
     if (p.audioActive == noSlot) {
         silence(block);
         delta.processedFrames = block.frames;
-        delta.invalidEvents = events.size() + hostValues.size();
+        delta.invalidEvents = events.size() + hostValues.size() + physical.size();
     } else {
         auto &s = p.slots[p.audioActive];
         std::size_t count = 0;
@@ -750,10 +751,20 @@ void RealtimeEngine::process(AudioBlockView block, std::span<const ParameterEven
             for (std::size_t i = 0; i < hostCount; ++i)
                 if (s.controls->applyHostValue(hostValues[i]) == HostValueOutcome::rejected)
                     ++delta.invalidEvents;
+            const auto physicalCount = std::min(physical.size(), p.options.maxHostEvents);
+            delta.invalidEvents += physical.size() - physicalCount;
+            for (std::size_t i = 0; i < physicalCount; ++i) {
+                const auto &event = physical[i];
+                if (event.key == 0 || !std::isfinite(event.position) || event.position < 0 ||
+                    event.position > 1)
+                    ++delta.invalidEvents;
+                else
+                    (void)s.controls->applyPhysical(event);
+            }
             for (const auto &event : s.controls->takeEvents())
                 s.events[count++] = event;
         } else {
-            delta.invalidEvents += hostValues.size();
+            delta.invalidEvents += hostValues.size() + physical.size();
         }
         const auto boxes = s.mailboxCount.load(acquire);
         for (std::size_t i = 0; i < boxes; ++i) {

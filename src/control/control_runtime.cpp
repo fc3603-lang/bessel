@@ -105,6 +105,7 @@ struct Binding {
     std::size_t scene{}, source{};
     Leaf leaf;
     TakeoverPolicy policy{};
+    bool map{}; // From the Control Map (copied into every Scene).
 };
 struct Scene {
     std::string id;
@@ -194,6 +195,10 @@ struct PreparedControl::Impl {
     std::vector<Scene> scenes;
     std::vector<Binding> bindings;
     std::vector<std::string> sourceIds;
+    std::vector<std::uint32_t> sourceKeys; // midiCcKey of each source; 0 = not MIDI CC.
+    // With a Control Map and no Scenes: the one internal Scene (ID "", no
+    // values) that carries it, always selected. none otherwise.
+    std::size_t hidden{none};
     std::vector<Macro> macros;
     std::vector<Stomp> stomps;
     State state;
@@ -456,6 +461,44 @@ HostValueOutcome PreparedControl::applyHostValue(HostValueEvent event) noexcept 
     ++x.state.revision;
     return HostValueOutcome::applied;
 }
+bool PreparedControl::applyPhysical(PhysicalEvent event) noexcept {
+    auto &x = *impl_;
+    if (x.state.revision == std::numeric_limits<std::uint64_t>::max() || event.key == 0 ||
+        !std::isfinite(event.position) || event.position < 0 || event.position > 1)
+        return false;
+    bool used = false;
+    for (std::size_t i = 0; i < x.sourceKeys.size(); ++i)
+        if (x.sourceKeys[i] == event.key) {
+            x.physical(i, event.position);
+            used = true;
+        }
+    if (used)
+        ++x.state.revision;
+    return used;
+}
+std::string midiCcSourceId(std::uint32_t channel, std::uint32_t controller) {
+    return "midi:*:" + std::to_string(channel) + ":cc:" + std::to_string(controller);
+}
+std::uint32_t midiCcKey(std::string_view id) noexcept {
+    constexpr std::string_view prefix = "midi:*:";
+    if (!id.starts_with(prefix)) return 0;
+    id.remove_prefix(prefix.size());
+    const auto number = [&](std::uint32_t limit) -> std::optional<std::uint32_t> {
+        std::uint32_t value = 0;
+        std::size_t digits = 0;
+        while (digits < id.size() && digits < 3 && id[digits] >= '0' && id[digits] <= '9')
+            value = value * 10 + static_cast<std::uint32_t>(id[digits++] - '0');
+        if (digits == 0 || (digits > 1 && id[0] == '0') || value > limit) return std::nullopt;
+        id.remove_prefix(digits);
+        return value;
+    };
+    const auto channel = number(16);
+    if (!channel || !id.starts_with(":cc:")) return 0;
+    id.remove_prefix(4);
+    const auto controller = number(127);
+    if (!controller || !id.empty()) return 0;
+    return midiCcKey(*channel, *controller);
+}
 std::optional<float> PreparedControl::audioHostValue(std::uint32_t slot) const noexcept {
     const auto &hosts = impl_->state.hosts;
     if (slot >= hosts.size() || !hosts[slot].occupied)
@@ -665,6 +708,7 @@ std::optional<ControlFrame> PreparedControl::snapshot() const {
         for (std::size_t p = 0; p < x.catalog.size(); ++p)
             result.document.baseValues.push_back({x.catalog[p].address, s.parameters[p].base});
         for (std::size_t scene = 0; scene < x.scenes.size(); ++scene) {
+            if (scene == x.hidden) continue; // Not a Scene of the document.
             auto &values = result.document.scenes[scene].values;
             values.clear();
             for (std::size_t p = 0; p < x.catalog.size(); ++p) {
@@ -755,8 +799,9 @@ std::vector<Diagnostic> PreparedControl::prepareTransition(const PreparedControl
                 continue;
             if (x.sourceIds[n.source] != old.sourceIds[ob.source] || n.policy != ob.policy ||
                 n.leaf.minimum != ob.leaf.minimum || n.leaf.maximum != ob.leaf.maximum ||
-                n.leaf.exponent != ob.leaf.exponent) {
-                if (x.mode == RigLoadMode::sameRigEdit)
+                n.leaf.exponent != ob.leaf.exponent || n.map != ob.map) {
+                // A Control Map edit may change its bindings (they start afresh).
+                if (x.mode == RigLoadMode::sameRigEdit && !n.map && !ob.map)
                     fail("same-Rig binding semantics changed: " + n.id);
             } else
                 x.bindingMigration[b] = o;
@@ -764,7 +809,7 @@ std::vector<Diagnostic> PreparedControl::prepareTransition(const PreparedControl
     }
     if (x.mode == RigLoadMode::sameRigEdit)
         for (std::size_t b = 0; b < x.bindings.size(); ++b)
-            if (x.bindingMigration[b] == none &&
+            if (x.bindingMigration[b] == none && !x.bindings[b].map &&
                 x.parameterMigration[x.bindings[b].leaf.parameter] != none)
                 fail("same-Rig edit adds or changes a compatible target's owner: " +
                      x.bindings[b].id);
@@ -786,12 +831,12 @@ std::vector<Diagnostic> PreparedControl::prepareTransition(const PreparedControl
     }
     if (x.mode == RigLoadMode::sameRigEdit) {
         for (const auto &scene : old.scenes)
-            if (Impl::named(x.scenes, scene.id) == none)
+            if (!scene.id.empty() && Impl::named(x.scenes, scene.id) == none) // "": the hidden one.
                 fail("same-Rig edit removes a potentially active Scene: " + scene.id);
         for (std::size_t o = 0; o < old.bindings.size(); ++o) {
             const auto &b = old.bindings[o];
             auto p = x.parameter(old.catalog[b.leaf.parameter].address);
-            if (p != none && x.parameterMigration[p] != none &&
+            if (!b.map && p != none && x.parameterMigration[p] != none &&
                 std::find(x.bindingMigration.begin(), x.bindingMigration.end(), o) ==
                     x.bindingMigration.end())
                 fail("same-Rig edit changes a compatible target's binding: " + b.id);
@@ -852,6 +897,7 @@ void PreparedControl::activate(std::uint64_t generation, const PreparedControl *
                                 s.sceneValues[x.sceneMigration[scene] * old->catalog.size() +
                                               x.parameterMigration[p]];
             x.state.scene = s.scene == none ? none : Impl::named(x.scenes, old->scenes[s.scene].id);
+            if (x.state.scene == none) x.state.scene = x.hidden;
             for (std::size_t b = 0; b < x.bindings.size(); ++b)
                 if (x.bindingMigration[b] != none)
                     x.state.bindings[b] = s.bindings[x.bindingMigration[b]];
@@ -868,6 +914,21 @@ void PreparedControl::activate(std::uint64_t generation, const PreparedControl *
             for (std::size_t p = 0; p < x.catalog.size(); ++p)
                 if (x.parameterMigration[p] == none)
                     x.target(p, x.configured(p), x.configuredSource(p));
+            // A parameter a removed Control Map binding owned goes back to its
+            // stored value; a new Control Map binding of the Scene engages.
+            for (std::size_t o = 0; o < old->bindings.size(); ++o) {
+                if (!old->bindings[o].map || !s.bindings[o].owns) continue;
+                const auto p = x.parameter(old->catalog[old->bindings[o].leaf.parameter].address);
+                if (p == none || x.parameterMigration[p] == none) continue;
+                bool kept = false;
+                for (std::size_t b = 0; b < x.bindings.size(); ++b)
+                    kept |= x.bindingMigration[b] == o;
+                if (!kept && x.host(p) == none) x.target(p, x.configured(p), x.configuredSource(p));
+            }
+            if (x.state.scene != none)
+                for (auto b : x.scenes[x.state.scene].bindings)
+                    if (x.bindingMigration[b] == none && x.bindings[b].map)
+                        x.engage(b, false);
             x.state.revision = s.revision == std::numeric_limits<std::uint64_t>::max()
                                    ? s.revision
                                    : s.revision + 1;
@@ -1163,6 +1224,47 @@ ControlCompileResult compileControl(const RigPreset &input,
         }
         x->scenes.push_back(std::move(compiled));
     }
+    // The Control Map: each binding goes into every Scene, or into the hidden
+    // one when there are none, so it is in force whatever the Scene.
+    if (!doc.bindings.empty() && x->scenes.empty()) {
+        x->hidden = 0;
+        x->scenes.push_back({std::string{}, {}});
+    }
+    for (std::size_t bi = 0; bi < doc.bindings.size(); ++bi) {
+        const auto &b = doc.bindings[bi];
+        string(b.id);
+        string(b.sourceId);
+        if (!b.macroId.empty())
+            fail("a Control Map binding targets one parameter");
+        for (std::size_t j = 0; j < bi; ++j)
+            if (doc.bindings[j].id == b.id)
+                fail("duplicate Control Map binding ID");
+        if (static_cast<unsigned>(b.takeover) > static_cast<unsigned>(TakeoverPolicy::hold))
+            fail("invalid takeover policy");
+        auto s = x->source(b.sourceId);
+        if (s == none) {
+            s = x->sourceIds.size();
+            x->sourceIds.push_back(b.sourceId);
+        }
+        const auto l = leaf(b.target);
+        if (l.parameter == none)
+            continue;
+        for (std::size_t i = 0; i < x->scenes.size(); ++i) {
+            auto &scene = x->scenes[i];
+            if (++expanded > limits.maxBindings)
+                break;
+            for (auto existing : scene.bindings) {
+                if (x->bindings[existing].leaf.parameter == l.parameter)
+                    fail("conflicting expanded continuous owners");
+                if (x->bindings[existing].id == b.id)
+                    fail("duplicate binding ID in Scene");
+            }
+            scene.bindings.push_back(x->bindings.size());
+            x->bindings.push_back({b.id, i, s, l, b.takeover, true});
+        }
+    }
+    for (const auto &id : x->sourceIds)
+        x->sourceKeys.push_back(midiCcKey(id));
     if (expanded > limits.maxBindings || x->sourceIds.size() > limits.maxSources)
         fail("expanded bindings or source capacity exceeded");
     if (!doc.defaultScene.empty() &&
@@ -1257,13 +1359,13 @@ ControlCompileResult compileControl(const RigPreset &input,
     if (!result.diagnostics.empty())
         return result;
     x->selectScene(doc.defaultScene.empty()
-                       ? none
+                       ? x->hidden
                        : PreparedControl::Impl::named(x->scenes, doc.defaultScene));
     if (restore) {
         const auto &f = *restore;
         const auto &saved = f.state;
         auto selected =
-            saved.sceneId.empty() ? none : PreparedControl::Impl::named(x->scenes, saved.sceneId);
+            saved.sceneId.empty() ? x->hidden : PreparedControl::Impl::named(x->scenes, saved.sceneId);
         if ((!saved.sceneId.empty() && selected == none) ||
             // A state saved before a module gained a parameter has fewer
             // entries; those parameters keep the document's value. Unknown

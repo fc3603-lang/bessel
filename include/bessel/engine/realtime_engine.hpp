@@ -168,8 +168,12 @@ class RealtimeEngine {
     // Host values apply after graph commit/migration, before effective events.
     // Zero, invalid and stopped blocks consume no values; rejected/excess values
     // count as invalidEvents, while an unbound slot is a non-error no-op.
+    // Physical (MIDI CC) positions apply next, in order, at the block start:
+    // at most maxHostEvents of them; one no source has is a no-op, and an
+    // invalid or excess one counts as an invalid event.
     void process(AudioBlockView, std::span<const ParameterEvent> = {}, const ProcessContext & = {},
-                 std::span<const HostValueEvent> = {}) noexcept;
+                 std::span<const HostValueEvent> = {},
+                 std::span<const PhysicalEvent> physical = {}) noexcept;
     // ONLY the same audio thread as process may read this POD snapshot. Never
     // call from non-RT control code: use readApplied/readDawState there instead.
     // Metadata remains readable after requestStop until finishShutdown, which

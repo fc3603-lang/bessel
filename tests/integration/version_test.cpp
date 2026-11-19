@@ -71,7 +71,7 @@ BESSEL_TEST(version_schema_one_compressor_keeps_its_sound, "version") {
     CHECK(!current.migrated);
     CHECK(current.value->controls.baseValues.size() == 1);
 
-    auto old = decodePreset(asSchema(*encoded.value, 1));
+    auto old = decodePreset(*encodePresetAsSchema(p, 1).value);
     CHECK(old);
     CHECK(old.migrated);
     const auto &m = *old.value;
@@ -88,7 +88,7 @@ BESSEL_TEST(version_schema_one_compressor_keeps_its_sound, "version") {
     CHECK(encodePreset(m)); // Saves as the current schema.
 
     // Written by the schema-2 build: its Compressor already had the new definitions.
-    auto two = decodePreset(asSchema(*encoded.value, 2));
+    auto two = decodePreset(*encodePresetAsSchema(p, 2).value);
     CHECK(two && two.migrated && two.value->controls.baseValues.size() == 1);
     CHECK(two.value->controls.hostSlots[0].normalizedValue == .5f);
     CHECK(!decodePreset(asSchema(*encoded.value, 0)));
@@ -116,7 +116,7 @@ BESSEL_TEST(version_schema_one_slots_follow_renames_and_splits, "version") {
     // Written by schema 1 (through both steps) or by the schema-2 build (step 2 -> 3 only):
     // those parameters changed in step 2 -> 3 either way.
     for (const std::uint32_t schema : {1u, 2u}) {
-    auto old = decodePreset(asSchema(*encoded.value, schema));
+    auto old = decodePreset(*encodePresetAsSchema(p, schema).value);
     CHECK(old && old.migrated);
     const auto &m = old.value->controls;
     // distortion 0-10 -> drive 0-10: same place, new name, still driving it.
@@ -166,9 +166,8 @@ BESSEL_TEST(version_schema_one_scene_bindings_restore, "version") {
         d.applied.state.sources.push_back({"pedal", 0, false});
         auto encoded = encodeDawState(d);
         CHECK(encoded);
-        // The committed preset's schema follows the DAW state's own (4 bytes in).
-        for (const std::uint32_t schema : {1u, 2u}) {
-            auto old = decodeDawState(asSchema(*encoded.value, schema, 78));
+                for (const std::uint32_t schema : {1u, 2u}) {
+            auto old = decodeDawState(*encodeDawStateAsSchema(d, schema).value);
             CHECK(old && old.migrated);
             auto restored = compileControl(old.value->committed, makeBuiltinCatalog(old.value->committed), {},
                                            RigLoadMode::restoreDaw, old.value->applied);

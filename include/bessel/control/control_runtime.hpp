@@ -33,6 +33,9 @@ class PreparedControl {
     // Audio-owned, bounded value update; preserves command sequence and receipts.
     // An unoccupied slot is a no-op; a stale occupied identity keeps its value.
     [[nodiscard]] HostValueOutcome applyHostValue(HostValueEvent) noexcept;
+    // Audio-owned: a physical source's new position (0..1), for every source
+    // with this MIDI CC key. False when no source has it or it is invalid.
+    [[nodiscard]] bool applyPhysical(PhysicalEvent) noexcept;
     // Audio owner only. Occupied invalid slots retain their remembered value.
     [[nodiscard]] std::optional<float> audioHostValue(std::uint32_t slot) const noexcept;
     [[nodiscard]] bool validateCommand(const ControlCommand &) const noexcept;

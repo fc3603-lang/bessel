@@ -205,6 +205,7 @@ const std::vector<TypeChange> &step(std::uint32_t from) {
          },
          {{"fuzz", "drive"}}}};
     static const std::vector<TypeChange> none;
+    // 3 -> 4 adds the Control Map (ControlDocument::bindings), read as empty: no value changes.
     return from == 1 ? one : from == 2 ? two : none;
 }
 

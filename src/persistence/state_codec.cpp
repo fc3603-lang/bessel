@@ -163,7 +163,8 @@ FIELDS(ControlBinding, x.id, x.sourceId, x.target, x.macroId, x.takeover)
 FIELDS(SceneDefinition, x.id, x.values, x.bindings)
 FIELDS(HostSlot, x.slot, x.address, x.normalizedValue, x.occupied, x.targetValid)
 FIELDS(StompDefinition, x.id, x.onValues, x.momentary)
-FIELDS(ControlDocument, x.baseValues, x.scenes, x.defaultScene, x.macros, x.hostSlots, x.stomps)
+FIELDS(ControlDocument, x.baseValues, x.scenes, x.defaultScene, x.macros, x.hostSlots, x.stomps,
+       x.bindings) // Reader: bindings only from schema 4 (Reader::get below).
 FIELDS(ModuleIdentity, x.instanceId, x.typeId, x.algorithmVersion, x.parameterSchemaVersion,
        x.qualityProfile)
 FIELDS(AssetReference, x.nodeId, x.path, x.sha256)
@@ -248,6 +249,17 @@ struct Writer {
     void put(const T &v) {
         fields(*this, v);
     }
+    // Laid out as the preset schema being written has it (see Reader::get).
+    std::uint32_t schema{currentPresetSchema};
+    void put(const RigPreset &v) {
+        put(v.schemaVersion);
+        schema = v.schemaVersion;
+        (*this)(v.graph, v.modules, v.controls, v.assets);
+    }
+    void put(const ControlDocument &v) {
+        (*this)(v.baseValues, v.scenes, v.defaultScene, v.macros, v.hostSlots, v.stomps);
+        if (schema >= 4) put(v.bindings);
+    }
 };
 struct Reader {
     std::string_view bytes;
@@ -323,6 +335,18 @@ struct Reader {
     void get(T &v) {
         fields(*this, v);
     }
+    // The schema of the preset being read: a ControlDocument after it (its
+    // own, or a DAW state's applied document) has the fields of that schema.
+    std::uint32_t schema{currentPresetSchema};
+    void get(RigPreset &v) {
+        get(v.schemaVersion);
+        schema = v.schemaVersion;
+        (*this)(v.graph, v.modules, v.controls, v.assets);
+    }
+    void get(ControlDocument &v) {
+        (*this)(v.baseValues, v.scenes, v.defaultScene, v.macros, v.hostSlots, v.stomps);
+        if (schema >= 4) get(v.bindings);
+    }
 };
 const std::set<std::string> builtin = {
     "utility.input",          "utility.output", "utility.gain",
@@ -394,6 +418,12 @@ void control(const ControlDocument &c) {
             else
                 require(macros.contains(b.macroId), "missing macro");
         }
+    // The Control Map: direct targets only.
+    for (auto &b : c.bindings) {
+        binding(b);
+        require(b.macroId.empty(), "a Control Map binding targets one parameter");
+        target(b.target);
+    }
 }
 void semantic(RigPreset &p) {
     require(p.schemaVersion == currentPresetSchema,
@@ -493,6 +523,40 @@ template <class T> CodecResult<std::string> encode(const T &input, char kind) {
         return failure<std::string>(e);
     }
 }
+// Bytes as a writer of an older schema laid them out (tests only).
+template <class T> CodecResult<std::string> encodeAs(T input, char kind, std::uint32_t schema) {
+    try {
+        require(schema >= 1 && schema <= currentPresetSchema, "unknown preset schema");
+        if (schema < 4) {
+            const auto clear = [](ControlDocument &c) {
+                require(c.bindings.empty(), "a Control Map needs schema 4");
+            };
+            if constexpr (std::is_same_v<T, RigPreset>) clear(input.controls);
+            else {
+                clear(input.committed.controls);
+                clear(input.applied.document);
+                if (input.recoveryDraft) clear(input.recoveryDraft->controls);
+            }
+        }
+        T p = input;
+        semantic(p);
+        if constexpr (std::is_same_v<T, RigPreset>) p.schemaVersion = schema;
+        else {
+            p.committed.schemaVersion = schema;
+            if (p.recoveryDraft) p.recoveryDraft->schemaVersion = schema;
+        }
+        Writer w;
+        w(p);
+        std::string out = "BESSELST";
+        out += kind;
+        out += '\1';
+        out += sha256(w.bytes);
+        out += w.bytes;
+        return {std::move(out), {}};
+    } catch (const std::exception &e) {
+        return failure<std::string>(e);
+    }
+}
 template <class T> CodecResult<T> decode(std::string_view bytes, char kind) {
     try {
         require(bytes.size() <= maxStateBytes && bytes.size() >= 74, "invalid state size");
@@ -535,6 +599,12 @@ std::string sha256(std::string_view v) {
 CodecResult<std::string> encodePreset(const RigPreset &p) { return encode(p, 'P'); }
 CodecResult<RigPreset> decodePreset(std::string_view s) { return decode<RigPreset>(s, 'P'); }
 CodecResult<std::string> encodeDawState(const DawState &d) { return encode(d, 'D'); }
+CodecResult<std::string> encodePresetAsSchema(const RigPreset &p, std::uint32_t schema) {
+    return encodeAs(p, 'P', schema);
+}
+CodecResult<std::string> encodeDawStateAsSchema(const DawState &d, std::uint32_t schema) {
+    return encodeAs(d, 'D', schema);
+}
 CodecResult<DawState> decodeDawState(std::string_view s) { return decode<DawState>(s, 'D'); }
 CodecResult<RigPreset> validatePreset(const RigPreset &p) {
     try {

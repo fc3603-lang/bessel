@@ -20,6 +20,11 @@ CodecResult<std::string> encodePreset(const RigPreset &);
 CodecResult<RigPreset> decodePreset(std::string_view);
 CodecResult<std::string> encodeDawState(const DawState &);
 CodecResult<DawState> decodeDawState(std::string_view);
+// Tests only: the bytes a writer of an older preset schema (1 to current)
+// would have laid out for these values, unconverted. Decoding them converts
+// the values as for a real old file. Schemas before 4 have no Control Map.
+CodecResult<std::string> encodePresetAsSchema(const RigPreset &, std::uint32_t schema);
+CodecResult<std::string> encodeDawStateAsSchema(const DawState &, std::uint32_t schema);
 CodecResult<RigPreset> validatePreset(const RigPreset &); // canonicalized copy, never mutates input
 RigPreset makePresetForSave(const RigPreset &appliedPreset, const ControlFrame &);
 RigPreset captureCurrentSound(const RigPreset &, const ControlFrame &);

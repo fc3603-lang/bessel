@@ -52,6 +52,12 @@ struct HostValueEvent {
     std::uint32_t slot{};
     float normalizedValue{};
 };
+// A physical control source moving, from the audio thread: key is the
+// source's midiCcKey (control_document.hpp), position 0..1 (a CC value / 127).
+struct PhysicalEvent {
+    std::uint32_t key{};
+    float position{};
+};
 
 struct EngineStats {
     std::uint64_t processedFrames{};

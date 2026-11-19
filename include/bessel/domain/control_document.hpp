@@ -5,6 +5,7 @@
 #include <cstdint>
 #include <optional>
 #include <string>
+#include <string_view>
 #include <vector>
 
 namespace bessel {
@@ -60,8 +61,21 @@ struct ControlDocument {
     std::vector<MacroDefinition> macros;
     std::vector<HostSlot> hostSlots;
     std::vector<StompDefinition> stomps;
+    // The Control Map: bindings in force whatever the Scene, and with Scenes
+    // off (schema 4). Each targets one parameter directly (no macro), and a
+    // parameter a Scene's own binding owns cannot be in it too.
+    std::vector<ControlBinding> bindings;
     friend bool operator==(const ControlDocument &, const ControlDocument &) = default;
 };
+// Physical source IDs of MIDI Control Change messages in a Control Map:
+// "midi:*:<channel 1-16>:cc:<controller 0-127>" ("*": any input port; a port
+// name may take its place later). midiCcKey gives the number the audio thread
+// uses for one (channel and controller), or 0 when the ID is not one.
+std::string midiCcSourceId(std::uint32_t channel, std::uint32_t controller);
+std::uint32_t midiCcKey(std::string_view sourceId) noexcept;
+constexpr std::uint32_t midiCcKey(std::uint32_t channel, std::uint32_t controller) noexcept {
+    return channel >= 1 && channel <= 16 && controller <= 127 ? (channel - 1) * 128 + controller + 1 : 0;
+}
 struct ModuleIdentity {
     std::string instanceId, typeId;
     std::uint32_t algorithmVersion{1}, parameterSchemaVersion{1};
@@ -75,8 +89,9 @@ struct AssetReference {
 // Saved presets and DAW states carry the preset schema they were written with. Decoding an
 // older one converts its parameter values (src/persistence/parameter_migration.cpp); every
 // other part of the code sees only the current schema. Bump this and add a migration step when
-// a module's parameter meaning, range or default changes.
-inline constexpr std::uint32_t currentPresetSchema = 3;
+// a module's parameter meaning, range or default changes. Schema 4 adds
+// ControlDocument::bindings (the Control Map); older states have none.
+inline constexpr std::uint32_t currentPresetSchema = 4;
 struct RigPreset {
     std::uint32_t schemaVersion{currentPresetSchema};
     RigDocument graph;
