@@ -3,6 +3,7 @@
 
 #include <algorithm>
 #include <set>
+#include <span>
 
 namespace bessel {
 namespace {
@@ -683,15 +684,28 @@ CodecResult<RigPreset> replaceKeepingCables(const RigPreset &p, std::string_view
     auto out = normalizeLayout(p);
     replacement.layoutSlot = find(out.graph, id)->layoutSlot;
     const std::string old(id); // id may name the replacement too.
-    // A shunt taking a module with several outputs keeps the cables of its first (where its
-    // bypass passes the input: a crossover's Low), so the rig is heard at the same level; the
-    // others' cables go, with the shunts of their runs that then lead nowhere.
+    // A shunt taking a module with several ports carries what its bypass passes, so the rig
+    // keeps its level: the cables of its first cabled output (a crossover's Low, else High),
+    // and of its first cabled input (a multiplexer's A, else the next) or, for a mixer, all
+    // its inputs. The others' cables go, with the shunt runs that then lead nowhere.
     if (toShunt && portsOf(node->typeId) == Ports::multi) {
-        const auto first = std::string(effectPorts(node->typeId).outputs.front());
+        const auto firstCabled = [&](std::span<const std::string_view> ports, bool output) -> std::string {
+            for (const auto port : ports)
+                for (const auto &c : out.graph.connections)
+                    if (output ? c.sourceId == old && c.sourcePort == port : c.destinationId == old && c.destinationPort == port)
+                        return std::string(port);
+            return {};
+        };
+        const auto ports = effectPorts(node->typeId);
+        const auto keepOut = firstCabled(ports.outputs, true);
+        const auto keepIn = sumsInputsWhenRemoved(node->typeId) ? std::string{} : firstCabled(ports.inputs, false);
+        std::erase_if(out.graph.connections, [&](const Connection &c) {
+            return !keepIn.empty() && c.destinationId == old && c.destinationPort != keepIn;
+        });
         std::vector<std::string> ends;
         for (const auto &c : out.graph.connections)
-            if (c.sourceId == old && c.sourcePort != first) ends.push_back(c.destinationId);
-        std::erase_if(out.graph.connections, [&](const Connection &c) { return c.sourceId == old && c.sourcePort != first; });
+            if (c.sourceId == old && c.sourcePort != keepOut) ends.push_back(c.destinationId);
+        std::erase_if(out.graph.connections, [&](const Connection &c) { return c.sourceId == old && c.sourcePort != keepOut; });
         for (std::size_t i = 0; i < ends.size(); ++i) {
             const auto *n = find(out.graph, ends[i]);
             if (!n || !isShunt(*n) || !audioSources(out.graph, ends[i]).empty()) continue;

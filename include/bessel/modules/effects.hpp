@@ -42,6 +42,9 @@ struct EffectPorts {
 };
 [[nodiscard]] EffectPorts effectPorts(std::string_view typeId);
 [[nodiscard]] bool hasPlainPorts(std::string_view typeId); // Exactly "in" -> "out".
+// Removing a module with several ports leaves a shunt carrying what its bypass passes: a
+// mixer's inputs all (summed), any other's first cabled input and first cabled output.
+[[nodiscard]] bool sumsInputsWhenRemoved(std::string_view typeId);
 
 // Parameter definitions of a built-in effect type (and of the input endpoint,
 // "utility.input") in display order; empty for any other type. The single

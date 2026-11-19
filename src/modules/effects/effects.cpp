@@ -38,6 +38,14 @@ struct Ramp {
         else { current += step * static_cast<float>(frames); remaining -= frames; }
     }
     bool moving() const noexcept { return remaining != 0; }
+    // From where it is now to value over frames, even toward the same target (so ramps
+    // started together end together).
+    void restart(float value, std::uint32_t frames) noexcept {
+        target = value;
+        if (!frames) { current = value; remaining = 0; return; }
+        step = (value - current) / static_cast<float>(frames);
+        remaining = frames;
+    }
 };
 
 // Shared bypass handling: the effect always renders (so its history stays
@@ -2549,6 +2557,7 @@ class Mixer final : public Processor {
                 float mixed = 0, plain = 0;
                 for (std::size_t i = 0; i < 4 && i < inputs.size(); ++i) {
                     const float x = c < inputs[i].channels.size() ? inputs[i].channels[c][f] : 0.f;
+                    heard_ = heard_ || x != 0;
                     plain += x;
                     float side = 1;
                     if (channels_ == 2) side = c == 0 ? std::min(1.f, 1 - balance[i]) : std::min(1.f, 1 + balance[i]);
@@ -2562,6 +2571,7 @@ class Mixer final : public Processor {
         for (auto *r : {&gain_[0], &gain_[1], &gain_[2], &gain_[3], &balance_[0], &balance_[1], &balance_[2], &balance_[3],
                         &used_[0], &used_[1], &used_[2], &used_[3], &level_, &wet_})
             r->snap(r->target);
+        heard_ = false;
     }
     bool setParameter(std::string_view id, float value) noexcept override { return setParameterSmooth(id, value, 0); }
     bool setParameterSmooth(std::string_view id, float value, std::uint32_t frames) noexcept override {
@@ -2571,19 +2581,20 @@ class Mixer final : public Processor {
             wet_.set(value != 0 ? 0.f : 1.f, bypassFrames);
         } else if (id == "inputs") {
             if (value < 1 || value > 4 || std::trunc(value) != value) return false;
-            for (std::size_t i = 0; i < 4; ++i) used_[i].set(i < static_cast<std::size_t>(value) ? 1.f : 0.f, bypassFrames);
+            for (std::size_t i = 0; i < 4; ++i) used_[i].set(i < static_cast<std::size_t>(value) ? 1.f : 0.f, heard_ ? bypassFrames : 0);
         } else if (id == "level") {
             if (!inside(value, -60, 12)) return false;
-            level_.set(dbToGain(value), frames);
+            level_.set(dbToGain(value), heard_ ? frames : 0);
         } else if (id.size() > 2 && id[0] >= 'a' && id[0] <= 'd' && id[1] == '_') {
             const auto i = static_cast<std::size_t>(id[0] - 'a');
             const auto name = id.substr(2);
+            // Before any sound (a rig loading), at once; after, smoothed.
             if (name == "level") {
                 if (!inside(value, mixerMuteDb, 12)) return false;
-                gain_[i].set(value <= mixerMuteDb ? 0.f : dbToGain(value), frames);
+                gain_[i].set(value <= mixerMuteDb ? 0.f : dbToGain(value), heard_ ? frames : 0);
             } else if (name == "pan") {
                 if (!inside(value, -100, 100)) return false;
-                balance_[i].set(value / 100, frames);
+                balance_[i].set(value / 100, heard_ ? frames : 0);
             } else return false;
         } else return false;
         return true;
@@ -2593,6 +2604,7 @@ class Mixer final : public Processor {
     std::size_t channels_;
     std::array<Ramp, 4> gain_, balance_, used_;
     Ramp level_, wet_;
+    bool heard_{};
 };
 
 // ---------------------------------------------------------------- routing.multiplexer (21)
@@ -2642,7 +2654,9 @@ class Multiplexer final : public Processor {
             // Once heard, the switch fades over the set time whatever smoothing it arrives with;
             // before (loading), at once.
             const auto frames = heard_ ? static_cast<std::uint32_t>(fadeMs_ * 0.001 * rate_) : 0u;
-            for (std::size_t i = 0; i < 4; ++i) weight_[i].set(i == static_cast<std::size_t>(value) ? 1.f : 0.f, frames);
+            // Every weight from where it is, over the same time: they keep summing to one, also
+            // when the selection changes again during a fade.
+            for (std::size_t i = 0; i < 4; ++i) weight_[i].restart(i == static_cast<std::size_t>(value) ? 1.f : 0.f, frames);
         } else if (id == "fade") {
             if (!inside(value, 0, 100)) return false;
             fadeMs_ = value;
@@ -3271,6 +3285,7 @@ EffectPorts effectPorts(std::string_view typeId) {
     if (typeId == "routing.mixer" || typeId == "routing.multiplexer") return {four, out};
     return {in, out};
 }
+bool sumsInputsWhenRemoved(std::string_view typeId) { return typeId == "routing.mixer"; }
 bool hasPlainPorts(std::string_view typeId) {
     const auto ports = effectPorts(typeId);
     return ports.inputs.size() == 1 && ports.outputs.size() == 1;
@@ -3314,7 +3329,8 @@ std::vector<ParameterDefinition> effectParameters(std::string_view typeId) {
         return d;
     }
     if (typeId == "routing.multiplexer") // Multiplexer (21): A-D, crossfaded.
-        return {{"select", "segment", 0, 3, 0, 1, 0, true}, {"fade", "ms", 0, 100, 10, 1, 0, false}, bypass};
+        // fade first: a Scene recalling both sends them in this order, and the switch takes the new time.
+        return {{"fade", "ms", 0, 100, 10, 1, 0, false}, {"select", "segment", 0, 3, 0, 1, 0, true}, bypass};
     if (typeId == "analysis.rta") // RTA (28): the display's settings; the audio passes unchanged.
         return {{"channel", "choice", 0, 2, 2, 1, 0, true},   {"axis", "choice", 0, 1, 0, 1, 0, true},
                 {"floor", "dB", -120, -48, -96, 1, 0, false}, {"average", "ms", 0, 2000, 250, 1, 0, false},

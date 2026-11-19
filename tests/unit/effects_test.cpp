@@ -2745,6 +2745,25 @@ BESSEL_TEST(multiplexer_selects_and_crossfades, "effects") {
         baseline = std::max({baseline, std::abs(cosine[n] - cosine[n - 1]), std::abs(b[n] - b[n - 1])});
     }
     CHECK(step < baseline * 1.5f);
+    // The selection changed again during a fade: the weights still sum to one (DC on all
+    // inputs comes out at its level throughout).
+    {
+        Router dc("routing.multiplexer");
+        const std::vector<float> one(4800, 1.f);
+        dc.run({mono(one), mono(one), mono(one), mono(one)}, {{"fade", 50}});
+        const auto first = dc.run({mono(std::vector<float>(1200, 1.f)), mono(std::vector<float>(1200, 1.f)),
+                                   mono(std::vector<float>(1200, 1.f)), mono(std::vector<float>(1200, 1.f))}, {{"select", 1}});
+        const auto second = dc.run({mono(one), mono(one), mono(one), mono(one)}, {{"select", 2}});
+        for (const auto *y : {&first[0], &second[0]})
+            for (const float v : *y) CHECK(std::abs(v - 1) < 1e-4f);
+    }
+    // On loading (nothing heard yet) a mixer takes its input count and levels at once.
+    {
+        Router fresh("routing.mixer");
+        const std::vector<float> one(256, 1.f);
+        const auto y = fresh.run({mono(one), mono(one), mono(one), mono(one)}, {{"inputs", 1}, {"a_level", -6.0206f}}, 64);
+        CHECK(std::abs(y[0][0] - .5f) < 1e-4f);
+    }
     Router by("routing.multiplexer");
     y = by.run({mono(a), mono(b)}, {{"select", 1}, {"bypass", 1}});
     for (std::size_t n = 4800; n < a.size(); ++n) CHECK(y[0][n] == a[n]);

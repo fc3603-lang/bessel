@@ -747,7 +747,7 @@ BESSEL_TEST(graph_edit_extra_interfaces_use_their_rows, "graph_edit") {
 // crossover's two outputs each take their own cable: low into a (x2), high into c (x1); both
 // reach the output, where they are summed. The same output twice is refused, another port is
 // not; a port the module does not have is refused; removing one port's cable leaves the
-// other. Removed, the crossover becomes a shunt that carries both cables' signal (the input).
+// other. Removed, the crossover becomes a shunt keeping Low's cable (what its bypass passes).
 // It cannot swap places with a single-path module.
 BESSEL_TEST(graph_edit_cables_to_a_module_with_several_ports, "graph_edit") {
     RigPreset p;
@@ -806,13 +806,12 @@ BESSEL_TEST(graph_edit_cables_to_a_module_with_several_ports, "graph_edit") {
     CHECK(std::abs(peak(render(*removed.value, low)) - .2f) < .01f);
     CHECK(std::abs(peak(render(*removed.value, high)) - .2f) < .01f);
     CHECK(!swapNodes(*r.value, "x", "a"));
-    // Low and High into the same module, then the crossover removed: one cable remains (the
-    // engine refuses the same cable twice), and the level is the input's.
-    auto twice = connectCable(*r.value, "x", "a", -1, "high");
-    CHECK(twice);
-    auto folded = removeKeepingCables(*twice.value, "x");
-    CHECK(folded);
-    CHECK(std::abs(peak(render(*folded.value, high)) - .2f) < .01f);
+    // Only High cabled: removed, the shunt carries the input on High's cable (not silence).
+    auto highOnly = disconnectCable(*r.value, "x", "a", "low");
+    CHECK(highOnly);
+    auto keptHigh = removeKeepingCables(*highOnly.value, "x");
+    CHECK(keptHigh);
+    CHECK(std::abs(peak(render(*keptHigh.value, low)) - .1f) < .005f); // Through c (x1).
     // Low and High may not run through the same empty cells (two signals): direct cables from
     // a crossover in row A to modules four columns on both cross row A's empty cells.
     RigPreset crossing = p;
@@ -831,4 +830,42 @@ BESSEL_TEST(graph_edit_cables_to_a_module_with_several_ports, "graph_edit") {
     // Low alone along that row is fine.
     std::erase_if(crossing.graph.connections, [](const Connection &c) { return c.sourcePort == "high"; });
     CHECK(!gridCableProblem(crossing.graph));
+}
+
+// Removing a multiplexer keeps its first cabled input (its bypass: A), not the sum of all; a
+// mixer's inputs are all kept, and two cables from one source to two of its inputs fold to one
+// (the engine refuses the same cable twice): the rig still loads.
+BESSEL_TEST(graph_edit_removing_multi_input_modules, "graph_edit") {
+    RigPreset p;
+    p.graph = identity();
+    const auto add = [&](std::string id, std::string type, std::int32_t slot, float gain = 1) {
+        auto n = node(std::move(id), "gain"); n.typeId = std::move(type); n.layoutSlot = slot; n.gain = gain;
+        p.graph.nodes.push_back(n);
+    };
+    add("g", "utility.gain", offGridSlot); add("level", "utility.gain", offGridSlot);
+    add("a", "utility.gain", gridSlot(0, 0), 2); add("c", "utility.gain", gridSlot(1, 0));
+    NodeSpec m{"m", "routing.multiplexer", 1};
+    m.layoutSlot = gridSlot(0, 1);
+    p.graph.nodes.push_back(m);
+    p.graph.connections = {wire("i", "g"), wire("g", "a"), wire("g", "c"), {"a", "out", "m", "a", PortKind::audio},
+                           {"c", "out", "m", "b", PortKind::audio}, wire("m", "level"), wire("level", "o")};
+    CHECK(!gridCableProblem(p.graph));
+    std::vector<float> one(64, .1f);
+    const auto last = [](const std::vector<float> &y) { return y.back(); };
+    CHECK(std::abs(last(render(p, one)) - .2f) < 1e-5f); // A selected: a (x2).
+    auto removed = removeKeepingCables(p, "m");
+    CHECK(removed);
+    CHECK(std::abs(last(render(*removed.value, one)) - .2f) < 1e-5f); // Still a alone.
+    auto mixer = p;
+    for (auto &n : mixer.graph.nodes) if (n.instanceId == "m") n.typeId = "routing.mixer";
+    CHECK(std::abs(last(render(mixer, one)) - .3f) < 1e-5f);
+    auto unmixed = removeKeepingCables(mixer, "m");
+    CHECK(unmixed);
+    CHECK(std::abs(last(render(*unmixed.value, one)) - .3f) < 1e-5f); // Its bypass: the sum.
+    auto twice = mixer;
+    for (auto &c : twice.graph.connections) if (c.sourceId == "c" && c.destinationId == "m") c.sourceId = "a";
+    std::erase_if(twice.graph.connections, [](const Connection &c) { return c.sourceId == "g" && c.destinationId == "c"; });
+    auto folded = removeKeepingCables(twice, "m");
+    CHECK(folded);
+    CHECK(std::abs(last(render(*folded.value, one)) - .2f) < 1e-5f); // Loads: one a -> shunt cable.
 }
