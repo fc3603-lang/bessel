@@ -233,6 +233,7 @@ class BesselEditor final : public juce::AudioProcessorEditor, private juce::Time
         struct Row {
             std::string instance, parameter;
             std::unique_ptr<juce::Label> text;
+            std::unique_ptr<juce::ComboBox> takeover; // Immediate, Pickup, Hold.
             std::unique_ptr<juce::TextButton> remove;
         };
         BesselEditor &owner_;

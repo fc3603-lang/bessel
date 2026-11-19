@@ -348,6 +348,163 @@ class GraphicEq final : public Effect {
     Ramp level_;
 };
 
+// filter.wah (41): a resonant band-pass (0 dB at its peak) whose centre is
+// heel x (toe / heel)^(position / 100): a log sweep. Auto-engage, with a
+// short crossfade between dry and wah:
+//   Off: always on.
+//   Heel: on while the position is above the threshold; once it is back at
+//         or below it for `wait` ms, off.
+//   Motion: on when the position moves; `wait` ms without movement, off.
+class Wah final : public Effect {
+  public:
+    Wah(const NodeSpec &node, const ProcessSpec &spec) : Effect(node, spec), rate_(spec.sampleRate) {
+        position_.snap(50); heel_.snap(350); toe_.snap(2200); q_.snap(3);
+        engaged_.snap(1);
+        design();
+    }
+
+  private:
+    static constexpr std::uint32_t chunk = 16;
+    void design() noexcept {
+        const double hz = heel_.current * std::pow(static_cast<double>(toe_.current) / heel_.current,
+                                                   position_.current / 100.0);
+        filter_.bandpass(rate_, std::min(hz, rate_ * 0.45), q_.current);
+    }
+    void render(const float *const *in, float *const *out, std::uint32_t frames) noexcept override {
+        const auto waitFrames = static_cast<std::uint32_t>(waitMs_ * 0.001 * rate_);
+        const auto fade = static_cast<std::uint32_t>(wahFadeMs * 0.001 * rate_);
+        for (std::uint32_t done = 0; done < frames;) {
+            const auto count = std::min(chunk, frames - done);
+            if (position_.moving() || heel_.moving() || toe_.moving() || q_.moving()) {
+                position_.advance(count); heel_.advance(count); toe_.advance(count); q_.advance(count);
+                design();
+            }
+            // Auto-engage, decided once per chunk.
+            bool on = true;
+            if (mode_ == 1) {
+                if (position_.target > threshold_) idle_ = 0;
+                else idle_ = std::min(idle_ + count, waitFrames);
+                on = idle_ < waitFrames;
+            } else if (mode_ == 2) {
+                if (moved_) { idle_ = 0; moved_ = false; }
+                else idle_ = std::min(idle_ + count, waitFrames);
+                on = idle_ < waitFrames;
+            }
+            if (static_cast<float>(on) != engaged_.target) engaged_.set(on ? 1.f : 0.f, std::max(fade, 1u));
+            for (std::uint32_t f = done; f < done + count; ++f) {
+                const float amount = engaged_.next();
+                for (std::size_t c = 0; c < channels_; ++c) {
+                    const float x = in[c][f], y = filter_.tick(x, c);
+                    out[c][f] = x + (y - x) * amount;
+                }
+            }
+            done += count;
+        }
+    }
+    bool set(std::string_view id, float value, std::uint32_t frames) noexcept override {
+        if (id == "position") {
+            if (!inside(value, 0, 100)) return false;
+            if (value != position_.target) moved_ = true;
+            position_.set(value, frames);
+        } else if (id == "heel") { if (!inside(value, 100, 4000)) return false; heel_.set(value, frames); }
+        else if (id == "toe") { if (!inside(value, 100, 4000)) return false; toe_.set(value, frames); }
+        else if (id == "q") { if (!inside(value, .5f, 12)) return false; q_.set(value, frames); }
+        else if (id == "auto") {
+            if (!inside(value, 0, 2) || std::trunc(value) != value) return false;
+            const int mode = static_cast<int>(value);
+            if (mode != mode_) { idle_ = mode == 2 ? static_cast<std::uint32_t>(-1) / 2 : 0; moved_ = false; }
+            mode_ = mode;
+            return true;
+        } else if (id == "threshold") { if (!inside(value, 1, 20)) return false; threshold_ = value; return true; }
+        else if (id == "wait") { if (!inside(value, 50, 2000)) return false; waitMs_ = value; return true; }
+        else return false;
+        if (!frames) design();
+        return true;
+    }
+    void clear() noexcept override {
+        position_.snap(position_.target); heel_.snap(heel_.target); toe_.snap(toe_.target); q_.snap(q_.target);
+        filter_.clear();
+        // Motion mode starts off (nothing has moved yet); the others on.
+        idle_ = mode_ == 2 ? static_cast<std::uint32_t>(-1) / 2 : 0;
+        moved_ = false;
+        engaged_.snap(mode_ == 2 ? 0.f : 1.f);
+        design();
+    }
+    double rate_;
+    Ramp position_, heel_, toe_, q_, engaged_;
+    Biquad filter_;
+    int mode_{0};
+    float threshold_{5}, waitMs_{300};
+    std::uint32_t idle_{};
+    bool moved_{};
+};
+
+// filter.formant (13): three parallel resonances (band-passes, 0 dB peaks, Q =
+// centre / bandwidth) weighted by their levels, at formants interpolated from
+// vowel A to vowel B by the position (frequencies on a log scale, levels in
+// dB and bandwidths linearly), mixed with the dry signal.
+class Formant final : public Effect {
+  public:
+    Formant(const NodeSpec &node, const ProcessSpec &spec) : Effect(node, spec), rate_(spec.sampleRate) {
+        position_.snap(0); mix_.snap(.75f);
+        design();
+    }
+
+  private:
+    static constexpr std::uint32_t chunk = 16;
+    void design() noexcept {
+        const auto &a = formantVowels[static_cast<std::size_t>(vowelA_)];
+        const auto &b = formantVowels[static_cast<std::size_t>(vowelB_)];
+        const double t = position_.current / 100.0;
+        for (std::size_t k = 0; k < 3; ++k) {
+            const double hz = a.hz[k] * std::pow(b.hz[k] / a.hz[k], t);
+            const double width = a.width[k] + (b.width[k] - a.width[k]) * t;
+            const double db = a.db[k] + (b.db[k] - a.db[k]) * t;
+            bands_[k].bandpass(rate_, std::min(hz, rate_ * 0.45), hz / width);
+            levels_[k] = static_cast<float>(std::pow(10.0, db / 20.0));
+        }
+    }
+    void render(const float *const *in, float *const *out, std::uint32_t frames) noexcept override {
+        for (std::uint32_t done = 0; done < frames;) {
+            const auto count = std::min(chunk, frames - done);
+            if (position_.moving()) { position_.advance(count); design(); }
+            for (std::uint32_t f = done; f < done + count; ++f) {
+                const float mix = mix_.next();
+                for (std::size_t c = 0; c < channels_; ++c) {
+                    const float x = in[c][f];
+                    float wet = 0;
+                    for (std::size_t k = 0; k < 3; ++k) wet += bands_[k].tick(x, c) * levels_[k];
+                    out[c][f] = x + (wet - x) * mix;
+                }
+            }
+            done += count;
+        }
+    }
+    bool set(std::string_view id, float value, std::uint32_t frames) noexcept override {
+        const auto vowel = [&](int &target) {
+            if (!inside(value, 0, 4) || std::trunc(value) != value) return false;
+            target = static_cast<int>(value);
+            design();
+            return true;
+        };
+        if (id == "vowel_a") return vowel(vowelA_);
+        if (id == "vowel_b") return vowel(vowelB_);
+        if (id == "position") { if (!inside(value, 0, 100)) return false; position_.set(value, frames); if (!frames) design(); return true; }
+        if (id == "mix") { if (!inside(value, 0, 100)) return false; mix_.set(value / 100, frames); return true; }
+        return false;
+    }
+    void clear() noexcept override {
+        position_.snap(position_.target); mix_.snap(mix_.target);
+        for (auto &band : bands_) band.clear();
+        design();
+    }
+    double rate_;
+    int vowelA_{0}, vowelB_{2};
+    Ramp position_, mix_;
+    std::array<Biquad, 3> bands_;
+    std::array<float, 3> levels_{};
+};
+
 float onePole(double hz, double rate) noexcept;
 
 // ---------------------------------------------------------------- delay.digital
@@ -1204,7 +1361,7 @@ template <DriveKind kind> class DriveModel final : public Effect {
     DriveLowCut lowCut_;
 };
 
-constexpr std::array<EffectTypeInfo, 15> types{{{"dynamics.gate", "Noise Gate", "Dynamics", "GATE"},
+constexpr std::array<EffectTypeInfo, 17> types{{{"dynamics.gate", "Noise Gate", "Dynamics", "GATE"},
                                                {"dynamics.compressor", "Compressor", "Dynamics", "COMP"},
                                                {"drive.overdrive", "Overdrive", "Drive", "DRIVE"},
                                                {"drive.mid_boost", "Mid Boost Overdrive", "Drive", "MIDOD"},
@@ -1213,6 +1370,8 @@ constexpr std::array<EffectTypeInfo, 15> types{{{"dynamics.gate", "Noise Gate", 
                                                {"eq.parametric", "Parametric EQ", "EQ", "PEQ"},
                                                {"eq.graphic", "Graphic EQ", "EQ", "GEQ"},
                                                {"filter.basic", "Filter", "Filter", "FILTER"},
+                                               {"filter.wah", "Wah", "Filter", "WAH"},
+                                               {"filter.formant", "Formant", "Filter", "VOWEL"},
                                                {"modulation.chorus", "Chorus", "Modulation", "CHORUS"},
                                                {"modulation.tremolo", "Tremolo", "Modulation", "TREM"},
                                                {"modulation.phaser", "Phaser", "Modulation", "PHASER"},
@@ -1255,6 +1414,19 @@ std::vector<ParameterDefinition> effectParameters(std::string_view typeId) {
                 {"freq", "Hz", 20, 20000, 1000, 1, 64, false, true},
                 {"q", "ratio", .25f, 16, .70710678f, 1, 64, false},
                 {"gain", "dB", -18, 18, 0, 1, 64, false}, bypass};
+    if (typeId == "filter.wah")
+        return {{"position", "%", 0, 100, 50, 1, 64, false},
+                {"heel", "Hz", 100, 4000, 350, 1, 64, false, true},
+                {"toe", "Hz", 100, 4000, 2200, 1, 64, false, true},
+                {"q", "ratio", .5f, 12, 3, 1, 64, false},
+                {"auto", "choice", 0, 2, 0, 1, 0, true}, // Off, Heel, Motion.
+                {"threshold", "%", 1, 20, 5, 1, 0, false},
+                {"wait", "ms", 50, 2000, 300, 1, 0, false}, bypass};
+    if (typeId == "filter.formant")
+        return {{"vowel_a", "choice", 0, 4, 0, 1, 0, true}, // A, E, I, O, U.
+                {"vowel_b", "choice", 0, 4, 2, 1, 0, true},
+                {"position", "%", 0, 100, 0, 1, 64, false},
+                {"mix", "%", 0, 100, 75, 1, 64, false}, bypass};
     if (typeId == "eq.graphic") {
         std::vector<ParameterDefinition> out;
         for (const auto id : geqIds) out.push_back({std::string{id}, "dB", -12, 12, 0, 1, 64, false});
@@ -1344,6 +1516,10 @@ std::span<const std::string_view> effectParameterChoices(std::string_view typeId
     static constexpr std::array<std::string_view, 5> filterType{"Low-pass", "High-pass", "Band-pass", "Low shelf",
                                                                 "High shelf"};
     if (typeId == "filter.basic" && parameterId == "type") return filterType;
+    static constexpr std::array<std::string_view, 3> wahAuto{"Off", "Heel", "Motion"};
+    static constexpr std::array<std::string_view, 5> vowels{"A", "E", "I", "O", "U"};
+    if (typeId == "filter.wah" && parameterId == "auto") return wahAuto;
+    if (typeId == "filter.formant" && (parameterId == "vowel_a" || parameterId == "vowel_b")) return vowels;
     if (typeId == "eq.parametric" && parameterId.size() > 3) {
         const auto name = parameterId.substr(3);
         if (name == "on") return offOn;
@@ -1371,6 +1547,8 @@ void registerEffects(ModuleRegistry &registry) {
     add<ParametricEq>(registry, "eq.parametric", 0);
     add<GraphicEq>(registry, "eq.graphic", 0);
     add<BasicFilter>(registry, "filter.basic", 0);
+    add<Wah>(registry, "filter.wah", 0);
+    add<Formant>(registry, "filter.formant", 0);
     add<Chorus>(registry, "modulation.chorus", 1);
     add<Tremolo>(registry, "modulation.tremolo", 0);
     add<Phaser>(registry, "modulation.phaser", 1);

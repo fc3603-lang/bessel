@@ -55,6 +55,20 @@ inline constexpr std::array<double, geqBands> geqCentresHz{31.5, 63, 125, 250, 5
 inline constexpr std::array<std::string_view, geqBands> geqIds{"band_31", "band_63", "band_125", "band_250", "band_500",
                                                               "band_1k", "band_2k", "band_4k", "band_8k", "band_16k"};
 inline constexpr double geqQ = 1.4142135623730951;
+// filter.wah: the crossfade (ms) of its auto-engage.
+inline constexpr double wahFadeMs = 10.0;
+// filter.formant: formants of a sung bass voice (Csound's vowel table):
+// centres (Hz), levels (dB) and bandwidths (Hz) of the first three, for A, E, I, O, U.
+struct FormantVowel {
+    std::array<double, 3> hz, db, width;
+};
+inline constexpr std::array<FormantVowel, 5> formantVowels{{
+    {{600, 1040, 2250}, {0, -7, -9}, {60, 70, 110}},
+    {{400, 1620, 2400}, {0, -12, -9}, {40, 80, 100}},
+    {{250, 1750, 2600}, {0, -30, -16}, {60, 90, 100}},
+    {{400, 750, 2400}, {0, -11, -21}, {40, 80, 100}},
+    {{350, 600, 2400}, {0, -20, -32}, {40, 80, 100}},
+}};
 // delay.digital: longest delay time and the frames a time change crossfades over.
 inline constexpr double delayMaximumMs = 4000.0;
 inline constexpr std::uint32_t delayCrossfadeFrames = 1024;

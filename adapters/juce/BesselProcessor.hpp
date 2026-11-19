@@ -35,6 +35,7 @@ struct EditorParameter {
     std::int32_t hostSlot{-1}; // Zero-based host automation slot, -1 when not automated.
     // Its Control Map entry: MIDI CC channel 1-16 and controller 0-127, or -1.
     std::int32_t midiChannel{-1}, midiController{-1};
+    TakeoverPolicy midiTakeover{TakeoverPolicy::pickup}; // How that map takes the parameter over.
     bool midiOwns{}; // The CC is moving it now: value is the one it sounds at.
     // Names of the values minimum, minimum + 1, ... when the parameter is a
     // choice; empty for numbers and switches.
@@ -270,8 +271,11 @@ class BesselProcessor final : public juce::AudioProcessor {
     // parameter over its whole range with pickup takeover, in force in every
     // Scene (the Control Map), replacing its earlier map; channel 0 removes
     // it. Accepted means background work, as for a graph edit.
+    // takeover: pickup (the default), immediate (jumps to the control at
+    // once) or hold (takes over when the control moves).
     bool requestEditorMidiMap(const std::string &instanceId, const std::string &parameterId,
-                              std::uint32_t channel, std::uint32_t controller, NativeEditToken expected);
+                              std::uint32_t channel, std::uint32_t controller, NativeEditToken expected,
+                              TakeoverPolicy takeover = TakeoverPolicy::pickup);
     // The last MIDI CC processBlock saw: (count << 32) | midiCcKey, 0 before
     // any. Learn waits for the count to change. Lock-free; any thread.
     std::uint64_t lastMidiCc() const noexcept;

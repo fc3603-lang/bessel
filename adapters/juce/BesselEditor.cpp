@@ -708,6 +708,8 @@ void BesselEditor::MapPanel::sync() {
     struct Entry {
         std::string instance, parameter;
         juce::String text;
+        int channel, controller;
+        TakeoverPolicy takeover;
     };
     std::vector<Entry> entries;
     const auto &state = owner_.state_;
@@ -720,7 +722,8 @@ void BesselEditor::MapPanel::sync() {
                                        juce::String(parameter.midiChannel) + "   " +
                                        editorModuleTitle(instance, typeId) + "  " +
                                        editorParameterCaption(parameter.id) +
-                                       (parameter.midiOwns ? "  (moving it)" : "")});
+                                       (parameter.midiOwns ? "  (moving it)" : ""),
+                                   parameter.midiChannel, parameter.midiController, parameter.midiTakeover});
     };
     for (const auto &node : state.nodes) add(node.instanceId, node.typeId, node.parameters);
     for (const auto &junction : state.junctions)
@@ -729,13 +732,33 @@ void BesselEditor::MapPanel::sync() {
     bool same = entries.size() == rows_.size();
     for (std::size_t i = 0; same && i < entries.size(); ++i)
         same = rows_[i].instance == entries[i].instance && rows_[i].parameter == entries[i].parameter &&
-               rows_[i].text->getText() == entries[i].text;
+               rows_[i].text->getText() == entries[i].text &&
+               rows_[i].takeover->getSelectedId() == static_cast<int>(entries[i].takeover) + 1;
     if (!same) {
         rows_.clear();
         for (auto &entry : entries) {
             Row row{entry.instance, entry.parameter, std::make_unique<juce::Label>(),
-                    std::make_unique<juce::TextButton>("Remove")};
+                    std::make_unique<juce::ComboBox>(), std::make_unique<juce::TextButton>("Remove")};
             row.text->setText(entry.text, juce::dontSendNotification);
+            // Item IDs are TakeoverPolicy + 1 (immediate, pickup, hold).
+            row.takeover->addItem("Immediate", static_cast<int>(TakeoverPolicy::immediate) + 1);
+            row.takeover->addItem("Pickup", static_cast<int>(TakeoverPolicy::pickup) + 1);
+            row.takeover->addItem("Hold", static_cast<int>(TakeoverPolicy::hold) + 1);
+            row.takeover->setSelectedId(static_cast<int>(entry.takeover) + 1, juce::dontSendNotification);
+            row.takeover->setComponentID("takeover:" + juce::String(entry.instance) + ":" + juce::String(entry.parameter));
+            row.takeover->setTooltip("Pickup: takes over once the control reaches the knob's value. Immediate: "
+                                     "the knob jumps to the control. Hold: takes over when the control moves.");
+            row.takeover->onChange = [this, instance = entry.instance, parameter = entry.parameter,
+                                      channel = entry.channel, controller = entry.controller,
+                                      box = row.takeover.get()] {
+                const auto current = owner_.processor_.readEditorState();
+                if (current.editToken)
+                    owner_.processor_.requestEditorMidiMap(instance, parameter, static_cast<std::uint32_t>(channel),
+                                                           static_cast<std::uint32_t>(controller), *current.editToken,
+                                                           static_cast<TakeoverPolicy>(box->getSelectedId() - 1));
+                owner_.refreshFromProcessor();
+            };
+            addAndMakeVisible(*row.takeover);
             row.remove->setComponentID("unmap:" + juce::String(entry.instance) + ":" + juce::String(entry.parameter));
             row.remove->onClick = [this, instance = entry.instance, parameter = entry.parameter] {
                 const auto current = owner_.processor_.readEditorState();
@@ -749,7 +772,10 @@ void BesselEditor::MapPanel::sync() {
         }
         resized();
     }
-    for (auto &row : rows_) row.remove->setEnabled(state.editToken.has_value() && !state.editorBusy);
+    for (auto &row : rows_) {
+        row.remove->setEnabled(state.editToken.has_value() && !state.editorBusy);
+        row.takeover->setEnabled(row.remove->isEnabled());
+    }
     note_.setText(!owner_.processor_.acceptsMidi()
         ? "This plug-in receives no MIDI. MIDI control works in the VST3, the Standalone and the "
           "MIDI-controlled AU (BESSEL Development MIDI)."
@@ -778,6 +804,7 @@ void BesselEditor::MapPanel::resized() {
     for (auto &row : rows_) {
         auto line = area.removeFromTop(28);
         row.remove->setBounds(line.removeFromRight(90).reduced(0, 2));
+        row.takeover->setBounds(line.removeFromRight(110).reduced(4, 2));
         row.text->setBounds(line);
     }
 }

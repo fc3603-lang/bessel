@@ -130,11 +130,11 @@ BESSEL_TEST(editor_effects_catalog_lists_addable_modules, "editor_effects") {
     CHECK(ids == std::vector<std::string>({"amp", "cab", "dynamics.gate", "dynamics.compressor",
                                            "drive.overdrive", "drive.mid_boost", "drive.hard_clip",
                                            "drive.fuzz", "eq.parametric", "eq.graphic", "filter.basic",
-                                           "modulation.chorus",
+                                           "filter.wah", "filter.formant", "modulation.chorus",
                                            "modulation.tremolo", "modulation.phaser", "modulation.flanger",
                                            "delay.digital", "reverb.room", "utility.gain"}));
     CHECK(types[0].file == "nam" && types[1].file == "wav" && types[2].file.empty());
-    CHECK(types[15].title == "Digital Delay" && types[15].category == "Delay");
+    CHECK(types[17].title == "Digital Delay" && types[17].category == "Delay");
     CHECK(types[10].title == "Filter" && types[10].category == "Filter");
     CHECK(types[5].title == "Mid Boost Overdrive" && types[5].category == "Drive");
 }
@@ -3181,9 +3181,17 @@ BESSEL_TEST(editor_midi_learn_and_control_map, "editor_effects") {
     sendCc(p, 3, 9, 50); step();
     CHECK(shownParameter(p.readEditorState(), "delay", "time").midiChannel == -1);
     CHECK(shownParameter(p.readEditorState(), "delay", "mix").midiController == 7);
-    // The Control Map lists it; Remove takes it away.
+    // The Control Map lists it; its takeover can be changed; Remove takes it away.
     dynamic_cast<juce::Button *>(find("midi"))->onClick();
     CHECK(find("controlMap")->isVisible());
+    auto *takeover = dynamic_cast<juce::ComboBox *>(find("takeover:delay:mix"));
+    CHECK(takeover && takeover->getSelectedId() == static_cast<int>(TakeoverPolicy::pickup) + 1);
+    CHECK(takeover->getText() == "Pickup");
+    takeover->setSelectedId(static_cast<int>(TakeoverPolicy::immediate) + 1, juce::sendNotificationSync); step();
+    CHECK(shownParameter(p.readEditorState(), "delay", "mix").midiTakeover == TakeoverPolicy::immediate);
+    CHECK(shownParameter(p.readEditorState(), "delay", "mix").midiController == 7);
+    sendCc(p, 3, 7, 127); step(); // Immediate: the knob jumps to the control.
+    CHECK_NEAR(shownValue(p, "delay", "mix"), 100, 1e-3);
     auto *remove = dynamic_cast<juce::Button *>(find("unmap:delay:mix"));
     CHECK(remove && remove->isEnabled());
     remove->onClick(); step();

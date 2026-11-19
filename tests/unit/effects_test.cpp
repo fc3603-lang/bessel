@@ -56,7 +56,7 @@ double gainDb(Rendered &r, double hz, double rate, std::vector<ParameterEvent> e
 // The descriptor, the static definitions and the builtin catalog must agree,
 // or an editor would show ranges the audio module does not accept.
 BESSEL_TEST(effects_catalog_matches_compiled_descriptors, "effects") {
-    CHECK(effectTypes().size() == 15);
+    CHECK(effectTypes().size() == 17);
     CHECK(effectParameters("eq.three_band").empty()); // Became eq.parametric (schema 5).
     CHECK(effectParameters("utility.gain").empty() && effectParameters("unknown").empty());
     for (const auto &type : effectTypes()) {
@@ -352,6 +352,72 @@ BESSEL_TEST(effects_graphic_eq_bands_and_level, "effects") {
     // At 32 kHz the 16 kHz band (past 14.4 kHz) has no effect anywhere.
     Rendered low("eq.graphic", 1, 32000);
     CHECK(std::abs(gainDb(low, 12000, 32000, {set("band_16k", 12)})) < .01);
+}
+
+// filter.wah (41): the peak is at the heel frequency at 0 %, the toe frequency
+// at 100 % and their geometric mean at 50 % (a log sweep), 0 dB there; a
+// higher Q narrows it.
+BESSEL_TEST(effects_wah_sweeps_from_heel_to_toe, "effects") {
+    const double rate = 48000;
+    const auto at = [&](std::vector<ParameterEvent> events, double hz) {
+        Rendered r("filter.wah", 1, rate);
+        return gainDb(r, hz, rate, std::move(events));
+    };
+    CHECK_NEAR(at({set("position", 0)}, 350), 0, .05);
+    CHECK_NEAR(at({set("position", 100)}, 2200), 0, .05);
+    CHECK_NEAR(at({set("position", 50)}, std::sqrt(350.0 * 2200.0)), 0, .05);
+    CHECK(at({set("position", 0)}, 2200) < -12);
+    CHECK(at({set("position", 100)}, 350) < -12);
+    CHECK(at({set("position", 50), set("q", 10)}, 400) < at({set("position", 50), set("q", 1)}, 400) - 10);
+    CHECK_NEAR(at({set("position", 100), set("heel", 500), set("toe", 3000)}, 3000), 0, .05);
+}
+
+// Auto-engage, from the manual: Heel switches the wah off once the pedal has
+// been back at or below the threshold for the wait time, and on again as soon
+// as it leaves; Motion switches it on when the pedal moves and off after the
+// wait without movement. Off: the input passes unchanged (a 3 kHz tone far
+// from the 350 Hz heel peak keeps its level).
+BESSEL_TEST(effects_wah_auto_engage, "effects") {
+    const double rate = 48000;
+    Rendered r("filter.wah", 1, rate);
+    const auto tone = sine(3000, rate, 4800); // 100 ms.
+    const auto level = [&](std::vector<ParameterEvent> events) {
+        const auto out = r.run({tone}, std::move(events))[0];
+        double sum = 0;
+        for (std::size_t n = out.size() - 960; n < out.size(); ++n) sum += out[n] * out[n];
+        return 10 * std::log10(sum / 960 / (.25 * .25 / 2));
+    };
+    // Heel: 300 ms wait. At the heel (0 %) it stays on through the wait...
+    CHECK(level({set("auto", 1), set("wait", 300), set("threshold", 5), set("position", 0)}) < -12);
+    CHECK(level({}) < -12); // 200 ms.
+    CHECK(level({}) < -12); // 300 ms: the wait is just over.
+    CHECK_NEAR(level({}), 0, .1); // Off: the tone as it is.
+    CHECK(level({set("position", 40)}) < -6); // Leaving the heel: on at once.
+    // Motion: no movement for the wait, off; a move, on.
+    CHECK(level({set("auto", 2), set("position", 40)}) > -1); // Same position: no movement, off.
+    CHECK(level({set("position", 0)}) < -12);                 // Moved: on.
+    for (int i = 0; i < 3; ++i) level({});
+    CHECK_NEAR(level({}), 0, .1); // 400 ms still: off again.
+}
+
+// filter.formant (13): with the mix at 0 the input passes as it is; at vowel A
+// the response stands out at its first two formants (600 and 1040 Hz) against
+// I's second formant (1750 Hz, 30 dB down); moving to vowel I (position 100)
+// moves the first formant down to 250 Hz and takes A's second away.
+BESSEL_TEST(effects_formant_vowels, "effects") {
+    const double rate = 48000;
+    const auto at = [&](std::vector<ParameterEvent> events, double hz) {
+        Rendered r("filter.formant", 1, rate);
+        return gainDb(r, hz, rate, std::move(events));
+    };
+    CHECK(std::abs(at({set("mix", 0)}, 700)) < .01);
+    CHECK(at({set("mix", 100)}, 600) > at({set("mix", 100)}, 1750) + 15);
+    // A's second formant (1040 Hz, -7 dB) is there at A and gone at I (whose own is 30 dB down).
+    CHECK(at({set("mix", 100)}, 1040) > at({set("mix", 100), set("position", 100)}, 1040) + 6);
+    CHECK(at({set("mix", 100), set("position", 100)}, 250) > at({set("mix", 100), set("position", 100)}, 600) + 6);
+    // The first formant moves on a log scale: halfway from A (600) to I (250) peaks near 387 Hz.
+    const double mid = std::sqrt(600.0 * 250.0);
+    CHECK(at({set("mix", 100), set("position", 50)}, mid) > at({set("mix", 100), set("position", 50)}, 600) + 3);
 }
 
 // Frequencies are on a log scale: the middle of a knob, host slot or MIDI

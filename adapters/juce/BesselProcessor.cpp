@@ -290,12 +290,14 @@ RigView inspectRig(const RigPreset &preset, const ControlDocument &controls, Bus
                 choices.emplace_back(choice);
             EditorParameter shown{definition.id, definition.unit, definition.minimum, definition.maximum,
                                   definition.defaultValue, value, definition.discrete,
-                                  definition.logarithmic, hostSlot, -1, -1, false, std::move(choices)};
+                                  definition.logarithmic, hostSlot, -1, -1, TakeoverPolicy::pickup, false,
+                                  std::move(choices)};
             for (const auto &map : controls.bindings)
                 if (map.target.address == ParameterAddress{id, definition.id})
                     if (const auto key = midiCcKey(map.sourceId)) {
                         shown.midiChannel = static_cast<std::int32_t>((key - 1) / 128 + 1);
                         shown.midiController = static_cast<std::int32_t>((key - 1) % 128);
+                        shown.midiTakeover = map.takeover;
                     }
             parameters.push_back(std::move(shown));
         }
@@ -2736,7 +2738,7 @@ std::uint64_t BesselProcessor::lastMidiCc() const noexcept {
 }
 bool BesselProcessor::requestEditorMidiMap(const std::string &instanceId, const std::string &parameterId,
                                            std::uint32_t channel, std::uint32_t controller,
-                                           NativeEditToken expected) {
+                                           NativeEditToken expected, TakeoverPolicy takeover) {
     // Channel-mode messages and Bank Select are not controls.
     if (channel > 16 || (channel && (controller >= 120 || controller == 0 || controller == 32))) return false;
     const auto shown = readEditorState();
@@ -2767,18 +2769,20 @@ bool BesselProcessor::requestEditorMidiMap(const std::string &instanceId, const 
     const auto mapped = [&](const ControlBinding &b) { return b.target.address == address; };
     const bool had = std::any_of(controls.bindings.begin(), controls.bindings.end(), mapped);
     if (!channel && !had) return true;
+    if (static_cast<unsigned>(takeover) > static_cast<unsigned>(TakeoverPolicy::hold)) return false;
     if (channel)
         for (const auto &b : controls.bindings)
-            if (mapped(b) && midiCcKey(b.sourceId) == midiCcKey(channel, controller)) return true;
+            if (mapped(b) && midiCcKey(b.sourceId) == midiCcKey(channel, controller) && b.takeover == takeover)
+                return true;
     return x.startGraphJob(buses, shown, x.historyPoint(), shown.ampPath, shown.cabPath, false,
-        [address, channel, controller, minimum = definition->minimum,
+        [address, channel, controller, takeover, minimum = definition->minimum,
          maximum = definition->maximum](RigPreset &candidate) {
             auto &map = candidate.controls.bindings;
             std::erase_if(map, [&](const ControlBinding &b) { return b.target.address == address; });
             if (channel)
                 map.push_back({"midi:" + address.instanceId + ":" + address.parameterId,
                                midiCcSourceId(channel, controller), {address, minimum, maximum, 1}, "",
-                               TakeoverPolicy::pickup});
+                               takeover});
         });
 }
 bool BesselProcessor::requestEditorUndo(bool redo, NativeEditToken expected) {
