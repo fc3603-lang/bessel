@@ -1998,3 +1998,147 @@ BESSEL_TEST(effects_reverb_type_change_cancelled_keeps_tail, "effects") {
     CHECK(rms(kept, 4800, 9600) > .001);
     CHECK(rms(kept, 4800, 9600) > rms(restarted, 4800, 9600) * 10);
 }
+
+// ---------------------------------------------------------------- NAM panel (23)
+// The panel around a stand-in for a model: the identity, or a clipper at +-limit (so the
+// tests run without NAM and can tell what happens before the model from what happens after).
+namespace {
+struct StandIn final : Processor {
+    float limit;
+    explicit StandIn(float l) : limit(l) {}
+    void process(std::span<const ConstAudioPort> in, std::span<const AudioPort> out, std::uint32_t frames) noexcept override {
+        for (std::size_t c = 0; c < out[0].channels.size(); ++c)
+            for (std::uint32_t f = 0; f < frames; ++f)
+                out[0].channels[c][f] = std::clamp(in[0].channels[c][f], -limit, limit);
+    }
+    void reset() noexcept override {}
+};
+struct Panel {
+    ModuleDefinition module;
+    explicit Panel(float limit = 1e9f, std::uint32_t latency = 0) {
+        ModuleDefinition inner;
+        inner.descriptor.inputs = {{"in", 1, PortKind::audio}};
+        inner.descriptor.outputs = {{"out", 1, PortKind::audio}};
+        inner.descriptor.latencyFrames = latency;
+        inner.processor = std::make_unique<StandIn>(limit);
+        module = makeAmpPanel(1, {48000, 128, 1}, std::move(inner));
+    }
+    std::vector<float> run(const std::vector<float> &x, std::vector<std::pair<const char *, float>> set = {}) {
+        for (auto [id, value] : set) CHECK(module.processor->setParameterSmooth(id, value, 64));
+        std::vector<float> y(x.size());
+        for (std::size_t at = 0; at < x.size(); at += 128) {
+            const auto n = static_cast<std::uint32_t>(std::min<std::size_t>(128, x.size() - at));
+            const float *in[1]{x.data() + at};
+            float *out[1]{y.data() + at};
+            const ConstAudioPort ip{std::span<const float *const>(in, 1)};
+            const AudioPort op{std::span<float *const>(out, 1)};
+            module.processor->process({&ip, 1}, {&op, 1}, n);
+        }
+        return y;
+    }
+    double gain(double hz, std::vector<std::pair<const char *, float>> set) {
+        const auto x = sine(hz, 48000, 48000, .1f);
+        const auto y = run(x, std::move(set));
+        return db(rms(y, 24000, 24000) / rms(x, 24000, 24000));
+    }
+};
+}
+
+// At its defaults the panel leaves the model's output as it is, sample for sample; it keeps the
+// model's latency and declares its parameters (not bypass, which the wrapper around it adds).
+BESSEL_TEST(amp_panel_neutral_is_exact, "effects") {
+    Panel p(.2f, 37);
+    const auto x = sine(220, 48000, 4800, .5f);
+    const auto y = p.run(x);
+    for (std::size_t n = 0; n < x.size(); ++n) CHECK(y[n] == std::clamp(x[n], -.2f, .2f));
+    CHECK(p.module.descriptor.latencyFrames == 37);
+    std::vector<std::string> ids;
+    for (const auto &d : p.module.descriptor.parameters) ids.push_back(d.id);
+    CHECK((ids == std::vector<std::string>{"input", "gain", "tight", "bass", "mid", "treble", "presence", "level"}));
+}
+
+// Input trim and Gain add in dB before the model, Level after it; Tight cuts lows before the
+// model: at 100 % a one-pole high-pass at 300 Hz (50 Hz -15.9 dB, 3 kHz unchanged), half that
+// cut in between; the tone stages work after the model.
+BESSEL_TEST(amp_panel_stages_and_order, "effects") {
+    CHECK_NEAR(Panel().gain(1000, {{"input", 6}, {"gain", 6}}), 12, .01);
+    CHECK_NEAR(Panel().gain(1000, {{"level", -6}}), -6, .01);
+    const double hp50 = 20 * std::log10(50 / std::hypot(50.0, ampTightHz));
+    CHECK_NEAR(Panel().gain(50, {{"tight", 100}}), hp50, .3);
+    CHECK(std::abs(Panel().gain(3000, {{"tight", 100}})) < .1);
+    const double half = Panel().gain(50, {{"tight", 50}});
+    CHECK(half < -2 && half > hp50 + 3);
+    CHECK_NEAR(Panel().gain(40, {{"bass", 12}}), 12, 1.5);
+    CHECK(std::abs(Panel().gain(5000, {{"bass", 12}})) < .2);
+    CHECK_NEAR(Panel().gain(ampMidHz, {{"mid", -12}}), -12, .1);
+    CHECK_NEAR(Panel().gain(16000, {{"treble", 12}}), 12, 1);
+    CHECK(std::abs(Panel().gain(100, {{"treble", 12}})) < .2);
+    CHECK(Panel().gain(16000, {{"presence", 6}}) > 5);
+    CHECK(std::abs(Panel().gain(500, {{"presence", 6}})) < .3);
+    // Order: a 50 Hz tone at 0.5 into a clipper at 0.1. With Tight before the model the tone
+    // arrives at about 0.08 and is not clipped (no 150 Hz harmonic); Bass after the model lifts
+    // the clipped output above the clipper's limit.
+    const auto tone = sine(50, 48000, 48000, .5f);
+    const auto tight = Panel(.1f).run(tone, {{"tight", 100}});
+    CHECK(goertzel(tight, 24000, 48000, 150) < goertzel(tight, 24000, 48000, 50) * 1e-6);
+    const auto bass = Panel(.1f).run(tone, {{"bass", 12}});
+    float peak = 0;
+    for (std::size_t n = 24000; n < bass.size(); ++n) peak = std::max(peak, std::abs(bass[n]));
+    CHECK(peak > .2f);
+}
+
+// Leaving the neutral values glides: no step much larger than the tone's own (8 x), no burst.
+BESSEL_TEST(amp_panel_changes_do_not_click, "effects") {
+    for (auto [id, value] : std::vector<std::pair<const char *, float>>{
+             {"input", 24}, {"gain", -24}, {"tight", 100}, {"bass", 12}, {"mid", -12}, {"treble", 12},
+             {"presence", 6}, {"level", -60}, {"level", 12}}) {
+        Panel p;
+        const auto x = sine(220, 48000, 9600, .05f);
+        const auto before = p.run(x);
+        const auto after = p.run(x, {{id, value}});
+        float baseline = 0, step = 0, peak = 0;
+        for (std::size_t n = 1; n < x.size(); ++n) {
+            baseline = std::max(baseline, std::abs(before[n] - before[n - 1]));
+            step = std::max(step, std::abs(after[n] - after[n - 1]));
+        }
+        for (std::size_t n = 0; n < 4800; ++n) peak = std::max(peak, std::abs(after[n]));
+        float settled = 0;
+        for (std::size_t n = 4800; n < x.size(); ++n) settled = std::max(settled, std::abs(after[n]));
+        if (!(step < baseline * 8 * std::max(1.f, settled / .05f))) {
+            std::fprintf(stderr, "panel %s: step %g baseline %g\n", id, step, baseline);
+        }
+        CHECK(step < baseline * 8 * std::max(1.f, settled / .05f));
+        CHECK(peak < std::max(.1f, settled * 1.5f));
+    }
+}
+
+// The panel's audio path, parameter changes and reset do not allocate, with blocks larger than
+// the prepared size and in-place buffers.
+BESSEL_TEST(amp_panel_does_not_allocate, "effects") {
+    Panel p;
+    std::vector<float> x(4097, .1f), y(4097);
+    const float *in[1]{x.data()};
+    float *out[1]{y.data()};
+    const ConstAudioPort ip{std::span<const float *const>(in, 1)};
+    const AudioPort op{std::span<float *const>(out, 1)};
+    std::size_t allocations, deallocations;
+    {
+        AllocationProbe probe;
+        p.module.processor->process({&ip, 1}, {&op, 1}, 4097);
+        for (const auto &d : p.module.descriptor.parameters) {
+            CHECK(p.module.processor->setParameterSmooth(d.id, d.maximum, 64));
+            CHECK(p.module.processor->setParameter(d.id, d.minimum));
+            CHECK(!p.module.processor->setParameter(d.id, d.maximum + 1));
+            CHECK(p.module.processor->setParameterSmooth(d.id, d.maximum, 64));
+        }
+        p.module.processor->process({&ip, 1}, {&op, 1}, 4097);
+        p.module.processor->reset();
+        float *alias[1]{x.data()};
+        const AudioPort ap{std::span<float *const>(alias, 1)};
+        p.module.processor->process({&ip, 1}, {&ap, 1}, 4097);
+        allocations = allocationCount;
+        deallocations = deallocationCount;
+    }
+    CHECK(allocations == 0 && deallocations == 0);
+    for (const float v : x) CHECK(std::isfinite(v));
+}

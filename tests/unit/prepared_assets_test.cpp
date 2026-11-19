@@ -146,3 +146,39 @@ BESSEL_TEST(assets_two_cabs_fit_sufficient_budget, "assets") {
     p.assets.push_back({"cab2",file.path.string(),sha256(bytes)});
     CHECK(compilePreset(p,{},{}));
 }
+
+#if BESSEL_ENABLE_NAM
+// A prepared NAM model carries its panel (23): the panel's parameters and bypass, defaults that
+// leave the model as it was, and Level exactly in dB after the model.
+BESSEL_TEST(assets_nam_model_has_its_panel, "assets") {
+    const std::string json = "{\"version\":\"0.5.0\",\"architecture\":\"LSTM\",\"sample_rate\":48000,\"config\":"
+                             "{\"input_size\":1,\"hidden_size\":1,\"num_layers\":1},\"weights\":"
+                             "[0.2,0.3,-0.1,0.4,0.7,-0.2,0.5,0.1,0.1,0.2,-0.1,0.3,0.4,-0.6,0.8,0.05]}";
+    File file(json);
+    RigPreset p; p.graph=identity(); NodeSpec a=node("amp","gain"); a.typeId="amp.nam.lstm";
+    p.graph.nodes.insert(p.graph.nodes.begin()+1,a); p.graph.connections={wire("i","amp"),wire("amp","o")};
+    p.assets={{"amp",file.path.string(),sha256(json)}};
+    auto prepared=preparePresetRegistry(p); CHECK(prepared);
+    const ProcessSpec spec{48000,128,2};
+    const auto render=[&](std::vector<std::pair<const char*,float>> set) {
+        auto module=prepared.value->create(p.graph.nodes[1],spec);
+        std::vector<std::string> ids; for(const auto&d:module.descriptor.parameters) ids.push_back(d.id);
+        CHECK((ids==std::vector<std::string>{"input","gain","tight","bass","mid","treble","presence","level","bypass"}));
+        for(auto [id,value]:set) CHECK(module.processor->setParameter(id,value));
+        std::vector<float> x(4800),y(4800);
+        for(std::size_t n=0;n<x.size();++n) x[n]=.3f*static_cast<float>(std::sin(2*3.14159265*220*double(n)/48000));
+        for(std::size_t at=0;at<x.size();at+=128) {
+            const float*in[1]{x.data()+at}; float*out[1]{y.data()+at};
+            const ConstAudioPort ip{std::span<const float*const>(in,1)}; const AudioPort op{std::span<float*const>(out,1)};
+            module.processor->process({&ip,1},{&op,1},128);
+        }
+        return y;
+    };
+    const auto plain=render({}), quieter=render({{"level",-6.0206f}}), driven=render({{"gain",12}});
+    double peak=0;
+    for(std::size_t n=0;n<plain.size();++n) { CHECK_NEAR(quieter[n],plain[n]*.5f,1e-5); peak=std::max(peak,double(std::abs(plain[n]))); }
+    CHECK(peak>1e-3);
+    double moved=0; for(std::size_t n=0;n<plain.size();++n) moved=std::max(moved,double(std::abs(driven[n]-plain[n])));
+    CHECK(moved>1e-3); // Gain goes into the model.
+}
+#endif

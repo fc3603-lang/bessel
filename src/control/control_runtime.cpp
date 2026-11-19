@@ -181,7 +181,7 @@ std::vector<ParameterSpec> makeBuiltinCatalog(const RigPreset &p) {
                 result.push_back({{n.instanceId, definitions[side].id}, n.typeId, 1,
                                   std::move(definitions[side]), initial});
             }
-        } else if (n.typeId == "cab.ir" || n.typeId.rfind("amp.nam.", 0) == 0) {
+        } else if (n.typeId == "cab.ir") {
             // Asset modules are wrapped with a bypass when they are prepared.
             result.push_back({{n.instanceId, "bypass"},
                               n.typeId,

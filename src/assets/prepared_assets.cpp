@@ -2,6 +2,7 @@
 #include "bessel/engine/rate_adapter.hpp"
 #include "bessel/assets/prepared_assets.hpp"
 #if BESSEL_ENABLE_NAM
+#include "bessel/modules/effects.hpp"
 #include "bessel/modules/nam_amp.hpp"
 #include "bessel/modules/nam_wavenet.hpp"
 #endif
@@ -178,8 +179,9 @@ CodecResult<ModuleRegistry> preparePresetRegistry(const RigPreset &preset) {
             // rate it is wrapped in a band-limited converter with a fixed,
             // reported delay.
             const auto &model = *found->second;
-            return makeBypassable(node.channels, spec, makeRateAdaptedModule(node.channels, spec, model.sampleRate,
-                [&](const ProcessSpec &inner) { return makeNamLstmModule(node, inner, model); }));
+            return makeBypassable(node.channels, spec, makeAmpPanel(node.channels, spec,
+                makeRateAdaptedModule(node.channels, spec, model.sampleRate,
+                    [&](const ProcessSpec &inner) { return makeNamLstmModule(node, inner, model); })));
         }, [amps](const NodeSpec &node, const ProcessSpec &spec) -> std::uint64_t {
             const auto found = amps.find(node.instanceId);
             require(found != amps.end(), "Amp asset was not prepared for this node");
@@ -187,21 +189,23 @@ CodecResult<ModuleRegistry> preparePresetRegistry(const RigPreset &preset) {
             const auto inner = rateAdaptedSpec(spec, model.sampleRate);
             return std::uint64_t(node.channels) * (4 * model.weights.size() +
                 64ull * model.numLayers * model.hiddenSize + 65536 + 2ull * inner.maxBlockFrames) +
-                rateAdapterStateSamples(node.channels, spec, model.sampleRate) +
+                rateAdapterStateSamples(node.channels, spec, model.sampleRate) + ampPanelStateSamples(node.channels, spec) +
                 bypassStateSamples(node.channels, spec, rateAdapterLatencyFrames(spec, model.sampleRate));
         });
         registry.add("amp.nam.wavenet", [waves](const NodeSpec &node, const ProcessSpec &spec) {
             const auto found = waves.find(node.instanceId);
             require(found != waves.end(), "WaveNet asset was not prepared for this node");
             const auto &model = *found->second;
-            return makeBypassable(node.channels, spec, makeRateAdaptedModule(node.channels, spec, model.sampleRate,
-                [&](const ProcessSpec &inner) { return makeNamWaveNetModule(node, inner, model); }));
+            return makeBypassable(node.channels, spec, makeAmpPanel(node.channels, spec,
+                makeRateAdaptedModule(node.channels, spec, model.sampleRate,
+                    [&](const ProcessSpec &inner) { return makeNamWaveNetModule(node, inner, model); })));
         }, [waves](const NodeSpec &node, const ProcessSpec &spec) -> std::uint64_t {
             const auto found = waves.find(node.instanceId);
             require(found != waves.end(), "WaveNet asset was not prepared for this node");
             // Fixed validated 8-channel, RF 6347 shape only; new shapes need a new estimate.
             return 2097152ull * node.channels +
                 rateAdapterStateSamples(node.channels, spec, found->second->sampleRate) +
+                ampPanelStateSamples(node.channels, spec) +
                 bypassStateSamples(node.channels, spec,
                                    rateAdapterLatencyFrames(spec, found->second->sampleRate));
         });

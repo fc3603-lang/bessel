@@ -184,7 +184,7 @@ std::vector<ParameterDefinition> editableParameters(const NodeSpec &node) {
         return node.instanceId == "g" ? std::vector<ParameterDefinition>{}
             : std::vector<ParameterDefinition>{{"gain", "linear", -16, 16, 1, 1, 64, false},
                                                {"bypass", "boolean", 0, 1, 0, 1, 0, true}};
-    if (needsAsset(node.typeId)) return {{"bypass", "boolean", 0, 1, 0, 1, 0, true}};
+    if (node.typeId == "cab.ir") return {{"bypass", "boolean", 0, 1, 0, 1, 0, true}};
     if (node.typeId == "utility.merge") return mergeParameters();
     return effectParameters(node.typeId);
 }

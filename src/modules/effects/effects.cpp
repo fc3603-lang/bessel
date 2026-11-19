@@ -2467,6 +2467,144 @@ template <class T> void add(ModuleRegistry &registry, const char *typeId, std::u
         return ModuleDefinition{std::move(descriptor), std::make_unique<T>(node, spec)};
     }, std::move(estimator));
 }
+// ---------------------------------------------------------------- NAM panel (23)
+class AmpPanel final : public Processor {
+  public:
+    AmpPanel(std::uint32_t channels, const ProcessSpec &spec, std::unique_ptr<Processor> inner)
+        : channels_(channels), block_(spec.maxBlockFrames), rate_(spec.sampleRate), inner_(std::move(inner)),
+          buffer_(static_cast<std::size_t>(channels) * block_), wet_(static_cast<std::size_t>(channels) * block_),
+          tightCoefficient_(static_cast<float>(std::tan(std::numbers::pi * ampTightHz / rate_) /
+                                              (1 + std::tan(std::numbers::pi * ampTightHz / rate_)))) {
+        pre_.snap(1); level_.snap(1); tight_.snap(0);
+        for (auto &b : bands_) b.db.snap(0);
+    }
+    void process(std::span<const ConstAudioPort> inputs, std::span<const AudioPort> outputs,
+                 std::uint32_t frames) noexcept override {
+        if (outputs.empty()) return;
+        for (std::uint32_t done = 0; done < frames;) {
+            const auto count = std::min(block_, frames - done);
+            std::array<const float *, maxChannels> in{};
+            std::array<float *, maxChannels> out{};
+            for (std::uint32_t c = 0; c < channels_; ++c) {
+                const auto *source = inputs.empty() || c >= inputs[0].channels.size() ? nullptr : inputs[0].channels[c];
+                auto *staged = buffer_.data() + static_cast<std::size_t>(c) * block_;
+                if (source) std::copy_n(source + done, count, staged);
+                else std::fill_n(staged, count, 0.f);
+                in[c] = staged;
+                out[c] = wet_.data() + static_cast<std::size_t>(c) * block_;
+            }
+            front(count);
+            const ConstAudioPort innerIn{std::span<const float *const>(in.data(), channels_)};
+            const AudioPort innerOut{std::span<float *const>(out.data(), channels_)};
+            inner_->process({&innerIn, 1}, {&innerOut, 1}, count);
+            back(count);
+            for (std::uint32_t c = 0; c < channels_; ++c) std::copy_n(out[c], count, outputs[0].channels[c] + done);
+            done += count;
+        }
+    }
+    void reset() noexcept override {
+        inner_->reset();
+        pre_.snap(pre_.target); level_.snap(level_.target); tight_.snap(tight_.target);
+        low_ = {};
+        for (auto &b : bands_) { b.db.snap(b.db.target); b.on = false; b.filter.clear(); }
+    }
+    void setTempo(double beatsPerMinute) noexcept override { inner_->setTempo(beatsPerMinute); }
+    bool setParameter(std::string_view id, float value) noexcept override { return setParameterSmooth(id, value, 0); }
+    bool setParameterSmooth(std::string_view id, float value, std::uint32_t frames) noexcept override {
+        if (!std::isfinite(value)) return false;
+        const auto smooth = frames; // 0 (loading): at once.
+        if (id == "input" || id == "gain") {
+            if (!inside(value, -24, 24)) return false;
+            (id == "input" ? inputDb_ : gainDb_) = value;
+            pre_.set(dbToGain(inputDb_ + gainDb_), smooth);
+        } else if (id == "tight") {
+            if (!inside(value, 0, 100)) return false;
+            tight_.set(value / 100, smooth);
+        } else if (id == "level") {
+            if (!inside(value, -60, 12)) return false;
+            level_.set(dbToGain(value), smooth);
+        } else {
+            for (std::size_t i = 0; i < bandIds.size(); ++i)
+                if (id == bandIds[i]) {
+                    const float limit = i == 3 ? 6.f : 12.f;
+                    if (!inside(value, -limit, limit)) return false;
+                    // A slow glide: a biquad redesigned in large steps would click.
+                    bands_[i].db.set(value, smooth ? std::max(smooth, static_cast<std::uint32_t>(ampToneGlideMs * 0.001 * rate_)) : 0);
+                    return true;
+                }
+            return false;
+        }
+        return true;
+    }
+
+  private:
+    static constexpr std::array<std::string_view, 4> bandIds{"bass", "mid", "treble", "presence"};
+    struct Band {
+        Ramp db;
+        Biquad filter;
+        bool on{};
+    };
+    void design(std::size_t i) noexcept {
+        auto &b = bands_[i];
+        const double db = b.db.current;
+        if (i == 0) b.filter.shelf(rate_, ampBassHz, db, false);
+        else if (i == 1) b.filter.peaking(rate_, ampMidHz, ampMidQ, db);
+        else b.filter.shelf(rate_, i == 2 ? ampTrebleHz : ampPresenceHz, db, true);
+    }
+    // Input trim, gain and Tight, in place on the staged input.
+    void front(std::uint32_t count) noexcept {
+        if (pre_.moving() || pre_.current != 1)
+            for (std::uint32_t f = 0; f < count; ++f) {
+                const float g = pre_.next();
+                for (std::uint32_t c = 0; c < channels_; ++c) buffer_[c * block_ + f] *= g;
+            }
+        if (tight_.moving() || tight_.current != 0) {
+            for (std::uint32_t f = 0; f < count; ++f) {
+                const float amount = tight_.next();
+                for (std::uint32_t c = 0; c < channels_; ++c) {
+                    // Trapezoidal one-pole low pass, so input minus it is an exact high-pass.
+                    float &x = buffer_[c * block_ + f];
+                    const float v = tightCoefficient_ * (x - low_[c]);
+                    const float lowPass = v + low_[c];
+                    low_[c] = lowPass + v;
+                    x -= amount * lowPass;
+                }
+            }
+        } else low_ = {}; // Off: the low pass starts afresh when Tight comes back.
+    }
+    // The tone stages after the model, then the output level, on wet_.
+    void back(std::uint32_t count) noexcept {
+        for (std::size_t i = 0; i < bands_.size(); ++i) {
+            auto &b = bands_[i];
+            if (!b.db.moving() && b.db.current == 0) {
+                if (b.on) { b.on = false; b.filter.clear(); }
+                continue;
+            }
+            if (!b.on) { b.on = true; b.filter.clear(); design(i); }
+            for (std::uint32_t f = 0; f < count; ++f) {
+                if (f % 16 == 0 && b.db.moving()) { b.db.advance(16); design(i); }
+                for (std::uint32_t c = 0; c < channels_; ++c) {
+                    float &y = wet_[c * block_ + f];
+                    y = b.filter.tick(y, c);
+                }
+            }
+        }
+        if (level_.moving() || level_.current != 1)
+            for (std::uint32_t f = 0; f < count; ++f) {
+                const float g = level_.next();
+                for (std::uint32_t c = 0; c < channels_; ++c) wet_[c * block_ + f] *= g;
+            }
+    }
+    std::uint32_t channels_, block_;
+    double rate_;
+    std::unique_ptr<Processor> inner_;
+    std::vector<float> buffer_, wet_;
+    float tightCoefficient_;
+    float inputDb_{}, gainDb_{};
+    Ramp pre_, level_, tight_;
+    std::array<float, maxChannels> low_{};
+    std::array<Band, 4> bands_;
+};
 } // namespace
 
 std::span<const EffectTypeInfo> effectTypes() { return types; }
@@ -2475,6 +2613,12 @@ std::vector<ParameterDefinition> effectParameters(std::string_view typeId) {
     // {id, unit, minimum, maximum, default, schemaVersion, smoothingFrames, discrete}
     const ParameterDefinition bypass{"bypass", "boolean", 0, 1, 0, 1, 0, true};
     const ParameterDefinition driveInput{"input", "choice", 0, 1, 0, 1, 0, true}; // Instrument, Line.
+    if (typeId == "amp.nam.lstm" || typeId == "amp.nam.wavenet") // The NAM panel (23).
+        return {{"input", "dB", -24, 24, 0, 1, 64, false},   {"gain", "dB", -24, 24, 0, 1, 64, false},
+                {"tight", "%", 0, 100, 0, 1, 64, false},     {"bass", "dB", -12, 12, 0, 1, 64, false},
+                {"mid", "dB", -12, 12, 0, 1, 64, false},     {"treble", "dB", -12, 12, 0, 1, 64, false},
+                {"presence", "dB", -6, 6, 0, 1, 64, false},  {"level", "dB", -60, 12, 0, 1, 64, false},
+                bypass};
     if (typeId == "utility.input")
         return {{"channel", "choice", 0, 3, 3, 1, 0, true}, // Left, Right, Average, Stereo.
                 {"threshold", "dB", inputGateOffDb, inputGateTopDb, inputGateOffDb, 1, 0, false}};
@@ -2727,6 +2871,21 @@ std::span<const std::string_view> effectParameterChoices(std::string_view typeId
     if (typeId == "modulation.tremolo" && parameterId == "waveform") return tremoloWave;
     if (typeId.starts_with("drive.") && parameterId == "input") return driveInput;
     return {};
+}
+
+ModuleDefinition makeAmpPanel(std::uint32_t channels, const ProcessSpec &spec, ModuleDefinition inner) {
+    const auto &d = inner.descriptor;
+    if (!inner.processor || channels == 0 || channels > maxChannels || spec.maxBlockFrames == 0 ||
+        d.inputs.size() != 1 || d.outputs.size() != 1 || d.inputs[0].channels != channels ||
+        d.outputs[0].channels != channels)
+        throw std::invalid_argument("amp panel needs one input and one output of the node's width");
+    ModuleDescriptor descriptor = d;
+    for (auto &definition : effectParameters("amp.nam.lstm"))
+        if (definition.id != "bypass") descriptor.parameters.push_back(std::move(definition));
+    return {std::move(descriptor), std::make_unique<AmpPanel>(channels, spec, std::move(inner.processor))};
+}
+std::uint64_t ampPanelStateSamples(std::uint32_t channels, const ProcessSpec &spec) {
+    return 2ull * channels * spec.maxBlockFrames + 64;
 }
 
 void registerEffects(ModuleRegistry &registry) {

@@ -151,4 +151,15 @@ inline constexpr double inputGateAttackMs = 1.0, inputGateHoldMs = 50.0, inputGa
 
 void registerEffects(ModuleRegistry &);
 
+// NAM panel (23) around a captured model (amp.nam.*): input trim and gain (dB) -> Tight (a
+// low-frequency cut that grows from nothing at 0 %: at 100 % the input minus its one-pole low
+// pass at ampTightHz, a high-pass there) -> the model -> Bass (low shelf), Mid (peak), Treble
+// (high shelf), Presence (high shelf) -> output level. Every stage at its neutral value is
+// skipped, so a model sounds as it did before the panel existed. Its parameters are those
+// effectParameters gives for the NAM types; the inner module keeps its latency and warm-up.
+inline constexpr double ampTightHz = 300.0, ampBassHz = 120.0, ampMidHz = 750.0, ampMidQ = .7,
+                        ampTrebleHz = 3000.0, ampPresenceHz = 5000.0, ampToneGlideMs = 30.0;
+[[nodiscard]] ModuleDefinition makeAmpPanel(std::uint32_t channels, const ProcessSpec &, ModuleDefinition inner);
+[[nodiscard]] std::uint64_t ampPanelStateSamples(std::uint32_t channels, const ProcessSpec &);
+
 } // namespace bessel
