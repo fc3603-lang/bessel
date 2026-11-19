@@ -132,7 +132,7 @@ if(BUILD_TESTING)
         "${PROJECT_SOURCE_DIR}/tests" "${PROJECT_SOURCE_DIR}/adapters/juce")
     target_compile_definitions(bessel_juce_processor_tests PRIVATE
         JUCE_WEB_BROWSER=0 JUCE_USE_CURL=0 JUCE_VST3_CAN_REPLACE_VST2=0
-        BESSEL_SOURCE_DIR="${PROJECT_SOURCE_DIR}")
+        BESSEL_SOURCE_DIR="${PROJECT_SOURCE_DIR}" BESSEL_ENABLE_NAM=$<BOOL:${BESSEL_ENABLE_NAM}>)
     target_link_libraries(bessel_juce_processor_tests PRIVATE bessel_standalone_support)
     add_test(NAME desktop_processor COMMAND bessel_juce_processor_tests --group juce_processor)
     set_tests_properties(desktop_processor PROPERTIES LABELS "desktop;processor" TIMEOUT 180)

@@ -13,6 +13,7 @@
 #include "bessel/persistence/state_codec.hpp"
 #include "support/test_harness.hpp"
 #include <array>
+#include <bit>
 #include <cmath>
 #include <cstdio>
 #include <cstring>
@@ -295,4 +296,123 @@ BESSEL_TEST(legacy_three_band_eq_becomes_a_parametric_eq, "legacy_state") {
     CHECK(base("b4_on") == 0 && base("b5_on") == 0);
     CHECK(base("b1_type") == 1 && base("b1_freq") == 150 && base("b3_type") == 2 && base("b3_freq") == 4000);
     CHECK(base("b2_q") == .8f);
+}
+
+// Asset rigs saved by the schema-5 build of step 8, before the Amp, NAM and Cab panels got their
+// parameters: in -> g -> cab (cab.ir) -> out, and with NAM in -> g -> amp (amp.nam.lstm) -> cab
+// -> out, on synthetic files kept next to the states (a 16-weight LSTM and a 512-tap IR). The
+// saved paths are bare file names (no machine path is stored); reading points them at the
+// fixture directory. Every parameter added later must leave these renders unchanged at its
+// default. Written with BESSEL_WRITE_V1_FIXTURES=v5-assets in a build with NAM.
+namespace {
+const std::filesystem::path assetDir = fixtureDir.parent_path() / "v5-assets";
+void little(std::string &bytes, std::uint32_t v, unsigned n) {
+    for (unsigned i = 0; i < n; ++i) bytes.push_back(static_cast<char>(v >> (8 * i)));
+}
+std::string syntheticIr() {
+    std::vector<float> samples(512);
+    for (std::size_t n = 0; n < samples.size(); ++n)
+        samples[n] = (n == 0 ? .5f : 0.f) +
+                     .3f * std::exp(-static_cast<float>(n) / 60) * std::cos(2 * 3.14159265f * .05f * static_cast<float>(n));
+    const auto size = static_cast<std::uint32_t>(samples.size() * 4);
+    std::string bytes = "RIFF";
+    little(bytes, 36 + size, 4);
+    bytes += "WAVEfmt ";
+    little(bytes, 16, 4); little(bytes, 3, 2); little(bytes, 1, 2); little(bytes, 48000, 4);
+    little(bytes, 48000 * 4, 4); little(bytes, 4, 2); little(bytes, 32, 2);
+    bytes += "data";
+    little(bytes, size, 4);
+    for (const float v : samples) little(bytes, std::bit_cast<std::uint32_t>(v), 4);
+    return bytes;
+}
+std::string syntheticLstm() {
+    return "{\"version\":\"0.5.0\",\"architecture\":\"LSTM\",\"sample_rate\":48000,\"config\":"
+           "{\"input_size\":1,\"hidden_size\":1,\"num_layers\":1},\"weights\":"
+           "[0.2,0.3,-0.1,0.4,0.7,-0.2,0.5,0.1,0.1,0.2,-0.1,0.3,0.4,-0.6,0.8,0.05]}";
+}
+RigPreset assetRig(bool nam) {
+    RigPreset p;
+    p.graph.rigId = nam ? "legacy-nam-cab" : "legacy-cab";
+    p.graph.nodes = {{"in", "utility.input", 2}, {"g", "utility.gain", 2}};
+    if (nam) p.graph.nodes.push_back({"amp", "amp.nam.lstm", 2});
+    p.graph.nodes.push_back({"cab", "cab.ir", 2});
+    p.graph.nodes.push_back({"out", "utility.output", 2});
+    p.graph.connections = {{"in", "out", "g", "in"}, {nam ? "amp" : "cab", "out", nam ? "cab" : "out", "in"}};
+    p.graph.connections.push_back({"g", "out", nam ? "amp" : "cab", "in"});
+    if (nam) p.graph.connections.push_back({"cab", "out", "out", "in"});
+    p.controls.baseValues = {{{"g", "gain"}, 1}, {{"cab", "bypass"}, 0}};
+    p.controls.hostSlots = {{0, {"g", "gain"}, .53125f}, {1, {"cab", "bypass"}, 0}};
+    p.controls.scenes = {{"A", {{{"cab", "bypass"}, 0}}, {}}, {"B", {}, {}}};
+    p.controls.defaultScene = "A";
+    const auto ir = syntheticIr();
+    p.assets.push_back({"cab", "cab.wav", sha256(ir)});
+    if (nam) {
+        p.controls.baseValues.push_back({{"amp", "bypass"}, 0});
+        p.assets.push_back({"amp", "model.nam", sha256(syntheticLstm())});
+    }
+    return p;
+}
+// Saved paths are file names; these point them at `dir`.
+void relocate(RigPreset &p, const std::filesystem::path &dir) {
+    for (auto &a : p.assets) a.path = (dir / std::filesystem::path(a.path).filename()).string();
+}
+std::string relocated(const std::string &bytes, const std::filesystem::path &dir) {
+    auto decoded = decodeHostState(bytes);
+    CHECK(decoded);
+    auto state = *decoded.value;
+    if (auto *daw = std::get_if<DawState>(&state.core)) {
+        relocate(daw->committed, dir);
+        if (daw->recoveryDraft) relocate(*daw->recoveryDraft, dir);
+    } else relocate(std::get<RigPreset>(state.core), dir);
+    auto encoded = encodeHostState(state);
+    CHECK(encoded);
+    return *encoded.value;
+}
+} // namespace
+
+BESSEL_TEST(legacy_asset_states_open_and_sound_the_same, "legacy_state") {
+    const char *writeSet = std::getenv("BESSEL_WRITE_V1_FIXTURES");
+    const bool write = writeSet && std::string_view{writeSet} == "v5-assets";
+    if (writeSet && !write) return;
+    if (write) {
+        CHECK(BESSEL_ENABLE_NAM); // Both rigs are written together.
+        std::filesystem::create_directories(assetDir);
+        writeFile(assetDir / "cab.wav", syntheticIr());
+        writeFile(assetDir / "model.nam", syntheticLstm());
+    }
+    for (const bool nam : {false, true}) {
+        if (nam && !BESSEL_ENABLE_NAM) continue; // NAM is off in this build.
+        const auto name = [&](const char *extension) { return assetDir / ((nam ? "nam_cab" : "cab") + std::string{extension}); };
+        if (write) {
+            auto p = assetRig(nam);
+            auto control = compileControl(p, makeBuiltinCatalog(p));
+            CHECK(control);
+            control.control->activate(3, nullptr);
+            control.control->publish();
+            auto frame = control.control->snapshot();
+            CHECK(frame);
+            HostState state{makeDawState(p, *frame)};
+            for (const auto &s : p.controls.hostSlots) state.hostValues[s.slot] = s.normalizedValue;
+            auto bytes = encodeHostState(state);
+            CHECK(bytes);
+            writeFile(name(".hoststate"), *bytes.value);
+            auto preset = encodePreset(p);
+            CHECK(preset);
+            writeFile(name(".preset"), *preset.value);
+            const auto audio = render(relocated(*bytes.value, assetDir));
+            writeFile(name(".f32"), {reinterpret_cast<const char *>(audio.data()), audio.size() * sizeof(float)});
+            continue;
+        }
+        const auto golden = floats(readFile(name(".f32")));
+        same(nam ? "nam_cab" : "cab", render(relocated(readFile(name(".hoststate")), assetDir)), golden);
+        // The preset-library file of the same rig.
+        auto preset = decodePreset(readFile(name(".preset")));
+        CHECK(preset);
+        relocate(*preset.value, assetDir);
+        HostState library{*preset.value};
+        library.hostValues[1] = 0;
+        auto libraryBytes = encodeHostState(library);
+        CHECK(libraryBytes);
+        same(nam ? "nam_cab library" : "cab library", render(*libraryBytes.value), golden);
+    }
 }
