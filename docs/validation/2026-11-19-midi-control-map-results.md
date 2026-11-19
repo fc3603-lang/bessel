@@ -58,7 +58,9 @@
 - **Program Change**：
   - PC n 调出预设库第 n+1 个位置（PC 0 对应 001）。空位或超过 120 时不动作，不绕回 001。
   - 由处理器拥有的线程执行，与编辑器是否打开无关。线程在 prepare 之后启动，prepare／release／销毁之前先 join。
-  - 收到 PC 时才调用 `readEditorState`。调出预设后再调用约 2 秒，让延迟和参数名报给宿主。
+  - 收到 PC 时才调用 `readEditorState`。调出预设后，在消息线程上每 100 ms 调用一次 `readEditorState`，共约 2 秒，让延迟和参数名报给宿主。处理器的 `alive` 标志防止在销毁后回调。
+  - 放在消息线程上的原因：JUCE 的 AU 包装会自己转到消息线程，但 VST3 包装会在调用方线程上刷新参数标题，所以不能从工作线程调用。
+  - PC 调出预设与在编辑器里加载预设相同：替换当前音色并清空撤销历史。目前没有开关，也不按通道过滤。
 
 ### Standalone
 
@@ -75,9 +77,17 @@ checker 子代理找到以下问题：
 4. **主机停止键发出的 CC 0／32／120–127 可能被学到**：现在已过滤。
 5. **Standalone 队列的旧消息会在下次 Enable 时回放**：现在 prepare 时清空。
 6. **恢复期间 CC 不受门控**：现在和宿主值一样扣住。
-7. **没开编辑器时，用 PC 调出的预设不报延迟**：现在调出后继续调用 `readEditorState` 约 2 秒。
+7. **没开编辑器时，用 PC 调出的预设不报延迟**：现在调出后，在消息线程上继续调用 `readEditorState` 约 2 秒。
 8. **PC 测试按固定时间等待**：改为等待结果。
 9. **Control Map 面板吞掉所有按键**：现在只处理 Esc。
+
+此后又修正了以下几处（审查之后才改，未再经 checker 审查，已由矩阵覆盖）：
+
+10. **在旋钮上拿回参数只适用于拾取和保持**：保持接管在下一次移动时重新接管。立即接管的映射在占用参数时仍拒绝旋钮编辑，与 Scene 自己的绑定相同，否则会一直失效。新测试 `control_map_manual_edit_with_hold_and_immediate` 覆盖。
+11. **PC 调出预设后报给宿主的调用移到消息线程**：见上面 Program Change 一节。
+12. **补测试**：
+    - 存入预设库再调出，映射仍在；
+    - 学习另一个旋钮时取消，原有映射不变。
 
 以下怀疑项未能在本机证实，记为待验证：
 
@@ -89,7 +99,7 @@ checker 子代理找到以下问题：
 
 ## 检查
 
-- **核心测试**：`control_map_*`，共 8 条，覆盖：
+- **核心测试**：`control_map_*`，共 9 条，覆盖：
   - 来源 ID 解析；
   - 无 Scene 时拾取越过锚点（没有恰好等于锚点的值也接管）；
   - 其他通道或 CC 不影响；
@@ -102,20 +112,29 @@ checker 子代理找到以下问题：
   - schema 3 文件读作空映射，schema 3 不能写出映射；
   - 同图编辑增删映射；
   - 实时路径不分配；
-  - 手动改值拿回参数。
+  - 手动改值拿回参数（拾取、保持；立即接管时拒绝）。
 - **桌面测试**：
-  - `processor_midi_cc_moves_a_mapped_parameter`：经 `processBlock` 发 CC；学习计数；撤销；保存后在新实例恢复，不送音频也显示映射；删模块后映射一起删掉；旋钮拿回；SysEx 和过滤。
+  - `processor_midi_cc_moves_a_mapped_parameter`：
+    - 经 `processBlock` 发 CC；学习计数；撤销；
+    - 保存工程后在新实例恢复，不送音频也显示映射；
+    - 存入预设库并在另一实例调出，映射仍在；
+    - 删模块后映射一起删掉；
+    - 旋钮拿回；SysEx 和过滤。
   - `processor_without_midi_input_ignores_cc`。
   - `processor_program_change_recalls_a_library_position`。
   - `editor_midi_learn_and_control_map`。
   - `editor_without_midi_input_has_no_learn`。
   - `standalone_midi_input_reaches_the_control_map_without_allocation`。
   - `desktop_plugin_identity`；VST3 格式测试加上 `acceptsMidi()` 检查。
+- **`tools/validation/verify-desktop.py --presets desktop-macos-debug`**：
+  - 在拆分插件目标之后运行；
+  - configure、build、test 的退出码都是 0；
+  - 证据目录在本机暂存目录 `verify-desktop-step3`，不进仓库。
 - **矩阵**：见下方“矩阵”，日志在 `build/matrix-<配置>.log`。
 
 ## 矩阵
 
-审查修正之后，8 个构建配置全部通过，日志在 `build/matrix-<配置>.log`：
+全部修正之后（包括审查后的第 10–12 条），8 个构建配置全部通过，日志在 `build/matrix-<配置>.log`：
 
 - core debug／asan／tsan 各 31 个；
 - desktop-macos-debug 44 个；
@@ -141,7 +160,8 @@ checker 子代理找到以下问题：
   - 删除模块时“保留旧目标标识，替换型号后由用户选择是否重新绑定”（目前直接删除）；
   - Standalone 的设备列表（MIDI 设备名仍要手填）。
 - **待本人验证**：
-  - Logic 里的 aumf 试验版：能放进哪种轨道的哪个槽位，能否同时用侧链，CC 和 PC 是否生效。据此定取舍 4。
+  - Logic 里的 aumf 试验版：能放进哪种轨道的哪个槽位，能否同时用侧链，CC 和 PC 是否生效。据此定取舍 4。已安装的 aufx 版本没有任何 MIDI 功能。
+  - 预设 schema 已升到 4：用这一版保存的预设和工程，已安装的旧版 AU 会整体拒绝打开。
   - Cubase 里 VST3 的 CC 映射和 PC。
   - Standalone 连接真实 MIDI 设备。
   - 原生窗口中 M 按钮和 Control Map 面板的外观。

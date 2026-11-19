@@ -29,7 +29,7 @@
 | 1a ✅ | **迁移框架＋Compressor**：读取时按模块类型把 v1 换算到 v2（编解码器里一张纯函数表），同步更新核心契约文档里“不做隐式迁移”的约定；Compressor 对齐参数索引，旧样本加载后渲染与对照一致 | — |
 | 1b ✅ | **其余现有模块对齐参数索引**：Delay、Chorus、Phaser、Flanger、Reverb、各 Drive 型号；Gate 加“扩展”模式，Tremolo 加自动声像（这两项含新 DSP）。三段 EQ 等第 4 步有了参数均衡再迁移 | Logic 打开旧工程，听声音 |
 | 2 ✅ | **多路 I/O 第 2 步**：Standalone 把 IN1–4／OUT1–4 对应到声卡通道对（Global Setup），输入模块的声道模式和门限（01）。只用假后端测试 | Standalone 实机 |
-| 3 ✅ | **MIDI 输入**：先试做并存的 `aumf` 组件，或改走宿主参数（见取舍 4），定了再做；VST3 事件输入；Control Map（端口、通道、CC 学习、曲线、接管）；PC 换预设 | Logic／Cubase |
+| 3 已实现，待定 | **MIDI 输入**（Control Map、学习、VST3 与 Standalone 的 MIDI、PC 换预设都已实现；aumf 与宿主参数二选一尚待 Logic 实测，VST3 的 PC 很可能收不到，见 `docs/validation/2026-11-19-midi-control-map-results.md`）：先试做并存的 `aumf` 组件，或改走宿主参数（见取舍 4），定了再做；VST3 事件输入；Control Map（端口、通道、CC 学习、曲线、接管）；PC 换预设 | Logic／Cubase |
 | 4 | **滤波与均衡**：Filter（11）、GEQ（15）、PEQ（24，并把三段 EQ 迁移过去）、Wah（41）、Formant（13） | 听音 |
 | 5 | **动态**：多段压缩（20）、动态失真（09）、分频（06）、Enhancer（10）、音量与声像（40） | 听音 |
 | 6 | **延迟家族**：Delay 补齐（07）、Multitap（22）、十抽头（36）、密集多抽头（18）、矩阵延迟（27） | 听音 |

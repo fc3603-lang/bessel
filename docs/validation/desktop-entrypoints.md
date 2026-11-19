@@ -18,6 +18,14 @@ python3 tools/validation/verify-desktop.py --output outputs/validation/my-deskto
 
 产物名为 `BESSEL Development`，插件 bundle ID 为 `com.hankeldsp.bessel.development`，独立版加 `.standalone`；AU 类型 `aufx`、厂商 `Hnkl`、子类型 `Bssl`。标识为内部开发用途，发布前另行确认。
 
+2026-11-19 起，插件按 MIDI 设置分成三个 JUCE 目标（见 [MIDI 与 Control Map](2026-11-19-midi-control-map-results.md)）。原因是 JUCE 在编译期决定是否收 MIDI，而 AU 收 MIDI 就会变成 aumf：
+
+- `bessel_plugin`：AU，`aufx Bssl Hnkl`，不收 MIDI，与以前相同；
+- `bessel_vst`：VST3，用同一组代码，两个 class ID 不变，接收 MIDI；
+- `bessel_midi_au`：AU，`aumf Bsmc Hnkl`，名为 “BESSEL Development MIDI”，bundle ID 加 `.midi`，只供 Logic 试用。
+
+`bessel_desktop_stage` 暂存四个包：AU、VST3、AU MIDI、Standalone。`desktop_plugin_identity` 读取暂存包，检查这三个身份。
+
 `bessel_desktop_stage` 在原始构建目录以外创建有所有权标记的本地暂存目录，位置见对应 `CMakeCache.txt` 的 `BESSEL_DESKTOP_STAGE_DIR`。它只复制生成内容与权限、进行本地 ad-hoc 签名并严格读回校验；保留源包元数据，不移除隔离标记，不复制到系统插件目录。这样可避免 Documents 的 FileProvider 元数据破坏资源签名。`stage-report.json` 记录三个包及可执行文件哈希。签名会改变 Mach-O 的签名内容，所以源和暂存可执行文件哈希不要求相等。
 
 ## 音频与状态契约

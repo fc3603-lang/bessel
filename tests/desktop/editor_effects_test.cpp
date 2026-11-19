@@ -3079,6 +3079,19 @@ BESSEL_TEST(processor_midi_cc_moves_a_mapped_parameter, "editor_effects") {
     restored.setStateInformation(project.getData(), static_cast<int>(project.getSize()));
     CHECK(restored.lastError().empty());
     CHECK(shownParameter(restored.readEditorState(), "delay", "mix").midiController == 11);
+    // A preset saved to the library keeps its map; recalling it brings the map back.
+    {
+        EffectsBank bank;
+        CHECK(p.requestEditorBank((bank.root / "library").string())); waitEffects(p);
+        CHECK(p.requestEditorSavePreset(4, "Mapped", {}, false)); waitEffects(p);
+        const auto saved = PresetBank(bank.root / "library").readSlot(4); CHECK(saved);
+        CHECK(saved.value->preset.controls.bindings.size() == 1);
+        BesselProcessor recalled(BesselProcessor::Interfaces::plugin, true);
+        CHECK(recalled.requestEditorBank((bank.root / "library").string())); waitEffects(recalled);
+        CHECK(recalled.requestEditorLoadPreset(4, saved.value->token)); waitEffects(recalled);
+        CHECK(recalled.lastError().empty());
+        CHECK(shownParameter(recalled.readEditorState(), "delay", "mix").midiController == 11);
+    }
     // Undo takes the map away again; removing the map gives Mix its stored value back.
     const auto shown = p.readEditorState();
     CHECK(p.requestEditorUndo(false, *shown.editToken)); waitEffects(p); settle(p); settle(p);
@@ -3148,6 +3161,15 @@ BESSEL_TEST(editor_midi_learn_and_control_map, "editor_effects") {
     const auto mix = shownParameter(p.readEditorState(), "delay", "mix");
     CHECK(mix.midiChannel == 3 && mix.midiController == 7);
     CHECK(learn->getButtonText() == "M7" && learn->getToggleState());
+    // Learning another knob and cancelling leaves this map as it is.
+    auto *timeLearn = dynamic_cast<juce::TextButton *>(find("learn:time"));
+    CHECK(timeLearn);
+    timeLearn->onClick(); editor.refreshFromProcessor();
+    CHECK(timeLearn->getButtonText() == "...");
+    CHECK(editor.keyPressed(juce::KeyPress(juce::KeyPress::escapeKey)));
+    sendCc(p, 3, 9, 50); step();
+    CHECK(shownParameter(p.readEditorState(), "delay", "time").midiChannel == -1);
+    CHECK(shownParameter(p.readEditorState(), "delay", "mix").midiController == 7);
     // The Control Map lists it; Remove takes it away.
     dynamic_cast<juce::Button *>(find("midi"))->onClick();
     CHECK(find("controlMap")->isVisible());

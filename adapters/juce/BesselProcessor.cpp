@@ -2672,6 +2672,14 @@ bool BesselProcessor::requestEditorOutputLevel(NativeEditToken expected) {
     return x.startGraphJob(buses, shown, x.historyPoint(), shown.ampPath, shown.cabPath, false,
         [channels = buses.mainInputs](RigPreset &candidate) { addOutputLevel(candidate, channels); });
 }
+// Message thread: readEditorState every 100 ms for a while (it notifies the
+// host of latency and name changes outside the processor's locks).
+void BesselProcessor::reportAfterRecall(BesselProcessor &self, std::shared_ptr<std::atomic<bool>> alive, int left) {
+    if (!alive->load()) return;
+    (void)self.readEditorState();
+    if (left > 1)
+        juce::Timer::callAfterDelay(100, [&self, alive, left] { reportAfterRecall(self, alive, left - 1); });
+}
 std::int32_t BesselProcessor::lastProgramChange() const noexcept {
     return impl_->actedProgram.load(std::memory_order_acquire);
 }
@@ -2686,14 +2694,10 @@ void BesselProcessor::startProgramChanges() {
     impl_->pendingProgram.store(-1);
     programChanges_ = std::jthread([this](std::stop_token stop) {
         auto &x = *impl_;
-        int attempts = 0, settle = 0;
+        int attempts = 0;
         while (!stop.stop_requested()) {
             std::this_thread::sleep_for(std::chrono::milliseconds(20));
             const auto program = x.pendingProgram.load(std::memory_order_acquire);
-            if (settle > 0) { // After a recall: let readEditorState tell the host (latency, names).
-                --settle;
-                readEditorState();
-            }
             if (program < 0) { attempts = 0; continue; }
             const auto slot = static_cast<std::uint32_t>(program);
             const auto drop = [&] {
@@ -2706,7 +2710,11 @@ void BesselProcessor::startProgramChanges() {
             std::string refusal;
             if (requestEditorLoadPreset(slot, shown.bank->slots[slot]->token, &refusal)) {
                 x.actedProgram.store(program, std::memory_order_release);
-                settle = 100; // About two seconds.
+                // Tell the host (latency, parameter names) once the recall
+                // applies, as an open editor would: on the message thread.
+                if (juce::MessageManager::getInstanceWithoutCreating())
+                    juce::MessageManager::callAsync(
+                        [self = this, alive = x.alive] { reportAfterRecall(*self, alive, 20); });
                 drop();
             } else if (++attempts > 50) drop(); // Still busy after a second: give it up.
         }

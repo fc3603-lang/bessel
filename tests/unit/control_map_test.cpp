@@ -256,3 +256,30 @@ BESSEL_TEST(control_map_manual_edit_takes_the_value_back, "control") {
     cc(*c, 110); // 8.66: crossed 8.
     CHECK_NEAR(gain(*c), 110.f / 127 * 10, 1e-5);
 }
+
+// Hold takes over again on the next movement; an immediate map that owns its
+// parameter refuses the knob, as a Scene binding does (it could not re-engage).
+BESSEL_TEST(control_map_manual_edit_with_hold_and_immediate, "control") {
+    auto hold = rig();
+    hold.controls.bindings = {mapped(TakeoverPolicy::hold)};
+    auto c = prep(hold);
+    cc(*c, 0);
+    cc(*c, 64);
+    CHECK_NEAR(gain(*c), 64.f / 127 * 10, 1e-5);
+    ControlCommand edit = command(ControlCommandKind::manual, {}, 8);
+    edit.address = {"g", "gain"};
+    CHECK(c->apply(edit) == ControlOutcome::applied);
+    CHECK_NEAR(gain(*c), 8, 0);
+    cc(*c, 64); // The same position again: no movement.
+    CHECK_NEAR(gain(*c), 8, 0);
+    cc(*c, 65);
+    CHECK_NEAR(gain(*c), 65.f / 127 * 10, 1e-5);
+    auto immediate = rig();
+    immediate.controls.bindings = {mapped(TakeoverPolicy::immediate)};
+    auto d = prep(immediate);
+    cc(*d, 64);
+    CHECK(d->apply(edit) == ControlOutcome::rejected);
+    CHECK_NEAR(gain(*d), 64.f / 127 * 10, 1e-5);
+    cc(*d, 70);
+    CHECK_NEAR(gain(*d), 70.f / 127 * 10, 1e-5);
+}

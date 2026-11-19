@@ -307,6 +307,7 @@ class BesselProcessor final : public juce::AudioProcessor {
   private:
     static BusesProperties busesFor(Interfaces);
     void startProgramChanges();
+    static void reportAfterRecall(BesselProcessor &, std::shared_ptr<std::atomic<bool>> alive, int left);
     void stopProgramChanges() noexcept; // Joins; call before taking the processor's locks.
     std::jthread programChanges_;
     Interfaces interfaces_;
