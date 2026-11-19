@@ -3398,3 +3398,61 @@ BESSEL_TEST(standalone_default_rig_is_unity, "editor_effects") {
     CHECK(std::abs(20 * std::log10(outPeak / inPeak)) < .5);
     p.releaseResources();
 }
+
+// A Cab's microphone B (03, dual pickup): chosen for the selected Cab, shown on it, heard in
+// Dual (the same IR on both at 0 dB: twice the response), kept when A's file changes, undone
+// and redone, cleared; a project with it restores and is shown before any audio; only a Cab
+// takes one.
+BESSEL_TEST(editor_cab_microphone_b, "editor_effects") {
+    juce::ScopedJuceInitialiser_GUI gui;
+    IrFile ir, other;
+    const auto absolute = [](const std::filesystem::path &path) { return std::filesystem::absolute(path).lexically_normal().string(); };
+    BesselProcessor p;
+    p.prepareToPlay(48000, 128);
+    BesselEditor editor(p);
+    const auto step = [&] { waitEffects(p); impulse(p); };
+    CHECK(editor.requestAddModule(4, "cab", ir.path.string())); step();
+    CHECK(editor.requestAddModule(6, "ir.player", ir.path.string())); step();
+    const float single = impulse(p)[0];
+    auto token = p.readEditorState().editToken;
+    CHECK(token && p.requestEditorModuleAsset("cab", other.path.string(), *token, true)); step();
+    CHECK(shownNode(p.readEditorState(), "cab").assetPathB == absolute(other.path));
+    CHECK(shownNode(p.readEditorState(), "cab").assetPath == absolute(ir.path));
+    CHECK_NEAR(impulse(p)[0], single, 1e-6); // Single: B is silent.
+    CHECK(p.requestEditorParameter("cab", "mode", 1)); waitEffects(p); impulse(p);
+    CHECK(p.requestEditorParameter("cab", "b_level", 0)); waitEffects(p);
+    for (int i = 0; i < 20; ++i) impulse(p); // Past the mode fade.
+    CHECK_NEAR(impulse(p)[0], 2 * single, 1e-5);
+    // A new file for A keeps B.
+    token = p.readEditorState().editToken;
+    CHECK(token && p.requestEditorModuleAsset("cab", other.path.string(), *token)); step();
+    CHECK(shownNode(p.readEditorState(), "cab").assetPathB == absolute(other.path));
+    CHECK(shownNode(p.readEditorState(), "cab").assetPath == absolute(other.path));
+    // Undo goes back to A's first file, with B still there; redo again.
+    token = p.readEditorState().editToken;
+    CHECK(token && p.requestEditorUndo(false, *token)); step();
+    CHECK(shownNode(p.readEditorState(), "cab").assetPath == absolute(ir.path));
+    CHECK(shownNode(p.readEditorState(), "cab").assetPathB == absolute(other.path));
+    // The project restores with B, shown before the host runs audio.
+    juce::MemoryBlock saved;
+    p.getStateInformation(saved);
+    {
+        BesselProcessor reopened;
+        reopened.prepareToPlay(48000, 128);
+        reopened.setStateInformation(saved.getData(), static_cast<int>(saved.getSize()));
+        CHECK(reopened.lastError().empty());
+        CHECK(shownNode(reopened.readEditorState(), "cab").assetPathB == absolute(other.path));
+        for (int i = 0; i < 20; ++i) impulse(reopened);
+        CHECK_NEAR(impulse(reopened)[0], 2 * single, 1e-5);
+        reopened.releaseResources();
+    }
+    // Clearing B: back to A alone; an IR Player takes no B file.
+    token = p.readEditorState().editToken;
+    CHECK(token && p.requestEditorModuleAsset("cab", "", *token, true)); step();
+    CHECK(shownNode(p.readEditorState(), "cab").assetPathB.empty());
+    for (int i = 0; i < 20; ++i) impulse(p);
+    CHECK_NEAR(impulse(p)[0], single, 1e-6);
+    token = p.readEditorState().editToken;
+    CHECK(token && !p.requestEditorModuleAsset("ir", other.path.string(), *token, true));
+    p.releaseResources();
+}
