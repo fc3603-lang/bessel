@@ -1803,7 +1803,7 @@ void BesselEditor::refreshFromProcessor() {
     micB_.setEnabled(state_.editToken.has_value() && state_.assetEditingAvailable && !chooserActive_ && !presetDialogOpen_);
     if (cabWithMics) {
         micB_.setButtonText(selected->assetPathB.empty() ? "Mic B..." : "Mic B: " + juce::File(juce::String(selected->assetPathB)).getFileNameWithoutExtension());
-        micB_.setTooltip(selected->assetPathB.empty() ? "Choose the second microphone's IR (set Pickup to Dual to hear it)"
+        micB_.setTooltip(selected->assetPathB.empty() ? "Choose the second microphone's IR (set Mode to Dual on the knobs' second page to hear it)"
                                                       : "Mic B: " + juce::String(selected->assetPathB));
     }
     removeAmp_.setEnabled(canChoose && (selectedAmp || !state_.ampPath.empty()));

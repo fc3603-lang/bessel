@@ -82,8 +82,14 @@ class MainContent final : public juce::Component, private juce::Timer {
         apply_.onClick = [this] {
             DeviceSettings settings;
             // Item 1 is the system default (an empty name), the others are the devices by name.
-            settings.inputName = input_.getSelectedId() > 1 ? input_.getText().toStdString() : std::string{};
-            settings.outputName = output_.getSelectedId() > 1 ? output_.getText().toStdString() : std::string{};
+            const auto name = [](const juce::ComboBox &box) {
+                const auto text = box.getText();
+                return box.getSelectedId() > 1
+                    ? (text.endsWith(" (not found)") ? text.dropLastCharacters(12) : text).toStdString()
+                    : std::string{};
+            };
+            settings.inputName = name(input_);
+            settings.outputName = name(output_);
             settings.midiInputName = midiInput_.getText().trim().toStdString();
             settings.sampleRate = rate_.getSelectedId();
             settings.bufferFrames = static_cast<std::uint32_t>(block_.getSelectedId());
@@ -227,13 +233,18 @@ class MainContent final : public juce::Component, private juce::Timer {
     void fillDevices() {
         for (const bool input : {true, false}) {
             auto &box = input ? input_ : output_;
-            const auto chosen = box.getSelectedId() > 1 ? box.getText() : juce::String{};
+            const auto chosen = box.getSelectedId() > 1 ? box.getText().upToLastOccurrenceOf(" (not found)", false, false)
+                                                        : juce::String{};
             box.clear(juce::dontSendNotification);
             box.addItem("System default", 1);
             const auto names = JuceDeviceBackend::deviceNames(input);
             for (int i = 0; i < names.size(); ++i) box.addItem(names[i], i + 2);
             const auto at = names.indexOf(chosen);
-            box.setSelectedId(at >= 0 ? at + 2 : 1, juce::dontSendNotification);
+            if (at >= 0) box.setSelectedId(at + 2, juce::dontSendNotification);
+            else if (chosen.isNotEmpty()) { // Chosen before and gone now: shown, not silently replaced.
+                box.addItem(chosen + " (not found)", names.size() + 2);
+                box.setSelectedId(names.size() + 2, juce::dontSendNotification);
+            } else box.setSelectedId(1, juce::dontSendNotification);
         }
     }
     void changed() {

@@ -211,4 +211,17 @@ BESSEL_TEST(assets_cab_microphone_b_role, "assets") {
     for(std::size_t n=0;n<4;++n) CHECK_NEAR(dual[n],2*single[n],1e-6);
     CHECK(std::abs(single[0])>.1f);
     auto player=p; player.graph.nodes[1].typeId="ir.player"; CHECK(!preparePresetRegistry(player));
+    // An older schema has no role: a B file cannot be written there.
+    CHECK(!encodePresetAsSchema(p,5));
+    // Reset clears B's ringing too: after a reset mid-tail, silence stays silence.
+    auto module=prepared.value->create(p.graph.nodes[1],spec);
+    CHECK(module.processor->setParameter("mode",1)); CHECK(module.processor->setParameter("b_level",0));
+    CHECK(module.processor->setParameter("a_level",-60)); CHECK(module.processor->setParameter("b_delay",3));
+    std::vector<float> x(128,0.f),y(128); x[0]=1;
+    const float*in[1]{x.data()}; float*out[1]{y.data()};
+    const ConstAudioPort ip{std::span<const float*const>(in,1)}; const AudioPort op{std::span<float*const>(out,1)};
+    module.processor->process({&ip,1},{&op,1},128); // B's delayed response (3 ms) is still to come.
+    module.processor->reset();
+    x[0]=0;
+    for(int block=0;block<4;++block) { module.processor->process({&ip,1},{&op,1},128); for(const float v:y) CHECK(v==0); }
 }

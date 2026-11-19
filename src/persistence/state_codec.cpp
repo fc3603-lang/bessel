@@ -556,6 +556,16 @@ template <class T> CodecResult<std::string> encodeAs(T input, char kind, std::ui
                 if (input.recoveryDraft) clear(input.recoveryDraft->controls);
             }
         }
+        if (schema < 6) { // A microphone B file cannot be told from the main one before schema 6.
+            const auto mainOnly = [](const RigPreset &r) {
+                for (const auto &a : r.assets) require(a.role.empty(), "a microphone B file needs schema 6");
+            };
+            if constexpr (std::is_same_v<T, RigPreset>) mainOnly(input);
+            else {
+                mainOnly(input.committed);
+                if (input.recoveryDraft) mainOnly(*input.recoveryDraft);
+            }
+        }
         T p = input;
         semantic(p);
         if constexpr (std::is_same_v<T, RigPreset>) p.schemaVersion = schema;

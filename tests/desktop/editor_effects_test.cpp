@@ -3352,8 +3352,9 @@ BESSEL_TEST(editor_add_amp_head_shows_its_panel, "editor_effects") {
     CHECK(shownValue(p, "head", "gain") == 9);
 }
 
-// The Standalone's editor (no audio, as on launch): refreshing it stays quick, so the window
-// never stops answering. Each refresh well under 50 ms, 50 times over, with a fresh instance.
+// The Standalone's editor (no audio, as on launch): refreshing it stays quick. Each refresh
+// well under 50 ms, 50 times over. (The editor only; the Standalone window's own settings panel
+// is not covered.)
 BESSEL_TEST(editor_standalone_refresh_stays_quick, "editor_effects") {
     juce::ScopedJuceInitialiser_GUI gui;
     BesselProcessor p(BesselProcessor::Interfaces::standalone);
@@ -3370,7 +3371,7 @@ BESSEL_TEST(editor_standalone_refresh_stays_quick, "editor_effects") {
 }
 
 // The Standalone as it starts (default rig, IN and OUT at their defaults): a tone on input 1
-// comes out at its own level (unity), on input 1 / 2 and with each Channel mode.
+// comes out at its own level (unity).
 BESSEL_TEST(standalone_default_rig_is_unity, "editor_effects") {
     BesselProcessor p(BesselProcessor::Interfaces::standalone);
     p.prepareToPlay(48000, 128);
@@ -3433,6 +3434,11 @@ BESSEL_TEST(editor_cab_microphone_b, "editor_effects") {
     CHECK(token && p.requestEditorUndo(false, *token)); step();
     CHECK(shownNode(p.readEditorState(), "cab").assetPath == absolute(ir.path));
     CHECK(shownNode(p.readEditorState(), "cab").assetPathB == absolute(other.path));
+    token = p.readEditorState().editToken;
+    CHECK(token && p.requestEditorUndo(true, *token)); step();
+    CHECK(shownNode(p.readEditorState(), "cab").assetPath == absolute(other.path));
+    token = p.readEditorState().editToken;
+    CHECK(token && p.requestEditorUndo(false, *token)); step(); // A's first file again.
     // The project restores with B, shown before the host runs audio.
     juce::MemoryBlock saved;
     p.getStateInformation(saved);
@@ -3454,5 +3460,15 @@ BESSEL_TEST(editor_cab_microphone_b, "editor_effects") {
     CHECK_NEAR(impulse(p)[0], single, 1e-6);
     token = p.readEditorState().editToken;
     CHECK(token && !p.requestEditorModuleAsset("ir", other.path.string(), *token, true));
+    CHECK(p.lastError() == "Only a Cab takes a microphone B file");
+    // Undo of choosing B: B goes, and redo brings it back.
+    token = p.readEditorState().editToken;
+    CHECK(token && p.requestEditorModuleAsset("cab", other.path.string(), *token, true)); step();
+    token = p.readEditorState().editToken;
+    CHECK(token && p.requestEditorUndo(false, *token)); step();
+    CHECK(shownNode(p.readEditorState(), "cab").assetPathB.empty());
+    token = p.readEditorState().editToken;
+    CHECK(token && p.requestEditorUndo(true, *token)); step();
+    CHECK(shownNode(p.readEditorState(), "cab").assetPathB == absolute(other.path));
     p.releaseResources();
 }

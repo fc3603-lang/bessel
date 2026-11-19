@@ -34,7 +34,7 @@
 | 5 ✅ | **动态**：多段压缩（20）、动态失真（09）、Enhancer（10）、音量与声像（40）。分频（06）移到第 9 步，因为它有两个输出口，需要第 9 步按端口画线 | 听音 |
 | 6 ✅ | **延迟家族**：Delay 补齐（07）、Multitap（22）、十抽头（36）、密集多抽头（18）、矩阵延迟（27） | 听音 |
 | 7 ✅ | **调制与空间**：Reverb 四种类型（30）、Rotary（32）、Ring Mod（31）、Resonator（29） | 听音 |
-| 8 ◐ | **箱头与箱体**：物理建模箱头（02）、Cab 双麦／麦位／极性／延时（03）、IR 播放器（16）、NAM 面板控制（23）。已完成：箱头、IR 播放器、NAM 面板、Cab 单麦控制；未完成：Cab 第二支话筒（需 schema 6）、麦位 | 实琴听音 |
+| 8 ✅ | **箱头与箱体**：物理建模箱头（02）、Cab 双麦／麦位／极性／延时（03）、IR 播放器（16）、NAM 面板控制（23）。麦位需要多位置素材，未做 | 实琴听音 |
 | 9 | **路由与工具**：分频（06，从第 5 步移来）、Mixer（19）、Multiplexer（21）、Send／Return（34）、RTA（28）、Looper（17） | — |
 | 10 | **音高类**：Pitch（26）、Synth（35）、Vocoder（39）、Tone Match（37） | 听音 |
 | 11 | **演奏控制**：Channel、Scene Ignore／Revert、Modifier（LFO、包络、序列器）、宏、踏板接管、场景 MIDI（33） | Logic |
@@ -42,7 +42,7 @@
 
 已知问题：TSan 版的界面防闪烁测试 `editor_busy_moments_do_not_flicker_controls_off` 偶发失败（第 1a、1b 步都出现过），需要单独诊断，不要靠重跑碰运气。
 
-预设 schema 记录：1→2 Compressor（a0b8ee8 安装过）；2→3 其余现有模块（1b）；3→4 加 Control Map（`ControlDocument::bindings`，第 3 步，旧文件读作空映射；样本在 `tests/fixtures/v3-state`）；4→5 三段 EQ 转为参数均衡，并加 `BindingTarget::linear`（第 4 步；样本在 `tests/fixtures/v4-state`）。以后再改参数（例如第 7 步 Reverb 的四种空间类型、第 4 步三段 EQ 迁移到参数均衡）都要再加一步。
+预设 schema 记录：1→2 Compressor（a0b8ee8 安装过）；2→3 其余现有模块（1b）；3→4 加 Control Map（`ControlDocument::bindings`，第 3 步，旧文件读作空映射；样本在 `tests/fixtures/v3-state`）；4→5 三段 EQ 转为参数均衡，并加 `BindingTarget::linear`（第 4 步；样本在 `tests/fixtures/v4-state`）；5→6 加 `AssetReference::role`，用于 Cab 第二支话筒（第 8 步，旧文件读作主文件；样本在 `tests/fixtures/v5-state`、`v5-assets`、`v5-panels`）。以后再改参数（例如第 7 步 Reverb 的四种空间类型、第 4 步三段 EQ 迁移到参数均衡）都要再加一步。
 
 不加 Merge 节点意味着并联每一路的电平、声像、极性要靠“音量与声像”（第 5 步）或 Mixer（第 9 步）放在该路上；在此之前双箱头并联只能用各模块自己的输出电平配平。
 
