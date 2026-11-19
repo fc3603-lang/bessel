@@ -9,6 +9,7 @@
 #include "bessel/engine/pitch.hpp"
 #include "bessel/desktop/host_contract.hpp"
 #include <algorithm>
+#include <tuple>
 #include <array>
 #include <cctype>
 #include <chrono>
@@ -340,8 +341,13 @@ RigView inspectRig(const RigPreset &preset, const ControlDocument &controls, Bus
     for (const auto &asset : preset.assets) {
         const auto node = std::find_if(result.nodes.begin(), result.nodes.end(),
             [&](const EditorNode &n) { return n.instanceId == asset.nodeId; });
-        if (node == result.nodes.end() || !needsAsset(node->typeId) || !node->assetPath.empty() ||
-            asset.path.empty()) return {};
+        if (node == result.nodes.end() || !needsAsset(node->typeId) || asset.path.empty()) return {};
+        if (!asset.role.empty()) { // A Cab's microphone B.
+            if (node->typeId != "cab.ir" || !node->assetPathB.empty()) return {};
+            node->assetPathB = asset.path;
+            continue;
+        }
+        if (!node->assetPath.empty()) return {};
         node->assetPath = asset.path;
     }
     for (const auto &node : result.nodes) {
@@ -663,7 +669,19 @@ void applyNamedAsset(RigPreset &candidate, const char *id, bool amp, const std::
     auto selected = readSelectedAsset(path, id);
     // An IR Player stays one; the file only replaces its response.
     if (amp || node->typeId != "ir.player") node->typeId = amp ? ampTypeOf(selected.bytes) : std::string("cab.ir");
-    std::erase_if(candidate.assets, [&](const AssetReference &a) { return a.nodeId == id; });
+    // A Cab keeps its microphone B; any other module has only its main file.
+    const bool keepB = node->typeId == "cab.ir";
+    std::erase_if(candidate.assets, [&](const AssetReference &a) { return a.nodeId == id && (a.role.empty() || !keepB); });
+    candidate.assets.push_back(std::move(selected.reference));
+}
+// A Cab's microphone B file: replaced, or removed with an empty path.
+void applyMicB(RigPreset &candidate, const std::string &id, const std::string &path) {
+    const auto *node = findNode(candidate, id.c_str());
+    if (!node || node->typeId != "cab.ir") throw std::runtime_error("Only a Cab takes a microphone B file");
+    std::erase_if(candidate.assets, [&](const AssetReference &a) { return a.nodeId == id && !a.role.empty(); });
+    if (path.empty()) return;
+    auto selected = readSelectedAsset(path, id.c_str());
+    selected.reference.role = std::string{assetRoleMicB};
     candidate.assets.push_back(std::move(selected.reference));
 }
 } // namespace
@@ -952,7 +970,7 @@ struct BesselProcessor::Impl {
                     dropStaleMaps(candidate);
                     std::sort(candidate.assets.begin(), candidate.assets.end(),
                               [](const AssetReference &a, const AssetReference &b) {
-                                  return a.nodeId < b.nodeId;
+                                  return std::tie(a.nodeId, a.role) < std::tie(b.nodeId, b.role);
                               });
                     candidate.modules.clear();
                     std::lock_guard commit(mutex);
@@ -2078,7 +2096,7 @@ bool BesselProcessor::requestEditorAssets(std::string ampPath, std::string cabPa
         });
 }
 bool BesselProcessor::requestEditorModuleAsset(const std::string &instanceId, std::string path,
-                                              NativeEditToken expected) {
+                                               NativeEditToken expected, bool micB) {
     const auto shown = readEditorState();
     auto &x = *impl_;
     std::unique_lock lifecycle(x.assetLifecycle, std::try_to_lock);
@@ -2094,6 +2112,14 @@ bool BesselProcessor::requestEditorModuleAsset(const std::string &instanceId, st
         expected != x.editToken()) return false;
     const auto *node = findNode(preset, instanceId.c_str());
     const bool amp = node && isAmpType(node->typeId);
+    if (micB) {
+        if (!node || node->typeId != "cab.ir") {
+            x.error = "Only a Cab takes a microphone B file";
+            return false;
+        }
+        return x.startGraphJob(buses, shown, preset, shown.ampPath, shown.cabPath, true,
+            [instanceId, path](RigPreset &candidate) { applyMicB(candidate, instanceId, path); });
+    }
     if (!node || path.empty() || (!amp && node->typeId != "cab.ir" && node->typeId != "ir.player")) {
         x.error = "Only a NAM amp, Cab IR or IR Player module takes a file";
         return false;

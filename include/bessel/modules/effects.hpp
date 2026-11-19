@@ -1,5 +1,6 @@
 #pragma once
 #include <array>
+#include <optional>
 #include "bessel/engine/engine.hpp"
 
 #include <span>
@@ -155,7 +156,12 @@ inline constexpr double inputGateAttackMs = 1.0, inputGateHoldMs = 50.0, inputGa
 // their ranges). Stages are skipped until first used: a Cab at its defaults is unchanged.
 inline constexpr double cabDelayMaximumMs = 20, cabFadeMs = 20, cabLowCutOffHz = 20, cabHighCutOffHz = 20000;
 inline constexpr std::uint32_t cabDelayFadeFrames = 1024;
-[[nodiscard]] ModuleDefinition makeCabControls(std::uint32_t channels, const ProcessSpec &, ModuleDefinition mic);
+// Microphone B (dual pickup, "mode" Dual): its own level (initially cabMicBDefaultDb), pan,
+// polarity and delay, summed with A before the cuts. Its convolution always runs when it has a
+// file, so Single <-> Dual only fades its gain; without a file it is silent.
+inline constexpr float cabMicBDefaultDb = -6;
+[[nodiscard]] ModuleDefinition makeCabControls(std::uint32_t channels, const ProcessSpec &, ModuleDefinition mic,
+                                               std::optional<ModuleDefinition> micB = std::nullopt);
 [[nodiscard]] std::uint64_t cabControlsStateSamples(std::uint32_t channels, const ProcessSpec &);
 
 // Amp heads (02): "head.clean", "head.edge", "head.high_gain", one structure (see effects.cpp).

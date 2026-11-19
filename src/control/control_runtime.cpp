@@ -1100,7 +1100,7 @@ ControlCompileResult compileControl(const RigPreset &input,
     for (const auto &a : input.assets) {
         string(a.nodeId);
         metadata += a.path.size() + a.sha256.size() + 128;
-        if (a.path.size() > 4096 || a.sha256.size() > 64)
+        if (a.path.size() > 4096 || a.sha256.size() > 64 || a.role.size() > 8)
             fail("asset metadata exceeds bound");
     }
     auto x = std::make_unique<PreparedControl::Impl>();

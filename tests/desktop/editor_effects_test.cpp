@@ -3351,3 +3351,20 @@ BESSEL_TEST(editor_add_amp_head_shows_its_panel, "editor_effects") {
     CHECK(p.requestEditorParameter("head", "gain", 9)); waitEffects(p);
     CHECK(shownValue(p, "head", "gain") == 9);
 }
+
+// The Standalone's editor (no audio, as on launch): refreshing it stays quick, so the window
+// never stops answering. Each refresh well under 50 ms, 50 times over, with a fresh instance.
+BESSEL_TEST(editor_standalone_refresh_stays_quick, "editor_effects") {
+    juce::ScopedJuceInitialiser_GUI gui;
+    BesselProcessor p(BesselProcessor::Interfaces::standalone);
+    BesselEditor editor(p);
+    editor.setSize(1000, 760);
+    double worst = 0;
+    for (int i = 0; i < 50; ++i) {
+        const auto start = juce::Time::getMillisecondCounterHiRes();
+        editor.refreshFromProcessor();
+        worst = std::max(worst, juce::Time::getMillisecondCounterHiRes() - start);
+    }
+    std::fprintf(stderr, "standalone refresh worst %.2f ms\n", worst);
+    CHECK(worst < 50);
+}

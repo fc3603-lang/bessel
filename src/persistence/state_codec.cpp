@@ -168,7 +168,7 @@ FIELDS(ControlDocument, x.baseValues, x.scenes, x.defaultScene, x.macros, x.host
        x.bindings) // Reader: bindings only from schema 4 (Reader::get below).
 FIELDS(ModuleIdentity, x.instanceId, x.typeId, x.algorithmVersion, x.parameterSchemaVersion,
        x.qualityProfile)
-FIELDS(AssetReference, x.nodeId, x.path, x.sha256)
+FIELDS(AssetReference, x.nodeId, x.path, x.sha256, x.role) // Reader / Writer: role only from schema 6.
 FIELDS(NodeSpec, x.instanceId, x.typeId, x.channels, x.interfaceChannel, x.gain, x.mixGains,
        x.delayFrames, x.algorithmLatencyFrames, x.layoutSlot)
 FIELDS(Connection, x.sourceId, x.sourcePort, x.destinationId, x.destinationPort, x.kind)
@@ -265,6 +265,10 @@ struct Writer {
         (*this)(v.address, v.minimum, v.maximum, v.curveExponent);
         if (schema >= 5) put(v.linear);
     }
+    void put(const AssetReference &v) {
+        (*this)(v.nodeId, v.path, v.sha256);
+        if (schema >= 6) put(v.role);
+    }
 };
 struct Reader {
     std::string_view bytes;
@@ -355,6 +359,10 @@ struct Reader {
     void get(BindingTarget &v) {
         (*this)(v.address, v.minimum, v.maximum, v.curveExponent);
         if (schema >= 5) get(v.linear);
+    }
+    void get(AssetReference &v) {
+        (*this)(v.nodeId, v.path, v.sha256);
+        if (schema >= 6) get(v.role);
     }
 };
 const std::set<std::string> builtin = {
@@ -465,14 +473,15 @@ void semantic(RigPreset &p) {
                     !e.sourcePort.empty() && !e.destinationPort.empty(),
                 "invalid connection address");
     control(p.controls);
+    // One file per node and role: the same file may serve both microphones.
     std::set<std::pair<std::string, std::string>> assets;
     for (auto &a : p.assets) {
-        require(nodes.contains(a.nodeId) && !a.path.empty() &&
+        require(nodes.contains(a.nodeId) && !a.path.empty() && (a.role.empty() || a.role == assetRoleMicB) &&
                     a.path.find('\0') == std::string::npos && a.sha256.size() == 64 &&
                     std::all_of(
                         a.sha256.begin(), a.sha256.end(),
                         [](char c) { return (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f'); }) &&
-                    assets.emplace(a.nodeId, a.path).second,
+                    assets.emplace(a.nodeId, a.role).second,
                 "invalid asset manifest");
     }
 }

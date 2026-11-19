@@ -87,6 +87,9 @@ struct ModuleIdentity {
 };
 struct AssetReference {
     std::string nodeId, path, sha256;
+    // Which of the node's files (schema 6): empty for its main one (a Cab's microphone A, the
+    // NAM model, the IR Player's file); "b" for a Cab's microphone B. Older states have none.
+    std::string role;
     friend bool operator==(const AssetReference &, const AssetReference &) = default;
 };
 // Saved presets and DAW states carry the preset schema they were written with. Decoding an
@@ -94,8 +97,10 @@ struct AssetReference {
 // other part of the code sees only the current schema. Bump this and add a migration step when
 // a module's parameter meaning, range or default changes. Schema 4 adds
 // ControlDocument::bindings (the Control Map); older states have none. Schema 5 turns the
-// 3-band EQ (eq.three_band) into a Parametric EQ (eq.parametric) that sounds the same.
-inline constexpr std::uint32_t currentPresetSchema = 5;
+// 3-band EQ (eq.three_band) into a Parametric EQ (eq.parametric) that sounds the same. Schema 6
+// adds AssetReference::role (a Cab's second microphone); older assets are the main ones.
+inline constexpr std::uint32_t currentPresetSchema = 6;
+inline constexpr std::string_view assetRoleMicB = "b";
 struct RigPreset {
     std::uint32_t schemaVersion{currentPresetSchema};
     RigDocument graph;

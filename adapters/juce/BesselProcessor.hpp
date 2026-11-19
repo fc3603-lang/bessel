@@ -47,6 +47,7 @@ struct EditorNode {
     std::int32_t slot{-1};
     // Empty for the host-mapped Utility Gain "g"; file modules expose "bypass".
     std::vector<EditorParameter> parameters;
+    std::string assetPathB; // A Cab's microphone B file, if it has one.
     bool operator==(const EditorNode &) const = default;
 };
 // A module type the editor can add. file is empty, or the file kind the
@@ -220,7 +221,10 @@ class BesselProcessor final : public juce::AudioProcessor {
     // only its file (and, for NAM, the architecture it reads) changes. Same
     // token and acceptance rules as a graph edit; an unreadable file is
     // refused by the background preparation and keeps the current sound.
-    bool requestEditorModuleAsset(const std::string &instanceId, std::string path, NativeEditToken expected);
+    // With micB, the file of a Cab's microphone B instead (an empty path removes it); its main
+    // file stays. Only a Cab takes one.
+    bool requestEditorModuleAsset(const std::string &instanceId, std::string path, NativeEditToken expected,
+                                  bool micB = false);
     // Non-RT: the pitch of the most recent main input (channels summed), read
     // before any processing. Empty when unprepared, or when the input is too
     // quiet or not clearly pitched. The audio thread only copies samples into

@@ -12,6 +12,7 @@
 #include <cmath>
 #include <fstream>
 #include <map>
+#include <optional>
 #include <memory>
 #include <stdexcept>
 
@@ -121,7 +122,7 @@ CodecResult<ModuleRegistry> preparePresetRegistry(const RigPreset &preset) {
         if (!checked) return {std::nullopt, std::move(checked.diagnostics)};
         const auto &p = *checked.value;
         auto registry = makeBuiltinRegistry();
-        std::map<std::string, std::shared_ptr<const CabImpulse>, std::less<>> cabs, players;
+        std::map<std::string, std::shared_ptr<const CabImpulse>, std::less<>> cabs, micsB, players;
 #if BESSEL_ENABLE_NAM
         using NamModel = decltype(decodeNamLstm(std::string_view{}));
         std::map<std::string, std::shared_ptr<const NamModel>, std::less<>> amps;
@@ -133,8 +134,12 @@ CodecResult<ModuleRegistry> preparePresetRegistry(const RigPreset &preset) {
             if (node.typeId == "cab.ir" || node.typeId == "ir.player" || node.typeId == "amp.nam.lstm" ||
                 node.typeId == "amp.nam.wavenet") {
                 const auto count = std::count_if(p.assets.begin(), p.assets.end(),
-                    [&](const auto &a) { return a.nodeId == node.instanceId; });
+                    [&](const auto &a) { return a.nodeId == node.instanceId && a.role.empty(); });
                 require(count == 1, "Cab/Amp node requires exactly one asset");
+                // Only a Cab takes a second file: its microphone B.
+                require(node.typeId == "cab.ir" || std::none_of(p.assets.begin(), p.assets.end(), [&](const auto &a) {
+                            return a.nodeId == node.instanceId && !a.role.empty();
+                        }), "only a Cab takes a second (microphone B) file");
             }
         }
         std::size_t total = 0;
@@ -146,8 +151,9 @@ CodecResult<ModuleRegistry> preparePresetRegistry(const RigPreset &preset) {
             require(sha256(bytes) == asset.sha256, "asset SHA256 mismatch");
             const auto node = std::find_if(p.graph.nodes.begin(), p.graph.nodes.end(),
                 [&](const auto &n) { return n.instanceId == asset.nodeId; });
-            if (node->typeId == "cab.ir")
-                cabs.emplace(asset.nodeId, std::make_shared<const CabImpulse>(normalizeCabImpulse(decodeCabWav(bytes))));
+            if (node->typeId == "cab.ir") // Each microphone's file at unit energy.
+                (asset.role.empty() ? cabs : micsB)
+                    .emplace(asset.nodeId, std::make_shared<const CabImpulse>(normalizeCabImpulse(decodeCabWav(bytes))));
             else if (node->typeId == "ir.player") // As the file holds it: no normalising.
                 players.emplace(asset.nodeId, std::make_shared<const CabImpulse>(decodeCabWav(bytes)));
             else if (node->typeId == "amp.nam.lstm" || node->typeId == "amp.nam.wavenet") {
@@ -172,17 +178,22 @@ CodecResult<ModuleRegistry> preparePresetRegistry(const RigPreset &preset) {
             return irPlayerStateSamples(node, resampleCabImpulse(*found->second, spec.sampleRate)) +
                 bypassStateSamples(node.channels, spec, 0);
         });
-        registry.add("cab.ir", [cabs](const NodeSpec &node, const ProcessSpec &spec) {
+        registry.add("cab.ir", [cabs, micsB](const NodeSpec &node, const ProcessSpec &spec) {
             const auto found = cabs.find(node.instanceId);
             require(found != cabs.end(), "Cab asset was not prepared for this node");
             // A response recorded at another rate is converted here, off the
             // audio thread; the file and its hash are unchanged.
+            const auto b = micsB.find(node.instanceId);
+            std::optional<ModuleDefinition> micB;
+            if (b != micsB.end()) micB = makeCabModule(node, spec, resampleCabImpulse(*b->second, spec.sampleRate));
             return makeBypassable(node.channels, spec, makeCabControls(node.channels, spec,
-                makeCabModule(node, spec, resampleCabImpulse(*found->second, spec.sampleRate))));
-        }, [cabs](const NodeSpec &node, const ProcessSpec &spec) {
+                makeCabModule(node, spec, resampleCabImpulse(*found->second, spec.sampleRate)), std::move(micB)));
+        }, [cabs, micsB](const NodeSpec &node, const ProcessSpec &spec) {
             const auto found = cabs.find(node.instanceId);
             require(found != cabs.end(), "Cab asset was not prepared for this node");
+            const auto b = micsB.find(node.instanceId);
             return cabStateSamples(node, resampleCabImpulse(*found->second, spec.sampleRate)) +
+                (b == micsB.end() ? 0 : cabStateSamples(node, resampleCabImpulse(*b->second, spec.sampleRate))) +
                 cabControlsStateSamples(node.channels, spec) + bypassStateSamples(node.channels, spec, 0);
         });
 #if BESSEL_ENABLE_NAM

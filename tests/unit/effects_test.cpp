@@ -2314,12 +2314,17 @@ namespace {
 struct CabStage {
     ModuleDefinition module;
     std::size_t block{128};
-    explicit CabStage(std::uint32_t channels = 1) {
-        ModuleDefinition inner;
-        inner.descriptor.inputs = {{"in", channels, PortKind::audio}};
-        inner.descriptor.outputs = {{"out", channels, PortKind::audio}};
-        inner.processor = std::make_unique<StandIn>(1e9f); // The convolution's stand-in: the identity.
-        module = makeCabControls(channels, {48000, 128, 2}, std::move(inner));
+    explicit CabStage(std::uint32_t channels = 1, bool micB = false) {
+        const auto identity = [&] { // The convolution's stand-in: the identity (the same IR on both).
+            ModuleDefinition inner;
+            inner.descriptor.inputs = {{"in", channels, PortKind::audio}};
+            inner.descriptor.outputs = {{"out", channels, PortKind::audio}};
+            inner.processor = std::make_unique<StandIn>(1e9f);
+            return inner;
+        };
+        std::optional<ModuleDefinition> b;
+        if (micB) b = identity();
+        module = makeCabControls(channels, {48000, 128, 2}, identity(), std::move(b));
     }
     std::vector<std::vector<float>> run(std::vector<std::vector<float>> x, std::vector<std::pair<const char *, float>> set = {},
                                         std::uint32_t frames = 64) {
@@ -2500,4 +2505,62 @@ BESSEL_TEST(cab_delay_moved_during_its_crossfade_does_not_click, "effects") {
     }
     if (!(step < baseline * 3)) std::fprintf(stderr, "cab delay drag: step %g baseline %g\n", step, baseline);
     CHECK(step < baseline * 3);
+}
+
+// Spec 03, dual pickup: the same response on both microphones at equal level, B 1 ms later:
+// the first cancellation at 500 Hz, +6 dB at 1 kHz. B inverted with no delay cancels A. Single
+// (the default) leaves B silent: with a B file and every default the sound is A's exactly.
+BESSEL_TEST(cab_dual_microphones_combine_as_the_spec_says, "effects") {
+    const std::vector<std::pair<const char *, float>> equal{{"mode", 1}, {"b_level", 0}};
+    auto delayed = equal; delayed.push_back({"b_delay", 1});
+    CHECK(CabStage(1, true).gain(500, delayed) < -40);
+    CHECK_NEAR(CabStage(1, true).gain(1000, delayed), 6.02, .05);
+    auto inverted = equal; inverted.push_back({"b_polarity", 1});
+    CHECK(CabStage(1, true).gain(300, inverted) < -60);
+    CHECK_NEAR(CabStage(1, true).gain(300, equal), 6.02, .01);
+    CHECK_NEAR(CabStage(1, true).gain(300, {{"mode", 1}}), db(1 + std::pow(10, -6.0 / 20)), .01); // B at its -6 dB.
+    CabStage single(2, true);
+    const auto definitions = effectParameters("cab.ir");
+    std::vector<std::pair<const char *, float>> defaults;
+    for (const auto &d : definitions) if (d.id != "bypass") defaults.push_back({d.id.c_str(), d.defaultValue});
+    const auto left = sine(220, 48000, 4800, .5f), right = sine(330, 48000, 4800, .4f);
+    const auto y = single.run({left, right}, defaults);
+    CHECK(y[0] == left && y[1] == right);
+    // Microphone B pans on its own: hard left, the right side has only A.
+    auto panned = equal; panned.push_back({"b_pan", -100});
+    const auto tone = sine(220, 48000, 4800, .1f);
+    const auto stereo = CabStage(2, true).run({tone, tone}, panned, 0);
+    CHECK_NEAR(stereo[0][1000], 2 * tone[1000], 1e-6);
+    CHECK_NEAR(stereo[1][1000], tone[1000], 1e-6);
+}
+// Single <-> Dual, B's polarity and B's delay, sent with the runtime's own smoothing (none for
+// these), there and back, runs joined, both channels: no step larger than the settled ones.
+BESSEL_TEST(cab_dual_changes_do_not_click, "effects") {
+    for (auto [id, value] : std::vector<std::pair<const char *, float>>{{"mode", 1}, {"b_polarity", 1}, {"b_delay", 12}}) {
+        CabStage stage(2, true);
+        stage.block = 32;
+        std::vector<float> x(9600);
+        for (std::size_t n = 0; n < x.size(); ++n) x[n] = .1f * static_cast<float>(std::cos(2 * std::numbers::pi * 220 * double(n) / 48000));
+        const bool modeChange = std::string_view{id} == "mode";
+        const auto heard = stage.run({x, x}, modeChange ? std::vector<std::pair<const char *, float>>{{"b_level", 0}}
+                                                        : std::vector<std::pair<const char *, float>>{{"mode", 1}, {"b_level", 0}});
+        const auto settled = stage.run({x, x});
+        const auto there = stage.run({x, x}, {{id, value}}, 0);
+        const auto rest = stage.run({x, x});
+        const auto back = stage.run({x, x}, {{id, 0}}, 0);
+        float baseline = 0;
+        for (std::size_t c = 0; c < 2; ++c)
+            for (std::size_t n = 1; n < x.size(); ++n)
+                baseline = std::max({baseline, std::abs(settled[c][n] - settled[c][n - 1]), std::abs(rest[c][n] - rest[c][n - 1]),
+                                     std::abs(x[n] - x[n - 1])});
+        for (std::size_t c = 0; c < 2; ++c)
+            for (const auto &[y, previous] : std::array<std::pair<const std::vector<float> *, float>, 2>{
+                     {{&there[c], settled[c].back()}, {&back[c], rest[c].back()}}}) {
+                float step = std::abs((*y)[0] - previous);
+                for (std::size_t n = 1; n < x.size(); ++n) step = std::max(step, std::abs((*y)[n] - (*y)[n - 1]));
+                if (!(step < baseline * 3)) std::fprintf(stderr, "cab dual %s ch %zu: step %g baseline %g\n", id, c, step, baseline);
+                CHECK(step < baseline * 3);
+            }
+        (void)heard;
+    }
 }

@@ -183,3 +183,32 @@ BESSEL_TEST(assets_nam_model_has_its_panel, "assets") {
     CHECK(moved>1e-3); // Gain goes into the model.
 }
 #endif
+
+// Schema 6: a Cab takes a microphone B file (role "b"). The same file may serve both
+// microphones; one file per role; only "" and "b"; only a Cab takes a B file. Prepared, Dual
+// with B at 0 dB plays both (twice A here, the same IR).
+BESSEL_TEST(assets_cab_microphone_b_role, "assets") {
+    auto bytes=floatWave(); File file(bytes); auto p=preset(file,bytes);
+    p.assets.push_back({"cab",file.path.string(),sha256(bytes),"b"});
+    CHECK(validatePreset(p));
+    auto decoded=decodePreset(*encodePreset(p).value); CHECK(decoded);
+    CHECK(decoded.value->assets.size()==2 && decoded.value->assets[1].role=="b");
+    auto twice=p; twice.assets.push_back({"cab",file.path.string(),sha256(bytes),"b"}); CHECK(!validatePreset(twice));
+    auto odd=p; odd.assets[1].role="c"; CHECK(!validatePreset(odd));
+    auto prepared=preparePresetRegistry(p); CHECK(prepared);
+    const ProcessSpec spec{48000,128,1};
+    auto render=[&](std::vector<std::pair<const char*,float>> set) {
+        auto module=prepared.value->create(p.graph.nodes[1],spec);
+        for(auto [id,v]:set) CHECK(module.processor->setParameter(id,v));
+        std::vector<float> x(256,0.f),y(256); x[0]=1;
+        const float*in[1]{x.data()}; float*out[1]{y.data()};
+        const ConstAudioPort ip{std::span<const float*const>(in,1)}; const AudioPort op{std::span<float*const>(out,1)};
+        module.processor->process({&ip,1},{&op,1},128);
+        module.processor->process({&ip,1},{&op,1},0);
+        return y;
+    };
+    const auto single=render({}), dual=render({{"mode",1},{"b_level",0}});
+    for(std::size_t n=0;n<4;++n) CHECK_NEAR(dual[n],2*single[n],1e-6);
+    CHECK(std::abs(single[0])>.1f);
+    auto player=p; player.graph.nodes[1].typeId="ir.player"; CHECK(!preparePresetRegistry(player));
+}

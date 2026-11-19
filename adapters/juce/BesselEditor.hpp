@@ -94,11 +94,13 @@ class BesselEditor final : public juce::AudioProcessorEditor, private juce::Time
     void endDrag(ModuleButton &, juce::Point<int> position);
     void sendGain();
     void chooseAsset(bool amp);
+    void chooseMicB(); // The selected Cab's second microphone file, or none.
     // A flat menu of the NAM or IR library (numbered entries, current one
     // ticked) with "Add a file..." (which also stores it); calls then with
     // the chosen file.
+    // With allowNone, the menu also offers to clear the file (then is called with "").
     void pickAsset(bool amp, juce::Component &near, const std::string &current,
-                   std::function<void(std::string)> then);
+                   std::function<void(std::string)> then, bool allowNone = false);
     void requestAssets(std::string amp, std::string cab);
     void chooseLibrary();
     void showPresets();
@@ -214,7 +216,7 @@ class BesselEditor final : public juce::AudioProcessorEditor, private juce::Time
     juce::TextButton setup_{"Global Setup"}, tap_{"Tap"}, tuner_{"Tuner"}, midi_{"MIDI"},
         save_{"Save"}, saveAs_{"Save As"}, library_{"Library..."}, preset_{"Choose library..."};
     juce::TextButton selectAmp_{"NAM library..."}, selectCab_{"IR library..."},
-        removeAmp_{"Remove"}, removeCab_{"Remove"};
+        removeAmp_{"Remove"}, removeCab_{"Remove"}, micB_{"Mic B..."};
     juce::Label stateLabel_, meterIn_, meterOut_, setupNote_, ampFile_, cabFile_, assetState_, presetState_, inspectorTitle_;
     TunerOverlay tunerOverlay_{*this};
     std::unique_ptr<juce::FileChooser> chooser_;

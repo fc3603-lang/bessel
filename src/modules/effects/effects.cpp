@@ -5,6 +5,7 @@
 #include <cmath>
 #include <complex>
 #include <numbers>
+#include <optional>
 #include <stdexcept>
 
 namespace bessel {
@@ -2814,12 +2815,22 @@ class AmpPanel final : public Processor {
 // Each stage is skipped until it is first used, so a Cab at its defaults is exactly as before.
 class CabControls final : public Processor {
   public:
-    CabControls(std::uint32_t channels, const ProcessSpec &spec, std::unique_ptr<Processor> mic)
-        : channels_(channels), block_(spec.maxBlockFrames), rate_(spec.sampleRate), mic_(std::move(mic)),
-          staged_(static_cast<std::size_t>(channels) * block_), wet_(static_cast<std::size_t>(channels) * block_),
-          lineLength_(static_cast<std::size_t>(std::ceil(cabDelayMaximumMs * 0.001 * rate_)) + 2),
-          line_(static_cast<std::size_t>(channels) * lineLength_) {
-        level_.snap(1); sign_.snap(1); balance_.snap(0);
+    CabControls(std::uint32_t channels, const ProcessSpec &spec, std::unique_ptr<Processor> a, std::unique_ptr<Processor> b)
+        : channels_(channels), block_(spec.maxBlockFrames), rate_(spec.sampleRate),
+          staged_(static_cast<std::size_t>(channels) * block_),
+          lineLength_(static_cast<std::size_t>(std::ceil(cabDelayMaximumMs * 0.001 * rate_)) + 2) {
+        mics_[0].source = std::move(a);
+        mics_[1].source = std::move(b);
+        for (std::size_t m = 0; m < 2; ++m) {
+            auto &mic = mics_[m];
+            if (!mic.source) continue;
+            mic.wet.assign(static_cast<std::size_t>(channels) * block_, 0.f);
+            mic.line.assign(static_cast<std::size_t>(channels) * lineLength_, 0.f);
+            mic.level.snap(m == 0 ? 1.f : dbToGain(cabMicBDefaultDb));
+            mic.sign.snap(1); mic.balance.snap(0);
+            mic.levelUsed = m == 1; // B starts at its own level (A at unity is skipped until used).
+        }
+        dual_.snap(0);
         lowHz_.snap(std::log2(static_cast<float>(cabLowCutOffHz))); highHz_.snap(std::log2(static_cast<float>(cabHighCutOffHz)));
         lowMix_.snap(0); highMix_.snap(0);
     }
@@ -2829,50 +2840,73 @@ class CabControls final : public Processor {
         for (std::uint32_t done = 0; done < frames;) {
             const auto count = std::min(block_, frames - done);
             std::array<const float *, maxChannels> in{};
-            std::array<float *, maxChannels> out{};
             for (std::uint32_t c = 0; c < channels_; ++c) {
                 const auto *source = inputs.empty() || c >= inputs[0].channels.size() ? nullptr : inputs[0].channels[c];
                 auto *staged = staged_.data() + static_cast<std::size_t>(c) * block_;
                 if (source) std::copy_n(source + done, count, staged); else std::fill_n(staged, count, 0.f);
                 in[c] = staged;
-                out[c] = wet_.data() + static_cast<std::size_t>(c) * block_;
             }
-            const ConstAudioPort micIn{std::span<const float *const>(in.data(), channels_)};
-            const AudioPort micOut{std::span<float *const>(out.data(), channels_)};
-            mic_->process({&micIn, 1}, {&micOut, 1}, count);
+            // Each microphone convolves the same input (B always runs when it has a file, so
+            // switching to Dual finds it current).
+            for (auto &mic : mics_) {
+                if (!mic.source) continue;
+                std::array<float *, maxChannels> out{};
+                for (std::uint32_t c = 0; c < channels_; ++c) out[c] = mic.wet.data() + static_cast<std::size_t>(c) * block_;
+                const ConstAudioPort micIn{std::span<const float *const>(in.data(), channels_)};
+                const AudioPort micOut{std::span<float *const>(out.data(), channels_)};
+                mic.source->process({&micIn, 1}, {&micOut, 1}, count);
+            }
             shape(count);
-            for (std::uint32_t c = 0; c < channels_; ++c) std::copy_n(out[c], count, outputs[0].channels[c] + done);
+            for (std::uint32_t c = 0; c < channels_; ++c)
+                std::copy_n(mics_[0].wet.data() + static_cast<std::size_t>(c) * block_, count, outputs[0].channels[c] + done);
             done += count;
         }
     }
     void reset() noexcept override {
-        mic_->reset();
-        for (auto *r : {&level_, &sign_, &balance_, &lowHz_, &highHz_, &lowMix_, &highMix_}) r->snap(r->target);
-        std::fill(line_.begin(), line_.end(), 0.f);
-        from_ = to_ = pendingDelay_; fade_ = 0;
+        for (auto &mic : mics_) {
+            if (!mic.source) continue;
+            mic.source->reset();
+            for (auto *r : {&mic.level, &mic.sign, &mic.balance}) r->snap(r->target);
+            std::fill(mic.line.begin(), mic.line.end(), 0.f);
+            mic.from = mic.to = mic.pending; mic.fade = 0;
+        }
+        for (auto *r : {&dual_, &lowHz_, &highHz_, &lowMix_, &highMix_}) r->snap(r->target);
         heard_ = false;
         low_.clear(); high_.clear();
         design();
     }
-    void setTempo(double beatsPerMinute) noexcept override { mic_->setTempo(beatsPerMinute); }
+    void setTempo(double beatsPerMinute) noexcept override {
+        for (auto &mic : mics_) if (mic.source) mic.source->setTempo(beatsPerMinute);
+    }
     bool setParameter(std::string_view id, float value) noexcept override { return setParameterSmooth(id, value, 0); }
     bool setParameterSmooth(std::string_view id, float value, std::uint32_t frames) noexcept override {
         if (!std::isfinite(value)) return false;
-        // Switches (polarity, delay) arrive with no smoothing: once heard they still fade.
+        // Switches (mode, polarity, delay) arrive with no smoothing: once heard they still fade.
         const auto slow = heard_ ? std::max(frames, static_cast<std::uint32_t>(cabFadeMs * 0.001 * rate_)) : frames;
-        if (id == "a_level") { if (!inside(value, -60, 12)) return false; level_.set(dbToGain(value), frames); levelUsed_ = true; }
-        else if (id == "a_polarity") {
+        if (id == "mode") {
             if (value != 0 && value != 1) return false;
-            sign_.set(value != 0 ? -1.f : 1.f, slow); // Through zero: no jump.
-            levelUsed_ = true;
-        } else if (id == "a_pan") { if (!inside(value, -100, 100)) return false; balance_.set(value / 100, frames); panUsed_ = true; }
-        else if (id == "a_delay") {
-            if (!inside(value, 0, static_cast<float>(cabDelayMaximumMs))) return false;
-            const auto target = static_cast<std::uint32_t>(std::lround(value * 0.001 * rate_));
-            delayUsed_ = delayUsed_ || target != 0;
-            pendingDelay_ = target; // Started when any crossfade under way has finished.
-            if (!heard_) { from_ = to_ = target; fade_ = 0; }
-        } else if (id == "low_cut" || id == "high_cut") {
+            dual_.set(value, slow); // Single <-> Dual: microphone B fades in or out.
+            return true;
+        }
+        if (id.size() > 2 && (id[0] == 'a' || id[0] == 'b') && id[1] == '_') {
+            auto &mic = mics_[id[0] == 'a' ? 0 : 1];
+            const auto name = id.substr(2);
+            if (name == "level") { if (!inside(value, -60, 12)) return false; mic.level.set(dbToGain(value), frames); mic.levelUsed = true; }
+            else if (name == "polarity") {
+                if (value != 0 && value != 1) return false;
+                mic.sign.set(value != 0 ? -1.f : 1.f, slow); // Through zero: no jump.
+                mic.levelUsed = true;
+            } else if (name == "pan") { if (!inside(value, -100, 100)) return false; mic.balance.set(value / 100, frames); mic.panUsed = true; }
+            else if (name == "delay") {
+                if (!inside(value, 0, static_cast<float>(cabDelayMaximumMs))) return false;
+                const auto target = static_cast<std::uint32_t>(std::lround(value * 0.001 * rate_));
+                mic.delayUsed = mic.delayUsed || target != 0;
+                mic.pending = target; // Started when any crossfade under way has finished.
+                if (!heard_) { mic.from = mic.to = target; mic.fade = 0; }
+            } else return false;
+            return true;
+        }
+        if (id == "low_cut" || id == "high_cut") {
             const bool lowCut = id == "low_cut";
             const double bottom = lowCut ? cabLowCutOffHz : 1000, top = lowCut ? 400 : cabHighCutOffHz;
             if (!inside(value, static_cast<float>(bottom), static_cast<float>(top))) return false;
@@ -2887,55 +2921,77 @@ class CabControls final : public Processor {
             }
             mix.set(off ? 0.f : 1.f, slow);
             if (!hz.moving()) design();
-        } else return false;
-        return true;
+            return true;
+        }
+        return false;
     }
 
   private:
+    struct Mic {
+        std::unique_ptr<Processor> source;
+        std::vector<float> wet, line;
+        Ramp level, sign, balance;
+        std::uint32_t from{}, to{}, fade{}, pending{};
+        bool levelUsed{}, panUsed{}, delayUsed{};
+    };
     void design() noexcept {
         low_.highpass(rate_, std::min<double>(std::exp2(lowHz_.current), rate_ * 0.45), std::numbers::sqrt2 / 2);
         high_.lowpass(rate_, std::min<double>(std::exp2(highHz_.current), rate_ * 0.45), std::numbers::sqrt2 / 2);
     }
+    // One microphone's level, polarity, delay and pan on its own signal, in place.
+    float voice(Mic &mic, std::uint32_t c, std::uint32_t f, float gain, float balance, float t) noexcept {
+        float y = mic.wet[c * block_ + f] * gain;
+        // The line is always written, so a delay first set reads the signal, not silence.
+        float *line = mic.line.data() + static_cast<std::size_t>(c) * lineLength_;
+        line[cursor_] = y;
+        if (mic.delayUsed) {
+            const auto read = [&](std::uint32_t delay) { return line[(cursor_ + lineLength_ - delay) % lineLength_]; };
+            y = t < 1 ? read(mic.from) + (read(mic.to) - read(mic.from)) * t : read(mic.to);
+        }
+        if (mic.panUsed && channels_ == 2) // Balance: the far side goes down, the centre is unchanged.
+            y *= c == 0 ? std::min(1.f, 1 - balance) : std::min(1.f, 1 + balance);
+        return y;
+    }
     void shape(std::uint32_t count) noexcept {
+        auto &a = mics_[0], &b = mics_[1];
+        const bool hasB = b.source != nullptr;
         for (std::uint32_t f = 0; f < count; ++f) {
-            for (std::uint32_t c = 0; c < channels_; ++c) heard_ = heard_ || wet_[c * block_ + f] != 0;
+            for (std::uint32_t c = 0; c < channels_; ++c) heard_ = heard_ || a.wet[c * block_ + f] != 0;
             if (clock_++ % 16 == 0 && (lowHz_.moving() || highHz_.moving())) { lowHz_.advance(16); highHz_.advance(16); design(); }
-            const float gain = levelUsed_ ? level_.next() * sign_.next() : 1.f;
-            const float balance = panUsed_ ? balance_.next() : 0.f;
-            if (fade_ == 0 && pendingDelay_ != to_) { from_ = to_; to_ = pendingDelay_; fade_ = cabDelayFadeFrames; }
-            const float t = fade_ ? 1 - static_cast<float>(fade_) / cabDelayFadeFrames : 1;
-            if (fade_) --fade_;
+            std::array<float, 2> gain{1, 1}, balance{}, t{1, 1};
+            for (std::size_t m = 0; m < (hasB ? 2u : 1u); ++m) {
+                auto &mic = mics_[m];
+                if (mic.levelUsed) gain[m] = mic.level.next() * mic.sign.next();
+                if (mic.panUsed) balance[m] = mic.balance.next();
+                if (mic.fade == 0 && mic.pending != mic.to) { mic.from = mic.to; mic.to = mic.pending; mic.fade = cabDelayFadeFrames; }
+                t[m] = mic.fade ? 1 - static_cast<float>(mic.fade) / cabDelayFadeFrames : 1;
+                if (mic.fade) --mic.fade;
+            }
+            const float dual = hasB ? dual_.next() : 0.f;
             // A cut is skipped while it is Off and not fading.
             const bool lowOn = lowMix_.moving() || lowMix_.current != 0, highOn = highMix_.moving() || highMix_.current != 0;
             const float lowMix = lowOn ? lowMix_.next() : 0.f, highMix = highOn ? highMix_.next() : 0.f;
             for (std::uint32_t c = 0; c < channels_; ++c) {
-                float y = wet_[c * block_ + f] * gain;
-                // The line is always written, so a delay first set reads the signal, not silence.
-                float *line = line_.data() + static_cast<std::size_t>(c) * lineLength_;
-                line[cursor_] = y;
-                if (delayUsed_) {
-                    const auto read = [&](std::uint32_t delay) { return line[(cursor_ + lineLength_ - delay) % lineLength_]; };
-                    y = t < 1 ? read(from_) + (read(to_) - read(from_)) * t : read(to_);
+                float y = voice(a, c, f, gain[0], balance[0], t[0]);
+                if (hasB) {
+                    const float other = voice(b, c, f, gain[1], balance[1], t[1]);
+                    if (dual != 0) y += other * dual;
                 }
-                if (panUsed_ && channels_ == 2) // Balance: the far side goes down, the centre is unchanged.
-                    y *= c == 0 ? std::min(1.f, 1 - balance) : std::min(1.f, 1 + balance);
                 if (lowOn) { const float cut = low_.tick(y, c); y += (cut - y) * lowMix; }
                 if (highOn) { const float cut = high_.tick(y, c); y += (cut - y) * highMix; }
-                wet_[c * block_ + f] = y;
+                a.wet[c * block_ + f] = y;
             }
             if (++cursor_ == lineLength_) cursor_ = 0;
         }
     }
     std::uint32_t channels_, block_;
     double rate_;
-    std::unique_ptr<Processor> mic_;
-    std::vector<float> staged_, wet_;
+    std::vector<float> staged_;
     std::size_t lineLength_, cursor_{};
-    std::vector<float> line_;
-    std::uint32_t from_{}, to_{}, fade_{}, pendingDelay_{};
-    Ramp level_, sign_, balance_, lowHz_, highHz_, lowMix_, highMix_;
+    std::array<Mic, 2> mics_;
+    Ramp dual_, lowHz_, highHz_, lowMix_, highMix_;
     Biquad low_, high_;
-    bool levelUsed_{}, panUsed_{}, delayUsed_{}, heard_{};
+    bool heard_{};
     std::uint32_t clock_{};
 };
 } // namespace
@@ -2964,6 +3020,10 @@ std::vector<ParameterDefinition> effectParameters(std::string_view typeId) {
                 {"a_polarity", "choice", 0, 1, 0, 1, 0, true},  {"a_delay", "ms", 0, 20, 0, 1, 0, false},
                 {"low_cut", "Hz", 20, 400, 20, 1, 64, false, true},
                 {"high_cut", "Hz", 1000, 20000, 20000, 1, 64, false, true},
+                // Page 2: the second microphone (it needs a B file; Single leaves it silent).
+                {"mode", "choice", 0, 1, 0, 1, 0, true},           {"b_level", "dB", -60, 12, cabMicBDefaultDb, 1, 64, false},
+                {"b_pan", "%", -100, 100, 0, 1, 64, false},        {"b_polarity", "choice", 0, 1, 0, 1, 0, true},
+                {"b_delay", "ms", 0, 20, 0, 1, 0, false},
                 bypass};
     if (typeId == "ir.player") // IR Player (16): Left, Right, Match.
         return {{"channel", "choice", 0, 2, 2, 1, 0, true}, {"level", "dB", -60, 12, 0, 1, 64, false}, bypass};
@@ -3185,7 +3245,9 @@ std::span<const std::string_view> effectParameterChoices(std::string_view typeId
                                                                 "High shelf"};
     if (typeId == "filter.basic" && parameterId == "type") return filterType;
     static constexpr std::array<std::string_view, 2> polarity{"Normal", "Inverted"};
-    if (typeId == "cab.ir" && parameterId == "a_polarity") return polarity;
+    static constexpr std::array<std::string_view, 2> pickup{"Single", "Dual"};
+    if (typeId == "cab.ir" && (parameterId == "a_polarity" || parameterId == "b_polarity")) return polarity;
+    if (typeId == "cab.ir" && parameterId == "mode") return pickup;
     static constexpr std::array<std::string_view, 3> speakerLoad{"Flat", "Open back", "Closed back"};
     if (typeId.rfind("head.", 0) == 0) {
         if (parameterId == "bright" || parameterId == "power") return offOn;
@@ -3247,8 +3309,12 @@ ModuleDefinition makeAmpPanel(std::uint32_t channels, const ProcessSpec &spec, M
         if (definition.id != "bypass") descriptor.parameters.push_back(std::move(definition));
     return {std::move(descriptor), std::make_unique<AmpPanel>(channels, spec, std::move(inner.processor))};
 }
-ModuleDefinition makeCabControls(std::uint32_t channels, const ProcessSpec &spec, ModuleDefinition mic) {
+ModuleDefinition makeCabControls(std::uint32_t channels, const ProcessSpec &spec, ModuleDefinition mic,
+                                 std::optional<ModuleDefinition> micB) {
     const auto &d = mic.descriptor;
+    if (micB && (!micB->processor || micB->descriptor.inputs.size() != 1 || micB->descriptor.outputs.size() != 1 ||
+                 micB->descriptor.inputs[0].channels != channels || micB->descriptor.outputs[0].channels != channels))
+        throw std::invalid_argument("Cab microphone B needs one input and one output of the node's width");
     if (!mic.processor || channels == 0 || channels > maxChannels || spec.maxBlockFrames == 0 ||
         d.inputs.size() != 1 || d.outputs.size() != 1 || d.inputs[0].channels != channels ||
         d.outputs[0].channels != channels)
@@ -3256,10 +3322,14 @@ ModuleDefinition makeCabControls(std::uint32_t channels, const ProcessSpec &spec
     ModuleDescriptor descriptor = d;
     for (auto &definition : effectParameters("cab.ir"))
         if (definition.id != "bypass") descriptor.parameters.push_back(std::move(definition));
-    return {std::move(descriptor), std::make_unique<CabControls>(channels, spec, std::move(mic.processor))};
+    if (micB) descriptor.tailFrames = std::max(descriptor.tailFrames, micB->descriptor.tailFrames);
+    return {std::move(descriptor), std::make_unique<CabControls>(channels, spec, std::move(mic.processor),
+                                                                 micB ? std::move(micB->processor) : nullptr)};
 }
 std::uint64_t cabControlsStateSamples(std::uint32_t channels, const ProcessSpec &spec) {
-    return channels * (2ull * spec.maxBlockFrames + static_cast<std::uint64_t>(std::ceil(cabDelayMaximumMs * 0.001 * spec.sampleRate)) + 2) + 64;
+    // Staging plus, per microphone, its output and delay line.
+    return channels * (3ull * spec.maxBlockFrames +
+                       2 * (static_cast<std::uint64_t>(std::ceil(cabDelayMaximumMs * 0.001 * spec.sampleRate)) + 2)) + 64;
 }
 std::uint64_t ampPanelStateSamples(std::uint32_t channels, const ProcessSpec &spec) {
     return 2ull * channels * spec.maxBlockFrames + 64;

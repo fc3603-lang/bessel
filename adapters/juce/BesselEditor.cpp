@@ -307,6 +307,8 @@ BesselEditor::BesselEditor(BesselProcessor &processor)
     removeCab_.setComponentID("removeCab");
     selectAmp_.onClick = [this] { chooseAsset(true); };
     selectCab_.onClick = [this] { chooseAsset(false); };
+    micB_.setComponentID("micB");
+    micB_.onClick = [this] { chooseMicB(); };
     model_.setComponentID("moduleModel");
     model_.setColour(juce::ComboBox::backgroundColourId, juce::Colour(0xfffaf8f3));
     model_.setColour(juce::ComboBox::textColourId, ink);
@@ -380,7 +382,7 @@ BesselEditor::BesselEditor(BesselProcessor &processor)
     for (auto *component : std::initializer_list<juce::Component *>{
              &gain_, &setup_, &tap_, &tuner_, &midi_, &save_, &saveAs_,
              &stateLabel_, &meterIn_, &meterOut_, &setupNote_,
-             &selectAmp_, &selectCab_, &removeAmp_, &removeCab_, &ampFile_, &cabFile_, &assetState_,
+             &selectAmp_, &selectCab_, &removeAmp_, &removeCab_, &micB_, &ampFile_, &cabFile_, &assetState_,
              &library_, &preset_, &presetState_, &inspectorTitle_, &swapPrev_, &swapNext_,
              &undo_, &redo_})
         addAndMakeVisible(component);
@@ -455,13 +457,28 @@ void BesselEditor::chooseAsset(bool amp) {
             }
         });
 }
+void BesselEditor::chooseMicB() {
+    const auto current = processor_.readEditorState();
+    const auto *selected = shownNode(selected_);
+    if (chooserActive_ || presetDialogOpen_ || !current.assetEditingAvailable || !selected || selected->typeId != "cab.ir") return;
+    const auto id = selected_;
+    const auto token = current.editToken;
+    pickAsset(false, micB_, selected->assetPathB,
+        [safe = juce::Component::SafePointer<BesselEditor>(this), id, token](std::string file) {
+            if (!safe) return;
+            const bool accepted = token && safe->processor_.requestEditorModuleAsset(id, file, *token, true);
+            safe->assetNote_ = accepted ? juce::String{} : juce::String("Processor busy or rig changed. Try again when ready.");
+            safe->refreshFromProcessor();
+        }, true);
+}
 void BesselEditor::pickAsset(bool amp, juce::Component &near, const std::string &current,
-                             std::function<void(std::string)> then) {
+                             std::function<void(std::string)> then, bool allowNone) {
     if (chooserActive_ || presetDialogOpen_) return;
     const auto kind = amp ? AssetLibrary::Kind::nam : AssetLibrary::Kind::ir;
     AssetLibrary library;
     const auto entries = library.entries(kind);
-    const int addItem = AssetLibrary::capacity + 1, removeItem = AssetLibrary::capacity + 2;
+    const int addItem = AssetLibrary::capacity + 1, removeItem = AssetLibrary::capacity + 2,
+              noneItem = AssetLibrary::capacity + 3;
     juce::PopupMenu menu;
     menu.addSectionHeader(amp ? "NAM library" : "IR library");
     if (entries.empty()) menu.addItem(-1, "Empty: add a file below", false);
@@ -476,14 +493,16 @@ void BesselEditor::pickAsset(bool amp, juce::Component &near, const std::string 
     menu.addSeparator();
     menu.addItem(addItem, amp ? "Add a NAM file to the library..." : "Add an IR file to the library...");
     if (currentNumber) menu.addItem(removeItem, "Remove " + juce::String(*currentNumber).paddedLeft('0', 3) + " from the library");
+    if (allowNone && !current.empty()) menu.addItem(noneItem, "No microphone B");
     // The file dialog opens where the current file is.
     const auto start = current.empty() || !juce::File::isAbsolutePath(juce::String(current))
         ? juce::File::getSpecialLocation(juce::File::userDocumentsDirectory)
         : juce::File(juce::String(current)).getParentDirectory();
     menu.showMenuAsync(juce::PopupMenu::Options().withTargetComponent(&near),
-        [safe = juce::Component::SafePointer<BesselEditor>(this), amp, kind, entries, currentNumber, addItem, removeItem, start,
-         then = std::move(then)](int result) mutable {
+        [safe = juce::Component::SafePointer<BesselEditor>(this), amp, kind, entries, currentNumber, addItem, removeItem, noneItem,
+         start, then = std::move(then)](int result) mutable {
             if (!safe || safe->closing_ || result < 1) return;
+            if (result == noneItem) { then(""); return; }
             if (result == removeItem) {
                 // Only the list entry goes: the file and the rigs using it stay.
                 AssetLibrary().remove(kind, *currentNumber);
@@ -1778,6 +1797,15 @@ void BesselEditor::refreshFromProcessor() {
     selectCab_.setVisible(state_.cabPath.empty() || selectedCab);
     removeAmp_.setVisible(selectedAmp);
     removeCab_.setVisible(selectedCab);
+    // A Cab's second microphone: its file (Dual pickup on the knobs' second page uses it).
+    const bool cabWithMics = selectedCab && selected->typeId == "cab.ir";
+    micB_.setVisible(cabWithMics);
+    micB_.setEnabled(state_.editToken.has_value() && state_.assetEditingAvailable && !chooserActive_ && !presetDialogOpen_);
+    if (cabWithMics) {
+        micB_.setButtonText(selected->assetPathB.empty() ? "Mic B..." : "Mic B: " + juce::File(juce::String(selected->assetPathB)).getFileNameWithoutExtension());
+        micB_.setTooltip(selected->assetPathB.empty() ? "Choose the second microphone's IR (set Pickup to Dual to hear it)"
+                                                      : "Mic B: " + juce::String(selected->assetPathB));
+    }
     removeAmp_.setEnabled(canChoose && (selectedAmp || !state_.ampPath.empty()));
     removeCab_.setEnabled(canChoose && (selectedCab || !state_.cabPath.empty()));
     // Position among the grid modules (the level trims are not swap partners).
@@ -1931,6 +1959,7 @@ void BesselEditor::resized() {
     else bounds(selectCab_, 844, 178, 132, 28);
     bounds(removeAmp_, 899, 590, 77, 28);
     bounds(removeCab_, 899, 590, 77, 28);
+    bounds(micB_, 870, 626, 106, 28);
     for (std::size_t i = 0; i < knobCount; ++i) {
         const auto column = static_cast<int>(i) + knobShift_;
         bounds(knobs_[i], 30 + column * 118, 580, 108, 108);
