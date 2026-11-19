@@ -5,6 +5,7 @@
 
 #include <cmath>
 #include <numbers>
+#include <tuple>
 
 using namespace bessel;
 using namespace bessel::test;
@@ -17,7 +18,10 @@ RigDocument effectRig(const std::string &type, std::uint32_t channels = 1) {
     auto fx = node("fx", "gain", channels);
     fx.typeId = type;
     rig.nodes.insert(rig.nodes.begin() + 1, fx);
-    rig.connections = {wire("i", "fx"), wire("fx", "o")};
+    // A module with several ports: its first input and first output.
+    const auto ports = effectPorts(type);
+    rig.connections = {{"i", "out", "fx", std::string(ports.inputs.front()), PortKind::audio},
+                       {"fx", std::string(ports.outputs.front()), "o", "in", PortKind::audio}};
     return rig;
 }
 struct Rendered {
@@ -57,7 +61,7 @@ double gainDb(Rendered &r, double hz, double rate, std::vector<ParameterEvent> e
 // The descriptor, the static definitions and the builtin catalog must agree,
 // or an editor would show ranges the audio module does not accept.
 BESSEL_TEST(effects_catalog_matches_compiled_descriptors, "effects") {
-    CHECK(effectTypes().size() == 31);
+    CHECK(effectTypes().size() == 32);
     CHECK(effectParameters("eq.three_band").empty()); // Became eq.parametric (schema 5).
     CHECK(effectParameters("utility.gain").empty() && effectParameters("unknown").empty());
     for (const auto &type : effectTypes()) {
@@ -2562,5 +2566,96 @@ BESSEL_TEST(cab_dual_changes_do_not_click, "effects") {
                 CHECK(step < baseline * 3);
             }
         (void)heard;
+    }
+}
+
+// ---------------------------------------------------------------- routing.crossover (06)
+namespace {
+struct Split {
+    ModuleDefinition module = makeBuiltinRegistry().create(NodeSpec{"x", "routing.crossover", 1}, {48000, 128, 2});
+    std::uint32_t block{128};
+    std::array<std::vector<float>, 2> run(const std::vector<float> &x, std::vector<std::pair<const char *, float>> set = {},
+                                          std::uint32_t frames = 0) {
+        for (auto [id, v] : set) CHECK(module.processor->setParameterSmooth(id, v, frames));
+        std::array<std::vector<float>, 2> y{std::vector<float>(x.size()), std::vector<float>(x.size())};
+        for (std::size_t at = 0; at < x.size(); at += block) {
+            const auto n = static_cast<std::uint32_t>(std::min<std::size_t>(block, x.size() - at));
+            const float *in[1]{x.data() + at};
+            float *low[1]{y[0].data() + at}, *high[1]{y[1].data() + at};
+            const ConstAudioPort ip{std::span<const float *const>(in, 1)};
+            const std::array<AudioPort, 2> op{AudioPort{std::span<float *const>(low, 1)}, AudioPort{std::span<float *const>(high, 1)}};
+            module.processor->process({&ip, 1}, op, n);
+        }
+        return y;
+    }
+};
+// Gains (dB) of low, high and their sum for a steady tone.
+std::array<double, 3> splitGains(double hz, std::vector<std::pair<const char *, float>> set) {
+    Split s;
+    const auto x = sine(hz, 48000, 48000, .1f);
+    const auto y = s.run(x, std::move(set));
+    std::vector<float> sum(x.size());
+    for (std::size_t n = 0; n < x.size(); ++n) sum[n] = y[0][n] + y[1][n];
+    const double in = rms(x, 24000, 24000);
+    return {db(rms(y[0], 24000, 24000) / in), db(rms(y[1], 24000, 24000) / in), db(rms(sum, 24000, 24000) / in)};
+}
+}
+// Spec 06: low and high summed are flat at every slope; each is -6 dB at the crossover; one
+// octave away the far side is down by about 14 / 24.6 / 48 dB (Linkwitz-Riley 2nd, 4th, 8th
+// order: 1 / (1 + (f / fc)^n)); the levels are exact; the declared ports are in / low, high.
+BESSEL_TEST(crossover_splits_flat_and_at_its_slope, "effects") {
+    const std::array<double, 3> octave{20 * std::log10(1.0 / 5), 20 * std::log10(1.0 / 17), 20 * std::log10(1.0 / 257)};
+    for (int slope = 0; slope < 3; ++slope) {
+        const auto set = std::vector<std::pair<const char *, float>>{{"slope", float(slope)}, {"freq", 500}};
+        for (const double hz : {50.0, 250.0, 500.0, 1000.0, 6000.0}) {
+            const auto g = splitGains(hz, set);
+            if (!(std::abs(g[2]) < .05)) std::fprintf(stderr, "slope %d %g Hz: low %g high %g sum %g\n", slope, hz, g[0], g[1], g[2]);
+            CHECK(std::abs(g[2]) < .05);
+        }
+        const auto at = splitGains(500, set);
+        CHECK_NEAR(at[0], -6.02, .15);
+        CHECK_NEAR(at[1], -6.02, .15);
+        CHECK_NEAR(splitGains(1000, set)[0], octave[slope], .6);
+        CHECK_NEAR(splitGains(250, set)[1], octave[slope], .6);
+    }
+    CHECK_NEAR(splitGains(60, {{"low_level", -6}})[0] - splitGains(60, {})[0], -6, .01);
+    CHECK_NEAR(splitGains(5000, {{"high_level", -12}})[1] - splitGains(5000, {})[1], -12, .01);
+    Split s;
+    CHECK(s.module.descriptor.inputs.size() == 1 && s.module.descriptor.inputs[0].id == "in");
+    CHECK(s.module.descriptor.outputs.size() == 2 && s.module.descriptor.outputs[0].id == "low" &&
+          s.module.descriptor.outputs[1].id == "high");
+}
+// Bypassed, "low" carries the input and "high" nothing (so a rig summing them is unchanged).
+// A crossover jump and a slope change (as the runtime sends a switch: no smoothing) do not
+// click, there and back, at small blocks.
+BESSEL_TEST(crossover_bypass_and_changes_do_not_click, "effects") {
+    {
+        Split s;
+        const auto x = sine(300, 48000, 9600, .3f);
+        const auto y = s.run(x, {{"bypass", 1}});
+        for (std::size_t n = 4800; n < x.size(); ++n) { CHECK(y[0][n] == x[n]); CHECK(y[1][n] == 0); }
+    }
+    for (auto [id, a, b] : std::vector<std::tuple<const char *, float, float>>{{"freq", 8000, 40}, {"freq", 40, 8000},
+                                                                               {"slope", 0, 2}, {"slope", 2, 0}}) {
+        Split s;
+        s.block = 32;
+        std::vector<float> x(9600);
+        for (std::size_t n = 0; n < x.size(); ++n) x[n] = .3f * static_cast<float>(std::cos(2 * std::numbers::pi * 400 * double(n) / 48000));
+        s.run(x, {{id, a}});
+        const auto settled = s.run(x);
+        const auto changed = s.run(x, {{id, b}});
+        const auto after = s.run(x);
+        for (std::size_t o = 0; o < 2; ++o) {
+            float baseline = 0, step = std::abs(changed[o][0] - settled[o].back()), peak = 0, level = 0;
+            for (std::size_t n = 1; n < x.size(); ++n) {
+                baseline = std::max({baseline, std::abs(settled[o][n] - settled[o][n - 1]), std::abs(after[o][n] - after[o][n - 1])});
+                step = std::max(step, std::abs(changed[o][n] - changed[o][n - 1]));
+                peak = std::max(peak, std::abs(changed[o][n]));
+                level = std::max({level, std::abs(settled[o][n]), std::abs(after[o][n])});
+            }
+            if (!(step < baseline * 3 + 1e-4f && peak < level * 1.5f + 1e-3f))
+                std::fprintf(stderr, "crossover %s %g->%g out %zu: step %g baseline %g peak %g level %g\n", id, a, b, o, step, baseline, peak, level);
+            CHECK(step < baseline * 3 + 1e-4f && peak < level * 1.5f + 1e-3f);
+        }
     }
 }

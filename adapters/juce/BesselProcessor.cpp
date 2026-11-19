@@ -2175,6 +2175,16 @@ bool BesselProcessor::requestEditorGraphEdit(EditorGraphEdit edit, NativeEditTok
         x.error = "The input and output levels stay where they are";
         return false;
     }
+    // A module with several ports goes on the grid with no cable, to be wired port by port.
+    const bool severalPorts = !edit.typeId.empty() && edit.typeId.find('.') != std::string::npos &&
+                              !hasPlainPorts(edit.typeId);
+    if (severalPorts && add) {
+        if (gridCableProblem(preset.graph)) {
+            x.error = "This module has several inputs or outputs: it needs a rig that takes drawn cables";
+            return false;
+        }
+        edit.kind = Kind::add;
+    }
     const bool loose = edit.kind == Kind::add && !gridCableProblem(preset.graph);
     if (edit.kind == Kind::add && !loose) edit.kind = Kind::insert;
     if (loose && (edit.slot < 0 || edit.slot >= gridSlots)) {
@@ -2366,8 +2376,8 @@ bool BesselProcessor::requestEditorGraphEdit(EditorGraphEdit edit, NativeEditTok
                                  "With drawn cables, add a parallel path by drawing a cable"}}}
                            : addParallelPath(preset, edit.first))
                 : edit.kind == Kind::unbranch ? removeParallelPath(preset, edit.first)
-                : edit.kind == Kind::connect ? drawCable(cabled, edit.first, edit.second, edit.slot)
-                : edit.kind == Kind::disconnect ? disconnectCable(preset, edit.first, edit.second)
+                : edit.kind == Kind::connect ? drawCable(cabled, edit.first, edit.second, edit.slot, edit.firstPort, edit.secondPort)
+                : edit.kind == Kind::disconnect ? disconnectCable(preset, edit.first, edit.second, edit.firstPort, edit.secondPort)
                 : removeNodeBridging(preset, edit.first);
     // With drawn cables, a module that cannot simply be bridged (several
     // cables, or the bridge would break the cable rules) becomes a shunt that

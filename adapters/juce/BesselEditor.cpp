@@ -1506,10 +1506,44 @@ bool BesselEditor::finishCable(const std::string &target, std::int32_t emptySlot
         return false;
     }
     const auto from = start.outgoing ? start.id : target, to = start.outgoing ? target : start.id;
-    // The processor removes the cable when it is drawn (the same gesture
-    // again), else draws it. A marker stands for the trim or adaptor there.
-    return sendGraphEdit({EditorGraphEdit::Kind::connect, from, to, target.empty() ? emptySlot : -1, {}, {}},
-                         start.token);
+    // A module with several outputs or inputs (a crossover's Low / High, a mixer's A-D): the
+    // cable's ports are chosen from a short menu; every other module has one of each.
+    const auto portsOf = [&](const std::string &id, bool output) {
+        std::vector<std::string_view> ports;
+        if (const auto *node = shownNode(id); node && !hasPlainPorts(node->typeId)) {
+            const auto all = effectPorts(node->typeId);
+            for (const auto port : output ? all.outputs : all.inputs) ports.push_back(port);
+        }
+        return ports;
+    };
+    const auto outs = portsOf(from, true), ins = portsOf(to, false);
+    const auto slot = target.empty() ? emptySlot : -1;
+    if (outs.empty() && ins.empty())
+        // The processor removes the cable when it is drawn (the same gesture
+        // again), else draws it. A marker stands for the trim or adaptor there.
+        return sendGraphEdit({EditorGraphEdit::Kind::connect, from, to, slot, {}, {}}, start.token);
+    const auto name = [](std::string_view port) {
+        auto text = juce::String(std::string(port));
+        return text.substring(0, 1).toUpperCase() + text.substring(1);
+    };
+    juce::PopupMenu menu;
+    menu.addSectionHeader("Cable");
+    std::vector<std::pair<std::string, std::string>> choices;
+    for (const auto out : outs.empty() ? std::vector<std::string_view>{""} : outs)
+        for (const auto in : ins.empty() ? std::vector<std::string_view>{""} : ins) {
+            choices.push_back({std::string(out), std::string(in)});
+            menu.addItem(static_cast<int>(choices.size()),
+                         (out.empty() ? juce::String("Out") : name(out)) + " -> " + (in.empty() ? juce::String("In") : name(in)));
+        }
+    menu.showMenuAsync(juce::PopupMenu::Options().withTargetComponent(this).withMousePosition(),
+        [safe = juce::Component::SafePointer<BesselEditor>(this), from, to, slot, choices, token = start.token](int picked) {
+            if (!safe || picked < 1) return;
+            EditorGraphEdit edit{EditorGraphEdit::Kind::connect, from, to, slot, {}, {}};
+            edit.firstPort = choices[static_cast<std::size_t>(picked - 1)].first;
+            edit.secondPort = choices[static_cast<std::size_t>(picked - 1)].second;
+            safe->sendGraphEdit(std::move(edit), token);
+        });
+    return true;
 }
 void BesselEditor::syncCableHandles() {
     const auto *node = shownNode(selected_);

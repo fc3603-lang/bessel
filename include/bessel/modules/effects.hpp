@@ -21,6 +21,18 @@ struct EffectTypeInfo {
 // Effects a user can add, in menu order.
 [[nodiscard]] std::span<const EffectTypeInfo> effectTypes();
 
+// routing.crossover: a change of slope crossfades over this time once heard.
+inline constexpr double crossoverSlopeFadeMs = 20;
+
+// Audio ports of a module type, in descriptor order: {"in"} / {"out"} for every single-path
+// effect; the routing modules (step 9) have several. The single source for descriptors, the
+// graph edits that draw cables to a port and the editor.
+struct EffectPorts {
+    std::span<const std::string_view> inputs, outputs;
+};
+[[nodiscard]] EffectPorts effectPorts(std::string_view typeId);
+[[nodiscard]] bool hasPlainPorts(std::string_view typeId); // Exactly "in" -> "out".
+
 // Parameter definitions of a built-in effect type (and of the input endpoint,
 // "utility.input") in display order; empty for any other type. The single
 // source for module descriptors and editors.

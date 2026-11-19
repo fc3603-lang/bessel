@@ -90,6 +90,9 @@ struct EditorGraphEdit {
     // ("amp", "cab") also need assetPath.
     std::string typeId, assetPath;
     std::string source; // move: the source of the connection to move onto.
+    // connect / disconnect: the ports of a module with several (empty: its first, as on every
+    // other module): the output first's cable leaves, the input it enters on second.
+    std::string firstPort, secondPort;
 };
 // A Split or Merge of the current rig. Junctions take no grid cell: the editor
 // draws them where the wires fork and join.

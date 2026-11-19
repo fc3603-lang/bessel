@@ -33,6 +33,7 @@ std::vector<float> render(const RigPreset &p, std::vector<float> input) {
     Engine e;
     e.prepare({});
     const auto errors = e.loadRig(p.graph, {}, testRegistry());
+    for (const auto &d : errors) std::fprintf(stderr, "render: %s %s %s\n", d.code.c_str(), d.nodeId.c_str(), d.message.c_str());
     CHECK(errors.empty());
     return run(e, {std::move(input)})[0];
 }
@@ -740,4 +741,67 @@ BESSEL_TEST(graph_edit_extra_interfaces_use_their_rows, "graph_edit") {
     CHECK(narrow);
     for (const auto &n : narrow.value->graph.nodes) CHECK(n.typeId != "utility.mono_to_stereo");
     CHECK(narrow.value->graph.connections.size() == p.graph.connections.size());
+}
+
+// Step 9: a module with several ports is placed without cables and wired port by port. A
+// crossover's two outputs each take their own cable: low into a (x2), high into c (x1); both
+// reach the output, where they are summed. The same output twice is refused, another port is
+// not; a port the module does not have is refused; removing one port's cable leaves the
+// other. Removed, the crossover becomes a shunt that carries both cables' signal (the input).
+// It cannot swap places with a single-path module.
+BESSEL_TEST(graph_edit_cables_to_a_module_with_several_ports, "graph_edit") {
+    RigPreset p;
+    p.graph = identity();
+    p.graph.connections.clear();
+    const auto add = [&](std::string id, std::string type, std::int32_t slot, float gain = 1) {
+        auto n = node(std::move(id), "gain"); n.typeId = std::move(type); n.layoutSlot = slot; n.gain = gain;
+        p.graph.nodes.push_back(n);
+    };
+    add("g", "utility.gain", offGridSlot); add("level", "utility.gain", offGridSlot);
+    add("a", "utility.gain", gridSlot(0, 2), 2); add("c", "utility.gain", gridSlot(1, 2));
+    p.graph.connections = {wire("i", "g"), wire("level", "o")};
+    NodeSpec x{"x", "routing.crossover", 1};
+    x.layoutSlot = gridSlot(0, 0);
+    auto placed = placeUnconnected(p, x);
+    CHECK(placed);
+    auto r = connectCable(*placed.value, "g", "x");
+    CHECK(r);
+    r = connectCable(*r.value, "x", "a", -1, "low");
+    CHECK(r);
+    r = connectCable(*r.value, "x", "c", -1, "high");
+    CHECK(r);
+    for (const auto *end : {"a", "c"}) { r = connectCable(*r.value, end, "o"); CHECK(r); }
+    CHECK(cableDrawn(*r.value, "x", "a", "low") && !cableDrawn(*r.value, "x", "a", "high"));
+    CHECK(cableDrawn(*r.value, "x", "c", "high"));
+    CHECK(std::any_of(r.value->graph.connections.begin(), r.value->graph.connections.end(), [](const Connection &c) {
+        return c.sourceId == "x" && c.sourcePort == "high";
+    }));
+    // A low tone goes the low way (x2), a high one the high way (x1).
+    std::vector<float> low(48000), high(48000);
+    for (std::size_t n = 0; n < low.size(); ++n) {
+        low[n] = .1f * static_cast<float>(std::sin(2 * 3.14159265 * 30 * double(n) / 48000));
+        high[n] = .1f * static_cast<float>(std::sin(2 * 3.14159265 * 5000 * double(n) / 48000));
+    }
+    const auto peak = [](const std::vector<float> &y) {
+        float m = 0;
+        for (std::size_t n = y.size() / 2; n < y.size(); ++n) m = std::max(m, std::abs(y[n]));
+        return m;
+    };
+    CHECK(std::abs(peak(render(*r.value, low)) - .2f) < .01f);
+    CHECK(std::abs(peak(render(*r.value, high)) - .1f) < .005f);
+    // Refused, unchanged: low into a again; a port the crossover does not have.
+    rejectedUnchanged(connectCable(*r.value, "x", "a", -1, "low"), *r.value, *r.value);
+    rejectedUnchanged(connectCable(*r.value, "x", "c", -1, "middle"), *r.value, *r.value);
+    // high into a too is another cable.
+    auto both = connectCable(*r.value, "x", "a", -1, "high");
+    CHECK(both && cableDrawn(*both.value, "x", "a", "low") && cableDrawn(*both.value, "x", "a", "high"));
+    auto cut = disconnectCable(*both.value, "x", "a", "high");
+    CHECK(cut && cableDrawn(*cut.value, "x", "a", "low") && !cableDrawn(*cut.value, "x", "a", "high"));
+    // Removed: a shunt in its cell feeds a and c with the whole input.
+    auto removed = removeKeepingCables(*r.value, "x");
+    CHECK(removed);
+    CHECK(std::none_of(removed.value->graph.nodes.begin(), removed.value->graph.nodes.end(),
+                       [](const NodeSpec &n) { return n.instanceId == "x"; }));
+    CHECK(std::abs(peak(render(*removed.value, low)) - .3f) < .01f); // 2 + 1 times the input.
+    CHECK(!swapNodes(*r.value, "x", "a"));
 }

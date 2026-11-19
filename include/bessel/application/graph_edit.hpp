@@ -109,19 +109,27 @@ std::optional<GridCableProblem> gridCableProblem(const RigDocument &);
 // signal are followed; a module or a shunt carrying another signal in the
 // way rules that row out. With to empty, the cable ends on a new shunt in the
 // empty cell shuntSlot. The same cable twice is refused.
+//
+// A module with several ports (effectPorts) is wired port by port: fromPort names the output
+// the cable leaves, toPort the input it enters; empty takes the module's first ("out" / "in"
+// on every other module). A cable is then the same only with the same ports.
 CodecResult<RigPreset> connectCable(const RigPreset &, std::string_view from, std::string_view to,
-                                    std::int32_t shuntSlot = -1);
+                                    std::int32_t shuntSlot = -1, std::string_view fromPort = {},
+                                    std::string_view toPort = {});
 // Whether the cable from -> to is drawn: directly, or through shunts only.
-bool cableDrawn(const RigPreset &, std::string_view from, std::string_view to);
+bool cableDrawn(const RigPreset &, std::string_view from, std::string_view to, std::string_view fromPort = {},
+                std::string_view toPort = {});
 // Removes the cable from -> to (endpoints taken as for connectCable), with
 // the shunts of its run that then lead nowhere. A shunt left without any
 // cable goes too.
-CodecResult<RigPreset> disconnectCable(const RigPreset &, std::string_view from, std::string_view to);
+CodecResult<RigPreset> disconnectCable(const RigPreset &, std::string_view from, std::string_view to,
+                                       std::string_view fromPort = {}, std::string_view toPort = {});
 // The editor's gesture: removes the cable when it is drawn, else draws it.
 CodecResult<RigPreset> drawCable(const RigPreset &, std::string_view from, std::string_view to,
-                                 std::int32_t shuntSlot = -1);
-// Places node (a fresh instanceId, plain in/out ports, layoutSlot an empty
-// cell) on the grid with no cable, to be connected by drawing (FM9-style).
+                                 std::int32_t shuntSlot = -1, std::string_view fromPort = {},
+                                 std::string_view toPort = {});
+// Places node (a fresh instanceId, plain in/out ports or a module with several ports,
+// layoutSlot an empty cell) on the grid with no cable, to be connected by drawing (FM9-style).
 // The rig then follows the grid cable rules.
 CodecResult<RigPreset> placeUnconnected(const RigPreset &, NodeSpec node,
                                         std::optional<AssetReference> asset = std::nullopt);

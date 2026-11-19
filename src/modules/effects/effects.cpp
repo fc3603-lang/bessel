@@ -517,6 +517,17 @@ class Formant final : public Effect {
 float dbToGain(float db) noexcept;
 // Linkwitz-Riley 4th order: two Butterworth sections (Q 1/sqrt(2)) in series.
 // A low and a high one at the same corner sum to an all-pass (flat level).
+// Butterworth 4th order (two sections); twice in series it is Linkwitz-Riley 8th order.
+struct Bw4 {
+    Biquad a, b;
+    void design(double rate, double hz, bool high) noexcept {
+        constexpr double q1 = 0.54119610014619698, q2 = 1.3065629648763766;
+        if (high) { a.highpass(rate, hz, q1); b.highpass(rate, hz, q2); }
+        else { a.lowpass(rate, hz, q1); b.lowpass(rate, hz, q2); }
+    }
+    float tick(float x, std::size_t c) noexcept { return b.tick(a.tick(x, c), c); }
+    void clear() noexcept { a.clear(); b.clear(); }
+};
 struct Lr4 {
     Biquad a, b;
     void design(double rate, double hz, bool high) noexcept {
@@ -2427,6 +2438,94 @@ template <DriveKind kind> class DriveModel final : public Effect {
     DriveLowCut lowCut_;
 };
 
+// ---------------------------------------------------------------- routing.crossover (06)
+// One input, two outputs: "low" and "high", Linkwitz-Riley at 12, 24 or 48 dB/oct, so the two
+// outputs summed are flat (at 12 dB/oct the high side is inverted, as the alignment needs).
+// The crossover glides on a log scale; every slope keeps running so a change crossfades; each
+// side has its level. Bypassed: the input on "low", silence on "high" (their sum is the input).
+class Crossover final : public Processor {
+  public:
+    Crossover(const NodeSpec &node, const ProcessSpec &spec) : channels_(node.channels), rate_(spec.sampleRate) {
+        hz_.snap(std::log2(180.f));
+        for (std::size_t s = 0; s < 3; ++s) weight_[s].snap(s == 1 ? 1.f : 0.f);
+        level_[0].snap(1); level_[1].snap(1); wet_.snap(1);
+        design();
+    }
+    void process(std::span<const ConstAudioPort> inputs, std::span<const AudioPort> outputs, std::uint32_t frames) noexcept override {
+        if (outputs.size() < 2) return;
+        for (std::uint32_t f = 0; f < frames; ++f) {
+            if (clock_++ % 16 == 0 && hz_.moving()) { hz_.advance(16); design(); }
+            std::array<float, 3> w{weight_[0].next(), weight_[1].next(), weight_[2].next()};
+            const float lowGain = level_[0].next(), highGain = level_[1].next(), wet = wet_.next();
+            for (std::size_t c = 0; c < channels_; ++c) {
+                const float x = inputs.empty() || c >= inputs[0].channels.size() ? 0.f : inputs[0].channels[c][f];
+                heard_ = heard_ || x != 0;
+                // 12 dB/oct: two first-order sections; the high side inverted.
+                const float low2 = lp1b_.tick(lp1a_.tick(x, c), c), high2 = -hp1b_.tick(hp1a_.tick(x, c), c);
+                const float low4 = low4_.tick(x, c), high4 = high4_.tick(x, c);
+                const float low8 = low8b_.tick(low8a_.tick(x, c), c), high8 = high8b_.tick(high8a_.tick(x, c), c);
+                const float low = w[0] * low2 + w[1] * low4 + w[2] * low8;
+                const float high = w[0] * high2 + w[1] * high4 + w[2] * high8;
+                outputs[0].channels[c][f] = x + (low * lowGain - x) * wet;
+                outputs[1].channels[c][f] = high * highGain * wet;
+            }
+        }
+    }
+    void reset() noexcept override {
+        hz_.snap(hz_.target);
+        for (auto &w : weight_) w.snap(w.target);
+        for (auto &l : level_) l.snap(l.target);
+        wet_.snap(wet_.target);
+        for (auto *b : {&lp1a_, &lp1b_, &hp1a_, &hp1b_}) b->clear();
+        low4_.clear(); high4_.clear();
+        for (auto *l : {&low8a_, &low8b_, &high8a_, &high8b_}) l->clear();
+        heard_ = false;
+        design();
+    }
+    bool setParameter(std::string_view id, float value) noexcept override { return setParameterSmooth(id, value, 0); }
+    bool setParameterSmooth(std::string_view id, float value, std::uint32_t frames) noexcept override {
+        if (!std::isfinite(value)) return false;
+        if (id == "bypass") {
+            if (value != 0 && value != 1) return false;
+            wet_.set(value != 0 ? 0.f : 1.f, bypassFrames);
+        } else if (id == "freq") {
+            if (!inside(value, 40, 8000)) return false;
+            hz_.set(std::log2(value), heard_ ? static_cast<std::uint32_t>(multibandGlideMs * 0.001 * rate_) : 0);
+            if (!hz_.moving()) design();
+        } else if (id == "slope") {
+            if (value != 0 && value != 1 && value != 2) return false;
+            // A switch (no smoothing from the runtime): once heard it crossfades.
+            const auto fade = heard_ ? std::max(frames, static_cast<std::uint32_t>(crossoverSlopeFadeMs * 0.001 * rate_)) : 0u;
+            for (std::size_t s = 0; s < 3; ++s) weight_[s].set(s == static_cast<std::size_t>(value) ? 1.f : 0.f, fade);
+        } else if (id == "low_level" || id == "high_level") {
+            if (!inside(value, -60, 12)) return false;
+            level_[id == "low_level" ? 0 : 1].set(dbToGain(value), frames);
+        } else return false;
+        return true;
+    }
+
+  private:
+    void design() noexcept {
+        const double hz = std::min<double>(std::exp2(hz_.current), rate_ * 0.45);
+        const double k = std::tan(std::numbers::pi * hz / rate_);
+        for (auto *b : {&lp1a_, &lp1b_}) b->normalise(k, k, 0, 1 + k, k - 1, 0);
+        for (auto *b : {&hp1a_, &hp1b_}) b->normalise(1, -1, 0, 1 + k, k - 1, 0);
+        low4_.design(rate_, hz, false); high4_.design(rate_, hz, true);
+        low8a_.design(rate_, hz, false); low8b_.design(rate_, hz, false);
+        high8a_.design(rate_, hz, true); high8b_.design(rate_, hz, true);
+    }
+    std::size_t channels_;
+    double rate_;
+    Ramp hz_, wet_;
+    std::array<Ramp, 3> weight_;
+    std::array<Ramp, 2> level_;
+    Biquad lp1a_, lp1b_, hp1a_, hp1b_;
+    Lr4 low4_, high4_;
+    Bw4 low8a_, low8b_, high8a_, high8b_; // Linkwitz-Riley 8th order: Butterworth 4th, twice.
+    std::uint32_t clock_{};
+    bool heard_{};
+};
+
 // ---------------------------------------------------------------- head.* (02 Amp)
 // A tube-style amplifier head in three styles (clean, edge, high gain) of one structure:
 // input trim -> Bright shelf -> preamp stages (asymmetric tanh, coupling high-pass and a top
@@ -2621,7 +2720,7 @@ template <int style> class Head final : public Effect {
     bool heard_{};
 };
 
-constexpr std::array<EffectTypeInfo, 31> types{{{"head.clean", "Clean Head", "Amp", "HEAD"},
+constexpr std::array<EffectTypeInfo, 32> types{{{"head.clean", "Clean Head", "Amp", "HEAD"},
                                                {"head.edge", "Edge Head", "Amp", "HEAD"},
                                                {"head.high_gain", "High Gain Head", "Amp", "HEAD"},
                                                {"dynamics.gate", "Noise Gate", "Dynamics", "GATE"},
@@ -2651,7 +2750,8 @@ constexpr std::array<EffectTypeInfo, 31> types{{{"head.clean", "Clean Head", "Am
                                                {"modulation.phaser", "Phaser", "Modulation", "PHASER"},
                                                {"modulation.flanger", "Flanger", "Modulation", "FLANGE"},
                                                {"delay.digital", "Digital Delay", "Delay", "DELAY"},
-                                               {"reverb.room", "Reverb", "Reverb", "REVERB"}}};
+                                               {"reverb.room", "Reverb", "Reverb", "REVERB"},
+                                               {"routing.crossover", "Crossover", "Routing", "XOVER"}}};
 
 template <class T> void add(ModuleRegistry &registry, const char *typeId, std::uint32_t tailSeconds,
                            ModuleStateEstimator estimator = {}) {
@@ -2998,6 +3098,19 @@ class CabControls final : public Processor {
 
 std::span<const EffectTypeInfo> effectTypes() { return types; }
 
+EffectPorts effectPorts(std::string_view typeId) {
+    static constexpr std::array<std::string_view, 1> in{"in"}, out{"out"};
+    static constexpr std::array<std::string_view, 2> bands{"low", "high"};
+    static constexpr std::array<std::string_view, 4> four{"a", "b", "c", "d"};
+    if (typeId == "routing.crossover") return {in, bands};
+    if (typeId == "routing.mixer" || typeId == "routing.multiplexer") return {four, out};
+    return {in, out};
+}
+bool hasPlainPorts(std::string_view typeId) {
+    const auto ports = effectPorts(typeId);
+    return ports.inputs.size() == 1 && ports.outputs.size() == 1;
+}
+
 std::vector<ParameterDefinition> effectParameters(std::string_view typeId) {
     // {id, unit, minimum, maximum, default, schemaVersion, smoothingFrames, discrete}
     const ParameterDefinition bypass{"bypass", "boolean", 0, 1, 0, 1, 0, true};
@@ -3024,6 +3137,10 @@ std::vector<ParameterDefinition> effectParameters(std::string_view typeId) {
                 {"mode", "choice", 0, 1, 0, 1, 0, true},           {"b_level", "dB", -60, 12, cabMicBDefaultDb, 1, 64, false},
                 {"b_pan", "%", -100, 100, 0, 1, 64, false},        {"b_polarity", "choice", 0, 1, 0, 1, 0, true},
                 {"b_delay", "ms", 0, 20, 0, 1, 0, false},
+                bypass};
+    if (typeId == "routing.crossover") // Crossover (06): 12, 24 or 48 dB/oct.
+        return {{"freq", "Hz", 40, 8000, 180, 1, 64, false, true}, {"slope", "choice", 0, 2, 1, 1, 0, true},
+                {"low_level", "dB", -60, 12, 0, 1, 64, false},     {"high_level", "dB", -60, 12, 0, 1, 64, false},
                 bypass};
     if (typeId == "ir.player") // IR Player (16): Left, Right, Match.
         return {{"channel", "choice", 0, 2, 2, 1, 0, true}, {"level", "dB", -60, 12, 0, 1, 64, false}, bypass};
@@ -3253,6 +3370,8 @@ std::span<const std::string_view> effectParameterChoices(std::string_view typeId
         if (parameterId == "bright" || parameterId == "power") return offOn;
         if (parameterId == "speaker") return speakerLoad;
     }
+    static constexpr std::array<std::string_view, 3> crossoverSlope{"12 dB/oct", "24 dB/oct", "48 dB/oct"};
+    if (typeId == "routing.crossover" && parameterId == "slope") return crossoverSlope;
     static constexpr std::array<std::string_view, 3> irChannel{"Left", "Right", "Match"};
     if (typeId == "ir.player" && parameterId == "channel") return irChannel;
     static constexpr std::array<std::string_view, 3> wahAuto{"Off", "Heel", "Motion"};
@@ -3335,7 +3454,22 @@ std::uint64_t ampPanelStateSamples(std::uint32_t channels, const ProcessSpec &sp
     return 2ull * channels * spec.maxBlockFrames + 64;
 }
 
+// Modules with several ports: their ports from effectPorts, at the node's width.
+template <class T> void addRouting(ModuleRegistry &registry, const char *typeId) {
+    registry.add(typeId, [typeId](const NodeSpec &node, const ProcessSpec &spec) {
+        if (node.channels != 1 && node.channels != 2)
+            throw std::invalid_argument("routing modules require one or two channels");
+        ModuleDescriptor descriptor;
+        const auto ports = effectPorts(typeId);
+        for (const auto port : ports.inputs) descriptor.inputs.push_back({std::string(port), node.channels, PortKind::audio});
+        for (const auto port : ports.outputs) descriptor.outputs.push_back({std::string(port), node.channels, PortKind::audio});
+        descriptor.parameters = effectParameters(typeId);
+        return ModuleDefinition{std::move(descriptor), std::make_unique<T>(node, spec)};
+    });
+}
+
 void registerEffects(ModuleRegistry &registry) {
+    addRouting<Crossover>(registry, "routing.crossover");
     add<Head<0>>(registry, "head.clean", 0);
     add<Head<1>>(registry, "head.edge", 0);
     add<Head<2>>(registry, "head.high_gain", 0);
