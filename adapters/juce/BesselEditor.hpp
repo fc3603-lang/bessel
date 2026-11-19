@@ -1,5 +1,6 @@
 #pragma once
 #include "BesselProcessor.hpp"
+#include "AnalyserView.hpp"
 #include "PresetSaveForm.hpp"
 #include <array>
 #include <functional>
@@ -215,10 +216,13 @@ class BesselEditor final : public juce::AudioProcessorEditor, private juce::Time
     void withModuleFile(const EditorModuleType &, std::function<void(std::string)> then);
     juce::TextButton setup_{"Global Setup"}, tap_{"Tap"}, tuner_{"Tuner"}, midi_{"MIDI"},
         save_{"Save"}, saveAs_{"Save As"}, library_{"Library..."}, preset_{"Choose library..."};
+    juce::TextButton spectrum_{"Spectrum"}; // The selected analyser module's display.
     juce::TextButton selectAmp_{"NAM library..."}, selectCab_{"IR library..."},
         removeAmp_{"Remove"}, removeCab_{"Remove"}, micB_{"Mic B..."};
     juce::Label stateLabel_, meterIn_, meterOut_, setupNote_, ampFile_, cabFile_, assetState_, presetState_, inspectorTitle_;
     TunerOverlay tunerOverlay_{*this};
+    AnalyserView analyser_{processor_, [this] { return analyserSettings(); }};
+    AnalyserSettings analyserSettings() const; // The shown analyser module's display parameters.
     std::unique_ptr<juce::FileChooser> chooser_;
     SavePanel savePanel_;
     // MIDI > Control Map: every MIDI CC map of the rig, each with Remove.

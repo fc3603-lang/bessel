@@ -3,6 +3,7 @@
 #include <optional>
 #include "bessel/engine/engine.hpp"
 
+#include <memory>
 #include <span>
 #include <string_view>
 #include <vector>
@@ -25,6 +26,13 @@ struct EffectTypeInfo {
 inline constexpr double crossoverSlopeFadeMs = 20;
 // routing.mixer: an input level at this bottom is silent.
 inline constexpr float mixerMuteDb = -80;
+
+// analysis.rta (28): passes its input on unchanged and, given a tap, writes it there for the
+// editor's analyser (the editor's registry gives each module the tap of its instance ID).
+// Its parameters (channel, axis, floor, averaging, peak hold) are the display's: the module
+// takes them and changes nothing. Without a tap (the core registry) it only passes audio.
+class SignalTap;
+[[nodiscard]] ModuleDefinition makeRtaModule(const NodeSpec &, const ProcessSpec &, std::shared_ptr<SignalTap>);
 
 // Audio ports of a module type, in descriptor order: {"in"} / {"out"} for every single-path
 // effect; the routing modules (step 9) have several. The single source for descriptors, the

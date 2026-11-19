@@ -309,6 +309,13 @@ BesselEditor::BesselEditor(BesselProcessor &processor)
     selectCab_.onClick = [this] { chooseAsset(false); };
     micB_.setComponentID("micB");
     micB_.onClick = [this] { chooseMicB(); };
+    spectrum_.setComponentID("spectrum");
+    spectrum_.setTooltip("Show or hide this analyser's spectrum");
+    spectrum_.onClick = [this] {
+        analyser_.show(analyser_.shown() == selected_ ? std::string{} : selected_);
+        resized();
+    };
+    addChildComponent(analyser_);
     model_.setComponentID("moduleModel");
     model_.setColour(juce::ComboBox::backgroundColourId, juce::Colour(0xfffaf8f3));
     model_.setColour(juce::ComboBox::textColourId, ink);
@@ -382,7 +389,7 @@ BesselEditor::BesselEditor(BesselProcessor &processor)
     for (auto *component : std::initializer_list<juce::Component *>{
              &gain_, &setup_, &tap_, &tuner_, &midi_, &save_, &saveAs_,
              &stateLabel_, &meterIn_, &meterOut_, &setupNote_,
-             &selectAmp_, &selectCab_, &removeAmp_, &removeCab_, &micB_, &ampFile_, &cabFile_, &assetState_,
+             &selectAmp_, &selectCab_, &removeAmp_, &removeCab_, &micB_, &spectrum_, &ampFile_, &cabFile_, &assetState_,
              &library_, &preset_, &presetState_, &inspectorTitle_, &swapPrev_, &swapNext_,
              &undo_, &redo_})
         addAndMakeVisible(component);
@@ -456,6 +463,19 @@ void BesselEditor::chooseAsset(bool amp) {
                 safe->requestAssets(amp ? file : now.ampPath, amp ? now.cabPath : file);
             }
         });
+}
+AnalyserSettings BesselEditor::analyserSettings() const {
+    AnalyserSettings settings;
+    const auto *node = shownNode(analyser_.shown());
+    if (!node) return settings;
+    for (const auto &p : node->parameters) {
+        if (p.id == "channel") settings.channel = static_cast<int>(p.value);
+        else if (p.id == "axis") settings.linear = p.value != 0;
+        else if (p.id == "floor") settings.floorDb = p.value;
+        else if (p.id == "average") settings.averageMs = p.value;
+        else if (p.id == "hold") settings.hold = static_cast<int>(p.value);
+    }
+    return settings;
 }
 void BesselEditor::chooseMicB() {
     const auto current = processor_.readEditorState();
@@ -1833,6 +1853,10 @@ void BesselEditor::refreshFromProcessor() {
     selectCab_.setVisible(state_.cabPath.empty() || selectedCab);
     removeAmp_.setVisible(selectedAmp);
     removeCab_.setVisible(selectedCab);
+    // An analyser module: its spectrum on demand; the view goes when its module does.
+    const bool analyser = showChain && selected && selected->typeId == "analysis.rta";
+    spectrum_.setVisible(analyser);
+    if (!analyser_.shown().empty() && !shownNode(analyser_.shown())) analyser_.show({});
     // A Cab's second microphone: its file (Dual pickup on the knobs' second page uses it).
     const bool cabWithMics = selectedCab && selected->typeId == "cab.ir";
     micB_.setVisible(cabWithMics);
@@ -1996,6 +2020,8 @@ void BesselEditor::resized() {
     bounds(removeAmp_, 899, 590, 77, 28);
     bounds(removeCab_, 899, 590, 77, 28);
     bounds(micB_, 870, 626, 106, 28);
+    bounds(spectrum_, 870, 626, 106, 28);
+    bounds(analyser_, 24, 190, 952, 336); // Over the grid, below the top bar.
     for (std::size_t i = 0; i < knobCount; ++i) {
         const auto column = static_cast<int>(i) + knobShift_;
         bounds(knobs_[i], 30 + column * 118, 580, 108, 108);

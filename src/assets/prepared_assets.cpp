@@ -243,10 +243,12 @@ CodecResult<ModuleRegistry> preparePresetRegistry(const RigPreset &preset) {
     }
 }
 
-CompileResult compilePreset(const RigPreset &preset, const DeviceProfile &profile, const ProcessSpec &spec) {
+CompileResult compilePreset(const RigPreset &preset, const DeviceProfile &profile, const ProcessSpec &spec,
+                            const RegistryExtension &extend) {
     try {
         auto registry = preparePresetRegistry(preset);
         if (!registry) return {nullptr, std::move(registry.diagnostics)};
+        if (extend) extend(*registry.value);
         return compileRig(preset.graph, profile, spec, *registry.value);
     } catch (const std::exception &e) {
         return {nullptr, {{"asset.compile", {}, {}, e.what()}}};

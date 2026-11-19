@@ -1,0 +1,73 @@
+#pragma once
+#include <algorithm>
+#include <atomic>
+#include <cstddef>
+#include <cstdint>
+#include <map>
+#include <memory>
+#include <mutex>
+#include <string>
+#include <string_view>
+#include <vector>
+
+// A module's signal for a reader that is not on the audio thread (an analyser view): one
+// audio writer, any number of readers, no locks on the audio side. A reader may see a block
+// half written, which a spectrum over thousands of samples does not notice.
+namespace bessel {
+
+class SignalTap {
+  public:
+    static constexpr std::size_t frames = 1u << 14;
+    SignalTap() : samples_(new std::atomic<float>[2 * frames]()) {}
+    // Audio thread: appends a block (right may be null: the left again).
+    void write(const float *left, const float *right, std::uint32_t count) noexcept {
+        auto at = written_.load(std::memory_order_relaxed);
+        for (std::uint32_t f = 0; f < count; ++f, ++at) {
+            const auto slot = static_cast<std::size_t>(at % frames);
+            samples_[slot].store(left[f], std::memory_order_relaxed);
+            samples_[frames + slot].store(right ? right[f] : left[f], std::memory_order_relaxed);
+        }
+        written_.store(at, std::memory_order_release);
+    }
+    // Any thread: the latest count frames (at most frames) of each channel, oldest first.
+    // Returns how many frames have been written in all (0: nothing yet).
+    std::uint64_t read(std::vector<float> &left, std::vector<float> &right, std::size_t count) const {
+        count = std::min(count, frames);
+        left.assign(count, 0.f);
+        right.assign(count, 0.f);
+        const auto end = written_.load(std::memory_order_acquire);
+        const auto have = static_cast<std::size_t>(std::min<std::uint64_t>(end, count));
+        for (std::size_t i = 0; i < have; ++i) {
+            const auto slot = static_cast<std::size_t>((end - have + i) % frames);
+            left[count - have + i] = samples_[slot].load(std::memory_order_relaxed);
+            right[count - have + i] = samples_[frames + slot].load(std::memory_order_relaxed);
+        }
+        return end;
+    }
+
+  private:
+    std::unique_ptr<std::atomic<float>[]> samples_;
+    std::atomic<std::uint64_t> written_{0};
+};
+
+// The taps of one rig's modules by instance ID, shared by every plan that builds them, so a
+// module rebuilt by an edit keeps writing where the reader looks. Not for the audio thread.
+class TapBoard {
+  public:
+    std::shared_ptr<SignalTap> tapFor(std::string_view instanceId) {
+        std::lock_guard lock(mutex_);
+        auto &tap = taps_[std::string(instanceId)];
+        if (!tap) tap = std::make_shared<SignalTap>();
+        return tap;
+    }
+    std::shared_ptr<const SignalTap> find(std::string_view instanceId) const {
+        std::lock_guard lock(mutex_);
+        const auto found = taps_.find(std::string(instanceId));
+        return found == taps_.end() ? nullptr : found->second;
+    }
+
+  private:
+    mutable std::mutex mutex_;
+    std::map<std::string, std::shared_ptr<SignalTap>> taps_;
+};
+} // namespace bessel

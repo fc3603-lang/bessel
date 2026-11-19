@@ -6,7 +6,7 @@ include("${PROJECT_SOURCE_DIR}/cmake/JuceDependency.cmake")
 #   bessel_vst      VST3 same codes (same VST3 class IDs), with MIDI input.
 #   bessel_midi_au  AU   aumf Bsmc Hnkl, MIDI-controlled effect: a trial, staged only.
 set(_bessel_plugin_sources BesselProcessor.cpp HostParameter.cpp BesselEditor.cpp PresetSaveForm.cpp
-    AssetLibrary.cpp)
+    AssetLibrary.cpp AnalyserView.cpp)
 function(bessel_add_plugin target formats code product bundle midi)
     juce_add_plugin(${target}
         COMPANY_NAME "HANKEL DSP"

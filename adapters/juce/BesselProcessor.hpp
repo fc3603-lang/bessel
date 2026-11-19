@@ -233,6 +233,10 @@ class BesselProcessor final : public juce::AudioProcessor {
     // quiet or not clearly pitched. The audio thread only copies samples into
     // a fixed lock-free buffer; the analysis runs in this call.
     std::optional<TunerReading> readTuner() const;
+    // Non-RT: the latest frames (at most SignalTap::frames) the analyser module instanceId
+    // passed on, per channel, oldest first. False while that module has passed nothing yet.
+    bool readAnalyser(const std::string &instanceId, std::vector<float> &left, std::vector<float> &right,
+                      std::size_t frames) const;
     // Tuner settings, kept for this processor's lifetime (not in the project).
     // Reference: the pitch of A4 that notes are named against (clamped to
     // tunerReferenceMin..Max, 440 Hz at first). Mutes: whether the main output

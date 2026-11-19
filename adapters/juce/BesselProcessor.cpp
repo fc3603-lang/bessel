@@ -5,6 +5,7 @@
 #include "bessel/control/control_runtime.hpp"
 #include "bessel/application/graph_edit.hpp"
 #include "bessel/assets/prepared_assets.hpp"
+#include "bessel/engine/signal_tap.hpp"
 #include "bessel/modules/effects.hpp"
 #include "bessel/engine/pitch.hpp"
 #include "bessel/desktop/host_contract.hpp"
@@ -832,6 +833,16 @@ struct BesselProcessor::Impl {
     std::atomic<double> tailSeconds{};
     std::unique_ptr<RealtimeEngine> engine;
     std::unique_ptr<RigService> service;
+    // The analyser modules' signals by instance ID, kept across edits (each plan's modules write
+    // to the tap of their ID).
+    std::shared_ptr<TapBoard> taps{std::make_shared<TapBoard>()};
+    RegistryExtension analysers() const {
+        return [board = taps](ModuleRegistry &registry) {
+            registry.add("analysis.rta", [board](const NodeSpec &node, const ProcessSpec &spec) {
+                return makeRtaModule(node, spec, board->tapFor(node.instanceId));
+            });
+        };
+    }
     RigService::Task deferred;
     PlanTicket latest;
     PlanTicket explicitRestore;
@@ -1338,7 +1349,7 @@ struct BesselProcessor::Impl {
         auto valid = validatePreset(p);
         if (!valid)
             throw std::runtime_error(diagnostic(valid.diagnostics));
-        auto compiled = compilePreset(*valid.value, profile(), spec);
+        auto compiled = compilePreset(*valid.value, profile(), spec, analysers());
         if (!compiled)
             throw std::runtime_error(diagnostic(compiled.diagnostics));
         const auto catalog = compiled.plan->parameterCatalog();
@@ -1511,6 +1522,7 @@ void BesselProcessor::prepareToPlay(double rate, int block) {
         x.engine = std::make_unique<RealtimeEngine>(x.spec, options);
         x.service = std::make_unique<RigService>(
             *x.engine, [&x](RigService::Task task) { x.deferred = std::move(task); });
+        x.service->setRegistryExtension(x.analysers());
         // Configured state has already restored the cache. A later host write must
         // survive prepare, including a write racing this non-RT preparation.
         auto result = x.publish(x.configured, mode, true, true, false);
@@ -2878,6 +2890,11 @@ bool BesselProcessor::requestEditorUndo(bool redo, NativeEditToken expected) {
     x.nextHistory = redo ? Impl::History::redo : Impl::History::undo;
     return x.startGraphJob(buses, shown, std::move(target), shown.ampPath, shown.cabPath, true,
                            [](RigPreset &) {});
+}
+bool BesselProcessor::readAnalyser(const std::string &instanceId, std::vector<float> &left, std::vector<float> &right,
+                                   std::size_t frames) const {
+    const auto tap = impl_->taps->find(instanceId);
+    return tap && tap->read(left, right, frames) != 0;
 }
 std::optional<TunerReading> BesselProcessor::readTuner() const {
     auto &x = *impl_;

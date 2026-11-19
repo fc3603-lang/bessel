@@ -1,5 +1,6 @@
 #include "bessel/control/control_runtime.hpp"
 #include "bessel/modules/effects.hpp"
+#include "bessel/engine/signal_tap.hpp"
 #include "support/allocation_probe.hpp"
 #include "support/test_modules.hpp"
 
@@ -61,7 +62,7 @@ double gainDb(Rendered &r, double hz, double rate, std::vector<ParameterEvent> e
 // The descriptor, the static definitions and the builtin catalog must agree,
 // or an editor would show ranges the audio module does not accept.
 BESSEL_TEST(effects_catalog_matches_compiled_descriptors, "effects") {
-    CHECK(effectTypes().size() == 34);
+    CHECK(effectTypes().size() == 35);
     CHECK(effectParameters("eq.three_band").empty()); // Became eq.parametric (schema 5).
     CHECK(effectParameters("utility.gain").empty() && effectParameters("unknown").empty());
     for (const auto &type : effectTypes()) {
@@ -2796,4 +2797,30 @@ BESSEL_TEST(control_map_rounds_other_choices, "effects") {
     for (const auto &v : frame->state.parameters)
         if (v.address == ParameterAddress{"fx", "type"}) value = v.effectiveValue;
     CHECK(value == 2);
+}
+
+// ---------------------------------------------------------------- analysis.rta (28)
+// The analyser passes its input on sample for sample whatever its display settings; given a
+// tap, the tap holds what it passed on, latest frames last.
+BESSEL_TEST(rta_passes_audio_unchanged_and_fills_its_tap, "effects") {
+    auto tap = std::make_shared<SignalTap>();
+    auto module = makeRtaModule(NodeSpec{"rta", "analysis.rta", 2}, {48000, 128, 2}, tap);
+    const auto left = sine(440, 48000, 1024, .3f), right = sine(660, 48000, 1024, .2f);
+    std::vector<float> outLeft(1024), outRight(1024);
+    for (const auto &d : effectParameters("analysis.rta"))
+        if (d.id != "bypass") { CHECK(module.processor->setParameter(d.id, d.maximum)); CHECK(!module.processor->setParameter(d.id, d.maximum + 1)); }
+    for (std::size_t at = 0; at < 1024; at += 128) {
+        const float *in[2]{left.data() + at, right.data() + at};
+        float *out[2]{outLeft.data() + at, outRight.data() + at};
+        const ConstAudioPort ip{std::span<const float *const>(in, 2)};
+        const AudioPort op{std::span<float *const>(out, 2)};
+        module.processor->process({&ip, 1}, {&op, 1}, 128);
+    }
+    CHECK(outLeft == left && outRight == right);
+    std::vector<float> l, r;
+    CHECK(tap->read(l, r, 256) == 1024);
+    for (std::size_t n = 0; n < 256; ++n) { CHECK(l[n] == left[768 + n]); CHECK(r[n] == right[768 + n]); }
+    // Without a tap (the core registry) it only passes audio.
+    auto plain = makeBuiltinRegistry().create(NodeSpec{"rta", "analysis.rta", 1}, {48000, 128, 1});
+    CHECK(plain.descriptor.inputs.size() == 1 && plain.descriptor.outputs.size() == 1);
 }

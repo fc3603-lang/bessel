@@ -1,4 +1,5 @@
 #include "bessel/modules/effects.hpp"
+#include "bessel/engine/signal_tap.hpp"
 
 #include <algorithm>
 #include <array>
@@ -2658,6 +2659,35 @@ class Multiplexer final : public Processor {
     bool heard_{};
 };
 
+// ---------------------------------------------------------------- analysis.rta (28)
+class Rta final : public Processor {
+  public:
+    Rta(const NodeSpec &node, std::shared_ptr<SignalTap> tap) : channels_(node.channels), tap_(std::move(tap)) {}
+    void process(std::span<const ConstAudioPort> inputs, std::span<const AudioPort> outputs, std::uint32_t frames) noexcept override {
+        if (outputs.empty()) return;
+        for (std::size_t c = 0; c < channels_; ++c) {
+            const float *x = inputs.empty() || c >= inputs[0].channels.size() ? nullptr : inputs[0].channels[c];
+            if (x) std::copy_n(x, frames, outputs[0].channels[c]);
+            else std::fill_n(outputs[0].channels[c], frames, 0.f);
+        }
+        // The output (after the in-place copy, the same samples) is what the analyser shows.
+        if (tap_) tap_->write(outputs[0].channels[0], channels_ > 1 ? outputs[0].channels[1] : nullptr, frames);
+    }
+    void reset() noexcept override {}
+    bool setParameter(std::string_view id, float value) noexcept override { return setParameterSmooth(id, value, 0); }
+    bool setParameterSmooth(std::string_view id, float value, std::uint32_t) noexcept override {
+        if (!std::isfinite(value)) return false;
+        for (const auto &d : definitions_)
+            if (d.id == id) return value >= d.minimum && value <= d.maximum && (!d.discrete || std::trunc(value) == value);
+        return false;
+    }
+
+  private:
+    std::size_t channels_;
+    std::shared_ptr<SignalTap> tap_;
+    const std::vector<ParameterDefinition> definitions_ = effectParameters("analysis.rta");
+};
+
 // ---------------------------------------------------------------- head.* (02 Amp)
 // A tube-style amplifier head in three styles (clean, edge, high gain) of one structure:
 // input trim -> Bright shelf -> preamp stages (asymmetric tanh, coupling high-pass and a top
@@ -2852,7 +2882,7 @@ template <int style> class Head final : public Effect {
     bool heard_{};
 };
 
-constexpr std::array<EffectTypeInfo, 34> types{{{"head.clean", "Clean Head", "Amp", "HEAD"},
+constexpr std::array<EffectTypeInfo, 35> types{{{"head.clean", "Clean Head", "Amp", "HEAD"},
                                                {"head.edge", "Edge Head", "Amp", "HEAD"},
                                                {"head.high_gain", "High Gain Head", "Amp", "HEAD"},
                                                {"dynamics.gate", "Noise Gate", "Dynamics", "GATE"},
@@ -2885,7 +2915,8 @@ constexpr std::array<EffectTypeInfo, 34> types{{{"head.clean", "Clean Head", "Am
                                                {"reverb.room", "Reverb", "Reverb", "REVERB"},
                                                {"routing.crossover", "Crossover", "Routing", "XOVER"},
                                                {"routing.mixer", "Mixer", "Routing", "MIXER"},
-                                               {"routing.multiplexer", "Multiplexer", "Routing", "MUX"}}};
+                                               {"routing.multiplexer", "Multiplexer", "Routing", "MUX"},
+                                               {"analysis.rta", "Spectrum Analyzer", "Utility", "RTA"}}};
 
 template <class T> void add(ModuleRegistry &registry, const char *typeId, std::uint32_t tailSeconds,
                            ModuleStateEstimator estimator = {}) {
@@ -3284,6 +3315,10 @@ std::vector<ParameterDefinition> effectParameters(std::string_view typeId) {
     }
     if (typeId == "routing.multiplexer") // Multiplexer (21): A-D, crossfaded.
         return {{"select", "segment", 0, 3, 0, 1, 0, true}, {"fade", "ms", 0, 100, 10, 1, 0, false}, bypass};
+    if (typeId == "analysis.rta") // RTA (28): the display's settings; the audio passes unchanged.
+        return {{"channel", "choice", 0, 2, 2, 1, 0, true},   {"axis", "choice", 0, 1, 0, 1, 0, true},
+                {"floor", "dB", -120, -48, -96, 1, 0, false}, {"average", "ms", 0, 2000, 250, 1, 0, false},
+                {"hold", "choice", 0, 2, 0, 1, 0, true},     bypass};
     if (typeId == "routing.crossover") // Crossover (06): 12, 24 or 48 dB/oct.
         return {{"freq", "Hz", 40, 8000, 180, 1, 64, false, true}, {"slope", "choice", 0, 2, 1, 1, 0, true},
                 {"low_level", "dB", -60, 12, 0, 1, 64, false},     {"high_level", "dB", -60, 12, 0, 1, 64, false},
@@ -3520,6 +3555,14 @@ std::span<const std::string_view> effectParameterChoices(std::string_view typeId
     if (typeId == "routing.crossover" && parameterId == "slope") return crossoverSlope;
     static constexpr std::array<std::string_view, 4> multiplexerInput{"A", "B", "C", "D"};
     if (typeId == "routing.multiplexer" && parameterId == "select") return multiplexerInput;
+    static constexpr std::array<std::string_view, 3> rtaChannel{"Left", "Right", "Both"};
+    static constexpr std::array<std::string_view, 2> rtaAxis{"Log", "Linear"};
+    static constexpr std::array<std::string_view, 3> rtaHold{"Off", "1 s", "Hold"};
+    if (typeId == "analysis.rta") {
+        if (parameterId == "channel") return rtaChannel;
+        if (parameterId == "axis") return rtaAxis;
+        if (parameterId == "hold") return rtaHold;
+    }
     static constexpr std::array<std::string_view, 3> irChannel{"Left", "Right", "Match"};
     if (typeId == "ir.player" && parameterId == "channel") return irChannel;
     static constexpr std::array<std::string_view, 3> wahAuto{"Off", "Heel", "Motion"};
@@ -3576,6 +3619,14 @@ ModuleDefinition makeAmpPanel(std::uint32_t channels, const ProcessSpec &spec, M
         if (definition.id != "bypass") descriptor.parameters.push_back(std::move(definition));
     return {std::move(descriptor), std::make_unique<AmpPanel>(channels, spec, std::move(inner.processor))};
 }
+ModuleDefinition makeRtaModule(const NodeSpec &node, const ProcessSpec &, std::shared_ptr<SignalTap> tap) {
+    if (node.channels != 1 && node.channels != 2) throw std::invalid_argument("the analyser takes one or two channels");
+    ModuleDescriptor descriptor;
+    descriptor.inputs = {{"in", node.channels, PortKind::audio}};
+    descriptor.outputs = {{"out", node.channels, PortKind::audio}};
+    descriptor.parameters = effectParameters("analysis.rta");
+    return {std::move(descriptor), std::make_unique<Rta>(node, std::move(tap))};
+}
 ModuleDefinition makeCabControls(std::uint32_t channels, const ProcessSpec &spec, ModuleDefinition mic,
                                  std::optional<ModuleDefinition> micB) {
     const auto &d = mic.descriptor;
@@ -3617,6 +3668,7 @@ template <class T> void addRouting(ModuleRegistry &registry, const char *typeId)
 }
 
 void registerEffects(ModuleRegistry &registry) {
+    registry.add("analysis.rta", [](const NodeSpec &node, const ProcessSpec &spec) { return makeRtaModule(node, spec, nullptr); });
     addRouting<Crossover>(registry, "routing.crossover");
     addRouting<Mixer>(registry, "routing.mixer");
     addRouting<Multiplexer>(registry, "routing.multiplexer");

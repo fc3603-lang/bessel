@@ -140,7 +140,7 @@ BeginResult RigService::beginPreset(RigPreset preset, DeviceProfile profile, std
     try {
         auto reservation = std::make_shared<PendingTask>(state->control, ticket);
         Task task = [state, ticket, reservation, document, profile, mode,
-                     restore = std::move(restore), adopt] {
+                     restore = std::move(restore), adopt, extend = extend_] {
             reservation->started.store(true, std::memory_order_relaxed);
             {
                 std::lock_guard lock(state->mutex);
@@ -161,7 +161,7 @@ BeginResult RigService::beginPreset(RigPreset preset, DeviceProfile profile, std
                 else {
                     {
                         compiled = compilePreset(*validated.value, profile,
-                                                 state->control.processSpec());
+                                                 state->control.processSpec(), extend);
                         if (!compiled)
                             diagnostics = std::move(compiled.diagnostics);
                         else {

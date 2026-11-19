@@ -2,6 +2,7 @@
 #include "BesselEditor.hpp"
 #include "HostState.hpp"
 #include "AssetLibrary.hpp"
+#include "AnalyserView.hpp"
 #include "bessel/application/graph_edit.hpp"
 #include "bessel/modules/effects.hpp"
 #include "support/test_harness.hpp"
@@ -137,7 +138,7 @@ BESSEL_TEST(editor_effects_catalog_lists_addable_modules, "editor_effects") {
                                            "modulation.ring", "modulation.rotary", "filter.resonator",
                                            "modulation.chorus",
                                            "modulation.tremolo", "modulation.phaser", "modulation.flanger",
-                                           "delay.digital", "reverb.room", "routing.crossover", "routing.mixer", "routing.multiplexer", "utility.gain"}));
+                                           "delay.digital", "reverb.room", "routing.crossover", "routing.mixer", "routing.multiplexer", "analysis.rta", "utility.gain"}));
     CHECK(types[0].file == "nam" && types[1].file == "wav" && types[2].file == "wav" && types[6].file.empty());
     CHECK(types[2].title == "IR Player" && types[2].category == "Cab");
     CHECK(types[3].title == "Clean Head" && types[3].category == "Amp" && types[3].file.empty());
@@ -3583,5 +3584,50 @@ BESSEL_TEST(editor_crossover_into_mixer_by_port, "editor_effects") {
     CHECK(std::abs(l180) < .1 && std::abs(l3000) < .1);
     CHECK(p.requestEditorParameter("mixer", "b_level", mixerMuteDb)); waitEffects(p);
     CHECK(level(3000) < -20 && std::abs(level(40)) < .3);
+    p.releaseResources();
+}
+
+// An analyser on the chain: the processor hands its latest frames to the editor (never the
+// DSP object), its spectrum peaks at the tone (440 Hz at 0.1, about -20 dBFS), its display
+// settings leave the sound as it was, and an edit elsewhere keeps its tap.
+BESSEL_TEST(editor_analyser_reads_its_module, "editor_effects") {
+    BesselProcessor p;
+    p.prepareToPlay(48000, 128);
+    CHECK(insert(p, "analysis.rta", "g"));
+    const auto run = [&](float hz, int blocks) {
+        juce::AudioBuffer<float> audio(2, 128);
+        juce::MidiBuffer midi;
+        std::vector<float> out;
+        for (int block = 0; block < blocks; ++block) {
+            for (int f = 0; f < 128; ++f) {
+                const float v = .1f * std::sin(2 * 3.14159265f * hz * float(block * 128 + f) / 48000);
+                audio.setSample(0, f, v); audio.setSample(1, f, v);
+            }
+            p.processBlock(audio, midi);
+            for (int f = 0; f < 128; ++f) out.push_back(audio.getSample(0, f));
+        }
+        return out;
+    };
+    const auto before = run(440, 100);
+    std::vector<float> left, right;
+    CHECK(p.readAnalyser("rta", left, right, 8192));
+    const auto db = spectrumDb(left);
+    std::size_t peak = 1;
+    for (std::size_t k = 1; k < db.size(); ++k) if (db[k] > db[peak]) peak = k;
+    CHECK(std::abs(static_cast<double>(peak) * 48000 / 8192 - 440) < 6);
+    CHECK(std::abs(db[peak] - -20) < 1.5);
+    CHECK(p.requestEditorParameter("rta", "floor", -60)); waitEffects(p);
+    CHECK(p.requestEditorParameter("rta", "axis", 1)); waitEffects(p);
+    run(440, 20);
+    const auto after = run(440, 100);
+    for (std::size_t n = 0; n < before.size(); n += 31) CHECK_NEAR(after[n], before[n], 1e-6);
+    CHECK(insert(p, "dynamics.gate", "rta")); // An edit: the analyser is built again, on the same tap.
+    run(1000, 100);
+    CHECK(p.readAnalyser("rta", left, right, 8192));
+    const auto again = spectrumDb(left);
+    peak = 1;
+    for (std::size_t k = 1; k < again.size(); ++k) if (again[k] > again[peak]) peak = k;
+    CHECK(std::abs(static_cast<double>(peak) * 48000 / 8192 - 1000) < 6);
+    CHECK(!p.readAnalyser("missing", left, right, 8192));
     p.releaseResources();
 }

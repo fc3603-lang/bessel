@@ -1,5 +1,6 @@
 #pragma once
 
+#include "bessel/assets/prepared_assets.hpp"
 #include "bessel/engine/realtime_engine.hpp"
 
 #include <functional>
@@ -19,6 +20,8 @@ class RigService {
     using Task = std::function<void()>;
     using Executor = std::function<void(Task)>;
     explicit RigService(RealtimeEngine &, Executor = {});
+    // Applied to the registry of every preset this service compiles (set before requests).
+    void setRegistryExtension(RegistryExtension extend) { extend_ = std::move(extend); }
     ~RigService();
     RigService(const RigService &) = delete;
     RigService &operator=(const RigService &) = delete;
@@ -45,5 +48,6 @@ class RigService {
     std::shared_ptr<State> state_;
     std::unique_ptr<Worker> worker_;
     Executor executor_;
+    RegistryExtension extend_;
 };
 } // namespace bessel
