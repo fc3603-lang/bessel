@@ -178,6 +178,16 @@ class BesselEditor final : public juce::AudioProcessorEditor, private juce::Time
     std::array<std::string, knobCount> knobIds_;
     // Per knob: assigns or releases a host automation slot ("A" / "A2").
     std::array<juce::TextButton, knobCount> automate_;
+    // MIDI Learn beside each knob (when the processor takes MIDI): the next
+    // CC heard after learnSince maps to this parameter.
+    std::array<juce::TextButton, knobCount> learn_;
+    struct Learning {
+        std::string instance, parameter;
+        std::uint64_t since{};
+    };
+    std::optional<Learning> learning_;
+    void learnClicked(std::size_t knob);
+    void checkLearn();
     std::string knobsFor_;
     std::string knobsTarget_; // The instance the knobs are for.
     EditorNode markerKnobs_;  // A selected IN marker's endpoint, as the knobs see it.
@@ -205,6 +215,28 @@ class BesselEditor final : public juce::AudioProcessorEditor, private juce::Time
     TunerOverlay tunerOverlay_{*this};
     std::unique_ptr<juce::FileChooser> chooser_;
     SavePanel savePanel_;
+    // MIDI > Control Map: every MIDI CC map of the rig, each with Remove.
+    class MapPanel final : public juce::Component {
+      public:
+        explicit MapPanel(BesselEditor &);
+        void sync(); // Rows from the shown rig.
+        void paint(juce::Graphics &) override;
+        void resized() override;
+        bool keyPressed(const juce::KeyPress &) override;
+        void mouseDown(const juce::MouseEvent &) override {}
+        juce::Rectangle<int> panel() const;
+      private:
+        struct Row {
+            std::string instance, parameter;
+            std::unique_ptr<juce::Label> text;
+            std::unique_ptr<juce::TextButton> remove;
+        };
+        BesselEditor &owner_;
+        std::vector<Row> rows_;
+        juce::Label note_;
+        juce::TextButton close_{"Close"};
+    };
+    MapPanel mapPanel_{*this};
     std::unique_ptr<PresetSaveForm> saveForm_;
     juce::String assetNote_;
     juce::String presetNote_;

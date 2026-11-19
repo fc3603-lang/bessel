@@ -31,6 +31,9 @@ struct EditorParameter {
     float minimum{}, maximum{1}, defaultValue{}, value{};
     bool discrete{};
     std::int32_t hostSlot{-1}; // Zero-based host automation slot, -1 when not automated.
+    // Its Control Map entry: MIDI CC channel 1-16 and controller 0-127, or -1.
+    std::int32_t midiChannel{-1}, midiController{-1};
+    bool midiOwns{}; // The CC is moving it now: value is the one it sounds at.
     // Names of the values minimum, minimum + 1, ... when the parameter is a
     // choice; empty for numbers and switches.
     std::vector<std::string> choices;
@@ -170,7 +173,9 @@ class BesselProcessor final : public juce::AudioProcessor {
     // enabled; the Standalone maps each pair to device channels (a pair it
     // does not map reads silence and goes nowhere).
     enum class Interfaces { plugin, standalone };
-    explicit BesselProcessor(Interfaces = Interfaces::plugin);
+    // midiInput: the host or the Standalone delivers MIDI to processBlock
+    // (the VST3, the aumf AU trial and the Standalone). Off for the aufx AU.
+    explicit BesselProcessor(Interfaces = Interfaces::plugin, bool midiInput = false);
     ~BesselProcessor() override;
     bool isStandalone() const noexcept { return interfaces_ == Interfaces::standalone; }
     const juce::String getName() const override;
@@ -182,7 +187,7 @@ class BesselProcessor final : public juce::AudioProcessor {
     // Negative: never. Process-wide; tests of the waiting state turn it off.
     static inline std::atomic<int> idleApplyMilliseconds{250};
     bool isBusesLayoutSupported(const BusesLayout &) const override;
-    bool acceptsMidi() const override { return false; }
+    bool acceptsMidi() const override { return midiInput_; }
     bool producesMidi() const override { return false; }
     bool isMidiEffect() const override { return false; }
     double getTailLengthSeconds() const override;
@@ -259,6 +264,15 @@ class BesselProcessor final : public juce::AudioProcessor {
     // current value, or releases its slot keeping the current value. While a
     // parameter is automated, requestEditorParameter writes the host parameter
     // instead, so the host records the move. Slot 001 stays with Utility Gain.
+    // Non-RT, undoable: maps MIDI CC `controller` on `channel` (1-16) to the
+    // parameter over its whole range with pickup takeover, in force in every
+    // Scene (the Control Map), replacing its earlier map; channel 0 removes
+    // it. Accepted means background work, as for a graph edit.
+    bool requestEditorMidiMap(const std::string &instanceId, const std::string &parameterId,
+                              std::uint32_t channel, std::uint32_t controller, NativeEditToken expected);
+    // The last MIDI CC processBlock saw: (count << 32) | midiCcKey, 0 before
+    // any. Learn waits for the count to change. Lock-free; any thread.
+    std::uint64_t lastMidiCc() const noexcept;
     bool requestEditorAutomation(const std::string &instanceId, const std::string &parameterId,
                                  bool assign);
     // Brackets a knob drag for the host (touch/latch automation). The end call
@@ -285,6 +299,7 @@ class BesselProcessor final : public juce::AudioProcessor {
   private:
     static BusesProperties busesFor(Interfaces);
     Interfaces interfaces_;
+    bool midiInput_;
     void render(juce::AudioBuffer<float> &, bool idle);
     struct Impl;
     struct ParameterLookup;

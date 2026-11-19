@@ -288,9 +288,16 @@ RigView inspectRig(const RigPreset &preset, const ControlDocument &controls, Bus
             std::vector<std::string> choices;
             for (const auto choice : effectParameterChoices(node.typeId, definition.id))
                 choices.emplace_back(choice);
-            parameters.push_back({definition.id, definition.unit, definition.minimum, definition.maximum,
+            EditorParameter shown{definition.id, definition.unit, definition.minimum, definition.maximum,
                                   definition.defaultValue, value, definition.discrete, hostSlot,
-                                  std::move(choices)});
+                                  -1, -1, false, std::move(choices)};
+            for (const auto &map : controls.bindings)
+                if (map.target.address == ParameterAddress{id, definition.id})
+                    if (const auto key = midiCcKey(map.sourceId)) {
+                        shown.midiChannel = static_cast<std::int32_t>((key - 1) / 128 + 1);
+                        shown.midiController = static_cast<std::int32_t>((key - 1) % 128);
+                    }
+            parameters.push_back(std::move(shown));
         }
         return parameters;
     };
@@ -357,6 +364,17 @@ bool nativeControls(const ControlDocument &controls) {
         defaulted |= controls.defaultScene == controls.scenes[i].id;
     }
     return defaulted;
+}
+// A Control Map entry whose parameter went with its module (removed, or
+// replaced by another type) goes too, so the rig still compiles.
+void dropStaleMaps(RigPreset &preset) {
+    std::erase_if(preset.controls.bindings, [&](const ControlBinding &map) {
+        for (const auto &node : preset.graph.nodes)
+            if (node.instanceId == map.target.address.instanceId)
+                for (const auto &definition : editableParameters(node))
+                    if (definition.id == map.target.address.parameterId) return false;
+        return true;
+    });
 }
 // Keeps every Scene complete after a rig edit: values of modules that are gone
 // are dropped, and a parameter no Scene knows yet starts in each of them from
@@ -747,6 +765,28 @@ struct BesselProcessor::Impl {
     std::array<std::uint32_t, hostSlotCount> consumed{}; // audio only
     std::array<std::atomic<std::uint32_t>, hostSlotCount> restoreBaseline{};
     std::array<HostValueEvent, hostSlotCount> events{};
+    // MIDI CC positions of this block for the Control Map (audio thread), one
+    // per channel and controller (the last of the block), and the CC last
+    // heard for Learn: (count << 32) | midiCcKey, read by the editor.
+    std::array<PhysicalEvent, 128> physical{};
+    std::size_t physicalCount{};
+    std::uint32_t ccHeard{};
+    std::atomic<std::uint64_t> lastCc{};
+    void takeMidi(const juce::MidiBuffer &midi) noexcept {
+        for (const auto metadata : midi) {
+            const auto message = metadata.getMessage();
+            if (!message.isController()) continue;
+            const auto key = midiCcKey(static_cast<std::uint32_t>(message.getChannel()),
+                                       static_cast<std::uint32_t>(message.getControllerNumber()));
+            if (key == 0) continue;
+            const float position = static_cast<float>(message.getControllerValue()) / 127.f;
+            lastCc.store((static_cast<std::uint64_t>(++ccHeard) << 32) | key, std::memory_order_release);
+            std::size_t i = 0;
+            while (i < physicalCount && physical[i].key != key) ++i;
+            if (i < physicalCount) physical[i].position = position;
+            else if (physicalCount < physical.size()) physical[physicalCount++] = {key, position};
+        }
+    }
     std::atomic<std::uint64_t> gate{};
     std::atomic<bool> processing{};
     // Who is running the engine: the host's audio callback or, when the host
@@ -897,6 +937,7 @@ struct BesselProcessor::Impl {
                         candidate.controls.defaultScene = std::move(defaultScene);
                     }
                     completeScenes(candidate);
+                    dropStaleMaps(candidate);
                     std::sort(candidate.assets.begin(), candidate.assets.end(),
                               [](const AssetReference &a, const AssetReference &b) {
                                   return a.nodeId < b.nodeId;
@@ -1359,8 +1400,9 @@ juce::AudioProcessor::BusesProperties BesselProcessor::busesFor(Interfaces inter
         .withOutput("Out 3", juce::AudioChannelSet::stereo(), true)
         .withOutput("Out 4", juce::AudioChannelSet::stereo(), true);
 }
-BesselProcessor::BesselProcessor(Interfaces interfaces)
-    : AudioProcessor(busesFor(interfaces)), interfaces_(interfaces), impl_(std::make_unique<Impl>()) {
+BesselProcessor::BesselProcessor(Interfaces interfaces, bool midiInput)
+    : AudioProcessor(busesFor(interfaces)), interfaces_(interfaces), midiInput_(midiInput),
+      impl_(std::make_unique<Impl>()) {
     for (std::size_t i = 0; i < hostSlotCount; ++i) {
         auto *p = new HostParameter(static_cast<std::uint32_t>(i), i == 0 ? .53125f : .5f);
         impl_->parameters[i] = p;
@@ -1494,7 +1536,7 @@ void BesselProcessor::releaseResources() {
 double BesselProcessor::getTailLengthSeconds() const {
     return impl_->tailSeconds.load(std::memory_order_acquire);
 }
-void BesselProcessor::processBlock(juce::AudioBuffer<float> &buffer, juce::MidiBuffer &) {
+void BesselProcessor::processBlock(juce::AudioBuffer<float> &buffer, juce::MidiBuffer &midi) {
     auto &x = *impl_;
     if (!buffer.getNumSamples())
         return;
@@ -1508,6 +1550,8 @@ void BesselProcessor::processBlock(juce::AudioBuffer<float> &buffer, juce::MidiB
         return;
     }
     x.audioBlocks.fetch_add(1, std::memory_order_relaxed);
+    x.physicalCount = 0;
+    if (midiInput_) x.takeMidi(midi);
     render(buffer, false);
     x.consumer.store(Impl::consumerFree, std::memory_order_seq_cst);
 }
@@ -1635,7 +1679,7 @@ void BesselProcessor::render(juce::AudioBuffer<float> &buffer, bool idle) {
             }
         }
     x.engine->process(buses.block(), {}, x.clock.resolve(time, static_cast<std::uint32_t>(frames)),
-                      {x.events.data(), count});
+                      {x.events.data(), count}, {x.physical.data(), idle ? 0 : x.physicalCount});
     x.tailSeconds.store(x.engine->audioApplied().tailFrames / x.spec.sampleRate,
                         std::memory_order_release);
     const auto after = x.gate.load(std::memory_order_acquire);
@@ -1860,6 +1904,22 @@ EditorState BesselProcessor::readEditorState() const {
         if (node.instanceId == "cab") { cabSeen = true; if (!ampSeen) state.assetOrder = SerialAssetOrder::cabThenAmp; }
     }
     state.nodes = std::move(serial.nodes);
+    // A parameter its MIDI CC is moving shows the value it sounds at.
+    const auto heard = [&](const std::string &instance, std::vector<EditorParameter> &parameters) {
+        if (!applied || awaiting) return;
+        for (auto &parameter : parameters) {
+            if (parameter.midiChannel < 0 || parameter.hostSlot >= 0) continue;
+            for (const auto &readback : applied->applied.state.parameters)
+                if (readback.address == ParameterAddress{instance, parameter.id} &&
+                    readback.source == ControlSource::physical) {
+                    parameter.value = readback.effectiveValue;
+                    parameter.midiOwns = true;
+                }
+        }
+    };
+    for (auto &node : state.nodes) heard(node.instanceId, node.parameters);
+    for (auto &junction : serial.junctions) heard(junction.instanceId, junction.parameters);
+    for (auto &marker : serial.inputs) heard(marker.endpointId, marker.parameters);
     // An automated parameter shows what the host parameter currently asks for.
     for (auto &node : state.nodes)
         for (auto &parameter : node.parameters)
@@ -2595,6 +2655,55 @@ bool BesselProcessor::requestEditorOutputLevel(NativeEditToken expected) {
     return x.startGraphJob(buses, shown, x.historyPoint(), shown.ampPath, shown.cabPath, false,
         [channels = buses.mainInputs](RigPreset &candidate) { addOutputLevel(candidate, channels); });
 }
+std::uint64_t BesselProcessor::lastMidiCc() const noexcept {
+    return impl_->lastCc.load(std::memory_order_acquire);
+}
+bool BesselProcessor::requestEditorMidiMap(const std::string &instanceId, const std::string &parameterId,
+                                           std::uint32_t channel, std::uint32_t controller,
+                                           NativeEditToken expected) {
+    if (channel > 16 || (channel && controller > 127)) return false;
+    const auto shown = readEditorState();
+    auto &x = *impl_;
+    std::unique_lock lifecycle(x.assetLifecycle, std::try_to_lock);
+    if (!lifecycle.owns_lock()) return false;
+    std::unique_lock lock(x.mutex, std::try_to_lock);
+    if (!lock.owns_lock() || x.editorBusy.load()) return false;
+    const auto buses = layoutOf(getBusesLayout());
+    auto applied = x.engine ? x.engine->readDawState() : std::nullopt;
+    const auto &preset = applied ? applied->committed : presetOf(x.configured);
+    const auto &controls = applied ? applied->applied.document : controlsOf(x.configured);
+    if (x.graphPending() || !inspectRig(preset, controls, buses).supported || expected != x.editToken())
+        return false;
+    const auto node = std::find_if(preset.graph.nodes.begin(), preset.graph.nodes.end(),
+                                   [&](const NodeSpec &n) { return n.instanceId == instanceId; });
+    if (node == preset.graph.nodes.end()) return false;
+    std::optional<ParameterDefinition> definition;
+    for (auto &candidate : editableParameters(*node))
+        if (candidate.id == parameterId) definition = candidate;
+    // Host Slot 001's input level has no editable parameters, so it is never mapped.
+    if (!definition) return false;
+    const ParameterAddress address{instanceId, parameterId};
+    // A Scene's own binding owns it (not an editor document): the map cannot.
+    for (const auto &scene : controls.scenes)
+        for (const auto &binding : scene.bindings)
+            if (binding.target.address == address) return false;
+    const auto mapped = [&](const ControlBinding &b) { return b.target.address == address; };
+    const bool had = std::any_of(controls.bindings.begin(), controls.bindings.end(), mapped);
+    if (!channel && !had) return true;
+    if (channel)
+        for (const auto &b : controls.bindings)
+            if (mapped(b) && midiCcKey(b.sourceId) == midiCcKey(channel, controller)) return true;
+    return x.startGraphJob(buses, shown, x.historyPoint(), shown.ampPath, shown.cabPath, false,
+        [address, channel, controller, minimum = definition->minimum,
+         maximum = definition->maximum](RigPreset &candidate) {
+            auto &map = candidate.controls.bindings;
+            std::erase_if(map, [&](const ControlBinding &b) { return b.target.address == address; });
+            if (channel)
+                map.push_back({"midi:" + address.instanceId + ":" + address.parameterId,
+                               midiCcSourceId(channel, controller), {address, minimum, maximum, 1}, "",
+                               TakeoverPolicy::pickup});
+        });
+}
 bool BesselProcessor::requestEditorUndo(bool redo, NativeEditToken expected) {
     const auto shown = readEditorState();
     auto &x = *impl_;
@@ -2885,5 +2994,7 @@ BeginResult BesselProcessor::loadPreset(RigPreset preset, RigLoadMode mode, bool
 }
 } // namespace bessel::desktop
 juce::AudioProcessor *JUCE_CALLTYPE createPluginFilter() {
-    return new bessel::desktop::BesselProcessor;
+    // Each plug-in target compiles this with its own MIDI setting.
+    return new bessel::desktop::BesselProcessor(bessel::desktop::BesselProcessor::Interfaces::plugin,
+                                               JucePlugin_WantsMidiInput != 0);
 }

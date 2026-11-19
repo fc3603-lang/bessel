@@ -55,7 +55,9 @@ def main():
     base = build / "adapters/juce"
     sources = {
         "AU": base / f"bessel_plugin_artefacts/{args.configuration}/AU/BESSEL Development.component",
-        "VST3": base / f"bessel_plugin_artefacts/{args.configuration}/VST3/BESSEL Development.vst3",
+        "VST3": base / f"bessel_vst_artefacts/{args.configuration}/VST3/BESSEL Development.vst3",
+        # The MIDI-controlled (aumf) AU trial: staged for a manual Logic check, never installed.
+        "AU MIDI": base / f"bessel_midi_au_artefacts/{args.configuration}/AU/BESSEL Development MIDI.component",
         "Standalone": base / f"bessel_standalone_artefacts/{args.configuration}/BESSEL Development.app",
     }
     for source in sources.values():
@@ -87,7 +89,7 @@ def main():
 
     try:
         for kind, source in sources.items():
-            executable = source / "Contents/MacOS/BESSEL Development"
+            executable = source / "Contents/MacOS" / source.stem
             with tempfile.TemporaryDirectory(prefix=".bessel-prepare-", dir=destination) as scratch:
                 prepared = Path(scratch) / source.name
                 copy_bundle(source, prepared)
@@ -112,7 +114,7 @@ def main():
                 "bundleId": plist.get("CFBundleIdentifier"),
                 "version": plist.get("CFBundleShortVersionString"),
                 "sourceExecutableSha256": digest(executable),
-                "stagedExecutableSha256": digest(final / "Contents/MacOS/BESSEL Development"),
+                "stagedExecutableSha256": digest(final / "Contents/MacOS" / source.stem),
                 "signatureVerified": True,
             }
         report["exitCode"] = 0

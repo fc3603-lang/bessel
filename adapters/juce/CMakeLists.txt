@@ -1,35 +1,47 @@
 include("${PROJECT_SOURCE_DIR}/cmake/JuceDependency.cmake")
 
-juce_add_plugin(bessel_plugin
-    COMPANY_NAME "HANKEL DSP"
-    BUNDLE_ID "com.hankeldsp.bessel.development"
-    PLUGIN_MANUFACTURER_CODE Hnkl
-    PLUGIN_CODE Bssl
-    FORMATS AU VST3
-    PRODUCT_NAME "BESSEL Development"
-    DESCRIPTION "BESSEL development adapter"
-    IS_SYNTH FALSE
-    NEEDS_MIDI_INPUT FALSE
-    NEEDS_MIDI_OUTPUT FALSE
-    IS_MIDI_EFFECT FALSE
-    EDITOR_WANTS_KEYBOARD_FOCUS FALSE
-    AU_SANDBOX_SAFE TRUE
-    COPY_PLUGIN_AFTER_BUILD FALSE
-    NEEDS_WEB_BROWSER FALSE
-    NEEDS_CURL FALSE
-    VST3_CATEGORIES Fx Tools)
+# One JUCE plug-in target per MIDI setting: JUCE fixes MIDI input per target at
+# compile time, and for an AU it also decides the type (MIDI in makes it aumf).
+#   bessel_plugin   AU   aufx Bssl Hnkl, no MIDI: unchanged, for audio-track inserts.
+#   bessel_vst      VST3 same codes (same VST3 class IDs), with MIDI input.
+#   bessel_midi_au  AU   aumf Bsmc Hnkl, MIDI-controlled effect: a trial, staged only.
+set(_bessel_plugin_sources BesselProcessor.cpp HostParameter.cpp BesselEditor.cpp PresetSaveForm.cpp
+    AssetLibrary.cpp)
+function(bessel_add_plugin target formats code product bundle midi)
+    juce_add_plugin(${target}
+        COMPANY_NAME "HANKEL DSP"
+        BUNDLE_ID "${bundle}"
+        PLUGIN_MANUFACTURER_CODE Hnkl
+        PLUGIN_CODE ${code}
+        FORMATS ${formats}
+        PRODUCT_NAME "${product}"
+        DESCRIPTION "BESSEL development adapter"
+        IS_SYNTH FALSE
+        NEEDS_MIDI_INPUT ${midi}
+        NEEDS_MIDI_OUTPUT FALSE
+        IS_MIDI_EFFECT FALSE
+        EDITOR_WANTS_KEYBOARD_FOCUS FALSE
+        AU_SANDBOX_SAFE TRUE
+        COPY_PLUGIN_AFTER_BUILD FALSE
+        NEEDS_WEB_BROWSER FALSE
+        NEEDS_CURL FALSE
+        VST3_CATEGORIES Fx Tools)
+    # JUCE's macOS modules are Objective-C++. Hide their implementation symbols as
+    # well as C++ symbols, so a JUCE host cannot interpose its own String/runtime.
+    set_target_properties(${target} ${target}_${formats} PROPERTIES OBJCXX_VISIBILITY_PRESET hidden)
+    target_sources(${target} PRIVATE ${_bessel_plugin_sources})
+    target_include_directories(${target} PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}")
+    target_compile_definitions(${target} PUBLIC
+        JUCE_WEB_BROWSER=0 JUCE_USE_CURL=0 JUCE_VST3_CAN_REPLACE_VST2=0)
+    target_link_libraries(${target} PRIVATE
+        bessel_core bessel_desktop_contract bessel_host_state juce::juce_audio_processors
+        PUBLIC juce::juce_recommended_config_flags)
+endfunction()
+bessel_add_plugin(bessel_plugin AU Bssl "BESSEL Development" "com.hankeldsp.bessel.development" FALSE)
+bessel_add_plugin(bessel_vst VST3 Bssl "BESSEL Development" "com.hankeldsp.bessel.development" TRUE)
+bessel_add_plugin(bessel_midi_au AU Bsmc "BESSEL Development MIDI"
+    "com.hankeldsp.bessel.development.midi" TRUE)
 include("${PROJECT_SOURCE_DIR}/cmake/BesselAuCompatibility.cmake")
-# JUCE's macOS modules are Objective-C++. Hide their implementation symbols as
-# well as C++ symbols, so a JUCE host cannot interpose its own String/runtime.
-set_target_properties(bessel_plugin bessel_plugin_AU bessel_plugin_VST3
-    PROPERTIES OBJCXX_VISIBILITY_PRESET hidden)
-target_sources(bessel_plugin PRIVATE BesselProcessor.cpp HostParameter.cpp BesselEditor.cpp PresetSaveForm.cpp AssetLibrary.cpp)
-target_include_directories(bessel_plugin PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}")
-target_compile_definitions(bessel_plugin PUBLIC
-    JUCE_WEB_BROWSER=0 JUCE_USE_CURL=0 JUCE_VST3_CAN_REPLACE_VST2=0)
-target_link_libraries(bessel_plugin PRIVATE
-    bessel_core bessel_desktop_contract bessel_host_state juce::juce_audio_processors
-    PUBLIC juce::juce_recommended_config_flags)
 set_target_properties(bessel_core bessel_desktop_contract bessel_host_state bessel_device_session
     PROPERTIES POSITION_INDEPENDENT_CODE ON)
 
@@ -64,7 +76,7 @@ add_custom_target(bessel_desktop_stage ALL
     COMMAND "${Python3_EXECUTABLE}" "${PROJECT_SOURCE_DIR}/tools/validation/stage-desktop.py"
         --build-dir "${CMAKE_BINARY_DIR}" --configuration "$<CONFIG>"
         --destination "${BESSEL_DESKTOP_STAGE_DIR}"
-    DEPENDS bessel_plugin_AU bessel_plugin_VST3 bessel_standalone
+    DEPENDS bessel_plugin_AU bessel_vst_VST3 bessel_midi_au_AU bessel_standalone
     VERBATIM)
 
 if(BUILD_TESTING)
@@ -138,7 +150,7 @@ if(BUILD_TESTING)
     target_include_directories(bessel_format_tests PRIVATE "${PROJECT_SOURCE_DIR}/tests")
     target_compile_definitions(bessel_format_tests PRIVATE JUCE_PLUGINHOST_VST3=1
         JUCE_WEB_BROWSER=0 JUCE_USE_CURL=0
-        BESSEL_TEST_VST3_PATH="$<TARGET_BUNDLE_DIR:bessel_plugin_VST3>")
+        BESSEL_TEST_VST3_PATH="$<TARGET_BUNDLE_DIR:bessel_vst_VST3>")
     target_link_libraries(bessel_format_tests PRIVATE juce::juce_audio_processors_headless)
     add_dependencies(bessel_format_tests bessel_desktop_stage)
     add_test(NAME desktop_vst3_offline COMMAND bessel_format_tests --group format_vst3)
@@ -151,6 +163,9 @@ if(BUILD_TESTING)
     target_link_libraries(bessel_au_format_probe PRIVATE
         "-framework AudioToolbox" "-framework CoreFoundation")
     add_dependencies(bessel_au_format_probe bessel_desktop_stage)
+    add_test(NAME desktop_plugin_identity COMMAND "${Python3_EXECUTABLE}"
+        "${PROJECT_SOURCE_DIR}/tests/desktop/test_plugin_identity.py" "${BESSEL_DESKTOP_STAGE_DIR}")
+    set_tests_properties(desktop_plugin_identity PROPERTIES LABELS "desktop;format" TIMEOUT 60)
     add_test(NAME desktop_dependency COMMAND "${Python3_EXECUTABLE}"
         "${PROJECT_SOURCE_DIR}/tests/desktop/test_dependency.py" "${BESSEL_JUCE_SOURCE_DIR}")
     set_tests_properties(desktop_dependency PROPERTIES LABELS "desktop;dependency" TIMEOUT 60)

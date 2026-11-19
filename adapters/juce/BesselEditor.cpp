@@ -244,10 +244,18 @@ BesselEditor::BesselEditor(BesselProcessor &processor)
             setupNote_.setVisible(!setupNote_.isVisible());
         }
     };
-    for (auto *button : {&tap_, &midi_}) {
-        button->setEnabled(false);
-        button->setTooltip("Available in a future editor update");
-    }
+    tap_.setEnabled(false);
+    tap_.setTooltip("Available in a future editor update");
+    midi_.setComponentID("midi");
+    midi_.setTooltip("Control Map: the MIDI controls mapped to this rig's knobs");
+    midi_.onClick = [this] {
+        cable_.reset();
+        mapPanel_.setVisible(!mapPanel_.isVisible());
+        if (mapPanel_.isVisible()) {
+            mapPanel_.sync();
+            mapPanel_.toFront(true);
+        }
+    };
     tuner_.setComponentID("tuner");
     tuner_.setClickingTogglesState(true);
     tuner_.setTooltip("Show the tuner: the pitch of the main input, before any processing");
@@ -256,6 +264,7 @@ BesselEditor::BesselEditor(BesselProcessor &processor)
     tunerOverlay_.setAlwaysOnTop(true); // Module buttons added later go beneath it.
     addChildComponent(tunerOverlay_);
     addChildComponent(savePanel_);
+    addChildComponent(mapPanel_);
     tunerOverlay_.sync();
     for (auto *handle : {&cableOut_, &cableIn_}) {
         handle->setClickingTogglesState(false);
@@ -339,6 +348,11 @@ BesselEditor::BesselEditor(BesselProcessor &processor)
             refreshFromProcessor();
         };
         addChildComponent(automate);
+        auto &learn = learn_[i];
+        learn.setColour(juce::TextButton::buttonOnColourId, juce::Colour(0xff7a5a2f));
+        learn.setColour(juce::TextButton::textColourOnId, juce::Colours::white);
+        learn.onClick = [this, i] { learnClicked(i); };
+        addChildComponent(learn);
     }
     addChildComponent(bypass_);
     addChildComponent(removeModule_);
@@ -624,6 +638,134 @@ void BesselEditor::showSaveAs(std::optional<std::uint32_t> selected) {
     });
     refreshFromProcessor();
 }
+void BesselEditor::learnClicked(std::size_t knob) {
+    const auto parameter = knobIds_[knob];
+    if (parameter.empty() || knobsTarget_.empty()) return;
+    if (learning_ && learning_->instance == knobsTarget_ && learning_->parameter == parameter) {
+        learning_.reset(); // Cancelled: the earlier map, if any, stays.
+        assetNote_ = "MIDI Learn cancelled";
+        refreshFromProcessor();
+        return;
+    }
+    if (learn_[knob].getToggleState()) { // Mapped: remove it.
+        const auto current = processor_.readEditorState();
+        if (current.editToken && processor_.requestEditorMidiMap(knobsTarget_, parameter, 0, 0, *current.editToken))
+            assetNote_ = "MIDI map removed";
+        refreshFromProcessor();
+        return;
+    }
+    learning_ = Learning{knobsTarget_, parameter, processor_.lastMidiCc() >> 32};
+    assetNote_ = "Move a MIDI control for " + parameterCaption(parameter) +
+                 " now. Click the button again or press Esc to cancel.";
+    refreshFromProcessor();
+}
+void BesselEditor::checkLearn() {
+    if (!learning_) return;
+    const auto heard = processor_.lastMidiCc();
+    if (heard == 0 || (heard >> 32) == learning_->since) return;
+    const auto key = static_cast<std::uint32_t>(heard & 0xffffffffu);
+    const auto channel = (key - 1) / 128 + 1, controller = (key - 1) % 128;
+    const auto current = processor_.readEditorState();
+    // Busy (another edit in hand): try again on the next tick.
+    if (!current.editToken ||
+        !processor_.requestEditorMidiMap(learning_->instance, learning_->parameter, channel, controller,
+                                         *current.editToken))
+        return;
+    assetNote_ = parameterCaption(learning_->parameter) + " follows MIDI CC " + juce::String(controller) +
+                 " on channel " + juce::String(channel) + ". It takes over once it reaches the knob's value.";
+    learning_.reset();
+}
+BesselEditor::MapPanel::MapPanel(BesselEditor &owner) : owner_(owner) {
+    setComponentID("controlMap");
+    setAlwaysOnTop(true);
+    setWantsKeyboardFocus(true);
+    close_.setComponentID("controlMapClose");
+    close_.onClick = [this] { setVisible(false); };
+    addAndMakeVisible(close_);
+    note_.setJustificationType(juce::Justification::topLeft);
+    addAndMakeVisible(note_);
+}
+void BesselEditor::MapPanel::sync() {
+    struct Entry {
+        std::string instance, parameter;
+        juce::String text;
+    };
+    std::vector<Entry> entries;
+    const auto &state = owner_.state_;
+    const auto add = [&](const std::string &instance, const std::string &typeId,
+                         const std::vector<EditorParameter> &parameters) {
+        for (const auto &parameter : parameters)
+            if (parameter.midiChannel >= 0)
+                entries.push_back({instance, parameter.id,
+                                   "CC " + juce::String(parameter.midiController) + "  ch " +
+                                       juce::String(parameter.midiChannel) + "   " +
+                                       editorModuleTitle(instance, typeId) + "  " +
+                                       editorParameterCaption(parameter.id) +
+                                       (parameter.midiOwns ? "  (moving it)" : "")});
+    };
+    for (const auto &node : state.nodes) add(node.instanceId, node.typeId, node.parameters);
+    for (const auto &junction : state.junctions)
+        add(junction.instanceId, junction.split ? "utility.split" : "utility.merge", junction.parameters);
+    for (const auto &marker : state.inputs) add(marker.endpointId, "utility.input", marker.parameters);
+    bool same = entries.size() == rows_.size();
+    for (std::size_t i = 0; same && i < entries.size(); ++i)
+        same = rows_[i].instance == entries[i].instance && rows_[i].parameter == entries[i].parameter &&
+               rows_[i].text->getText() == entries[i].text;
+    if (!same) {
+        rows_.clear();
+        for (auto &entry : entries) {
+            Row row{entry.instance, entry.parameter, std::make_unique<juce::Label>(),
+                    std::make_unique<juce::TextButton>("Remove")};
+            row.text->setText(entry.text, juce::dontSendNotification);
+            row.remove->setComponentID("unmap:" + juce::String(entry.instance) + ":" + juce::String(entry.parameter));
+            row.remove->onClick = [this, instance = entry.instance, parameter = entry.parameter] {
+                const auto current = owner_.processor_.readEditorState();
+                if (current.editToken)
+                    owner_.processor_.requestEditorMidiMap(instance, parameter, 0, 0, *current.editToken);
+                owner_.refreshFromProcessor();
+            };
+            addAndMakeVisible(*row.text);
+            addAndMakeVisible(*row.remove);
+            rows_.push_back(std::move(row));
+        }
+        resized();
+    }
+    for (auto &row : rows_) row.remove->setEnabled(state.editToken.has_value() && !state.editorBusy);
+    note_.setText(!owner_.processor_.acceptsMidi()
+        ? "This plug-in receives no MIDI. MIDI control works in the VST3, the Standalone and the "
+          "MIDI-controlled AU (BESSEL Development MIDI)."
+        : entries.empty() ? "No MIDI maps yet. Click M beside a knob, then move a control on your controller."
+                          : "A map takes over once the control reaches the knob's value (pickup); it is in "
+                            "force in every Scene and saved with the preset.",
+                  juce::dontSendNotification);
+}
+juce::Rectangle<int> BesselEditor::MapPanel::panel() const {
+    return getLocalBounds().withSizeKeepingCentre(620, 420);
+}
+void BesselEditor::MapPanel::paint(juce::Graphics &g) {
+    g.fillAll(juce::Colours::black.withAlpha(.45f));
+    const auto area = panel().toFloat();
+    g.setColour(juce::Colour(0xfffaf8f3));
+    g.fillRoundedRectangle(area, 8);
+    g.setColour(juce::Colour(0xff2b2b2b));
+    g.setFont(juce::FontOptions(18.0f, juce::Font::bold));
+    g.drawText("Control Map", area.reduced(20, 14).removeFromTop(26), juce::Justification::centredLeft);
+}
+void BesselEditor::MapPanel::resized() {
+    auto area = panel().reduced(20, 14);
+    area.removeFromTop(34);
+    close_.setBounds(area.removeFromBottom(32).removeFromRight(100));
+    note_.setBounds(area.removeFromTop(44));
+    for (auto &row : rows_) {
+        auto line = area.removeFromTop(28);
+        row.remove->setBounds(line.removeFromRight(90).reduced(0, 2));
+        row.text->setBounds(line);
+    }
+}
+bool BesselEditor::MapPanel::keyPressed(const juce::KeyPress &key) {
+    if (key == juce::KeyPress::escapeKey) setVisible(false);
+    return true;
+}
 BesselEditor::SavePanel::SavePanel() {
     setComponentID("presetDialog");
     setAlwaysOnTop(true);
@@ -834,6 +976,8 @@ void BesselEditor::configureKnobs(const EditorNode *selected, bool show, int shi
             knob.setVisible(false);
             automate_[i].setComponentID({});
             automate_[i].setVisible(false);
+            learn_[i].setComponentID({});
+            learn_[i].setVisible(false);
             continue;
         }
         const auto &parameter = *continuous[i];
@@ -876,6 +1020,19 @@ void BesselEditor::configureKnobs(const EditorNode *selected, bool show, int shi
             : "Assign a host automation slot");
         automate.setVisible(true);
         automate.setEnabled(enabled);
+        auto &learn = learn_[i];
+        const bool mapped = parameter.midiChannel >= 0;
+        const bool waiting = learning_ && learning_->instance == knobsTarget_ && learning_->parameter == parameter.id;
+        learn.setComponentID("learn:" + juce::String(parameter.id));
+        learn.setButtonText(waiting ? "..." : mapped ? "M" + juce::String(parameter.midiController) : "M");
+        learn.setToggleState(mapped || waiting, juce::dontSendNotification);
+        learn.setTooltip(waiting ? "Waiting for a MIDI control: move it now. Click again or press Esc to cancel"
+            : mapped ? "MIDI CC " + juce::String(parameter.midiController) + " on channel " +
+                           juce::String(parameter.midiChannel) + (parameter.midiOwns ? " (moving it now)" : "") +
+                           ". It takes over once it reaches the knob's value. Click to remove"
+                     : "MIDI Learn: click, then move a control on your MIDI controller");
+        learn.setVisible(processor_.acceptsMidi());
+        learn.setEnabled(enabled && parameter.hostSlot < 0);
     }
     bypass_.setVisible(bypass != nullptr);
     bypass_.setEnabled(enabled);
@@ -1123,6 +1280,12 @@ bool BesselEditor::requestUndo(bool redo) {
 }
 bool BesselEditor::keyPressed(const juce::KeyPress &key) {
     if (cable_ && key.isKeyCode(juce::KeyPress::escapeKey)) { cable_.reset(); syncCableHandles(); repaint(); return true; }
+    if (learning_ && key.isKeyCode(juce::KeyPress::escapeKey)) {
+        learning_.reset(); // The earlier map, if any, stays.
+        assetNote_ = "MIDI Learn cancelled";
+        refreshFromProcessor();
+        return true;
+    }
     // Only when the editor itself has the key: a host that takes Cmd+Z for
     // its own undo never delivers it here.
     const auto mods = key.getModifiers();
@@ -1411,6 +1574,7 @@ void BesselEditor::endDrag(ModuleButton &button, juce::Point<int> position) {
     }
 }
 void BesselEditor::refreshFromProcessor() {
+    checkLearn();
     auto read = processor_.readEditorState();
     // A busy moment keeps what is shown (a stale token is refused by the
     // processor); a processor busy for longer than the limit is shown as such.
@@ -1628,6 +1792,7 @@ void BesselEditor::refreshFromProcessor() {
     // (An editor in no window at all, as in tests, counts as seen.)
     processor_.setTunerShown(tunerShown && isVisible() && (getPeer() == nullptr || isShowing()));
     tunerOverlay_.setVisible(tunerShown);
+    if (mapPanel_.isVisible()) mapPanel_.sync();
     tunerReading_ = tunerShown ? processor_.readTuner() : std::nullopt;
     auto next = processor_.readMeters();
     const auto now = juce::Time::getMillisecondCounterHiRes();
@@ -1654,6 +1819,7 @@ void BesselEditor::resized() {
     };
     tunerOverlay_.setBounds(getLocalBounds());
     savePanel_.setBounds(getLocalBounds());
+    mapPanel_.setBounds(getLocalBounds());
     bounds(tap_, 570, 22, 44, 32);
     bounds(tuner_, 705, 22, 64, 32);
     bounds(midi_, 777, 22, 56, 32);
@@ -1683,6 +1849,7 @@ void BesselEditor::resized() {
         const auto column = static_cast<int>(i) + knobShift_;
         bounds(knobs_[i], 30 + column * 118, 580, 108, 108);
         bounds(automate_[i], 30 + column * 118 + 84, 580, 26, 16);
+        bounds(learn_[i], 30 + column * 118 + 84, 598, 26, 16);
     }
     // Under the file buttons for AMP / CAB, in their place otherwise.
     bounds(bypass_, 757, ampFile_.isVisible() || cabFile_.isVisible() ? 626 : 590, 110, 28);

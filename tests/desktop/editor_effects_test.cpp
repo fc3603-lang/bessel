@@ -2989,3 +2989,169 @@ BESSEL_TEST(editor_input_channel_and_threshold_survive_save_and_restore, "editor
     CHECK_NEAR(audio.getSample(1, 127), .5f, 1e-6);
     q.releaseResources();
 }
+
+// The Control Map from the processor's side. MIDI CC 11 on channel 1 is mapped
+// to Delay Mix (0-100 %): CC value v sets Mix to v / 127 x 100 once it has
+// picked the stored value up (pickup, as the manual's takeover table says).
+namespace {
+void sendCc(BesselProcessor &p, int channel, int controller, int value, int blocks = 2) {
+    juce::AudioBuffer<float> audio(2, 128);
+    for (int block = 0; block < blocks; ++block) {
+        juce::MidiBuffer midi;
+        if (block == 0) midi.addEvent(juce::MidiMessage::controllerEvent(channel, controller, value), 0);
+        audio.clear();
+        p.processBlock(audio, midi);
+        p.readEditorState();
+    }
+}
+bool midiMap(BesselProcessor &p, const char *instance, const char *parameter, std::uint32_t channel,
+             std::uint32_t controller) {
+    const auto shown = p.readEditorState();
+    if (!shown.editToken || !p.requestEditorMidiMap(instance, parameter, channel, controller, *shown.editToken))
+        return false;
+    waitEffects(p); settle(p); settle(p);
+    return true;
+}
+const EditorParameter &shownParameter(const EditorState &state, std::string_view node, std::string_view id) {
+    for (const auto &parameter : shownNode(state, node).parameters) if (parameter.id == id) return parameter;
+    CHECK(false); return state.nodes.front().parameters.front();
+}
+}
+BESSEL_TEST(processor_midi_cc_moves_a_mapped_parameter, "editor_effects") {
+    BesselProcessor p(BesselProcessor::Interfaces::plugin, true);
+    CHECK(p.acceptsMidi());
+    CHECK(insert(p, "delay.digital", "g"));
+    p.prepareToPlay(48000, 128); CHECK(p.lastError().empty());
+    settle(p);
+    setDelay(p, 2, 0, .2f); settle(p); // Mix 20 %.
+    CHECK(p.lastMidiCc() == 0);
+    // Learn sees each CC: channel and controller, with a count that moves on.
+    sendCc(p, 1, 11, 0);
+    const auto heard = p.lastMidiCc();
+    CHECK((heard & 0xffffffffu) == midiCcKey(1, 11) && (heard >> 32) == 1);
+    CHECK(midiMap(p, "delay", "mix", 1, 11));
+    auto state = p.readEditorState();
+    CHECK(state.canUndo);
+    CHECK(shownParameter(state, "delay", "mix").midiChannel == 1 &&
+          shownParameter(state, "delay", "mix").midiController == 11);
+    CHECK(!shownParameter(state, "delay", "mix").midiOwns);
+    sendCc(p, 1, 11, 10);  // 7.9 %: below the stored 20 %, waiting.
+    CHECK_NEAR(shownValue(p, "delay", "mix"), 20, 1e-4);
+    sendCc(p, 1, 11, 64);  // 50.4 %: crossed 20 %, takes over.
+    state = p.readEditorState();
+    CHECK(shownParameter(state, "delay", "mix").midiOwns);
+    CHECK_NEAR(shownParameter(state, "delay", "mix").value, 64.f / 127 * 100, 1e-3);
+    CHECK_NEAR(impulse(p)[96], 64.f / 127, 1e-4); // The echo at 2 ms is at the new Mix.
+    sendCc(p, 2, 11, 127);  // Another channel: not this map.
+    CHECK_NEAR(shownParameter(p.readEditorState(), "delay", "mix").value, 64.f / 127 * 100, 1e-3);
+    // Saved and restored with the project, shown before any audio.
+    juce::MemoryBlock project; p.getStateInformation(project);
+    BesselProcessor restored(BesselProcessor::Interfaces::plugin, true);
+    restored.setStateInformation(project.getData(), static_cast<int>(project.getSize()));
+    CHECK(restored.lastError().empty());
+    CHECK(shownParameter(restored.readEditorState(), "delay", "mix").midiController == 11);
+    // Undo takes the map away again; removing the map gives Mix its stored value back.
+    const auto shown = p.readEditorState();
+    CHECK(p.requestEditorUndo(false, *shown.editToken)); waitEffects(p); settle(p); settle(p);
+    CHECK(shownParameter(p.readEditorState(), "delay", "mix").midiChannel == -1);
+    CHECK_NEAR(shownValue(p, "delay", "mix"), 20, 1e-4);
+    sendCc(p, 1, 11, 127);
+    CHECK_NEAR(shownValue(p, "delay", "mix"), 20, 1e-4);
+    // Mapped again, then the module goes: its map goes with it and the rig still plays.
+    CHECK(midiMap(p, "delay", "mix", 1, 11));
+    const auto again = p.readEditorState();
+    CHECK(p.requestEditorGraphEdit({Kind::remove, "delay", {}, -1, {}, {}}, *again.editToken));
+    waitEffects(p); settle(p);
+    CHECK(p.lastError().empty());
+    const auto removed = p.readEditorState();
+    CHECK(std::none_of(removed.nodes.begin(), removed.nodes.end(),
+                       [](const EditorNode &n) { return n.instanceId == "delay"; }));
+    // Removing a map that is not there, or a parameter that is not there: nothing to do / refused.
+    const auto now = p.readEditorState();
+    CHECK(p.requestEditorMidiMap("g", "gain", 1, 11, *now.editToken) == false);
+    CHECK(!p.requestEditorMidiMap("nope", "mix", 1, 11, *now.editToken));
+    CHECK(!p.requestEditorMidiMap("level", "gain", 17, 1, *now.editToken));
+    p.releaseResources();
+}
+BESSEL_TEST(processor_without_midi_input_ignores_cc, "editor_effects") {
+    BesselProcessor p; // The aufx AU: no MIDI.
+    CHECK(!p.acceptsMidi());
+    p.prepareToPlay(48000, 128); CHECK(p.lastError().empty());
+    sendCc(p, 1, 11, 64);
+    CHECK(p.lastMidiCc() == 0);
+    p.releaseResources();
+}
+
+// MIDI Learn and the Control Map in the editor: M beside a knob waits for the
+// next CC and maps it; clicking M again or Esc cancels and keeps what was
+// there; a mapped M removes its map; MIDI lists the maps with Remove.
+BESSEL_TEST(editor_midi_learn_and_control_map, "editor_effects") {
+    juce::ScopedJuceInitialiser_GUI gui;
+    BesselProcessor p(BesselProcessor::Interfaces::plugin, true);
+    CHECK(insert(p, "delay.digital", "g"));
+    p.prepareToPlay(48000, 128); CHECK(p.lastError().empty());
+    settle(p);
+    BesselEditor editor(p);
+    const auto find = [&](const juce::String &id) -> juce::Component * {
+        std::function<juce::Component *(juce::Component &)> search = [&](juce::Component &root) -> juce::Component * {
+            if (root.getComponentID() == id) return &root;
+            for (auto *child : root.getChildren()) if (auto *found = search(*child)) return found;
+            return nullptr;
+        };
+        return search(editor);
+    };
+    const auto step = [&] { waitEffects(p); settle(p); settle(p); editor.refreshFromProcessor(); };
+    editor.refreshFromProcessor();
+    dynamic_cast<juce::Button *>(find("module:delay"))->onClick();
+    editor.refreshFromProcessor();
+    auto *learn = dynamic_cast<juce::TextButton *>(find("learn:mix"));
+    CHECK(learn && learn->isVisible() && learn->getButtonText() == "M" && !learn->getToggleState());
+    // Learn, then cancel: no map.
+    learn->onClick(); editor.refreshFromProcessor();
+    CHECK(learn->getButtonText() == "..." && learn->getToggleState());
+    CHECK(editor.keyPressed(juce::KeyPress(juce::KeyPress::escapeKey)));
+    sendCc(p, 1, 7, 100); step();
+    CHECK(shownParameter(p.readEditorState(), "delay", "mix").midiChannel == -1);
+    // Learn, move CC 7 on channel 3: mapped.
+    learn->onClick(); editor.refreshFromProcessor();
+    sendCc(p, 3, 7, 0);
+    editor.refreshFromProcessor(); step();
+    const auto mix = shownParameter(p.readEditorState(), "delay", "mix");
+    CHECK(mix.midiChannel == 3 && mix.midiController == 7);
+    CHECK(learn->getButtonText() == "M7" && learn->getToggleState());
+    // The Control Map lists it; Remove takes it away.
+    dynamic_cast<juce::Button *>(find("midi"))->onClick();
+    CHECK(find("controlMap")->isVisible());
+    auto *remove = dynamic_cast<juce::Button *>(find("unmap:delay:mix"));
+    CHECK(remove && remove->isEnabled());
+    remove->onClick(); step();
+    CHECK(shownParameter(p.readEditorState(), "delay", "mix").midiChannel == -1);
+    CHECK(find("unmap:delay:mix") == nullptr);
+    dynamic_cast<juce::Button *>(find("controlMapClose"))->onClick();
+    CHECK(!find("controlMap")->isVisible());
+    // A mapped M removes its map too.
+    learn->onClick(); editor.refreshFromProcessor();
+    sendCc(p, 1, 11, 5); editor.refreshFromProcessor(); step();
+    CHECK(shownParameter(p.readEditorState(), "delay", "mix").midiController == 11);
+    learn->onClick(); step();
+    CHECK(shownParameter(p.readEditorState(), "delay", "mix").midiChannel == -1);
+    p.releaseResources();
+}
+BESSEL_TEST(editor_without_midi_input_has_no_learn, "editor_effects") {
+    juce::ScopedJuceInitialiser_GUI gui;
+    BesselProcessor p;
+    CHECK(insert(p, "delay.digital", "g"));
+    p.prepareToPlay(48000, 128); CHECK(p.lastError().empty());
+    BesselEditor editor(p);
+    editor.refreshFromProcessor();
+    juce::Component *learn = nullptr, *delay = nullptr;
+    for (auto *child : editor.getChildren()) {
+        if (child->getComponentID() == "module:delay") delay = child;
+    }
+    dynamic_cast<juce::Button *>(delay)->onClick();
+    editor.refreshFromProcessor();
+    for (auto *child : editor.getChildren())
+        if (child->getComponentID() == "learn:mix") learn = child;
+    CHECK(!learn || !learn->isVisible());
+    p.releaseResources();
+}
