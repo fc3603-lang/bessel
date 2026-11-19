@@ -75,6 +75,15 @@ inline constexpr double matrixMaximumMs = 1500.0, matrixPitchWindowMs = 40.0;
 inline constexpr std::array<double, 4> matrixDefaultRatio{1.0, .75, .9, 1.1};
 inline constexpr float matrixDiffuserGain = .6f;
 inline constexpr std::array<std::array<double, 2>, 4> matrixDiffuserMs{{{4.7, 11.3}, {5.9, 13.7}, {7.1, 17.1}, {8.3, 19.9}}};
+// modulation.rotary: the horn's delay (ms) and how far its Doppler swings it (ms), and how
+// deep the horn's and the drum's level move with their turning (0..1).
+inline constexpr double rotaryHornDelayMs = 1.5, rotaryHornSwingMs = .6;
+inline constexpr double rotaryHornDepth = .5, rotaryDrumDepth = .3;
+// filter.resonator: four voices; each one's starting frequency (Hz) and note (semitones above
+// A1: A3, E4, A4, C#5).
+inline constexpr std::size_t resonatorVoices = 4;
+inline constexpr std::array<float, resonatorVoices> resonatorDefaultHz{220, 329.63f, 440, 554.37f};
+inline constexpr std::array<int, resonatorVoices> resonatorDefaultNote{24, 31, 36, 40};
 // filter.wah: the crossfade (ms) of its auto-engage.
 inline constexpr double wahFadeMs = 10.0;
 // filter.formant: formants of a sung bass voice (Csound's vowel table):

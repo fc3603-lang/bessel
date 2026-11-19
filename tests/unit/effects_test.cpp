@@ -57,7 +57,7 @@ double gainDb(Rendered &r, double hz, double rate, std::vector<ParameterEvent> e
 // The descriptor, the static definitions and the builtin catalog must agree,
 // or an editor would show ranges the audio module does not accept.
 BESSEL_TEST(effects_catalog_matches_compiled_descriptors, "effects") {
-    CHECK(effectTypes().size() == 25);
+    CHECK(effectTypes().size() == 28);
     CHECK(effectParameters("eq.three_band").empty()); // Became eq.parametric (schema 5).
     CHECK(effectParameters("utility.gain").empty() && effectParameters("unknown").empty());
     for (const auto &type : effectTypes()) {
@@ -1048,6 +1048,44 @@ BESSEL_TEST(effects_chorus_centre_delay_pitch_swing_and_stereo, "effects") {
     CHECK(vibrato.engine.stats().invalidEvents == stats + 6);
 }
 
+// Reverb types (30): every type keeps the decay as its 60 dB decay time (30 dB down half a
+// decay time later); Hall, a bigger space, answers later than Room (its network's first
+// reflection, with early reflections off); Spring is darker than Room. Room itself is the
+// reverb of before (the legacy states render as they did).
+BESSEL_TEST(effects_reverb_types, "effects") {
+    const double rate = 48000;
+    const auto window = static_cast<std::size_t>(rate * .2);
+    for (const float type : {1.f, 2.f, 3.f}) {
+        Rendered r("reverb.room", 2);
+        const auto burst = lowNoise(static_cast<std::size_t>(rate * 2), 2400, rate, 600);
+        const auto out = r.run({burst, burst}, {set("type", type), set("decay", 2), damping(16000), set("mix", 100),
+                                               set("predelay", 0)});
+        const auto early = static_cast<std::size_t>(rate * .4), late = early + static_cast<std::size_t>(rate);
+        CHECK_NEAR(db(rms(out[0], late, window) / rms(out[0], early, window)), -30, 3);
+    }
+    std::vector<float> click(24000, 0.f);
+    click[0] = 1;
+    const auto firstWet = [&](float type) {
+        Rendered r("reverb.room");
+        const auto out = r.run({click}, {set("type", type), set("early", -60), set("predelay", 0), set("mix", 100)});
+        for (std::size_t n = 1; n < out[0].size(); ++n) if (std::abs(out[0][n]) > 1e-6f) return n;
+        return out[0].size();
+    };
+    CHECK(firstWet(1) > firstWet(0) * 3 / 2);
+    const auto brightness = [&](float type) {
+        Rendered r("reverb.room");
+        const auto noise = lowNoise(48000, 24000, rate, 20000); // The tail after it is wet only.
+        const auto out = r.run({noise}, {set("type", type), damping(16000), set("mix", 100)});
+        double high = 0, all = 0;
+        for (std::size_t n = 26401; n < out[0].size(); ++n) {
+            high += std::pow(static_cast<double>(out[0][n]) - out[0][n - 1], 2);
+            all += std::pow(static_cast<double>(out[0][n]), 2);
+        }
+        return high / all;
+    };
+    CHECK(brightness(3) < brightness(0) * .5);
+}
+
 // The decay parameter is the 60 dB decay time: level measured half a decay
 // time apart must differ by 30 dB. Checked on the wet signal alone.
 BESSEL_TEST(effects_reverb_decay_time_damping_predelay_and_dry_path, "effects") {
@@ -1105,8 +1143,8 @@ BESSEL_TEST(effects_reverb_decay_time_damping_predelay_and_dry_path, "effects") 
     const auto stats = longest.engine.stats().invalidEvents;
     longest.run({{0, 0}, {0, 0}}, {set("decay", .1f), set("decay", 21), set("damping", 101), set("predelay", 251),
                                    set("mix", 101), set("early", -61), set("early", .5f), set("low_cut", 19),
-                                   set("low_cut", 501)});
-    CHECK(longest.engine.stats().invalidEvents == stats + 9);
+                                   set("low_cut", 501), set("type", 4), set("type", 1.5f)});
+    CHECK(longest.engine.stats().invalidEvents == stats + 11);
 
     // Early reflections: the first tap, 7.3 ms (350 frames) after the pre-delay, arrives
     // long before the network's shortest line (29.7 ms); at the -60 dB bottom they are off.
@@ -1662,3 +1700,93 @@ BESSEL_TEST(input_endpoint_stereo_gate_listens_to_both_channels, "effects") {
         CHECK_NEAR(out[1][n], loud[n], 1e-5);
     }
 }
+
+namespace {
+double goertzel(const std::vector<float> &y, std::size_t from, std::size_t to, double hz, double rate = 48000) {
+    double s1 = 0, s2 = 0;
+    const double k = 2 * std::cos(2 * std::numbers::pi * hz / rate);
+    for (std::size_t n = from; n < to; ++n) { const double s0 = y[n] + k * s1 - s2; s2 = s1; s1 = s0; }
+    return s1 * s1 + s2 * s2 - k * s1 * s2;
+}
+}
+// modulation.ring (31): a 440 Hz sine with a 100 Hz carrier at mix 100 % gives 340 and 540 Hz
+// and no 440 Hz; with the dry signal back in, 440 Hz is there again. Output moves the level.
+BESSEL_TEST(effects_ring_modulator_sidebands, "effects") {
+    const auto tone = sine(440, 48000, 48000, .25f);
+    Rendered wet("modulation.ring");
+    auto y = wet.run({tone}, {set("freq", 100), set("mix", 100)})[0];
+    const double p340 = goertzel(y, 4800, 48000, 340), p540 = goertzel(y, 4800, 48000, 540), p440 = goertzel(y, 4800, 48000, 440);
+    CHECK(p340 > p440 * 1000 && p540 > p440 * 1000);
+    CHECK(p340 / p540 > .8 && p340 / p540 < 1.25);
+    Rendered half("modulation.ring");
+    y = half.run({tone}, {set("freq", 100), set("mix", 50)})[0];
+    CHECK(goertzel(y, 4800, 48000, 440) > goertzel(y, 4800, 48000, 340));
+    Rendered quiet("modulation.ring"), loud("modulation.ring");
+    const auto a = quiet.run({tone}, {set("mix", 0)})[0], b = loud.run({tone}, {set("mix", 0), set("level", -6)})[0];
+    CHECK_NEAR(b[30000] / a[30000], std::pow(10.f, -6.f / 20), 1e-4);
+}
+
+// modulation.rotary (32): on one microphone (the left) the horn's level moves once a turn, so a
+// high tone's level goes up and down at the horn's speed: about 0.8 Hz at Slow and 6 Hz at
+// Fast once there. Brake slows the rotors to a stop and the sound carries on.
+BESSEL_TEST(effects_rotary_speeds_and_brake, "effects") {
+    const double rate = 48000;
+    const auto cyclesPerSecond = [&](const std::vector<float> &y, std::size_t from, std::size_t to) {
+        std::vector<double> envelope(y.size());
+        double e = 0;
+        const double k = 1 - std::exp(-2 * std::numbers::pi * 40 / rate);
+        for (std::size_t n = 0; n < y.size(); ++n) { e += (std::abs(y[n]) - e) * k; envelope[n] = e; }
+        double low = 1e9, high = -1e9;
+        for (std::size_t n = from; n < to; ++n) { low = std::min(low, envelope[n]); high = std::max(high, envelope[n]); }
+        if (high - low < high * .05) return 0.; // A steady level: no turning.
+        // Count swings with hysteresis: up past 70 % of the range after being below 30 %.
+        const double up = low + (high - low) * .7, down = low + (high - low) * .3;
+        int rises = 0;
+        bool below = false;
+        for (std::size_t n = from; n < to; ++n) {
+            if (envelope[n] < down) below = true;
+            else if (below && envelope[n] > up) { ++rises; below = false; }
+        }
+        return rises / (static_cast<double>(to - from) / rate);
+    };
+    const auto tone = sine(4000, rate, static_cast<std::size_t>(rate * 8), .25f);
+    Rendered slow("modulation.rotary", 2);
+    auto y = slow.run({tone, tone}, {set("crossover", 300)})[0];
+    CHECK_NEAR(cyclesPerSecond(y, static_cast<std::size_t>(rate * 2), y.size()), .8, .25);
+    Rendered fast("modulation.rotary", 2);
+    y = fast.run({tone, tone}, {set("speed", 1), set("accel", .5), set("crossover", 300)})[0];
+    CHECK_NEAR(cyclesPerSecond(y, static_cast<std::size_t>(rate * 4), y.size()), 6, .6);
+    Rendered brake("modulation.rotary", 2);
+    y = brake.run({tone, tone}, {set("speed", 2), set("decel", .5), set("crossover", 300)})[0];
+    CHECK(rms(y, static_cast<std::size_t>(rate * 6), static_cast<std::size_t>(rate)) > .05);
+    CHECK(cyclesPerSecond(y, static_cast<std::size_t>(rate * 5), y.size()) < .7);
+}
+
+// filter.resonator (29): only the first voice, at A3: struck once, the wet signal rings at
+// 220 Hz, 60 dB down after the decay time; a longer decay rings longer; E4 added gives a fifth
+// above (329.6 Hz). In Hz mode the frequency decides.
+BESSEL_TEST(effects_resonator_pitch_decay_voices, "effects") {
+    const double rate = 48000;
+    std::vector<float> click(static_cast<std::size_t>(rate * 2), 0.f);
+    click[0] = 1;
+    Rendered a3("filter.resonator");
+    auto y = a3.run({click}, {set("mix", 100)})[0];
+    CHECK(goertzel(y, 0, 24000, 220) > goertzel(y, 0, 24000, 330) * 100);
+    // 60 dB down after the 1 s decay: compare the ringing level around 0.1 s and 1.1 s.
+    CHECK_NEAR(db(rms(y, 48000 + 4800, 2400) / rms(y, 4800, 2400)), -60, 1.5);
+    Rendered shortDecay("filter.resonator"), longDecay("filter.resonator");
+    const auto s = shortDecay.run({click}, {set("mix", 100), set("decay", .2f)})[0];
+    const auto l = longDecay.run({click}, {set("mix", 100), set("decay", 2)})[0];
+    CHECK(rms(l, 24000, 4800) > rms(s, 24000, 4800) * 1000);
+    Rendered fifth("filter.resonator");
+    y = fifth.run({click}, {set("mix", 100), set("v2_level", -6)})[0];
+    CHECK(goertzel(y, 0, 24000, 329.63) > goertzel(y, 0, 24000, 270) * 100);
+    Rendered hz("filter.resonator");
+    y = hz.run({click}, {set("mix", 100), set("tuning", 0), set("v1_freq", 300)})[0];
+    CHECK(goertzel(y, 0, 24000, 300) > goertzel(y, 0, 24000, 220) * 100);
+    // Mix 0: the input as it is.
+    Rendered dry("filter.resonator");
+    y = dry.run({click}, {set("mix", 0)})[0];
+    CHECK(y[0] == 1 && energyAfter(y, 1) == 0);
+}
+

@@ -133,11 +133,13 @@ BESSEL_TEST(editor_effects_catalog_lists_addable_modules, "editor_effects") {
                                            "filter.wah", "filter.formant", "dynamics.multiband",
                                            "distortion.dynamic", "stereo.enhancer", "volume.pan",
                                            "delay.multitap", "delay.tentap", "delay.dense", "delay.matrix",
+                                           "modulation.ring", "modulation.rotary", "filter.resonator",
                                            "modulation.chorus",
                                            "modulation.tremolo", "modulation.phaser", "modulation.flanger",
                                            "delay.digital", "reverb.room", "utility.gain"}));
     CHECK(types[0].file == "nam" && types[1].file == "wav" && types[2].file.empty());
-    CHECK(types[25].title == "Digital Delay" && types[25].category == "Delay");
+    CHECK(types[28].title == "Digital Delay" && types[28].category == "Delay");
+    CHECK(types[29].title == "Reverb" && types[29].category == "Reverb");
     CHECK(types[17].title == "Multitap Delay" && types[17].category == "Delay");
     CHECK(types[10].title == "Filter" && types[10].category == "Filter");
     CHECK(types[5].title == "Mid Boost Overdrive" && types[5].category == "Drive");
@@ -395,7 +397,7 @@ BESSEL_TEST(editor_effects_full_chain_neutral_settings_and_project_roundtrip, "e
     auto shown = p.readEditorState();
     CHECK(shown.nodes.size() == 8);
     for (std::size_t i = 0; i < chain.size(); ++i) CHECK(shown.nodes[i + 1].instanceId == chain[i].second);
-    CHECK(shownNode(shown, "comp").parameters.size() == 6 && shownNode(shown, "reverb").parameters.size() == 7);
+    CHECK(shownNode(shown, "comp").parameters.size() == 6 && shownNode(shown, "reverb").parameters.size() == 8);
     CHECK(shownValue(p, "reverb", "decay") == 1.8f && shownValue(p, "drive", "drive") == 3);
     // Neutral settings: the chain passes an impulse through untouched.
     CHECK(p.requestEditorParameter("gate", "bypass", 1));
