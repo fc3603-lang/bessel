@@ -255,6 +255,7 @@ BesselEditor::BesselEditor(BesselProcessor &processor)
     tunerOverlay_.setComponentID("tunerOverlay");
     tunerOverlay_.setAlwaysOnTop(true); // Module buttons added later go beneath it.
     addChildComponent(tunerOverlay_);
+    addChildComponent(savePanel_);
     tunerOverlay_.sync();
     for (auto *handle : {&cableOut_, &cableIn_}) {
         handle->setClickingTogglesState(false);
@@ -381,7 +382,7 @@ BesselEditor::~BesselEditor() {
     stopTimer();
     processor_.setTunerShown(false); // A closed window never leaves the output muted.
     chooser_.reset();
-    presetDialog_.reset();
+    savePanel_.close(false);
     saveForm_.reset();
     if (gesture_) processor_.getParameters()[0]->endChangeGesture();
     setLookAndFeel(nullptr);
@@ -597,48 +598,90 @@ void BesselEditor::showSaveAs(std::optional<std::uint32_t> selected) {
         for (std::uint32_t i = 0; i < 120; ++i)
             if (!current.bank->slots[i]) { selected = i; break; }
     }
-    // Console/offscreen test sessions can have no native displays. JUCE's
-    // AlertWindow assumes a monitor exists while laying out its constructor.
-    if (juce::Desktop::getInstance().getDisplays().displays.isEmpty()) {
-        presetNote_ = "Open a graphical editor window to use Save As.";
-        refreshFromProcessor();
-        return;
-    }
-    presetDialog_.reset();
-    saveForm_.reset();
+    savePanel_.close(false);
     saveForm_ = std::make_unique<PresetSaveForm>(current.bank,
         current.activePresetName.empty() ? "New Preset" : juce::String(current.activePresetName), *selected);
-    presetDialog_ = std::make_unique<juce::AlertWindow>("Save Preset As", "Choose a name and position.",
-        juce::MessageBoxIconType::NoIcon, this);
-    presetDialog_->setLookAndFeel(&look_);
-    presetDialog_->addCustomComponent(saveForm_.get());
-    presetDialog_->addButton("Save", 1, juce::KeyPress(juce::KeyPress::returnKey));
-    presetDialog_->addButton("Cancel", 0, juce::KeyPress(juce::KeyPress::escapeKey));
-    presetDialog_->getButton(0)->setComponentID("presetConfirm");
     presetDialogOpen_ = true;
-    presetDialog_->enterModalState(true, juce::ModalCallbackFunction::create(
-        [safe = juce::Component::SafePointer<BesselEditor>(this), bank = current.bank,
-         root = current.bankRoot, sound = *snapshot.value](int result) {
-            if (!safe || safe->closing_) return;
-            safe->presetDialogOpen_ = false;
-            if (safe->presetDialog_) safe->presetDialog_->setVisible(false);
-            if (result == 1 && safe->saveForm_) {
-                const auto slot = safe->saveForm_->selectedSlot();
-                const auto name = safe->saveForm_->presetName();
-                if (slot >= 120 || safe->processor_.readEditorState().bankRoot != root) {
-                    safe->presetNote_ = "Library changed. Open Save As again.";
-                } else if (bank->slots[slot] && !safe->saveForm_->replaceApproved()) {
-                    safe->presetNote_ = "Existing position was preserved. Select Replace to overwrite it.";
-                } else {
-                    const auto expected = bank->slots[slot] ? bank->slots[slot]->token : PresetSlotToken{};
-                    safe->presetNote_ = safe->processor_.requestEditorSavePresetSnapshot(sound, slot,
-                        name.toStdString(), expected, safe->saveForm_->replaceApproved()) ? juce::String{}
-                        : juce::String("Save was not accepted. Wait until the current sound is ready.");
-                }
+    savePanel_.show(*saveForm_, [safe = juce::Component::SafePointer<BesselEditor>(this), bank = current.bank,
+                                 root = current.bankRoot, sound = *snapshot.value](bool save) {
+        if (!safe || safe->closing_) return;
+        safe->presetDialogOpen_ = false;
+        if (save && safe->saveForm_) {
+            const auto slot = safe->saveForm_->selectedSlot();
+            const auto name = safe->saveForm_->presetName();
+            if (slot >= 120 || safe->processor_.readEditorState().bankRoot != root) {
+                safe->presetNote_ = "Library changed. Open Save As again.";
+            } else if (bank->slots[slot] && !safe->saveForm_->replaceApproved()) {
+                safe->presetNote_ = "Existing position was preserved. Select Replace to overwrite it.";
+            } else {
+                const auto expected = bank->slots[slot] ? bank->slots[slot]->token : PresetSlotToken{};
+                safe->presetNote_ = safe->processor_.requestEditorSavePresetSnapshot(sound, slot,
+                    name.toStdString(), expected, safe->saveForm_->replaceApproved()) ? juce::String{}
+                    : juce::String("Save was not accepted. Wait until the current sound is ready.");
             }
-            safe->refreshFromProcessor();
-        }), false);
+        }
+        safe->refreshFromProcessor();
+    });
     refreshFromProcessor();
+}
+BesselEditor::SavePanel::SavePanel() {
+    setComponentID("presetDialog");
+    setAlwaysOnTop(true);
+    setWantsKeyboardFocus(true);
+    save_.setComponentID("presetConfirm");
+    cancel_.setComponentID("presetCancel");
+    save_.onClick = [this] { close(true); };
+    cancel_.onClick = [this] { close(false); };
+    addAndMakeVisible(save_);
+    addAndMakeVisible(cancel_);
+}
+void BesselEditor::SavePanel::show(PresetSaveForm &form, std::function<void(bool)> done) {
+    form_ = &form;
+    done_ = std::move(done);
+    addAndMakeVisible(form);
+    setVisible(true);
+    toFront(false);
+    resized();
+    form.focusName();
+    form.onSubmit = [this] { close(true); };
+    form.onCancel = [this] { close(false); };
+}
+void BesselEditor::SavePanel::close(bool save) {
+    if (!isVisible() && !done_) return;
+    setVisible(false);
+    if (form_) {
+        form_->onSubmit = form_->onCancel = nullptr;
+        removeChildComponent(form_);
+        form_ = nullptr;
+    }
+    // The form stays alive (the editor owns it) until done has read it.
+    if (auto done = std::exchange(done_, nullptr)) done(save);
+}
+juce::Rectangle<int> BesselEditor::SavePanel::panel() const {
+    return getLocalBounds().withSizeKeepingCentre(480, 230);
+}
+void BesselEditor::SavePanel::paint(juce::Graphics &g) {
+    g.fillAll(juce::Colours::black.withAlpha(.45f));
+    const auto area = panel().toFloat();
+    g.setColour(juce::Colour(0xfffaf8f3));
+    g.fillRoundedRectangle(area, 8);
+    g.setColour(juce::Colour(0xff2b2b2b));
+    g.setFont(juce::FontOptions(18.0f, juce::Font::bold));
+    g.drawText("Save Preset As", area.reduced(20, 14).removeFromTop(26), juce::Justification::centredLeft);
+}
+void BesselEditor::SavePanel::resized() {
+    auto area = panel().reduced(20, 14);
+    area.removeFromTop(34);
+    auto buttons = area.removeFromBottom(32);
+    cancel_.setBounds(buttons.removeFromRight(100));
+    buttons.removeFromRight(10);
+    save_.setBounds(buttons.removeFromRight(100));
+    if (form_) form_->setBounds(area);
+}
+bool BesselEditor::SavePanel::keyPressed(const juce::KeyPress &key) {
+    if (key == juce::KeyPress::escapeKey) { close(false); return true; }
+    if (key == juce::KeyPress::returnKey) { close(true); return true; }
+    return true; // The editor's own shortcuts wait while the panel is open.
 }
 void BesselEditor::sendGain() {
     // A queued UI notification may arrive after the rig has changed.
@@ -1610,6 +1653,7 @@ void BesselEditor::resized() {
                     juce::roundToInt(w * sx), juce::roundToInt(h * sy));
     };
     tunerOverlay_.setBounds(getLocalBounds());
+    savePanel_.setBounds(getLocalBounds());
     bounds(tap_, 570, 22, 44, 32);
     bounds(tuner_, 705, 22, 64, 32);
     bounds(midi_, 777, 22, 56, 32);

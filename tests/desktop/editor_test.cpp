@@ -292,12 +292,39 @@ BESSEL_TEST(editor_save_as_headless_session_keeps_a_safe_configured_library, "ed
     CHECK(processor.readEditorState().bank->slots[0]);
     auto editor = std::make_unique<BesselEditor>(processor);
     CHECK(assetButton(*editor, "presetSaveAs").isEnabled());
-    if (juce::Desktop::getInstance().getDisplays().displays.isEmpty()) {
+    // Save As opens inside the editor, not as a window of its own (a host
+    // need not pass key presses to one), so it works without a display too.
+    const auto open = [&] {
         assetButton(*editor, "presetSaveAs").onClick();
-        CHECK(juce::Component::getCurrentlyModalComponent() == nullptr);
-        CHECK(label(*editor, "presetState").getText().contains("graphical editor window"));
-    }
-    editor.reset(); // Cancel owned modal callbacks before the processor/library go away.
+        auto *panel = findComponent(*editor, "presetDialog");
+        CHECK(panel && panel->isVisible() && panel->getParentComponent() == editor.get());
+        CHECK(!panel->isOnDesktop() && juce::Component::getCurrentlyModalComponent() == nullptr);
+        auto *name = dynamic_cast<juce::TextEditor *>(findComponent(*panel, "presetName"));
+        CHECK(name && name->isVisible() && name->getWidth() >= 160);
+        return name;
+    };
+    // Esc cancels: nothing saved, the panel goes.
+    auto *name = open();
+    // JUCE delivers Esc / Return in a text field as a posted message to these.
+    CHECK(name->onEscapeKey);
+    name->onEscapeKey();
+    CHECK(!findComponent(*editor, "presetDialog")->isVisible());
+    CHECK(!processor.readEditorState().bank->slots[1]);
+    // Typed over the selected name; Return saves to the first empty position.
+    name = open();
+    name->selectAll();
+    name->insertTextAtCaret(juce::String::fromUTF8("夜色 Lead"));
+    CHECK(name->getText() == juce::String::fromUTF8("夜色 Lead") && name->onReturnKey);
+    name->onReturnKey();
+    CHECK(!findComponent(*editor, "presetDialog")->isVisible());
+    while ((processor.readEditorState().editorBusy || !processor.readEditorState().bank->slots[1]) &&
+           std::chrono::steady_clock::now() < deadline)
+        std::this_thread::sleep_for(std::chrono::milliseconds(2));
+    const auto saved = processor.readEditorState().bank->slots[1];
+    CHECK(saved && saved->name == "夜色 Lead");
+    // Left open when the editor closes: no callback after it has gone.
+    open();
+    editor.reset();
     CHECK(!processor.readEditorState().editorBusy);
 }
 

@@ -2,6 +2,7 @@
 
 #include "bessel/application/preset_bank.hpp"
 #include <juce_gui_basics/juce_gui_basics.h>
+#include <functional>
 #include <memory>
 
 namespace bessel::desktop {
@@ -12,6 +13,10 @@ class PresetSaveForm final : public juce::Component {
     juce::String presetName() const;
     std::uint32_t selectedSlot() const;
     bool replaceApproved() const;
+    // Puts the caret in the name, all of it selected, for typing over.
+    void focusName();
+    // Return / Esc in the name field.
+    std::function<void()> onSubmit, onCancel;
     void resized() override;
 
   private:

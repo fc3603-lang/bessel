@@ -145,6 +145,24 @@ class BesselEditor final : public juce::AudioProcessorEditor, private juce::Time
         BesselEditor &owner_;
         juce::TextButton mute_{"Mute"}, thru_{"Thru"}, lower_{"-"}, higher_{"+"};
     };
+    // Save As, inside the editor rather than in a window of its own: a host
+    // (Logic) need not pass key presses to a window a plug-in opens, so the
+    // name could not be typed there.
+    class SavePanel final : public juce::Component {
+      public:
+        SavePanel();
+        void show(PresetSaveForm &form, std::function<void(bool save)> done);
+        void close(bool save);
+        void paint(juce::Graphics &) override;
+        void resized() override;
+        bool keyPressed(const juce::KeyPress &) override;
+        void mouseDown(const juce::MouseEvent &) override {} // Nothing behind it takes the click.
+        juce::Rectangle<int> panel() const;
+      private:
+        PresetSaveForm *form_{};
+        std::function<void(bool)> done_;
+        juce::TextButton save_{"Save"}, cancel_{"Cancel"};
+    };
     void showTuner(bool shown);
     static constexpr double tunerInTuneCents = 3.0;
     std::optional<TunerReading> tunerReading_;
@@ -186,7 +204,7 @@ class BesselEditor final : public juce::AudioProcessorEditor, private juce::Time
     juce::Label stateLabel_, meterIn_, meterOut_, setupNote_, ampFile_, cabFile_, assetState_, presetState_, inspectorTitle_;
     TunerOverlay tunerOverlay_{*this};
     std::unique_ptr<juce::FileChooser> chooser_;
-    std::unique_ptr<juce::AlertWindow> presetDialog_;
+    SavePanel savePanel_;
     std::unique_ptr<PresetSaveForm> saveForm_;
     juce::String assetNote_;
     juce::String presetNote_;

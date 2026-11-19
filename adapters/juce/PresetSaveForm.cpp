@@ -16,6 +16,8 @@ PresetSaveForm::PresetSaveForm(std::shared_ptr<const PresetBankSnapshot> bank,
     positionLabel_.setText("Position", juce::dontSendNotification);
     name_.setText(initialName, false);
     name_.setMultiLine(false);
+    name_.onReturnKey = [this] { if (onSubmit) onSubmit(); };
+    name_.onEscapeKey = [this] { if (onCancel) onCancel(); };
     position_.setEditableText(false);
     for (std::uint32_t slot = 0; slot < presetBankSlotCount; ++slot) {
         const auto entryName = bank_ && bank_->slots[slot]
@@ -30,6 +32,10 @@ PresetSaveForm::PresetSaveForm(std::shared_ptr<const PresetBankSnapshot> bank,
     setSize(440, 140);
 }
 juce::String PresetSaveForm::presetName() const { return name_.getText().trim(); }
+void PresetSaveForm::focusName() {
+    name_.grabKeyboardFocus();
+    name_.selectAll();
+}
 std::uint32_t PresetSaveForm::selectedSlot() const {
     const auto selected = position_.getSelectedId();
     return selected >= 1 && selected <= static_cast<int>(presetBankSlotCount)
