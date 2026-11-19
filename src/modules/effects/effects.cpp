@@ -1079,6 +1079,9 @@ std::vector<ParameterDefinition> effectParameters(std::string_view typeId) {
     // {id, unit, minimum, maximum, default, schemaVersion, smoothingFrames, discrete}
     const ParameterDefinition bypass{"bypass", "boolean", 0, 1, 0, 1, 0, true};
     const ParameterDefinition driveInput{"input", "choice", 0, 1, 0, 1, 0, true}; // Instrument, Line.
+    if (typeId == "utility.input")
+        return {{"channel", "choice", 0, 3, 3, 1, 0, true}, // Left, Right, Average, Stereo.
+                {"threshold", "dB", inputGateOffDb, inputGateTopDb, inputGateOffDb, 1, 0, false}};
     if (typeId == "dynamics.gate")
         return {{"mode", "choice", 0, 1, 1, 1, 0, true}, // Gate, Expander.
                 {"threshold", "dB", -90, 0, -55, 1, 0, false}, {"ratio", "ratio", 1, 20, 4, 1, 0, false},
@@ -1149,6 +1152,8 @@ std::span<const std::string_view> effectParameterChoices(std::string_view typeId
     static constexpr std::array<std::string_view, 2> tremoloMode{"Tremolo", "Auto-pan"};
     static constexpr std::array<std::string_view, 3> tremoloWave{"Sine", "Triangle", "Square"};
     static constexpr std::array<std::string_view, 2> driveInput{"Instrument", "Line"};
+    static constexpr std::array<std::string_view, 4> inputChannel{"Left", "Right", "Average", "Stereo"};
+    if (typeId == "utility.input" && parameterId == "channel") return inputChannel;
     if (typeId == "delay.digital" && parameterId == "mode") return delayMode;
     if (typeId == "delay.digital" && parameterId == "division") return delayDivision;
     if (typeId == "dynamics.gate" && parameterId == "mode") return gateMode;

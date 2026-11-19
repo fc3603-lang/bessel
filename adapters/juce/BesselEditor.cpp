@@ -321,20 +321,20 @@ BesselEditor::BesselEditor(BesselProcessor &processor)
         knob.onValueChange = [this, i] {
             // Sent as a request; the shown value follows the processor readback.
             if (!knobIds_[i].empty())
-                processor_.requestEditorParameter(selected_, knobIds_[i],
+                processor_.requestEditorParameter(knobsTarget_, knobIds_[i],
                                                   static_cast<float>(knobs_[i].getValue()));
         };
         knob.onDragStart = [this, i] {
-            if (!knobIds_[i].empty()) processor_.editorParameterGesture(selected_, knobIds_[i], true);
+            if (!knobIds_[i].empty()) processor_.editorParameterGesture(knobsTarget_, knobIds_[i], true);
         };
-        knob.onDragEnd = [this, i] { processor_.editorParameterGesture(selected_, knobIds_[i], false); };
+        knob.onDragEnd = [this, i] { processor_.editorParameterGesture(knobsTarget_, knobIds_[i], false); };
         addChildComponent(knob);
         auto &automate = automate_[i];
         automate.setColour(juce::TextButton::buttonOnColourId, juce::Colour(0xff4f7a73));
         automate.setColour(juce::TextButton::textColourOnId, juce::Colours::white);
         automate.onClick = [this, i] {
             if (knobIds_[i].empty()) return;
-            processor_.requestEditorAutomation(selected_, knobIds_[i], !automate_[i].getToggleState());
+            processor_.requestEditorAutomation(knobsTarget_, knobIds_[i], !automate_[i].getToggleState());
             refreshFromProcessor();
         };
         addChildComponent(automate);
@@ -760,7 +760,14 @@ void BesselEditor::swapSelected(int direction) {
         return;
     }
 }
-void BesselEditor::configureKnobs(const EditorNode *selected, bool show) {
+void BesselEditor::configureKnobs(const EditorNode *selected, bool show, int shift) {
+    // The knobs address the module they show (an IN marker selects its level
+    // trim, and shows its input endpoint's knobs beside the level).
+    knobsTarget_ = selected && show ? selected->instanceId : std::string{};
+    if (shift != knobShift_) {
+        knobShift_ = shift;
+        resized();
+    }
     std::vector<const EditorParameter *> continuous;
     const EditorParameter *bypass = nullptr;
     if (selected && show)
@@ -1503,7 +1510,17 @@ void BesselEditor::refreshFromProcessor() {
     swapNext_.setEnabled(canEdit && index >= 0 && index + 1 < gridModules);
     inspectorTitle_.setText(!showChain || !selected ? "Rig controls unavailable"
                                                     : moduleTitle(*selected), juce::dontSendNotification);
-    configureKnobs(levelSelected ? nullptr : selected, showChain);
+    // An IN marker: its level, and beside it the endpoint's channel and threshold (01).
+    const EditorNode *knobNode = levelSelected ? nullptr : selected;
+    int knobShift = 0;
+    if (levelSelected)
+        if (const auto marker = markerOf(state_, selected_); marker && marker->input)
+            if (!marker->shown.parameters.empty()) {
+                markerKnobs_ = {marker->shown.endpointId, "utility.input", {}, -1, marker->shown.parameters};
+                knobNode = &markerKnobs_;
+                knobShift = 2;
+            }
+    configureKnobs(knobNode, showChain, knobShift);
     const bool generic = showChain && selected && !levelSelected && !selectedAmp && !selectedCab;
     // Models of the selected module's family, when it has one.
     std::vector<std::string> models;
@@ -1619,8 +1636,9 @@ void BesselEditor::resized() {
     bounds(removeAmp_, 899, 590, 77, 28);
     bounds(removeCab_, 899, 590, 77, 28);
     for (std::size_t i = 0; i < knobCount; ++i) {
-        bounds(knobs_[i], 30 + static_cast<int>(i) * 118, 580, 108, 108);
-        bounds(automate_[i], 30 + static_cast<int>(i) * 118 + 84, 580, 26, 16);
+        const auto column = static_cast<int>(i) + knobShift_;
+        bounds(knobs_[i], 30 + column * 118, 580, 108, 108);
+        bounds(automate_[i], 30 + column * 118 + 84, 580, 26, 16);
     }
     // Under the file buttons for AMP / CAB, in their place otherwise.
     bounds(bypass_, 757, ampFile_.isVisible() || cabFile_.isVisible() ? 626 : 590, 110, 28);
@@ -1822,7 +1840,8 @@ void BesselEditor::paint(juce::Graphics &g) {
     g.setFont(juce::FontOptions(juce::jmax(12.0f, 10.0f * 1000 / getWidth())));
     for (std::size_t i = 0; i < knobCount; ++i)
         if (knobs_[i].isVisible())
-            g.drawText(knobs_[i].getName(), juce::Rectangle<float>(30.f + static_cast<float>(i) * 118, 564, 108, 16),
+            g.drawText(knobs_[i].getName(),
+                       juce::Rectangle<float>(30.f + static_cast<float>(static_cast<int>(i) + knobShift_) * 118, 564, 108, 16),
                        juce::Justification::centred, true);
     if (ampFile_.isVisible()) text("Model file", 26, 590, 180, 28, 13);
     if (cabFile_.isVisible()) text("Impulse response", 26, 590, 180, 28, 13);

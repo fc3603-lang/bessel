@@ -25,7 +25,24 @@ class MainContent final : public juce::Component, private juce::Timer {
         output_.setTextToShowWhenEmpty("Default output", juce::Colours::grey);
         rateLabel_.setText("Sample rate", juce::dontSendNotification);
         blockLabel_.setText("Buffer", juce::dontSendNotification);
-        routingLabel_.setText("Channels", juce::dontSendNotification);
+        routingLabel_.setText("Main pair", juce::dontSendNotification);
+        mappingLabel_.setText("Each IN and OUT of the grid rows plays from / to the device channels "
+                              "chosen here. This belongs to this computer, not to presets.",
+                              juce::dontSendNotification);
+        for (std::size_t pair = 0; pair < devicePairs; ++pair)
+            for (const bool input : {true, false}) {
+                auto &row = (input ? inputRows_ : outputRows_)[pair];
+                row.name.setText((input ? "IN" : "OUT") + juce::String(static_cast<int>(pair) + 1),
+                                 juce::dontSendNotification);
+                row.port.setComponentID((input ? "routeIn" : "routeOut") + juce::String(static_cast<int>(pair) + 1));
+                row.port.setTooltip(juce::String("Device ") + (input ? "inputs " : "outputs ") +
+                                    "for this " + (input ? "IN" : "OUT") +
+                                    ". Not connected: it reads silence / goes nowhere.");
+                row.port.onChange = [this] { changed(); };
+                for (auto *component : std::initializer_list<juce::Component *>{&row.name, &row.port, &row.level})
+                    settingsPanel_.addAndMakeVisible(component);
+            }
+        settingsPanel_.addAndMakeVisible(mappingLabel_);
         for (auto rate : {44100, 48000, 96000})
             rate_.addItem(juce::String(rate) + " Hz", rate);
         for (auto size : {64, 128, 256, 512})
@@ -36,6 +53,11 @@ class MainContent final : public juce::Component, private juce::Timer {
         rate_.setSelectedId(48000);
         block_.setSelectedId(128);
         routing_.setSelectedId(3);
+        fillPorts();
+        for (std::size_t pair = 0; pair < devicePairs; ++pair) {
+            inputRows_[pair].port.setSelectedId(pair == 0 ? 2 : 1, juce::dontSendNotification);
+            outputRows_[pair].port.setSelectedId(pair == 0 ? 2 : 1, juce::dontSendNotification);
+        }
         apply_.setButtonText("Apply settings");
         enable_.setButtonText("Enable audio");
         disable_.setButtonText("Disable audio");
@@ -44,16 +66,14 @@ class MainContent final : public juce::Component, private juce::Timer {
                  &output_, &rateLabel_, &rate_, &blockLabel_, &block_, &routingLabel_, &routing_,
                  &apply_, &enable_, &disable_})
             settingsPanel_.addAndMakeVisible(component);
-        const auto changed = [this] {
-            applied_ = false;
-            uiError_.clear();
-            refresh();
+        input_.onTextChange = [this] { changed(); };
+        output_.onTextChange = [this] { changed(); };
+        rate_.onChange = [this] { changed(); };
+        block_.onChange = [this] { changed(); };
+        routing_.onChange = [this] {
+            fillPorts();
+            changed();
         };
-        input_.onTextChange = changed;
-        output_.onTextChange = changed;
-        rate_.onChange = changed;
-        block_.onChange = changed;
-        routing_.onChange = changed;
         apply_.onClick = [this] {
             DeviceSettings settings;
             settings.inputName = input_.getText().toStdString();
@@ -62,6 +82,11 @@ class MainContent final : public juce::Component, private juce::Timer {
             settings.bufferFrames = static_cast<std::uint32_t>(block_.getSelectedId());
             settings.inputChannels = routing_.getSelectedId() == 3 ? 2 : 1;
             settings.outputChannels = routing_.getSelectedId() == 1 ? 1 : 2;
+            // Item 1 is "Not connected", item k + 2 starts at device channel k.
+            for (std::size_t pair = 0; pair < devicePairs; ++pair) {
+                settings.inputStarts[pair] = inputRows_[pair].port.getSelectedId() - 2;
+                settings.outputStarts[pair] = outputRows_[pair].port.getSelectedId() - 2;
+            }
             applied_ = session_.configure(std::move(settings));
             uiError_ = applied_ ? juce::String{} : juce::String("Check the audio settings");
             refresh();
@@ -78,9 +103,9 @@ class MainContent final : public juce::Component, private juce::Timer {
             uiError_.clear();
             refresh();
         };
-        setSize(1000, 760);
+        setSize(1000, 860);
         refresh();
-        startTimer(500);
+        startTimer(100);
     }
     ~MainContent() override {
         stopTimer();
@@ -89,7 +114,7 @@ class MainContent final : public juce::Component, private juce::Timer {
     void paint(juce::Graphics &graphics) override { graphics.fillAll(juce::Colour(0xff161b22)); }
     void resized() override {
         editor_.setBounds(getLocalBounds());
-        settingsPanel_.setBounds(getLocalBounds().removeFromBottom(300));
+        settingsPanel_.setBounds(getLocalBounds().removeFromBottom(470));
         auto area = settingsPanel_.getLocalBounds().reduced(24, 12);
         status_.setBounds(area.removeFromTop(26));
         detail_.setBounds(area.removeFromTop(34));
@@ -115,7 +140,17 @@ class MainContent final : public juce::Component, private juce::Timer {
         enable_.setBounds(buttons.removeFromLeft(175).reduced(0, 2));
         buttons.removeFromLeft(10);
         disable_.setBounds(buttons.reduced(0, 2));
-
+        area.removeFromTop(8);
+        mappingLabel_.setBounds(area.removeFromTop(24));
+        auto inputs = area.removeFromLeft(area.getWidth() / 2), outputs = area;
+        for (std::size_t pair = 0; pair < devicePairs; ++pair)
+            for (const bool input : {true, false}) {
+                auto &row = (input ? inputRows_ : outputRows_)[pair];
+                auto line = (input ? inputs : outputs).removeFromTop(30);
+                row.name.setBounds(line.removeFromLeft(48));
+                row.level.setBounds(line.removeFromRight(170));
+                row.port.setBounds(line.reduced(4, 3));
+            }
     }
 
   private:
@@ -131,8 +166,10 @@ class MainContent final : public juce::Component, private juce::Timer {
         status_.setText(active ? "Audio on" : "Audio off", juce::dontSendNotification);
         status_.setColour(juce::Label::textColourId,
                           active ? juce::Colours::lightgreen : juce::Colours::white);
+        juce::String shared;
+        for (const auto &conflict : backend_.conflicts()) shared << "  " << conflict;
         const auto details =
-            active                  ? backend_.description()
+            active                  ? backend_.description() + shared
             : uiError_.isNotEmpty() ? uiError_
             : applied_ ? juce::String("Settings ready. Enable audio when your devices are ready.")
                        : juce::String("Choose your settings and apply them. Audio stays off.");
@@ -140,6 +177,27 @@ class MainContent final : public juce::Component, private juce::Timer {
         for (auto *component : std::initializer_list<juce::Component *>{
                  &input_, &output_, &rate_, &block_, &routing_, &apply_})
             component->setEnabled(!active);
+        mappingLabel_.setVisible(settingsVisible_);
+        const auto inputNames = backend_.channelNames(true), outputNames = backend_.channelNames(false);
+        const auto inputPeaks = backend_.bridge().takeInputPeaks();
+        const auto outputPeaks = backend_.bridge().takeOutputPeaks();
+        for (std::size_t pair = 0; pair < devicePairs; ++pair)
+            for (const bool input : {true, false}) {
+                auto &row = (input ? inputRows_ : outputRows_)[pair];
+                for (auto *component : std::initializer_list<juce::Component *>{&row.name, &row.port, &row.level})
+                    component->setVisible(settingsVisible_);
+                row.port.setEnabled(!active);
+                // Channel names come from the device, so only once it is open.
+                const auto start = row.port.getSelectedId() - 2;
+                const auto &names = input ? inputNames : outputNames;
+                juce::String text;
+                if (active && start >= 0) {
+                    const auto peak = (input ? inputPeaks : outputPeaks)[pair];
+                    text = (peak > 0 ? juce::String(juce::Decibels::gainToDecibels(peak), 1) + " dBFS" : "-inf")
+                         + (start < names.size() ? "  " + names[start] : juce::String{});
+                }
+                row.level.setText(text, juce::dontSendNotification);
+            }
         enable_.setEnabled(!active && applied_);
         disable_.setEnabled(active || backend_.hasDevice());
     }
@@ -150,7 +208,35 @@ class MainContent final : public juce::Component, private juce::Timer {
         }
         refresh();
     }
-    BesselProcessor processor_;
+    // Not part of a preset: device channels of each logical pair.
+    struct PortRow {
+        juce::Label name, level;
+        juce::ComboBox port;
+    };
+    void changed() {
+        applied_ = false;
+        uiError_.clear();
+        refresh();
+    }
+    // Device channel choices; the main pair is as wide as the main-pair
+    // setting, the other pairs are stereo. No device is enumerated here.
+    void fillPorts() {
+        const bool monoIn = routing_.getSelectedId() != 3, monoOut = routing_.getSelectedId() == 1;
+        for (std::size_t pair = 0; pair < devicePairs; ++pair)
+            for (const bool input : {true, false}) {
+                auto &box = (input ? inputRows_ : outputRows_)[pair].port;
+                const auto selected = box.getSelectedId();
+                const bool mono = pair == 0 && (input ? monoIn : monoOut);
+                box.clear(juce::dontSendNotification);
+                box.addItem("Not connected", 1);
+                for (int channel = 1; channel <= 32; ++channel)
+                    box.addItem(juce::String(input ? "Inputs " : "Outputs ") + juce::String(channel) +
+                                    (mono ? juce::String{} : "+" + juce::String(channel + 1)),
+                                channel + 1);
+                if (selected) box.setSelectedId(selected, juce::dontSendNotification);
+            }
+    }
+    BesselProcessor processor_{BesselProcessor::Interfaces::standalone};
     BesselEditor editor_;
     SettingsPanel settingsPanel_;
     JuceDeviceBackend backend_;
@@ -160,6 +246,8 @@ class MainContent final : public juce::Component, private juce::Timer {
     juce::TextEditor input_, output_;
     juce::ComboBox rate_, block_, routing_;
     juce::TextButton apply_, enable_, disable_;
+    juce::Label mappingLabel_;
+    std::array<PortRow, devicePairs> inputRows_, outputRows_;
     bool settingsVisible_{};
     bool applied_{};
     juce::String uiError_;
@@ -201,7 +289,7 @@ int main(int argc, char *argv[]) {
     // The offline device-closed check needs no AppKit/WindowServer connection.
     // Normal launches use the standard JUCE application entry and real window.
     if (argc == 2 && std::string_view(argv[1]) == "--verify-closed") {
-        bessel::desktop::BesselProcessor processor;
+        bessel::desktop::BesselProcessor processor(bessel::desktop::BesselProcessor::Interfaces::standalone);
         bessel::desktop::JuceDeviceBackend backend(processor);
         bessel::desktop::DeviceSession session(backend);
         const bool closed = session.state() == bessel::desktop::DeviceSessionState::closed &&

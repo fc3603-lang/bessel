@@ -113,15 +113,18 @@ inline constexpr const char *inputLevelId = "g", *outputLevelId = "level";
 // for the main pair, else "level_in2".."level_in4" / "level_out2".."level_out4"
 // (an ordinary gain parameter, as for the output level).
 std::string interfaceLevelId(bool input, std::int32_t pair);
-// Whether this processor passes interface pair `pair` to and from the host.
-// Main IN / OUT always; IN2 is the side-chain input (silent until the host
-// sends one). The others are kept and drawn but carry no audio here.
-bool interfaceAvailable(bool input, std::int32_t pair);
+// Whether an interface pair carries audio: interfaceAvailable(input, pair,
+// layout) in host_contract.hpp. The plug-in passes the main IN / OUT and IN2
+// (the side-chain); the others are kept and drawn but carry no audio there.
+// The Standalone processor has them all.
 // One IN or OUT marker beside a grid row.
 struct EditorInterface {
     std::string endpointId; // Empty while the rig has no endpoint for this pair.
     std::string levelId;    // Its level trim, when present.
     std::vector<std::string> members; // Endpoint, adaptor and trim: drawn at the marker.
+    // An input endpoint's own parameters (01: "channel", "threshold"); the
+    // endpoint is not among EditorState::nodes, so the marker carries them.
+    std::vector<EditorParameter> parameters;
     bool available{};
 };
 struct EditorState {
@@ -162,8 +165,14 @@ juce::String editorParameterCaption(const std::string &parameterId);
 // Non-RT application/state calls are serialized internally; process has one consumer.
 class BesselProcessor final : public juce::AudioProcessor {
   public:
-    BesselProcessor();
+    // plugin: the buses a host sees (main in and out, the side-chain Aux).
+    // standalone: also IN3, IN4 and OUT2-OUT4, all stereo and always
+    // enabled; the Standalone maps each pair to device channels (a pair it
+    // does not map reads silence and goes nowhere).
+    enum class Interfaces { plugin, standalone };
+    explicit BesselProcessor(Interfaces = Interfaces::plugin);
     ~BesselProcessor() override;
+    bool isStandalone() const noexcept { return interfaces_ == Interfaces::standalone; }
     const juce::String getName() const override;
     void prepareToPlay(double, int) override;
     void releaseResources() override;
@@ -274,6 +283,8 @@ class BesselProcessor final : public juce::AudioProcessor {
                            bool adoptPresetHostBindings = false);
 
   private:
+    static BusesProperties busesFor(Interfaces);
+    Interfaces interfaces_;
     void render(juce::AudioBuffer<float> &, bool idle);
     struct Impl;
     struct ParameterLookup;

@@ -20,8 +20,9 @@ struct EffectTypeInfo {
 // Effects a user can add, in menu order.
 [[nodiscard]] std::span<const EffectTypeInfo> effectTypes();
 
-// Parameter definitions of a built-in effect type in display order; empty for
-// any other type. The single source for module descriptors and editors.
+// Parameter definitions of a built-in effect type (and of the input endpoint,
+// "utility.input") in display order; empty for any other type. The single
+// source for module descriptors and editors.
 [[nodiscard]] std::vector<ParameterDefinition> effectParameters(std::string_view typeId);
 
 // Names of the values 0, 1, ... of a discrete parameter that is a choice
@@ -85,6 +86,15 @@ inline constexpr double reverbPredelayMaximumMs = 250.0;
 inline constexpr double reverbDampingTopHz = 20000.0, reverbDampingBottomHz = 1000.0;
 inline constexpr float reverbEarlyOffDb = -60.f;
 inline constexpr double reverbLowCutOffHz = 20.0;
+// utility.input (01 Input): "channel" picks from the endpoint's channel and
+// the next one (for the endpoints the editor makes, at even channels, the
+// interface pair): Left, Right, Average of the two, or Stereo (the
+// pair as it is; on a one-channel endpoint its own channel). "threshold" in
+// dBFS gates the input, off at its -90 bottom. The gate opens at once on a
+// peak at or above the threshold and closes after it has fallen below for the
+// hold time, with these fixed attack and release times.
+inline constexpr float inputGateOffDb = -90.f, inputGateTopDb = -20.f;
+inline constexpr double inputGateAttackMs = 1.0, inputGateHoldMs = 50.0, inputGateReleaseMs = 100.0;
 
 void registerEffects(ModuleRegistry &);
 

@@ -161,9 +161,12 @@ class BesselEditor final : public juce::AudioProcessorEditor, private juce::Time
     // Per knob: assigns or releases a host automation slot ("A" / "A2").
     std::array<juce::TextButton, knobCount> automate_;
     std::string knobsFor_;
+    std::string knobsTarget_; // The instance the knobs are for.
+    EditorNode markerKnobs_;  // A selected IN marker's endpoint, as the knobs see it.
+    int knobShift_{};         // Knob columns left free (for the level fader).
     juce::ToggleButton bypass_{"Bypass"};
     juce::TextButton removeModule_{"Remove"};
-    void configureKnobs(const EditorNode *selected, bool show);
+    void configureKnobs(const EditorNode *selected, bool show, int shift = 0);
     void showAddMenu(std::int32_t slot);
     // The drawn connection that passes through an empty cell, if any.
     const Connection *wireThrough(std::int32_t slot) const;

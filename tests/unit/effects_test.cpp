@@ -63,7 +63,9 @@ BESSEL_TEST(effects_catalog_matches_compiled_descriptors, "effects") {
         preset.graph = effectRig(std::string(type.typeId), 2);
         const auto compiled = compileRig(preset.graph, {}, {});
         CHECK(compiled);
-        const auto catalog = compiled.plan->parameterCatalog();
+        auto catalog = compiled.plan->parameterCatalog();
+        // The input endpoint has its own (channel, threshold); this is the effect's.
+        std::erase_if(catalog, [](const ParameterSpec &spec) { return spec.address.instanceId != "fx"; });
         const auto definitions = effectParameters(type.typeId);
         CHECK(!definitions.empty() && catalog.size() == definitions.size());
         CHECK(definitions.back().id == "bypass" && definitions.back().discrete);
@@ -1049,5 +1051,158 @@ BESSEL_TEST(effects_drive_input_line_matches_instrument_at_guitar_level, "effect
         const auto before = refuse.engine.stats().invalidEvents;
         refuse.run({guitar}, {set("input", .5f)}); // Only 0 or 1: not taken.
         CHECK(refuse.engine.stats().invalidEvents == before + 1);
+    }
+}
+
+// 01 Input. The endpoint reads its interface pair (its channel and the next).
+// References follow the manual: Left / Right take one side, Average is their
+// mean, Stereo the pair as it is; the defaults leave the signal untouched.
+namespace {
+ParameterEvent input(std::string_view id, float value) { return {"i", id, value, 0, 0}; }
+}
+BESSEL_TEST(input_endpoint_defaults_pass_every_sample_unchanged, "effects") {
+    std::vector<float> left(1000), right(1000);
+    for (std::size_t n = 0; n < left.size(); ++n) {
+        left[n] = std::sin(static_cast<float>(n) * .37f) * .9f;
+        right[n] = std::cos(static_cast<float>(n) * .11f) * -.6f;
+    }
+    for (std::uint32_t channels : {1u, 2u}) {
+        Engine engine;
+        engine.prepare({48000, 128, 8});
+        CHECK(engine.loadRig(identity(channels), {}).empty());
+        const auto out = run(engine, {left, right}, channels);
+        CHECK(out[0] == left);
+        if (channels == 2) CHECK(out[1] == right);
+    }
+    // A one-channel endpoint on the side-chain pair reads its own channel.
+    Engine engine;
+    engine.prepare({48000, 128, 8});
+    auto rig = identity(1);
+    rig.nodes[0].interfaceChannel = 2;
+    CHECK(engine.loadRig(rig, {}).empty());
+    const auto out = run(engine, {left, left, right, left}, 1);
+    CHECK(out[0] == right);
+}
+
+BESSEL_TEST(input_endpoint_channel_modes_pick_from_the_pair, "effects") {
+    const std::vector<float> left(64, .5f), right(64, -.25f);
+    // {mode, stereo endpoint L, R, one-channel endpoint}
+    const std::array<std::array<float, 4>, 4> expected{{{0, .5f, .5f, .5f},
+                                                        {1, -.25f, -.25f, -.25f},
+                                                        {2, .125f, .125f, .125f},
+                                                        {3, .5f, -.25f, .5f}}};
+    for (const auto &row : expected)
+        for (std::uint32_t channels : {1u, 2u}) {
+            Engine engine;
+            engine.prepare({48000, 128, 8});
+            CHECK(engine.loadRig(identity(channels), {}).empty());
+            const std::vector<ParameterEvent> events{input("channel", row[0])};
+            const auto out = run(engine, {left, right}, channels, events);
+            for (std::size_t f = 0; f < left.size(); ++f) {
+                CHECK_NEAR(out[0][f], channels == 2 ? row[1] : row[3], 1e-7);
+                if (channels == 2) CHECK_NEAR(out[1][f], row[2], 1e-7);
+            }
+        }
+    // The partner of the pair is missing (host gives one channel): silence.
+    Engine engine;
+    engine.prepare({48000, 128, 8});
+    CHECK(engine.loadRig(identity(1), {}).empty());
+    const std::vector<ParameterEvent> events{input("channel", 1)};
+    const auto silent = run(engine, {left}, 1, events);
+    for (float v : silent[0]) CHECK(v == 0);
+}
+
+BESSEL_TEST(input_endpoint_gate_opens_above_and_closes_below_its_threshold, "effects") {
+    const double rate = 48000;
+    const auto loud = sine(1000, rate, 12000, .1f);    // -20 dBFS: above -40.
+    const auto quiet = sine(1000, rate, 48000, .001f); // -60 dBFS: below, for 1 s.
+    std::vector<float> signal = quiet;                 // starts quiet, so the gate closes
+    signal.insert(signal.end(), loud.begin(), loud.end());
+    signal.insert(signal.end(), quiet.begin(), quiet.end());
+    Engine engine;
+    engine.prepare({rate, 128, 8});
+    CHECK(engine.loadRig(identity(1), {}).empty());
+    const std::vector<ParameterEvent> events{input("threshold", -40)};
+    const auto out = run(engine, {signal}, 1, events)[0];
+    const auto peak = [&](std::size_t from, std::size_t to) {
+        float p = 0;
+        for (auto n = from; n < to; ++n) p = std::max(p, std::abs(out[n]));
+        return p;
+    };
+    // Quiet start: down by far more than 40 dB once the hold (50 ms) and
+    // about eight release times (100 ms) have passed.
+    CHECK(peak(43200, 48000) < .001f * .01f);
+    // Loud: open within a few attack times (1 ms), then passes it unchanged.
+    for (std::size_t n = 48000 + 480; n < 60000; ++n) CHECK_NEAR(out[n], signal[n], 1e-4);
+    // Quiet again: still open during the hold, closed well after it.
+    CHECK(peak(60000, 60000 + 1200) > .0009f);
+    CHECK(peak(60000 + 43200, 108000) < .001f * .01f);
+    // At its -90 bottom the gate is off: the quiet signal passes exactly.
+    Engine off;
+    off.prepare({rate, 128, 8});
+    CHECK(off.loadRig(identity(1), {}).empty());
+    const std::vector<ParameterEvent> offEvents{input("threshold", -40), input("threshold", inputGateOffDb)};
+    CHECK(run(off, {quiet}, 1, offEvents)[0] == quiet);
+}
+
+BESSEL_TEST(input_endpoint_processing_allocates_nothing, "effects") {
+    const auto definitions = effectParameters("utility.input");
+    CHECK(definitions.size() == 2);
+    CHECK(effectParameterChoices("utility.input", "channel").size() == 4);
+    for (std::uint32_t channels : {1u, 2u}) {
+        auto module = makeBuiltinRegistry().create(node("i", "input", channels), {48000, 4097, 8});
+        CHECK(module.descriptor.parameters == definitions);
+        std::vector<float> a(4097, .3f), b(4097, -.3f), x(4097), y(4097);
+        const float *pairData[] = {a.data(), b.data()};
+        float *outData[] = {x.data(), y.data()};
+        const ConstAudioPort in{{pairData, 2}};
+        const AudioPort out{{outData, channels}};
+        {
+            AllocationProbe probe;
+            module.processor->process({&in, 1}, {&out, 1}, 4097);
+            for (const auto &definition : definitions) {
+                CHECK(module.processor->setParameter(definition.id, definition.maximum));
+                CHECK(module.processor->setParameter(definition.id, definition.minimum));
+                CHECK(!module.processor->setParameter(definition.id, definition.maximum + 1));
+                CHECK(module.processor->setParameter(definition.id, definition.defaultValue));
+            }
+            CHECK(module.processor->setParameter("threshold", -30));
+            module.processor->process({&in, 1}, {&out, 1}, 4097);
+            module.processor->reset();
+        }
+        CHECK(allocationCount == 0);
+        CHECK(deallocationCount == 0);
+    }
+}
+
+BESSEL_TEST(input_endpoint_gate_switched_off_after_closing_is_exact_again, "effects") {
+    const double rate = 48000;
+    const auto quiet = sine(1000, rate, 48000, .001f);
+    for (std::uint32_t channels : {1u, 2u}) {
+        Engine engine;
+        engine.prepare({rate, 128, 8});
+        CHECK(engine.loadRig(identity(channels), {}).empty());
+        const std::vector<ParameterEvent> on{input("threshold", -40)};
+        run(engine, {quiet, quiet}, channels, on); // Closes on the quiet signal.
+        const std::vector<ParameterEvent> off{input("threshold", inputGateOffDb)};
+        run(engine, {quiet, quiet}, channels, off); // One second to open again.
+        const auto out = run(engine, {quiet, quiet}, channels);
+        CHECK(out[0] == quiet);
+        if (channels == 2) CHECK(out[1] == quiet);
+    }
+}
+
+BESSEL_TEST(input_endpoint_stereo_gate_listens_to_both_channels, "effects") {
+    // Loud on the right only: a stereo endpoint stays open on both sides.
+    const double rate = 48000;
+    const auto quiet = sine(1000, rate, 48000, .001f), loud = sine(1000, rate, 48000, .1f);
+    Engine engine;
+    engine.prepare({rate, 128, 8});
+    CHECK(engine.loadRig(identity(2), {}).empty());
+    const std::vector<ParameterEvent> events{input("threshold", -40)};
+    const auto out = run(engine, {quiet, loud}, 2, events);
+    for (std::size_t n = 43200; n < 48000; ++n) {
+        CHECK_NEAR(out[0][n], quiet[n], 1e-6);
+        CHECK_NEAR(out[1][n], loud[n], 1e-5);
     }
 }

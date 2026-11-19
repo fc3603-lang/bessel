@@ -44,7 +44,6 @@ std::string interfaceLevelId(bool input, std::int32_t pair) {
     if (pair == 0) return input ? inputLevelId : outputLevelId;
     return std::string(input ? "level_in" : "level_out") + std::to_string(pair + 1);
 }
-bool interfaceAvailable(bool input, std::int32_t pair) { return pair == 0 || (input && pair == 1); }
 namespace {
 constexpr std::uint64_t preparing = UINT64_MAX;
 using HostWords = std::array<std::uint64_t, hostSlotCount>;
@@ -237,7 +236,7 @@ RigView inspectRig(const RigPreset &preset, const ControlDocument &controls, Bus
     for (const bool in : {true, false})
         for (std::int32_t pair = 0; pair < interfacePairs; ++pair) {
             auto &marker = (in ? result.inputs : result.outputs)[pair];
-            marker.available = interfaceAvailable(in, pair);
+            marker.available = interfaceAvailable(in, pair, layout);
             const auto level = interfaceLevelId(in, pair);
             for (const auto &node : preset.graph.nodes) {
                 const bool member = node.instanceId == marker.endpointId ||
@@ -298,6 +297,10 @@ RigView inspectRig(const RigPreset &preset, const ControlDocument &controls, Bus
     for (auto &junction : result.junctions)
         for (const auto &node : preset.graph.nodes)
             if (node.instanceId == junction.instanceId) junction.parameters = parametersOf(node);
+    for (auto &marker : result.inputs)
+        for (const auto &node : preset.graph.nodes)
+            if (!marker.endpointId.empty() && node.instanceId == marker.endpointId)
+                marker.parameters = parametersOf(node);
     auto shownGraph = preset.graph;
     hideLevels(shownGraph);
     const auto layoutSlots = resolveLayout(shownGraph);
@@ -323,6 +326,7 @@ RigView inspectRig(const RigPreset &preset, const ControlDocument &controls, Bus
         };
         for (const auto &node : result.nodes) matches(node.instanceId, node.parameters);
         for (const auto &junction : result.junctions) matches(junction.instanceId, junction.parameters);
+        for (const auto &marker : result.inputs) matches(marker.endpointId, marker.parameters);
         if (!shown) return {};
     }
     for (const auto &asset : preset.assets) {
@@ -448,9 +452,16 @@ std::string ampTypeOf(const std::string &bytes) {
     throw std::runtime_error("Unsupported NAM architecture");
 }
 BusLayout layoutOf(const juce::AudioProcessor::BusesLayout &buses) {
+    // The Standalone's extra buses (IN3-IN4, OUT2-OUT4) are stereo pairs.
+    const auto pairs = [&](bool input, int first) {
+        std::uint32_t count = 0;
+        const auto &list = input ? buses.inputBuses : buses.outputBuses;
+        for (int bus = first; bus < list.size(); ++bus) count += buses.getNumChannels(input, bus) == 2;
+        return count;
+    };
     return {static_cast<std::uint32_t>(buses.getNumChannels(true, 0)),
             static_cast<std::uint32_t>(buses.getNumChannels(false, 0)),
-            static_cast<std::uint32_t>(buses.getNumChannels(true, 1))};
+            static_cast<std::uint32_t>(buses.getNumChannels(true, 1)), pairs(true, 2), pairs(false, 1)};
 }
 const RigPreset &presetOf(const HostState &state) {
     if (auto *p = std::get_if<RigPreset>(&state.core))
@@ -1335,12 +1346,21 @@ struct BesselProcessor::Impl {
         return result;
     }
 };
-BesselProcessor::BesselProcessor()
-    : AudioProcessor(BusesProperties()
-                         .withInput("Input", juce::AudioChannelSet::stereo(), true)
-                         .withOutput("Output", juce::AudioChannelSet::stereo(), true)
-                         .withInput("Aux", juce::AudioChannelSet::stereo(), false)),
-      impl_(std::make_unique<Impl>()) {
+juce::AudioProcessor::BusesProperties BesselProcessor::busesFor(Interfaces interfaces) {
+    auto buses = BusesProperties()
+                     .withInput("Input", juce::AudioChannelSet::stereo(), true)
+                     .withOutput("Output", juce::AudioChannelSet::stereo(), true);
+    if (interfaces == BesselProcessor::Interfaces::plugin)
+        return buses.withInput("Aux", juce::AudioChannelSet::stereo(), false);
+    return buses.withInput("Aux", juce::AudioChannelSet::stereo(), true)
+        .withInput("In 3", juce::AudioChannelSet::stereo(), true)
+        .withInput("In 4", juce::AudioChannelSet::stereo(), true)
+        .withOutput("Out 2", juce::AudioChannelSet::stereo(), true)
+        .withOutput("Out 3", juce::AudioChannelSet::stereo(), true)
+        .withOutput("Out 4", juce::AudioChannelSet::stereo(), true);
+}
+BesselProcessor::BesselProcessor(Interfaces interfaces)
+    : AudioProcessor(busesFor(interfaces)), interfaces_(interfaces), impl_(std::make_unique<Impl>()) {
     for (std::size_t i = 0; i < hostSlotCount; ++i) {
         auto *p = new HostParameter(static_cast<std::uint32_t>(i), i == 0 ? .53125f : .5f);
         impl_->parameters[i] = p;
@@ -1357,8 +1377,14 @@ BesselProcessor::~BesselProcessor() {
 const juce::String BesselProcessor::getName() const { return "BESSEL Development"; }
 juce::AudioProcessorEditor *BesselProcessor::createEditor() { return new BesselEditor(*this); }
 bool BesselProcessor::isBusesLayoutSupported(const BusesLayout &buses) const {
-    return buses.inputBuses.size() == 2 && buses.outputBuses.size() == 1 &&
-           isSupported(layoutOf(buses));
+    if (interfaces_ == Interfaces::plugin)
+        return buses.inputBuses.size() == 2 && buses.outputBuses.size() == 1 &&
+               isSupported(layoutOf(buses));
+    // Standalone: a fixed layout but for the width of the main pair.
+    if (buses.inputBuses.size() != 4 || buses.outputBuses.size() != 4) return false;
+    for (int bus = 1; bus < 4; ++bus)
+        if (buses.getNumChannels(true, bus) != 2 || buses.getNumChannels(false, bus) != 2) return false;
+    return isSupported(layoutOf(buses));
 }
 void BesselProcessor::prepareToPlay(double rate, int block) {
     impl_->tunerRate.store(0, std::memory_order_release); // No reading across a rate change.
@@ -1501,20 +1527,25 @@ void BesselProcessor::render(juce::AudioBuffer<float> &buffer, bool idle) {
     // Tuner mute: a fade over this block whenever it starts or ends. Applied
     // on every way out, before the meters read the output (destroyed first).
     // Never in an offline render, which must not come out silent.
+    // Every output bus (the Standalone's OUT2-OUT4 too) is muted alike.
     struct TunerMute {
         Impl &impl;
-        juce::AudioBuffer<float> &output;
+        BesselProcessor &processor;
+        juce::AudioBuffer<float> &buffer;
         bool active;
         ~TunerMute() {
             if (!active) return;
             const float target = impl.tunerShown.load(std::memory_order_relaxed) &&
                                          impl.tunerMutes.load(std::memory_order_relaxed) ? 0.f : 1.f;
             if (target == 1.f && impl.tunerOutputGain == 1.f) return;
-            for (int c = 0; c < output.getNumChannels(); ++c)
-                output.applyGainRamp(c, 0, output.getNumSamples(), impl.tunerOutputGain, target);
+            for (int bus = 0; bus < processor.getBusCount(false); ++bus) {
+                auto output = processor.getBusBuffer(buffer, false, bus);
+                for (int c = 0; c < output.getNumChannels(); ++c)
+                    output.applyGainRamp(c, 0, output.getNumSamples(), impl.tunerOutputGain, target);
+            }
             impl.tunerOutputGain = target;
         }
-    } tunerMute{x, meterOutput, !idle && !isNonRealtime()};
+    } tunerMute{x, *this, buffer, !idle && !isNonRealtime()};
     if (!idle) x.captureTuner(meterInput);
     if (!x.engine) {
         buffer.clear();
@@ -1529,17 +1560,35 @@ void BesselProcessor::render(juce::AudioBuffer<float> &buffer, bool idle) {
          out = getBusBuffer(buffer, false, 0);
     std::array<const float *, 2> ins{}, auxiliaries{};
     std::array<float *, 2> outs{};
+    std::array<const float *, 4> extraIns{};
+    std::array<float *, 6> extraOuts{};
     for (std::uint32_t c = 0; c < x.layout.mainInputs; ++c)
         ins[c] = main.getReadPointer(static_cast<int>(c));
     for (std::uint32_t c = 0; c < x.layout.auxInputs; ++c)
         auxiliaries[c] = aux.getReadPointer(static_cast<int>(c));
     for (std::uint32_t c = 0; c < x.layout.mainOutputs; ++c)
         outs[c] = out.getWritePointer(static_cast<int>(c));
+    // The Standalone's extra pairs: IN3-IN4 are input buses 2-3, OUT2-OUT4
+    // output buses 1-3.
+    for (std::uint32_t p = 0; p < x.layout.extraInputPairs; ++p) {
+        auto bus = getBusBuffer(buffer, true, static_cast<int>(2 + p));
+        for (int c = 0; c < 2; ++c) extraIns[2 * p + c] = bus.getReadPointer(c);
+    }
+    for (std::uint32_t p = 0; p < x.layout.extraOutputPairs; ++p) {
+        auto bus = getBusBuffer(buffer, false, static_cast<int>(1 + p));
+        for (int c = 0; c < 2; ++c) extraOuts[2 * p + c] = bus.getWritePointer(c);
+    }
+    // A mono main output with extra pairs: core channel 1 takes the main
+    // output's own channel. No endpoint writes it (checkInterfaces refuses a
+    // main endpoint wider than the bus), and the engine clears its outputs
+    // before writing any, so channel 0 keeps what its endpoint writes.
+    float *spare = x.layout.mainOutputs == 1 ? outs[0] : nullptr;
     const auto buses = mapBuses(
         x.layout, {ins.data(), x.layout.mainInputs}, {auxiliaries.data(), x.layout.auxInputs},
-        {outs.data(), x.layout.mainOutputs}, static_cast<std::uint32_t>(frames));
+        {extraIns.data(), 2 * x.layout.extraInputPairs}, {outs.data(), x.layout.mainOutputs},
+        {extraOuts.data(), 2 * x.layout.extraOutputPairs}, spare, static_cast<std::uint32_t>(frames));
     if (!buses.valid) {
-        out.clear();
+        for (int bus = 0; bus < getBusCount(false); ++bus) getBusBuffer(buffer, false, bus).clear();
         return;
     }
     HostClockInput time;
@@ -1604,7 +1653,7 @@ void BesselProcessor::render(juce::AudioBuffer<float> &buffer, bool idle) {
                     x.parameters[i]->restore(*value, before[i]);
         }
     if (gate || after) {
-        out.clear();
+        for (int bus = 0; bus < getBusCount(false); ++bus) getBusBuffer(buffer, false, bus).clear();
         if (after && after != preparing && x.engine->audioApplied().requestId == after) {
             if (x.settlingRequest != after) {
                 x.settlingRequest = after;
@@ -1854,9 +1903,10 @@ EditorState BesselProcessor::readEditorState() const {
         state.inputs = std::move(serial.inputs);
         state.outputs = std::move(serial.outputs);
     }
+    const auto carried = layoutOf(getBusesLayout());
     for (std::int32_t pair = 0; pair < interfacePairs; ++pair) {
-        state.inputs[pair].available = interfaceAvailable(true, pair);
-        state.outputs[pair].available = interfaceAvailable(false, pair);
+        state.inputs[pair].available = interfaceAvailable(true, pair, carried);
+        state.outputs[pair].available = interfaceAvailable(false, pair, carried);
     }
     state.requestedAmpPath = state.assetLoading || state.pending ? x.requestedAmpPath : state.ampPath;
     state.requestedCabPath = state.assetLoading || state.pending ? x.requestedCabPath : state.cabPath;
@@ -2177,7 +2227,7 @@ bool BesselProcessor::requestEditorGraphEdit(EditorGraphEdit edit, NativeEditTok
                         addInterfaceLevel(cabled, input, pair, buses);
                     continue;
                 }
-                if (!interfaceAvailable(input, pair)) {
+                if (!interfaceAvailable(input, pair, buses)) {
                     x.error = std::string(input ? "IN" : "OUT") + std::to_string(pair + 1) +
                               " carries no audio in this plug-in";
                     return false;
@@ -2320,6 +2370,7 @@ struct BesselProcessor::ParameterLookup {
         };
         for (const auto &shown : view.nodes) take(shown.instanceId, shown.parameters);
         for (const auto &junction : view.junctions) take(junction.instanceId, junction.parameters);
+        for (const auto &marker : view.inputs) take(marker.endpointId, marker.parameters);
         target.occupied.assign(hostSlotCount, false);
         for (const auto &slot : controls.hostSlots)
             if (slot.occupied && slot.slot < hostSlotCount) target.occupied[slot.slot] = true;

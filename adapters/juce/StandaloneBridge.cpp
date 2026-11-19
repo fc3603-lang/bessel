@@ -4,30 +4,57 @@
 #include <cmath>
 
 namespace bessel::desktop {
+namespace {
+void raise(std::atomic<float> &peak, float value) noexcept {
+    auto seen = peak.load(std::memory_order_relaxed);
+    while (value > seen && !peak.compare_exchange_weak(seen, value, std::memory_order_relaxed)) {
+    }
+}
+} // namespace
 StandaloneBridge::StandaloneBridge(BesselProcessor &p) noexcept : processor_(p) {}
+void StandaloneBridge::configure(ChannelRouting routing) { configured_ = std::move(routing); }
 bool StandaloneBridge::prepare(double rate, int frames, int inputs, int outputs) {
+    DeviceSettings settings;
+    settings.inputChannels = static_cast<std::uint32_t>(std::max(inputs, 0));
+    settings.outputChannels = static_cast<std::uint32_t>(std::max(outputs, 0));
+    const std::vector<bool> in(settings.inputChannels, true), out(settings.outputChannels, true);
+    return prepare(rate, frames, routeChannels(settings, in, out));
+}
+bool StandaloneBridge::prepare(double rate, int frames, const ChannelRouting &routing) {
     stop();
     error_.clear();
+    if (!processor_.isStandalone()) {
+        error_ = "The Standalone needs the Standalone processor";
+        return false;
+    }
     if (!std::isfinite(rate) || rate < 8000 || rate > 384000 || frames < 1 || frames > 1048576 ||
-        inputs < 1 || outputs < 1 ||
-        !isSupported(
-            {static_cast<std::uint32_t>(inputs), static_cast<std::uint32_t>(outputs), 0})) {
-        error_ = "Unsupported audio device configuration";
+        !routing.error.empty() ||
+        !isSupported({routing.mainInputs, routing.mainOutputs, 2, 2, 3})) {
+        error_ = routing.error.empty() ? "Unsupported audio device configuration" : routing.error;
         return false;
     }
     try {
         auto layout = processor_.getBusesLayout();
-        layout.inputBuses.set(0, juce::AudioChannelSet::canonicalChannelSet(inputs));
-        layout.inputBuses.set(1, juce::AudioChannelSet::disabled());
-        layout.outputBuses.set(0, juce::AudioChannelSet::canonicalChannelSet(outputs));
+        layout.inputBuses.set(0, juce::AudioChannelSet::canonicalChannelSet(static_cast<int>(routing.mainInputs)));
+        layout.outputBuses.set(0, juce::AudioChannelSet::canonicalChannelSet(static_cast<int>(routing.mainOutputs)));
         if (!processor_.setBusesLayout(layout)) {
             error_ = "Processor rejected device channels";
             return false;
         }
-        scratch_.setSize(std::max(inputs, outputs), frames);
+        for (std::size_t pair = 0; pair < devicePairs; ++pair)
+            for (int c = 0; c < 2; ++c) {
+                const int bus = static_cast<int>(pair);
+                inputChannels_[pair][c] = c < processor_.getChannelCountOfBus(true, bus)
+                    ? processor_.getChannelIndexInProcessBlockBuffer(true, bus, c) : -1;
+                outputChannels_[pair][c] = c < processor_.getChannelCountOfBus(false, bus)
+                    ? processor_.getChannelIndexInProcessBlockBuffer(false, bus, c) : -1;
+            }
+        scratch_.setSize(std::max(processor_.getTotalNumInputChannels(), processor_.getTotalNumOutputChannels()),
+                         frames);
         frames_ = frames;
-        inputs_ = inputs;
-        outputs_ = outputs;
+        routing_ = routing;
+        for (auto *peaks : {&inputPeaks_, &outputPeaks_})
+            for (auto &peak : *peaks) peak.store(0, std::memory_order_relaxed);
         processor_.prepareToPlay(rate, frames);
         error_ = processor_.lastError();
         if (!error_.empty())
@@ -49,12 +76,23 @@ void StandaloneBridge::stop() noexcept {
 }
 bool StandaloneBridge::ready() const noexcept { return ready_.load(std::memory_order_acquire); }
 const std::string &StandaloneBridge::error() const noexcept { return error_; }
+std::array<float, devicePairs> StandaloneBridge::takeInputPeaks() noexcept {
+    std::array<float, devicePairs> peaks{};
+    for (std::size_t p = 0; p < devicePairs; ++p) peaks[p] = inputPeaks_[p].exchange(0, std::memory_order_relaxed);
+    return peaks;
+}
+std::array<float, devicePairs> StandaloneBridge::takeOutputPeaks() noexcept {
+    std::array<float, devicePairs> peaks{};
+    for (std::size_t p = 0; p < devicePairs; ++p) peaks[p] = outputPeaks_[p].exchange(0, std::memory_order_relaxed);
+    return peaks;
+}
 void StandaloneBridge::audioDeviceIOCallbackWithContext(
     const float *const *in, int inputCount, float *const *out, int channels, int frames,
     const juce::AudioIODeviceCallbackContext &) {
     if (frames <= 0)
         return;
-    bool valid = ready() && inputCount >= 0 && inputCount <= inputs_ && channels == outputs_ && out;
+    bool valid = ready() && inputCount >= 0 && static_cast<std::uint32_t>(inputCount) <= routing_.activeInputs &&
+                 static_cast<std::uint32_t>(channels) == routing_.activeOutputs && out;
     if (valid)
         for (int c = 0; c < channels; ++c)
             if (!out[c])
@@ -67,29 +105,45 @@ void StandaloneBridge::audioDeviceIOCallbackWithContext(
     }
     for (int offset = 0; offset < frames;) {
         const int count = std::min(frames_, frames - offset);
-        // Read every input before writing any device output; this also preserves
-        // exact in-place channel permutations. Partial overlaps are unsupported.
-        for (int c = 0; c < scratch_.getNumChannels(); ++c) {
-            auto *target = scratch_.getWritePointer(c);
-            if (c < inputCount && in && in[c])
-                std::copy_n(in[c] + offset, count, target);
-            else
-                std::fill_n(target, count, 0.0f);
-        }
-        float *pointers[] = {scratch_.getWritePointer(0),
-                             scratch_.getNumChannels() > 1 ? scratch_.getWritePointer(1) : nullptr};
-        juce::AudioBuffer<float> view(pointers, scratch_.getNumChannels(), count);
+        // Read every routed input before writing any device output: input
+        // and output pointers may be the same memory (in-place devices).
+        scratch_.clear(0, count);
+        for (std::size_t pair = 0; pair < devicePairs; ++pair)
+            for (int c = 0; c < 2; ++c) {
+                const auto source = routing_.inputs[pair][c];
+                const auto target = inputChannels_[pair][c];
+                if (source < 0 || target < 0 || source >= inputCount || !in || !in[source]) continue;
+                auto *dest = scratch_.getWritePointer(target);
+                std::copy_n(in[source] + offset, count, dest);
+                float peak = 0;
+                for (int f = 0; f < count; ++f) peak = std::max(peak, std::abs(dest[f]));
+                raise(inputPeaks_[pair], peak);
+            }
+        juce::AudioBuffer<float> view(scratch_.getArrayOfWritePointers(), scratch_.getNumChannels(), count);
         processor_.processBlock(view, midi_);
-        for (int c = 0; c < outputs_; ++c)
-            std::copy_n(view.getReadPointer(c), count, out[c] + offset);
+        for (int c = 0; c < channels; ++c)
+            std::fill_n(out[c] + offset, count, 0.0f);
+        // Outputs sharing a device channel are summed.
+        for (std::size_t pair = 0; pair < devicePairs; ++pair)
+            for (int c = 0; c < 2; ++c) {
+                const auto target = routing_.outputs[pair][c];
+                const auto source = outputChannels_[pair][c];
+                if (target < 0 || source < 0 || target >= channels) continue;
+                const auto *from = view.getReadPointer(source);
+                auto *dest = out[target] + offset;
+                float peak = 0;
+                for (int f = 0; f < count; ++f) {
+                    dest[f] += from[f];
+                    peak = std::max(peak, std::abs(from[f]));
+                }
+                raise(outputPeaks_[pair], peak);
+            }
         offset += count;
     }
 }
 void StandaloneBridge::audioDeviceAboutToStart(juce::AudioIODevice *device) {
     if (device)
-        prepare(device->getCurrentSampleRate(), device->getCurrentBufferSizeSamples(),
-                device->getActiveInputChannels().countNumberOfSetBits(),
-                device->getActiveOutputChannels().countNumberOfSetBits());
+        prepare(device->getCurrentSampleRate(), device->getCurrentBufferSizeSamples(), configured_);
     else {
         stop();
         error_ = "No audio device";

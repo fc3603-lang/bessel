@@ -146,9 +146,14 @@ struct RuntimePlan::Impl {
             for (auto &output : node.outputs)
                 output.clear(frames);
             if (descriptor.interfaceInput) {
-                for (std::uint32_t c = 0; c < node.spec.channels; ++c)
-                    std::copy_n(inputScratch->read[node.spec.interfaceChannel + c], frames,
-                                node.outputs[0].write[c]);
+                // An input endpoint reads its interface pair (its channel and
+                // the next, where the scratch has it), whatever its width:
+                // its processor picks the channels it passes on.
+                const std::size_t first = node.spec.interfaceChannel;
+                const auto count = std::min<std::size_t>(
+                    2, inputScratch->read.size() > first ? inputScratch->read.size() - first : 0);
+                const ConstAudioPort pair{{inputScratch->read.data() + first, count}};
+                node.definition.processor->process({&pair, 1}, node.outputViews, frames);
             } else {
                 node.definition.processor->process(node.inputViews, node.outputViews, frames);
             }

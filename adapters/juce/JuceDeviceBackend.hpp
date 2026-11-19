@@ -17,10 +17,16 @@ class JuceDeviceBackend final : public DeviceBackend {
     bool isOpen() const noexcept;
     bool isStreaming() const noexcept;
     juce::String description() const;
+    // Peaks per logical pair and the open device's channel names (empty
+    // while no device is open: nothing is enumerated before Enable audio).
+    StandaloneBridge &bridge() noexcept;
+    const std::vector<std::string> &conflicts() const noexcept;
+    juce::StringArray channelNames(bool input) const;
 
   private:
     StandaloneBridge bridge_;
     std::unique_ptr<juce::AudioIODeviceType> type_;
     std::unique_ptr<juce::AudioIODevice> device_;
+    std::vector<std::string> conflicts_;
 };
 } // namespace bessel::desktop

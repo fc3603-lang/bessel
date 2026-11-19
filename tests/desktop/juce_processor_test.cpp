@@ -568,26 +568,30 @@ BESSEL_TEST(juce_processor_adopted_slot_cache_matches_core_and_new_host_wins, "j
 }
 BESSEL_TEST(juce_processor_default_layout_change_preserves_gain_and_explicit_rig_rejects,
             "juce_processor") {
-    BesselProcessor p;
+    // The Standalone processor: every pair is a bus; the main pair is what
+    // changes width, and the unused extra outputs stay silent.
+    BesselProcessor p(BesselProcessor::Interfaces::standalone);
     StandaloneBridge bridge(p);
+    const auto run = [&](float expected, bool check) {
+        juce::AudioBuffer<float> b(std::max(p.getTotalNumInputChannels(), p.getTotalNumOutputChannels()), 128);
+        tick(p, b);
+        if (!check) return;
+        for (int bus = 0; bus < p.getBusCount(false); ++bus)
+            output(p.getBusBuffer(b, false, bus), bus == 0 ? expected : 0.f);
+    };
     CHECK(bridge.prepare(48000, 16, 2, 2));
     p.getParameters()[0]->setValue(.515625f);
-    juce::AudioBuffer<float> b(2, 128);
-    tick(p, b);
-    tick(p, b);
+    run(0, false);
+    run(0, false);
     bridge.stop();
     CHECK(bridge.prepare(48000, 16, 1, 1));
-    juce::AudioBuffer<float> mono(1, 128);
-    tick(p, mono);
-    output(mono, .125f);
+    run(.125f, true);
     bridge.stop();
     CHECK(bridge.prepare(96000, 31, 1, 2));
-    tick(p, b);
-    output(b, .125f);
+    run(.125f, true);
     bridge.stop();
     CHECK(bridge.prepare(48000, 16, 2, 2));
-    tick(p, b);
-    output(b, .125f);
+    run(.125f, true);
     bridge.stop();
     BesselProcessor custom;
     restore(custom, HostState{desktopRig()});

@@ -2881,3 +2881,48 @@ BESSEL_TEST(editor_chorus_voices_is_a_stepped_knob, "editor_effects") {
     CHECK(shownValue(p, "chorus", "voices") == 3);
     p.releaseResources();
 }
+
+// 01 Input: the IN marker shows its level and, beside it, the input
+// endpoint's Channel and Threshold, sent to the endpoint like any module
+// parameter. Reference: Left takes the left channel to both sides.
+BESSEL_TEST(editor_input_marker_sets_channel_mode_and_threshold, "editor_effects") {
+    juce::ScopedJuceInitialiser_GUI gui;
+    BesselProcessor p;
+    p.prepareToPlay(48000, 128); CHECK(p.lastError().empty());
+    BesselEditor editor(p);
+    const auto find = [&](const juce::String &id) -> juce::Component * {
+        for (auto *child : editor.getChildren()) if (child->getComponentID() == id) return child;
+        return nullptr;
+    };
+    const auto step = [&] { waitEffects(p); settle(p); settle(p); editor.refreshFromProcessor(); };
+    const auto play = [&] {
+        juce::AudioBuffer<float> audio(2, 128); juce::MidiBuffer midi;
+        for (int block = 0; block < 3; ++block) {
+            std::fill_n(audio.getWritePointer(0), 128, .5f);
+            std::fill_n(audio.getWritePointer(1), 128, -.25f);
+            p.processBlock(audio, midi);
+        }
+        return std::pair{audio.getSample(0, 127), audio.getSample(1, 127)};
+    };
+    step();
+    auto *in = dynamic_cast<juce::Button *>(find("moduleGain"));
+    CHECK(in && in->getToggleState());
+    auto *channel = dynamic_cast<juce::Slider *>(find("param:channel"));
+    auto *threshold = dynamic_cast<juce::Slider *>(find("param:threshold"));
+    CHECK(channel && threshold && channel->isVisible() && threshold->isVisible());
+    CHECK(find("gain")->isVisible()); // The level stays beside them.
+    CHECK(!channel->getBounds().intersects(find("gain")->getBounds()));
+    CHECK(channel->getValue() == 3 && channel->getTextFromValue(3) == "Stereo");
+    CHECK(channel->getTextFromValue(0) == "Left");
+    CHECK(threshold->getMinimum() == -90 && threshold->getMaximum() == -20 && threshold->getValue() == -90);
+    auto [left, right] = play();
+    CHECK_NEAR(left, .5f, 1e-6); CHECK_NEAR(right, -.25f, 1e-6);
+    channel->setValue(0, juce::sendNotificationSync); step();
+    std::tie(left, right) = play();
+    CHECK_NEAR(left, .5f, 1e-6); CHECK_NEAR(right, .5f, 1e-6);
+    const auto marker = p.readEditorState().inputs[0];
+    CHECK(marker.endpointId == "in" && marker.parameters.size() == 2);
+    CHECK(marker.parameters[0].id == "channel" && marker.parameters[0].value == 0);
+    // The output marker has no such controls.
+    p.releaseResources();
+}

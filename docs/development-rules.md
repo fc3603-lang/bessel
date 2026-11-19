@@ -74,6 +74,11 @@ M7正式面板已有模型／IR选择与移除，见 `docs/validation/2026-11-10
   - 宿主不提供的接口是显示问题，不能导致加载失败：输入读静音，输出不写。
   - 插件里只有 IN1、IN2（侧链）、OUT1 可用（`interfaceAvailable`）。
   - 从网格前直连网格后的线沿它的 IN 所在的行走。
+- **2026-11-19 起多路 I/O 第 2 步**（结果见 `docs/validation/2026-11-19-multi-io-step2-results.md`）：
+  - 输入端点（`utility.input`）有两个参数：声道（左／右／左右平均／立体声）和门限（dBFS，最低 −90 即关闭），定义在 `effectParameters("utility.input")`。引擎把端点所在的接口对（它的通道和下一个）交给端点自己的处理器；默认值逐样本不变，所以不升预设 schema。
+  - 插件的总线不变（`BesselProcessor()`）。Standalone 用 `BesselProcessor(Interfaces::standalone)`：额外的 IN3、IN4、OUT2–OUT4 总线固定为立体声并始终启用，只有主对的宽度可变。哪些接口可用一律用 `interfaceAvailable(input, pair, layout)`。
+  - 接口对到声卡通道的对应是本机设备设置（`DeviceSettings::inputStarts`／`outputStarts`），不进预设、DawState 或宿主状态。换算只用 `requiredChannels`／`routeChannels`（纯函数，假后端可测）；JUCE 后端只打开需要的通道，并按实际打开的通道建表。
+  - 声卡输出被多个 OUT 共用时求和，并在 Global Setup 列出。只在音频关闭时改对应（Disable → Apply → Enable）。
 - **网格 12 列 × 4 行**：格子编号一律用 `gridSlot`／`gridRow`／`gridColumn` 换算，不要写 `% 8`、`/ 8` 或其他列数。前 8 列沿用已保存的“行 × 8 + 列”，第 9～12 列编号 32～47，这样旧工程不需要迁移。
 
 ## 撤销／重做
