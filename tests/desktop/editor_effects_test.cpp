@@ -315,6 +315,17 @@ BESSEL_TEST(editor_effects_add_module_knobs_bypass_and_remove_controls, "editor_
     dynamic_cast<juce::Button *>(find("pageNext"))->onClick();
     CHECK(find("param:b2_freq") && !find("param:b1_freq"));
     CHECK(dynamic_cast<juce::Label *>(find("pageLabel"))->getText() == "Band 2");
+    // A log knob (frequency): its middle is 632 Hz. The same knob slot showing a linear
+    // parameter afterwards has its middle at the middle of the range again.
+    auto *freqKnob = dynamic_cast<juce::Slider *>(find("param:b2_freq"));
+    CHECK_NEAR(freqKnob->proportionOfLengthToValue(.5), std::sqrt(20.0 * 20000.0), .5);
+    delayButton->onClick();
+    for (auto *child : editor.getChildren())
+        if (auto *knob = dynamic_cast<juce::Slider *>(child); knob && knob->isVisible() &&
+            knob->getComponentID().startsWith("param:") && knob->getComponentID() != "param:high_cut")
+            CHECK_NEAR(knob->proportionOfLengthToValue(.5), (knob->getMinimum() + knob->getMaximum()) / 2, 1e-6);
+    dynamic_cast<juce::Button *>(find("module:peq"))->onClick();
+    dynamic_cast<juce::Button *>(find("pageNext"))->onClick();
     CHECK(dynamic_cast<juce::Slider *>(find("param:b2_gain"))->getValue() == 0);
     CHECK_NEAR(shownValue(p, "delay", "mix"), 80, 1e-6);
     CHECK(shownValue(p, "peq", "b2_gain") == 0 && shownValue(p, "peq", "b2_freq") == 250);

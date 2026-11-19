@@ -211,9 +211,14 @@ class ParametricEq final : public Effect {
         auto &band = bands_[static_cast<std::size_t>(id[1] - '1')];
         const auto name = id.substr(3);
         const auto whole = [&](float top) { return inside(value, 0, top) && std::trunc(value) == value; };
-        if (name == "on") { if (!whole(1)) return false; band.on = value != 0; }
-        else if (name == "type") { if (!whole(4)) return false; band.type = static_cast<int>(value); }
-        else if (name == "slope") { if (!whole(1)) return false; band.slope = static_cast<int>(value); }
+        // A switched band starts from silence, not from history left over from before.
+        const auto restart = [&](auto &field, int now) {
+            if (field != now) { band.first.clear(); band.second.clear(); }
+            field = now;
+        };
+        if (name == "on") { if (!whole(1)) return false; const bool on = value != 0; if (on != band.on) { band.first.clear(); band.second.clear(); } band.on = on; }
+        else if (name == "type") { if (!whole(4)) return false; restart(band.type, static_cast<int>(value)); }
+        else if (name == "slope") { if (!whole(1)) return false; restart(band.slope, static_cast<int>(value)); }
         else if (name == "freq") { if (!inside(value, 20, 20000)) return false; band.freq.set(value, frames); }
         else if (name == "q") { if (!inside(value, .2f, 16)) return false; band.q.set(value, frames); }
         else if (name == "gain") { if (!inside(value, -18, 18)) return false; band.gain.set(value, frames); }
@@ -380,16 +385,15 @@ class Wah final : public Effect {
                 design();
             }
             // Auto-engage, decided once per chunk.
-            bool on = true;
-            if (mode_ == 1) {
-                if (position_.target > threshold_) idle_ = 0;
-                else idle_ = std::min(idle_ + count, waitFrames);
-                on = idle_ < waitFrames;
-            } else if (mode_ == 2) {
-                if (moved_) { idle_ = 0; moved_ = false; }
-                else idle_ = std::min(idle_ + count, waitFrames);
-                on = idle_ < waitFrames;
+            // Off is a state of its own: a longer wait set while off does not switch it back on.
+            if (mode_ == 0) off_ = false;
+            else {
+                const bool active = mode_ == 1 ? position_.target > threshold_ : moved_;
+                moved_ = false;
+                if (active) { idle_ = 0; off_ = false; }
+                else if (!off_ && (idle_ += count) >= waitFrames) off_ = true;
             }
+            const bool on = !off_;
             if (static_cast<float>(on) != engaged_.target) engaged_.set(on ? 1.f : 0.f, std::max(fade, 1u));
             for (std::uint32_t f = done; f < done + count; ++f) {
                 const float amount = engaged_.next();
@@ -412,7 +416,7 @@ class Wah final : public Effect {
         else if (id == "auto") {
             if (!inside(value, 0, 2) || std::trunc(value) != value) return false;
             const int mode = static_cast<int>(value);
-            if (mode != mode_) { idle_ = mode == 2 ? static_cast<std::uint32_t>(-1) / 2 : 0; moved_ = false; }
+            if (mode != mode_) { idle_ = 0; off_ = mode == 2; moved_ = false; } // Motion starts off.
             mode_ = mode;
             return true;
         } else if (id == "threshold") { if (!inside(value, 1, 20)) return false; threshold_ = value; return true; }
@@ -425,7 +429,8 @@ class Wah final : public Effect {
         position_.snap(position_.target); heel_.snap(heel_.target); toe_.snap(toe_.target); q_.snap(q_.target);
         filter_.clear();
         // Motion mode starts off (nothing has moved yet); the others on.
-        idle_ = mode_ == 2 ? static_cast<std::uint32_t>(-1) / 2 : 0;
+        idle_ = 0;
+        off_ = mode_ == 2;
         moved_ = false;
         engaged_.snap(mode_ == 2 ? 0.f : 1.f);
         design();
@@ -436,7 +441,7 @@ class Wah final : public Effect {
     int mode_{0};
     float threshold_{5}, waitMs_{300};
     std::uint32_t idle_{};
-    bool moved_{};
+    bool moved_{}, off_{};
 };
 
 // filter.formant (13): three parallel resonances (band-passes, 0 dB peaks, Q =

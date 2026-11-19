@@ -20,6 +20,9 @@ enum class TakeoverState { inactive, waiting, acquired, offline, hostSuspended }
 struct BindingTarget {
     ParameterAddress address;
     float minimum{}, maximum{1}, curveExponent{1};
+    // Drive a logarithmic parameter linearly between the ends (schema 5): a
+    // binding made while its parameter was linear keeps its sweep.
+    bool linear{};
     friend bool operator==(const BindingTarget &, const BindingTarget &) = default;
 };
 struct MacroDefinition {

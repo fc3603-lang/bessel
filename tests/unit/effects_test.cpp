@@ -398,6 +398,13 @@ BESSEL_TEST(effects_wah_auto_engage, "effects") {
     CHECK(level({set("position", 0)}) < -12);                 // Moved: on.
     for (int i = 0; i < 3; ++i) level({});
     CHECK_NEAR(level({}), 0, .1); // 400 ms still: off again.
+    // A longer wait set while it is off keeps it off (no blip back on).
+    CHECK_NEAR(level({set("wait", 2000)}), 0, .1);
+    CHECK_NEAR(level({}), 0, .1);
+    // Heel likewise: off at the heel, then a longer wait, still off.
+    CHECK(level({set("auto", 1), set("wait", 50), set("position", 0)}) > -1); // 100 ms > 50 ms wait.
+    CHECK_NEAR(level({set("wait", 2000)}), 0, .1);
+    CHECK_NEAR(level({}), 0, .1);
 }
 
 // filter.formant (13): with the mix at 0 the input passes as it is; at vowel A

@@ -732,8 +732,7 @@ void BesselEditor::MapPanel::sync() {
     bool same = entries.size() == rows_.size();
     for (std::size_t i = 0; same && i < entries.size(); ++i)
         same = rows_[i].instance == entries[i].instance && rows_[i].parameter == entries[i].parameter &&
-               rows_[i].text->getText() == entries[i].text &&
-               rows_[i].takeover->getSelectedId() == static_cast<int>(entries[i].takeover) + 1;
+               rows_[i].text->getText() == entries[i].text;
     if (!same) {
         rows_.clear();
         for (auto &entry : entries) {
@@ -772,9 +771,14 @@ void BesselEditor::MapPanel::sync() {
         }
         resized();
     }
-    for (auto &row : rows_) {
+    for (std::size_t i = 0; i < rows_.size(); ++i) {
+        auto &row = rows_[i];
         row.remove->setEnabled(state.editToken.has_value() && !state.editorBusy);
         row.takeover->setEnabled(row.remove->isEnabled());
+        // Kept in place (never rebuilt from inside its own change); shows the applied choice
+        // once the edit is in.
+        if (row.remove->isEnabled())
+            row.takeover->setSelectedId(static_cast<int>(entries[i].takeover) + 1, juce::dontSendNotification);
     }
     note_.setText(!owner_.processor_.acceptsMidi()
         ? "This plug-in receives no MIDI. MIDI control works in the VST3, the Standalone and the "
@@ -1072,8 +1076,11 @@ void BesselEditor::configureKnobs(const EditorNode *selected, bool show, int shi
             };
             knob.setRange(parameter.minimum, parameter.maximum, parameter.discrete ? 1 : 0);
             // A log parameter: the knob's middle is the geometric mean of its ends.
+            // (setRange keeps the earlier skew, so a linear one is set back to 1.)
             if (parameter.logarithmic && parameter.minimum > 0)
                 knob.setSkewFactorFromMidPoint(std::sqrt(static_cast<double>(parameter.minimum) * parameter.maximum));
+            else
+                knob.setSkewFactor(1);
             knob.setDoubleClickReturnValue(true, parameter.defaultValue);
             knob.setValue(parameter.value, juce::dontSendNotification);
             knob.updateText();

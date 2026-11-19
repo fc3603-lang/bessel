@@ -346,6 +346,10 @@ struct Change {
             return false;
         t.minimum = *lo;
         t.maximum = *hi;
+        // Onto a log parameter from a linear one: keep the linear sweep.
+        const auto *before = find(c.before, t.address.parameterId);
+        const auto *after = find(c.after, c.newId(t.address.parameterId));
+        if (after && after->logarithmic && !(before && before->logarithmic)) t.linear = true;
         t.address.parameterId = std::string{c.newId(t.address.parameterId)};
         return true;
     }
@@ -408,7 +412,9 @@ struct Step {
                 const float n = slot.normalizedValue;
                 if (slot.occupied && slot.targetValid && slot.address.instanceId == instance && old &&
                     !find(c->after, c->newId(old->id)) && n >= 0 && n <= 1) {
-                    base[slot.address.parameterId] = old->minimum + n * (old->maximum - old->minimum);
+                    base[slot.address.parameterId] = old->logarithmic
+                        ? old->minimum * std::pow(old->maximum / old->minimum, n)
+                        : old->minimum + n * (old->maximum - old->minimum);
                     folded.push_back(slot.address.parameterId);
                 }
             }

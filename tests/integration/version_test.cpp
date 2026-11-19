@@ -177,3 +177,52 @@ BESSEL_TEST(version_schema_one_scene_bindings_restore, "version") {
         }
     }
 }
+
+// Schema 4 -> 5: a macro and a Control Map entry on the 3-band EQ's Mid frequency (linear,
+// 200..5000 Hz) move onto the Parametric EQ's band 2 frequency, which is on a log scale. They
+// keep their linear sweep: half way is still 2600 Hz, not the geometric mean (1000 Hz).
+// The 3-band EQ no longer exists, so the schema-4 document is built in memory.
+#include "../../src/persistence/parameter_migration.hpp"
+BESSEL_TEST(version_schema_four_eq_bindings_keep_their_sweep, "version") {
+    RigPreset p;
+    p.schemaVersion = 4;
+    p.graph.rigId = "r";
+    p.graph.nodes = {{"in", "utility.input"}, {"eq", "eq.three_band"}, {"out", "utility.output"}};
+    p.graph.connections = {{"in", "out", "eq", "in"}, {"eq", "out", "out", "in"}};
+    p.controls.macros = {{"m", {{{"eq", "mid_freq"}, 200, 5000, 1}}}};
+    p.controls.scenes = {{"A", {}, {{"pedal", "pedal", {}, "m", TakeoverPolicy::immediate}}}};
+    p.controls.defaultScene = "A";
+    CHECK(migratePreset(p));
+    CHECK(p.graph.nodes[1].typeId == "eq.parametric");
+    const auto &t = p.controls.macros[0].targets[0];
+    CHECK(t.address == ParameterAddress{"eq", "b2_freq"} && t.minimum == 200 && t.maximum == 5000 && t.linear);
+    auto c = compileControl(p, makeBuiltinCatalog(p));
+    for (const auto &d : c.diagnostics) std::fprintf(stderr, "%s\n", d.message.c_str());
+    CHECK(c);
+    c.control->activate(1, nullptr);
+    ControlCommand move;
+    move.generation = 1;
+    move.sequence = 1;
+    move.kind = ControlCommandKind::physical;
+    move.id = "pedal";
+    move.value = .5f;
+    CHECK(c.control->apply(move) == ControlOutcome::applied);
+    c.control->publish();
+    const auto frame = c.control->snapshot();
+    CHECK(frame);
+    for (const auto &r : frame->state.parameters)
+        if (r.address == ParameterAddress{"eq", "b2_freq"}) CHECK_NEAR(r.effectiveValue, 2600, .01);
+    // The same through the codec: the marker is saved (schema 5) and read back.
+    auto bytes = encodePreset(p);
+    CHECK(bytes);
+    auto back = decodePreset(*bytes.value);
+    CHECK(back && back.value->controls.macros[0].targets[0].linear);
+    // A Control Map entry on Mid frequency likewise.
+    RigPreset q = p;
+    q.schemaVersion = 4;
+    q.graph.nodes[1].typeId = "eq.three_band";
+    q.controls = {};
+    q.controls.bindings = {{"map", midiCcSourceId(1, 2), {{"eq", "mid_freq"}, 200, 5000, 1}, "", TakeoverPolicy::immediate}};
+    CHECK(migratePreset(q));
+    CHECK(q.controls.bindings[0].target.address.parameterId == "b2_freq" && q.controls.bindings[0].target.linear);
+}

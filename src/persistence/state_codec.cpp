@@ -157,7 +157,8 @@ class Sha {
     }
 FIELDS(ParameterAddress, x.instanceId, x.parameterId)
 FIELDS(ParameterValue, x.address, x.value)
-FIELDS(BindingTarget, x.address, x.minimum, x.maximum, x.curveExponent)
+FIELDS(BindingTarget, x.address, x.minimum, x.maximum, x.curveExponent,
+       x.linear) // Reader / Writer: linear only from schema 5.
 FIELDS(MacroDefinition, x.id, x.targets)
 FIELDS(ControlBinding, x.id, x.sourceId, x.target, x.macroId, x.takeover)
 FIELDS(SceneDefinition, x.id, x.values, x.bindings)
@@ -260,6 +261,10 @@ struct Writer {
         (*this)(v.baseValues, v.scenes, v.defaultScene, v.macros, v.hostSlots, v.stomps);
         if (schema >= 4) put(v.bindings);
     }
+    void put(const BindingTarget &v) {
+        (*this)(v.address, v.minimum, v.maximum, v.curveExponent);
+        if (schema >= 5) put(v.linear);
+    }
 };
 struct Reader {
     std::string_view bytes;
@@ -346,6 +351,10 @@ struct Reader {
     void get(ControlDocument &v) {
         (*this)(v.baseValues, v.scenes, v.defaultScene, v.macros, v.hostSlots, v.stomps);
         if (schema >= 4) get(v.bindings);
+    }
+    void get(BindingTarget &v) {
+        (*this)(v.address, v.minimum, v.maximum, v.curveExponent);
+        if (schema >= 5) get(v.linear);
     }
 };
 const std::set<std::string> builtin = {

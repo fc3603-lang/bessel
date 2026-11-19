@@ -100,6 +100,7 @@ struct State {
 struct Leaf {
     std::size_t parameter{};
     float minimum{}, maximum{}, exponent{1};
+    bool linear{}; // BindingTarget::linear.
 };
 struct Binding {
     std::string id;
@@ -125,7 +126,7 @@ struct Stomp {
 float mapped(const Leaf &l, float position, const ParameterDefinition &d) noexcept {
     const auto shaped = std::pow(position, l.exponent);
     // A log parameter moves on its log scale between the binding's two ends.
-    auto v = d.logarithmic && l.minimum > 0 && l.maximum > 0
+    auto v = d.logarithmic && !l.linear && l.minimum > 0 && l.maximum > 0
         ? static_cast<float>(l.minimum * std::pow(static_cast<double>(l.maximum) / l.minimum, shaped))
         : l.minimum + (l.maximum - l.minimum) * shaped;
     return d.discrete ? std::round(v) : v;
@@ -818,7 +819,7 @@ std::vector<Diagnostic> PreparedControl::prepareTransition(const PreparedControl
                 continue;
             if (x.sourceIds[n.source] != old.sourceIds[ob.source] || n.policy != ob.policy ||
                 n.leaf.minimum != ob.leaf.minimum || n.leaf.maximum != ob.leaf.maximum ||
-                n.leaf.exponent != ob.leaf.exponent || n.map != ob.map) {
+                n.leaf.exponent != ob.leaf.exponent || n.leaf.linear != ob.leaf.linear || n.map != ob.map) {
                 // A Control Map edit may change its bindings (they start afresh).
                 if (x.mode == RigLoadMode::sameRigEdit && !n.map && !ob.map)
                     fail("same-Rig binding semantics changed: " + n.id);
@@ -1166,7 +1167,7 @@ ControlCompileResult compileControl(const RigPreset &input,
             (p != none && (!inRange(catalog[p].definition, target.minimum) ||
                            !inRange(catalog[p].definition, target.maximum))))
             fail("invalid binding range, curve or address");
-        return {p, target.minimum, target.maximum, target.curveExponent};
+        return {p, target.minimum, target.maximum, target.curveExponent, target.linear};
     };
     std::size_t macroLeaves = 0, expanded = 0, stompLeaves = 0, macroRoutes = 0;
     for (const auto &macro : doc.macros) {
