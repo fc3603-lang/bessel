@@ -111,9 +111,7 @@ checker 子代理复核第二轮修正，确认共振器改成输入缩放后，
 
 - 提交 `2f5c0ff`（第一轮审查修正）上的矩阵：desktop-amp-tsan 48 个中 47 个通过，失败的是已知的偶发防闪烁测试 `editor_busy_moments_do_not_flicker_controls_off`，其余 7 个配置全部通过。
 - 提交 `24b06d8`（第二轮审查修正）上的矩阵：8 个配置全部通过。core debug／asan／tsan 各 31 个；desktop-macos-debug 44 个；desktop-amp debug／asan／tsan 各 48 个，用本机素材；desktop-amp-release 45 个。
-- 第三轮修正之后：见下一行。
-
-（填入第三轮修正后的结果。）
+- 提交 `521318b`（第三轮审查修正）上的矩阵：8 个配置全部通过，数目同上。日志在 `build/matrix-<配置>.log`。
 
 ## 未做与待本人验证
 
