@@ -86,7 +86,13 @@ checker 子代理找到以下问题，都已修正：
 
 ## 矩阵
 
-（填入本轮结果。）
+第 6 步自己那一轮矩阵运行期间，我改了第 7 步的源码，那一轮编进了第 7 步的代码，不能作为证据。证据是之后在提交 `2f5c0ff`（第 6、7 步及第 7 步的第一轮审查修正）上重跑的干净矩阵，日志在 `build/matrix-<配置>.log`：
+
+- core debug／asan／tsan 各 31 个，全部通过；
+- desktop-macos-debug 44 个，全部通过；
+- desktop-amp debug／asan 各 48 个，全部通过，用本机素材；
+- desktop-amp-release 45 个，全部通过；
+- desktop-amp-tsan 48 个中 47 个通过。失败的是已知的偶发防闪烁测试 `editor_busy_moments_do_not_flicker_controls_off`（`flickers == 0`），TSan 没有报告数据竞争。这个问题在路线图里另行诊断。
 
 ## 未做与待本人验证
 

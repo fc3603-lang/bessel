@@ -32,8 +32,8 @@
 | 3 已实现，待定 | **MIDI 输入**（Control Map、学习、VST3 与 Standalone 的 MIDI、PC 换预设都已实现；aumf 与宿主参数二选一尚待 Logic 实测，VST3 的 PC 很可能收不到，见 `docs/validation/2026-11-19-midi-control-map-results.md`）：先试做并存的 `aumf` 组件，或改走宿主参数（见取舍 4），定了再做；VST3 事件输入；Control Map（端口、通道、CC 学习、曲线、接管）；PC 换预设 | Logic／Cubase |
 | 4 ✅ | **滤波与均衡**：Filter（11）、GEQ（15）、PEQ（24，并把三段 EQ 迁移过去）、Wah（41）、Formant（13） | 听音 |
 | 5 ✅ | **动态**：多段压缩（20）、动态失真（09）、Enhancer（10）、音量与声像（40）。分频（06）移到第 9 步，因为它有两个输出口，需要第 9 步按端口画线 | 听音 |
-| 6 | **延迟家族**：Delay 补齐（07）、Multitap（22）、十抽头（36）、密集多抽头（18）、矩阵延迟（27） | 听音 |
-| 7 | **调制与空间**：Reverb 四种类型（30）、Rotary（32）、Ring Mod（31）、Resonator（29） | 听音 |
+| 6 ✅ | **延迟家族**：Delay 补齐（07）、Multitap（22）、十抽头（36）、密集多抽头（18）、矩阵延迟（27） | 听音 |
+| 7 ✅ | **调制与空间**：Reverb 四种类型（30）、Rotary（32）、Ring Mod（31）、Resonator（29） | 听音 |
 | 8 | **箱头与箱体**：物理建模箱头（02）、Cab 双麦／麦位／极性／延时（03）、IR 播放器（16）、NAM 面板控制（23） | 实琴听音 |
 | 9 | **路由与工具**：分频（06，从第 5 步移来）、Mixer（19）、Multiplexer（21）、Send／Return（34）、RTA（28）、Looper（17） | — |
 | 10 | **音高类**：Pitch（26）、Synth（35）、Vocoder（39）、Tone Match（37） | 听音 |

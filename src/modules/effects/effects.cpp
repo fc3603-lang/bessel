@@ -1153,7 +1153,9 @@ class Rotary final : public Effect {
         for (std::uint32_t f = 0; f < frames; ++f) {
             if (f % 16 == 0 && crossover_.moving()) { crossover_.advance(16); design(); }
             const float goal = target();
-            const float step = span / static_cast<float>((goal > hornHz_ ? accelS_ : decelS_) * rate_);
+            // Braking covers the fast speed in the deceleration time.
+            const float step = (goal == 0 ? std::max(fastHz_, .1f) : span) /
+                               static_cast<float>((goal > hornHz_ ? accelS_ : decelS_) * rate_);
             hornHz_ = approach(hornHz_, goal, step);
             drumHz_ = approach(drumHz_, goal * bassRatio_, step * bassRatio_);
             horn_ += hornHz_ / rate_; horn_ -= std::floor(horn_);
@@ -1187,8 +1189,10 @@ class Rotary final : public Effect {
         else if (id == "crossover") {
             if (!inside(value, 300, 1500)) return false;
             crossover_.set(std::log2(value), static_cast<std::uint32_t>(multibandGlideMs * 0.001 * rate_));
-        } else if (id == "width") { if (!inside(value, 0, 100)) return false; width_.set(value / 100, frames); }
-        else return false;
+        } else if (id == "width") { // Glides slowly: it moves a microphone (and its Doppler).
+            if (!inside(value, 0, 100)) return false;
+            width_.set(value / 100, std::max(frames, static_cast<std::uint32_t>(.1 * rate_)));
+        } else return false;
         return true;
     }
     void clear() noexcept override {
@@ -1238,14 +1242,14 @@ class Resonator final : public Effect {
     struct Voice {
         float hz{220}, note{24};
         Ramp level, pitch; // pitch: log2 Hz.
-        double a1{}, a2{}, a3{}, scale{};
+        double a1{}, a2{}, a3{}, scale{}; // scale: on the voice's input, never on its ringing.
         std::array<double, maxChannels> ic1{}, ic2{};
     };
     double pitchOf(const Voice &v) const noexcept { return byNote_ ? 55.0 * std::exp2(v.note / 12.0) : v.hz; }
     void design(Voice &v) noexcept {
         const double hz = std::min(std::exp2(static_cast<double>(v.pitch.current)), rate_ * 0.45);
         const double g = std::tan(std::numbers::pi * hz / rate_);
-        const double q = std::max(.5, decayS_ * std::numbers::pi * hz / std::log(1000.0));
+        const double q = std::max(.5, std::exp2(static_cast<double>(decay_.current)) * std::numbers::pi * hz / std::log(1000.0));
         const double k = 1 / q;
         v.a1 = 1 / (1 + g * (g + k));
         v.a2 = g * v.a1;
@@ -1257,9 +1261,12 @@ class Resonator final : public Effect {
     }
     void render(const float *const *in, float *const *out, std::uint32_t frames) noexcept override {
         for (std::uint32_t f = 0; f < frames; ++f) {
-            if (f % 16 == 0)
+            if (f % 16 == 0) {
+                const bool decaying = decay_.moving();
+                if (decaying) decay_.advance(16);
                 for (auto &voice : voices_)
-                    if (voice.pitch.moving()) { voice.pitch.advance(16); design(voice); }
+                    if (voice.pitch.moving() || decaying) { voice.pitch.advance(16); design(voice); }
+            }
             const float mix = mix_.next();
             std::array<float, resonatorVoices> levels{};
             for (std::size_t v = 0; v < resonatorVoices; ++v) levels[v] = voices_[v].level.next();
@@ -1267,14 +1274,14 @@ class Resonator final : public Effect {
                 double wet = 0;
                 for (std::size_t v = 0; v < resonatorVoices; ++v) {
                     auto &voice = voices_[v];
-                    const double v3 = in[c][f] - voice.ic2[c];
+                    const double v3 = in[c][f] * voice.scale - voice.ic2[c];
                     const double v1 = voice.a1 * voice.ic1[c] + voice.a2 * v3;
                     const double v2 = voice.ic2[c] + voice.a2 * voice.ic1[c] + voice.a3 * v3;
                     voice.ic1[c] = 2 * v1 - voice.ic1[c];
                     voice.ic2[c] = 2 * v2 - voice.ic2[c];
                     if (std::abs(voice.ic1[c]) < 1e-30) voice.ic1[c] = 0;
                     if (std::abs(voice.ic2[c]) < 1e-30) voice.ic2[c] = 0;
-                    wet += v1 * voice.scale * levels[v];
+                    wet += v1 * levels[v];
                 }
                 out[c][f] = in[c][f] * (1 - mix) + static_cast<float>(std::tanh(wet)) * mix;
             }
@@ -1287,7 +1294,11 @@ class Resonator final : public Effect {
             for (auto &voice : voices_) retune(voice);
             return true;
         }
-        if (id == "decay") { if (!inside(value, .05f, 8)) return false; decayS_ = value; for (auto &v : voices_) design(v); return true; }
+        if (id == "decay") {
+            if (!inside(value, .05f, 8)) return false;
+            decay_.set(std::log2(value), static_cast<std::uint32_t>(resonatorGlideMs * 0.001 * rate_));
+            return true;
+        }
         if (id == "mix") { if (!inside(value, 0, 100)) return false; mix_.set(value / 100, frames); return true; }
         if (id.size() < 4 || id[0] != 'v' || id[1] < '1' || id[1] > '0' + static_cast<int>(resonatorVoices) || id[2] != '_')
             return false;
@@ -1303,13 +1314,14 @@ class Resonator final : public Effect {
         for (auto &v : voices_) {
             v.ic1 = {}; v.ic2 = {};
             v.level.snap(v.level.target); v.pitch.snap(v.pitch.target);
-            design(v);
         }
+        decay_.snap(decay_.target);
+        for (auto &v : voices_) design(v);
         mix_.snap(mix_.target);
     }
     double rate_;
     bool byNote_{true};
-    float decayS_{1};
+    Ramp decay_{0, 0}; // log2 s; 1 s.
     std::array<Voice, resonatorVoices> voices_;
     Ramp mix_;
 };
@@ -1867,7 +1879,7 @@ constexpr std::array<float, 4> reverbTypeDiffusion{reverbAllpassGain, reverbAllp
 constexpr std::array<double, 6> reverbSpringMs{.9, 1.3, 1.7, 2.1, 2.5, 2.9};
 constexpr float reverbSpringGain = .65f;
 constexpr double reverbSpringTopHz = 4500.0;
-constexpr std::uint32_t reverbTypeFadeFrames = 2048;
+constexpr double reverbTypeFadeMs = 40.0;
 std::uint32_t msFrames(double ms, double rate) {
     return std::max<std::uint32_t>(1, static_cast<std::uint32_t>(std::lround(ms * rate / 1000.0)));
 }
@@ -1990,12 +2002,12 @@ class Reverb final : public Effect {
             if (pendingType_ >= 0 && typeGain_.current == 0 && !typeGain_.moving()) {
                 type_ = pendingType_;
                 pendingType_ = -1;
-                clearMemory();
+                clearSpace(); // The pre-delay line keeps the input, so it re-enters smoothly.
                 applyType();
-                typeGain_.set(1, reverbTypeFadeFrames);
+                typeGain_.set(1, fadeFrames());
             }
             const float mix = mix_.next() * typeGain_.next();
-            heard_ = heard_ || in[0][f] != 0;
+            for (std::size_t c = 0; c < channels_; ++c) heard_ = heard_ || in[c][f] != 0;
             std::array<float, 2> wet{left * .25f, right * .25f};
             for (std::size_t c = 0; c < channels_; ++c) {
                 if (earlyOn_) wet[c] += earlyLevel * early[c];
@@ -2015,9 +2027,11 @@ class Reverb final : public Effect {
             if (!heard_) { // Silent so far: the new space at once.
                 pendingType_ = -1;
                 if (type != type_) { type_ = type; clearMemory(); applyType(); }
-            } else if (type != (pendingType_ >= 0 ? pendingType_ : type_)) {
+            } else if (type == type_) { // Back to the space playing now: keep it.
+                if (pendingType_ >= 0) { pendingType_ = -1; typeGain_.set(1, fadeFrames()); }
+            } else if (type != pendingType_) {
                 pendingType_ = type; // A different space starts afresh, after a fade.
-                typeGain_.set(0, reverbTypeFadeFrames);
+                typeGain_.set(0, fadeFrames());
             }
             return true;
         }
@@ -2037,8 +2051,17 @@ class Reverb final : public Effect {
         else return false;
         return true;
     }
+    std::uint32_t fadeFrames() const noexcept { return static_cast<std::uint32_t>(reverbTypeFadeMs * 0.001 * rate_); }
     void clearMemory() noexcept {
         std::fill(memory_.begin(), memory_.end(), 0.f);
+        damped_ = {}; cutX_ = {}; cutY_ = {}; spring_ = {}; spring2_ = {};
+    }
+    // Everything but the pre-delay lines.
+    void clearSpace() noexcept {
+        const auto wipe = [&](const Line &line) { std::fill_n(memory_.data() + line.offset, line.length, 0.f); };
+        for (const auto &line : lines_) wipe(line);
+        for (const auto &line : allpasses_) wipe(line);
+        for (const auto &line : springs_) wipe(line);
         damped_ = {}; cutX_ = {}; cutY_ = {}; spring_ = {}; spring2_ = {};
     }
     void clear() noexcept override {

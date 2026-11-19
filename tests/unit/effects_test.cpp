@@ -1850,3 +1850,112 @@ BESSEL_TEST(effects_resonator_rings_when_struck, "effects") {
     CHECK(shortStart > -60 && longStart > -60);
     CHECK(rms(longRing, 24000, 960) > rms(shortRing, 24000, 960) * 100);
 }
+
+// A ringing resonator's tail never grows when its pitch drops or its decay shortens: the
+// scaling goes on the voice's input, so the energy already stored is not amplified. A quiet
+// input (far below the wet soft limit, which would hide a burst) rings at A7 with an 8 s
+// decay; then the input stops and the note drops to A1, or the decay shortens to 0.05 s.
+BESSEL_TEST(effects_resonator_tail_does_not_burst, "effects") {
+    const double rate = 48000;
+    const auto peakOf = [](const std::vector<float> &x, std::size_t from, std::size_t to) {
+        float p = 0;
+        for (std::size_t n = from; n < to; ++n) p = std::max(p, std::abs(x[n]));
+        return p;
+    };
+    const auto tail = [&](int note, std::vector<ParameterEvent> change) {
+        Rendered r("filter.resonator", 1, rate);
+        const auto ringing = r.run({sine(440 * std::exp2((note - 36) / 12.0), rate, 48000, .002f)},
+                                   {set("v1_note", static_cast<float>(note)), set("v1_level", 0), set("decay", 8),
+                                    set("mix", 100)})[0];
+        const float before = peakOf(ringing, 38400, 48000);
+        CHECK(before > 1e-4f && before < .2f); // Ringing, and well inside the soft limit.
+        const auto after = r.run({std::vector<float>(48000, 0.f)}, std::move(change))[0];
+        const float burst = peakOf(after, 0, after.size());
+        if (!(burst < before * 1.5f)) std::fprintf(stderr, "resonator tail: %g after %g\n", burst, before);
+        CHECK(burst < before * 1.5f);
+    };
+    tail(72, {set("v1_note", 0)});  // A7 -> A1 while ringing.
+    tail(48, {set("decay", .05f)}); // A5, 8 s -> 0.05 s.
+}
+
+// A reverb type change fades the old space out and the new one in (40 ms each). With a 100 ms
+// pre-delay the pre-delay line keeps the input across the change, so the new space is heard as
+// it fades in instead of after a further 100 ms of silence. Input on the right only counts as
+// heard, so the right side's tail fades rather than stopping at once.
+BESSEL_TEST(effects_reverb_type_change_keeps_predelay_and_right_input, "effects") {
+    const double rate = 48000;
+    const auto wetRms = [&](const std::vector<float> &out, const std::vector<float> &in, std::size_t from, std::size_t n) {
+        double sum = 0;
+        for (std::size_t i = from; i < from + n; ++i) sum += (double(out[i]) - in[i]) * (double(out[i]) - in[i]);
+        return std::sqrt(sum / static_cast<double>(n));
+    };
+    {
+        Rendered r("reverb.room", 1, rate);
+        const auto tone = sine(220, rate, 48000, .3f);
+        const auto settle = r.run({tone}, {set("mix", 100), set("predelay", 100)})[0];
+        const double before = wetRms(settle, tone, 38400, 9600);
+        const auto next = sine(220, rate, 9600, .3f);
+        const auto after = r.run({next}, {set("type", 1)})[0];
+        // 50-100 ms after the change: fading in, and the pre-delayed input is already there.
+        CHECK(wetRms(after, next, 2400, 2400) > before * .1);
+    }
+    {
+        Rendered r("reverb.room", 2, rate);
+        const auto tone = sine(220, rate, 48000, .3f), silent = std::vector<float>(48000, 0.f);
+        const auto settle = r.run({silent, tone}, {set("mix", 100)})[1];
+        const double before = wetRms(settle, tone, 38400, 9600);
+        const auto next = sine(220, rate, 4800, .3f), quiet = std::vector<float>(4800, 0.f);
+        const auto after = r.run({quiet, next}, {set("type", 2)})[1];
+        // The first 5 ms of a 40 ms fade-out: most of the tail is still there.
+        CHECK(wetRms(after, next, 0, 240) > before * .5);
+    }
+}
+
+// The rotary's width moves a microphone, and with it the Doppler delay: a quick move would bend
+// the pitch. A 1 kHz tone (all horn) at Slow: right after width 0 -> 100 % no period between
+// zero crossings strays from 48 samples much further than the slow Doppler alone makes it.
+BESSEL_TEST(effects_rotary_width_change_does_not_chirp, "effects") {
+    const double rate = 48000;
+    const auto farthest = [](const std::vector<float> &x, std::size_t from) {
+        double last = -1, worst = 0;
+        for (std::size_t n = from + 1; n < x.size(); ++n)
+            if (x[n - 1] < 0 && x[n] >= 0) {
+                const double at = double(n - 1) + x[n - 1] / (double(x[n - 1]) - x[n]);
+                if (last >= 0) worst = std::max(worst, std::abs(at - last - 48));
+                last = at;
+            }
+        return worst;
+    };
+    Rendered r("modulation.rotary", 2, rate);
+    const auto tone = sine(1000, rate, 96000, .25f);
+    const auto settle = r.run({tone, tone}, {set("width", 0), set("crossover", 300)});
+    const auto next = sine(1000, rate, 24000, .25f);
+    const auto after = r.run({next, next}, {set("width", 100)});
+    for (std::size_t c = 0; c < 2; ++c) {
+        // Joined to the end of the settled run, so a move in the first frames is seen too.
+        std::vector<float> joined(settle[c].end() - 4800, settle[c].end());
+        joined.insert(joined.end(), after[c].begin(), after[c].end());
+        const double before = farthest(settle[c], 48000), changed = farthest(joined, 0);
+        if (!(changed < std::max(before * 2, 48 * .03))) std::fprintf(stderr, "rotary ch %zu: farthest %g before %g\n", c, changed, before);
+        CHECK(changed < std::max(before * 2, 48 * .03));
+    }
+}
+
+// Brake stops the rotors in about the deceleration time even when Slow and Fast are the same
+// speed (nothing to cover between them).
+BESSEL_TEST(effects_rotary_brake_with_equal_speeds, "effects") {
+    const double rate = 48000;
+    const auto tone = sine(4000, rate, static_cast<std::size_t>(rate * 2), .25f);
+    Rendered r("modulation.rotary", 2, rate);
+    r.run({tone, tone}, {set("slow", 2), set("fast", 2), set("decel", .5f), set("crossover", 300)});
+    const auto y = r.run({tone, tone}, {set("speed", 2)})[0];
+    // Stopped after one second: the level is steady (no horn turning past the microphone).
+    double low = 1e9, high = 0, e = 0;
+    const double k = 1 - std::exp(-2 * std::numbers::pi * 40 / rate);
+    for (std::size_t n = 0; n < y.size(); ++n) {
+        e += (std::abs(y[n]) - e) * k;
+        if (n >= static_cast<std::size_t>(rate)) { low = std::min(low, e); high = std::max(high, e); }
+    }
+    CHECK(high > .02);
+    CHECK(high - low < high * .1);
+}
