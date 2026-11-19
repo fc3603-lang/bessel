@@ -289,8 +289,8 @@ RigView inspectRig(const RigPreset &preset, const ControlDocument &controls, Bus
             for (const auto choice : effectParameterChoices(node.typeId, definition.id))
                 choices.emplace_back(choice);
             EditorParameter shown{definition.id, definition.unit, definition.minimum, definition.maximum,
-                                  definition.defaultValue, value, definition.discrete, hostSlot,
-                                  -1, -1, false, std::move(choices)};
+                                  definition.defaultValue, value, definition.discrete,
+                                  definition.logarithmic, hostSlot, -1, -1, false, std::move(choices)};
             for (const auto &map : controls.bindings)
                 if (map.target.address == ParameterAddress{id, definition.id})
                     if (const auto key = midiCcKey(map.sourceId)) {
@@ -2022,12 +2022,14 @@ EditorState BesselProcessor::readEditorState() const {
                 targets[static_cast<std::size_t>(parameter.hostSlot)] = HostParameter::Target{
                     editorModuleTitle(id, type) + " " + editorParameterCaption(parameter.id),
                     juce::String(parameter.unit), parameter.minimum, parameter.maximum, parameter.discrete,
-                    std::move(choices)};
+                    std::move(choices), parameter.logarithmic};
             }
     };
     for (const auto &node : state.nodes) name(node.instanceId, node.typeId, node.parameters);
     for (const auto &junction : state.junctions)
         name(junction.instanceId, "utility.merge", junction.parameters);
+    for (const auto &marker : state.inputs)
+        if (!marker.endpointId.empty()) name(marker.endpointId, "utility.input", marker.parameters);
     {
         std::lock_guard cache(x.editorCacheMutex);
         x.editorCache = state;
@@ -2403,6 +2405,9 @@ juce::String editorModuleTitle(const std::string &instanceId, const std::string 
 juce::String editorParameterCaption(const std::string &id) {
     if (id == "level_a") return "Upper path";
     if (id == "level_b") return "Lower path";
+    // Parametric EQ "b<n>_<name>": "Band <n> <name>".
+    if (id.size() > 3 && id[0] == 'b' && id[1] >= '1' && id[1] <= '9' && id[2] == '_')
+        return "Band " + juce::String::charToString(id[1]) + " " + juce::String(id.substr(3)).replaceCharacter('_', ' ');
     auto words = juce::String(id).replaceCharacter('_', ' ');
     return words.substring(0, 1).toUpperCase() + words.substring(1);
 }

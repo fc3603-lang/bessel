@@ -63,7 +63,7 @@ BESSEL_TEST(editor_snapshot_writes_review_images, "editor_snapshot") {
     BesselProcessor effects;
     BesselEditor effectsEditor(effects);
     CHECK(effectsEditor.requestAddModule(0, "dynamics.gate")); wait(effects);
-    CHECK(effectsEditor.requestAddModule(3, "eq.three_band")); wait(effects);
+    CHECK(effectsEditor.requestAddModule(3, "eq.parametric")); wait(effects);
     CHECK(effectsEditor.requestAddModule(5, "delay.digital")); wait(effects);
     CHECK(effects.requestEditorParameter("delay", "mix", .45f));
     effectsEditor.refreshFromProcessor();
@@ -77,7 +77,7 @@ BESSEL_TEST(editor_snapshot_writes_review_images, "editor_snapshot") {
     BesselProcessor board;
     BesselEditor boardEditor(board);
     std::int32_t slot = 0;
-    for (const char *type : {"dynamics.gate", "dynamics.compressor", "drive.overdrive", "eq.three_band"}) {
+    for (const char *type : {"dynamics.gate", "dynamics.compressor", "drive.overdrive", "eq.parametric"}) {
         CHECK(boardEditor.requestAddModule(slot, type)); wait(board);
         slot += slot == 0 ? 2 : 1; // Slot 1 holds the default Gain.
     }
@@ -99,7 +99,7 @@ BESSEL_TEST(editor_snapshot_writes_review_images, "editor_snapshot") {
     using Kind = EditorGraphEdit::Kind;
     CHECK(parallelEditor.requestAddModule(2, "drive.overdrive")); wait(parallel);
     CHECK(parallelEditor.requestAddModule(4, "delay.digital")); wait(parallel);
-    CHECK(parallelEditor.requestAddModule(6, "eq.three_band")); wait(parallel);
+    CHECK(parallelEditor.requestAddModule(6, "eq.parametric")); wait(parallel);
     CHECK(parallelEditor.requestGraphEdit({Kind::branch, "delay", {}, -1, {}, {}})); wait(parallel);
     parallelEditor.refreshFromProcessor();
     CHECK(parallelEditor.requestAddModule(12, "reverb.room")); wait(parallel);

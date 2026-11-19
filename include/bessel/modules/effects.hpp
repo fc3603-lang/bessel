@@ -37,7 +37,6 @@ inline constexpr std::array<double, 6> delayDivisionBeats{0.25, 0.5, 0.75, 1.0, 
 // delay.digital "high_cut" at this top value leaves the repeats unfiltered.
 inline constexpr double delayHighCutOffHz = 20000.0;
 
-// Fixed design constants of eq.three_band (sound version 1).
 // Drive models: emphasis above 1.5 kHz in the hard clipper (times, +20 dB in
 // all); the fuzz stage rests at fuzzBias, close to its lower limit (-fuzzFloor)
 // and far from its upper one (1), so the lower half of a wave clips first.
@@ -46,7 +45,9 @@ inline constexpr float hardClipEmphasis = 9.f, fuzzBias = -.2f, fuzzFloor = .35f
 // sweep can double it).
 inline constexpr std::uint32_t phaserUpdateFrames = 16;
 inline constexpr double flangerMaximumMs = 15.0;
-inline constexpr double eqLowShelfHz = 150.0, eqHighShelfHz = 4000.0, eqMidQ = 0.8;
+// eq.parametric: five bands; their starting frequencies (Hz).
+inline constexpr std::size_t peqBands = 5;
+inline constexpr std::array<float, peqBands> peqDefaultHz{80, 250, 800, 2500, 8000};
 // delay.digital: longest delay time and the frames a time change crossfades over.
 inline constexpr double delayMaximumMs = 4000.0;
 inline constexpr std::uint32_t delayCrossfadeFrames = 1024;

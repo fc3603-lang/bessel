@@ -263,3 +263,36 @@ BESSEL_TEST(legacy_v1_states_open_and_sound_the_same, "legacy_state") {
         }
     }
 }
+
+// Schema 5 turned the 3-band EQ into a Parametric EQ. The schema-4 project carries a Control
+// Map entry on Mid, moved by CC 20, a host slot on Mid frequency and a Scene value on Low: all
+// follow onto the bands that now hold them (b2_gain, b2_freq, b1_gain), and the CC's position
+// stays, so the project sounds the same (checked by the render above).
+BESSEL_TEST(legacy_three_band_eq_becomes_a_parametric_eq, "legacy_state") {
+    const auto bytes = readFile(fixtureDir.parent_path() / "v4-state" / "eq_three_band.hoststate");
+    auto decoded = decodeHostState(bytes);
+    CHECK(decoded);
+    const auto &daw = std::get<DawState>(decoded.value->core);
+    const auto fx = std::find_if(daw.committed.graph.nodes.begin(), daw.committed.graph.nodes.end(),
+                                 [](const NodeSpec &n) { return n.instanceId == "fx"; });
+    CHECK(fx != daw.committed.graph.nodes.end() && fx->typeId == "eq.parametric");
+    CHECK(daw.committed.controls.bindings.size() == 1);
+    const auto &map = daw.committed.controls.bindings[0];
+    CHECK(map.target.address == ParameterAddress{"fx", "b2_gain"} && map.target.minimum == -15 &&
+          map.target.maximum == 15);
+    CHECK(std::any_of(daw.applied.state.sources.begin(), daw.applied.state.sources.end(),
+                      [](const SourceReadback &s) { return s.id == midiCcSourceId(1, 20) && s.position == .6f; }));
+    CHECK(std::any_of(daw.applied.document.hostSlots.begin(), daw.applied.document.hostSlots.end(),
+                      [](const HostSlot &h) { return h.address == ParameterAddress{"fx", "b2_freq"} && h.targetValid; }));
+    CHECK(std::any_of(daw.applied.document.scenes[0].values.begin(), daw.applied.document.scenes[0].values.end(),
+                      [](const ParameterValue &v) { return v.address == ParameterAddress{"fx", "b1_gain"}; }));
+    // Bands 4 and 5 are off; band 1 is the 150 Hz low shelf, band 3 the 4 kHz high shelf.
+    const auto base = [&](std::string_view id) {
+        for (const auto &v : daw.committed.controls.baseValues)
+            if (v.address == ParameterAddress{"fx", std::string{id}}) return v.value;
+        return -1000.f;
+    };
+    CHECK(base("b4_on") == 0 && base("b5_on") == 0);
+    CHECK(base("b1_type") == 1 && base("b1_freq") == 150 && base("b3_type") == 2 && base("b3_freq") == 4000);
+    CHECK(base("b2_q") == .8f);
+}

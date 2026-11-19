@@ -190,6 +190,10 @@ class BesselEditor final : public juce::AudioProcessorEditor, private juce::Time
     void checkLearn();
     std::string knobsFor_;
     std::string knobsTarget_; // The instance the knobs are for.
+    std::size_t knobPage_{};  // Shown page of its knobs, for knobPageFor_.
+    std::string knobPageFor_;
+    juce::TextButton pagePrev_{"<"}, pageNext_{">"};
+    juce::Label pageLabel_;
     EditorNode markerKnobs_;  // A selected IN marker's endpoint, as the knobs see it.
     int knobShift_{};         // Knob columns left free (for the level fader).
     juce::ToggleButton bypass_{"Bypass"};

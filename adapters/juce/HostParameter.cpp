@@ -52,9 +52,12 @@ juce::String HostParameter::getText(float value, int maximum) const {
         target = target_;
     }
     if (target) {
-        // The same linear physical mapping the control runtime applies.
+        // The same physical mapping the control runtime applies.
         const auto span = target->maximum - target->minimum;
-        const auto physical = target->minimum + std::clamp(value, 0.f, 1.f) * span;
+        const auto position = std::clamp(value, 0.f, 1.f);
+        const auto physical = target->logarithmic && target->minimum > 0
+            ? target->minimum * std::pow(target->maximum / target->minimum, position)
+            : target->minimum + position * span;
         const auto choice = static_cast<int>(std::lround(physical - target->minimum));
         if (choice >= 0 && choice < target->choices.size()) text = target->choices[choice];
         else if (target->discrete && target->minimum == 0 && target->maximum == 1)
@@ -62,7 +65,9 @@ juce::String HostParameter::getText(float value, int maximum) const {
         else if (target->discrete)
             text = juce::String(static_cast<int>(std::lround(physical)));
         else {
-            text = juce::String(physical, span >= 1000 ? 0 : span >= 20 ? 1 : 2);
+            // (juce::String with 0 places prints every digit, so whole numbers are rounded.)
+            text = span >= 1000 ? juce::String(juce::roundToInt(physical))
+                                : juce::String(physical, span >= 20 ? 1 : 2);
             if (target->unit.isNotEmpty() && target->unit != "ratio") text += " " + target->unit;
         }
     } else text = juce::String(value, 9).trimCharactersAtEnd("0").trimCharactersAtEnd(".");
@@ -82,7 +87,10 @@ float HostParameter::getValueForText(const juce::String &text) const {
         else if (word.equalsIgnoreCase("on")) value = target->maximum;
         else if (word.equalsIgnoreCase("off")) value = target->minimum;
         if (target->discrete) value = std::round(value);
-        value = (value - target->minimum) / (target->maximum - target->minimum);
+        if (target->logarithmic && target->minimum > 0)
+            value = value > 0 ? std::log(value / target->minimum) / std::log(target->maximum / target->minimum) : 0.f;
+        else
+            value = (value - target->minimum) / (target->maximum - target->minimum);
     }
     return std::isfinite(value) ? std::clamp(value, 0.0f, 1.0f) : initial_;
 }

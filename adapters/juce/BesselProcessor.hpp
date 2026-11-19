@@ -31,6 +31,7 @@ struct EditorParameter {
     std::string id, unit;
     float minimum{}, maximum{1}, defaultValue{}, value{};
     bool discrete{};
+    bool logarithmic{}; // Its knob, host slot and MIDI map move on a log scale.
     std::int32_t hostSlot{-1}; // Zero-based host automation slot, -1 when not automated.
     // Its Control Map entry: MIDI CC channel 1-16 and controller 0-127, or -1.
     std::int32_t midiChannel{-1}, midiController{-1};

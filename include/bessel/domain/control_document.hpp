@@ -90,8 +90,9 @@ struct AssetReference {
 // older one converts its parameter values (src/persistence/parameter_migration.cpp); every
 // other part of the code sees only the current schema. Bump this and add a migration step when
 // a module's parameter meaning, range or default changes. Schema 4 adds
-// ControlDocument::bindings (the Control Map); older states have none.
-inline constexpr std::uint32_t currentPresetSchema = 4;
+// ControlDocument::bindings (the Control Map); older states have none. Schema 5 turns the
+// 3-band EQ (eq.three_band) into a Parametric EQ (eq.parametric) that sounds the same.
+inline constexpr std::uint32_t currentPresetSchema = 5;
 struct RigPreset {
     std::uint32_t schemaVersion{currentPresetSchema};
     RigDocument graph;

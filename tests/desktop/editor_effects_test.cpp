@@ -129,7 +129,7 @@ BESSEL_TEST(editor_effects_catalog_lists_addable_modules, "editor_effects") {
     for (const auto &type : types) ids.push_back(type.typeId);
     CHECK(ids == std::vector<std::string>({"amp", "cab", "dynamics.gate", "dynamics.compressor",
                                            "drive.overdrive", "drive.mid_boost", "drive.hard_clip",
-                                           "drive.fuzz", "eq.three_band", "modulation.chorus",
+                                           "drive.fuzz", "eq.parametric", "modulation.chorus",
                                            "modulation.tremolo", "modulation.phaser", "modulation.flanger",
                                            "delay.digital", "reverb.room", "utility.gain"}));
     CHECK(types[0].file == "nam" && types[1].file == "wav" && types[2].file.empty());
@@ -143,11 +143,11 @@ BESSEL_TEST(editor_effects_insert_and_parameters_while_unprepared_reach_audio, "
     BesselProcessor p;
     CHECK(insert(p, "dynamics.gate", "g"));
     CHECK(insert(p, "delay.digital", "gate", 12));
-    CHECK(insert(p, "eq.three_band", "gate", -1, "delay")); // On the gate -> delay connection.
+    CHECK(insert(p, "eq.parametric", "gate", -1, "delay")); // On the gate -> delay connection.
     auto shown = p.readEditorState();
     std::vector<std::string> order;
     for (const auto &node : shown.nodes) order.push_back(node.instanceId);
-    CHECK(order == std::vector<std::string>({"g", "gate", "eq", "delay"}));
+    CHECK(order == std::vector<std::string>({"g", "gate", "peq", "delay"}));
     CHECK(shownNode(shown, "delay").slot == 12 && shownNode(shown, "g").slot == -1); // Level: no cell.
     CHECK(shownNode(shown, "g").parameters.empty()); // Host Slot 001 owns it.
     const auto &delay = shownNode(shown, "delay");
@@ -230,14 +230,14 @@ BESSEL_TEST(editor_effects_prepared_parameters_apply_persist_and_coalesce, "edit
 
 BESSEL_TEST(editor_effects_remove_and_bank_roundtrip_keep_modules_and_values, "editor_effects") {
     EffectsBank bank; BesselProcessor p;
-    CHECK(insert(p, "eq.three_band", "g"));
-    CHECK(insert(p, "delay.digital", "eq"));
+    CHECK(insert(p, "eq.parametric", "g"));
+    CHECK(insert(p, "delay.digital", "peq"));
     CHECK(insert(p, "utility.gain", "delay"));
     setDelay(p, 1, 0, .5f);
     CHECK(p.requestEditorParameter("gain", "gain", 3));
-    CHECK(p.requestEditorParameter("eq", "mid", -6));
+    CHECK(p.requestEditorParameter("peq", "b2_gain", -6));
     auto token = p.readEditorState().editToken; CHECK(token);
-    CHECK(p.requestEditorGraphEdit({Kind::remove, "eq", {}, -1, {}, {}}, *token)); waitEffects(p);
+    CHECK(p.requestEditorGraphEdit({Kind::remove, "peq", {}, -1, {}, {}}, *token)); waitEffects(p);
     CHECK(p.readEditorState().nodes.size() == 3);
     CHECK(p.requestEditorBank((bank.root / "library").string())); waitEffects(p);
     CHECK(p.requestEditorSavePreset(3, "Delay then gain", {}, false)); waitEffects(p);
@@ -271,16 +271,16 @@ BESSEL_TEST(editor_effects_add_module_knobs_bypass_and_remove_controls, "editor_
     // cell 0 on the wire from the IN marker, cell 20 on no wire (appended before the output).
     CHECK(editor.requestAddModule(4, "delay.digital")); waitEffects(p);
     CHECK(editor.requestAddModule(0, "dynamics.gate")); waitEffects(p);
-    CHECK(editor.requestAddModule(20, "eq.three_band")); waitEffects(p);
+    CHECK(editor.requestAddModule(20, "eq.parametric")); waitEffects(p);
     CHECK(!editor.requestAddModule(4, "utility.gain"));  // Occupied.
     CHECK(!editor.requestAddModule(gridSlots, "utility.gain")); // Outside the grid.
     CHECK(!editor.requestAddModule(9, "cab"));           // Needs a file.
     auto shown = p.readEditorState();
     std::vector<std::string> order;
     for (const auto &node : shown.nodes) order.push_back(node.instanceId);
-    CHECK(order == std::vector<std::string>({"g", "gate", "delay", "eq"}));
+    CHECK(order == std::vector<std::string>({"g", "gate", "delay", "peq"}));
     CHECK(shownNode(shown, "gate").slot == 0 && shownNode(shown, "delay").slot == 4 &&
-          shownNode(shown, "eq").slot == 20);
+          shownNode(shown, "peq").slot == 20);
     editor.refreshFromProcessor();
     auto *delayButton = dynamic_cast<juce::Button *>(find("module:delay"));
     CHECK(delayButton && delayButton->isVisible() && delayButton->getButtonText() == "DELAY");
@@ -307,11 +307,15 @@ BESSEL_TEST(editor_effects_add_module_knobs_bypass_and_remove_controls, "editor_
     bypass->setToggleState(true, juce::sendNotificationSync);
     CHECK(shownValue(p, "delay", "bypass") == 1);
     // Selecting another module rebuilds the knobs for it without sending values.
-    dynamic_cast<juce::Button *>(find("module:eq"))->onClick();
-    CHECK(find("param:mid_freq") && !find("param:time"));
-    CHECK(dynamic_cast<juce::Slider *>(find("param:mid"))->getValue() == 0);
+    dynamic_cast<juce::Button *>(find("module:peq"))->onClick();
+    CHECK(find("param:b1_freq") && !find("param:b2_freq") && !find("param:time")); // Page "Band 1".
+    CHECK(dynamic_cast<juce::Label *>(find("pageLabel"))->getText() == "Band 1");
+    dynamic_cast<juce::Button *>(find("pageNext"))->onClick();
+    CHECK(find("param:b2_freq") && !find("param:b1_freq"));
+    CHECK(dynamic_cast<juce::Label *>(find("pageLabel"))->getText() == "Band 2");
+    CHECK(dynamic_cast<juce::Slider *>(find("param:b2_gain"))->getValue() == 0);
     CHECK_NEAR(shownValue(p, "delay", "mix"), 80, 1e-6);
-    CHECK(shownValue(p, "eq", "mid") == 0 && shownValue(p, "eq", "mid_freq") == 800);
+    CHECK(shownValue(p, "peq", "b2_gain") == 0 && shownValue(p, "peq", "b2_freq") == 250);
     CHECK(!bypass->getToggleState());
     // The values set through the controls are what the audio renders.
     dynamic_cast<juce::Button *>(find("module:gate"))->onClick();
@@ -354,9 +358,11 @@ BESSEL_TEST(editor_effects_add_module_knobs_bypass_and_remove_controls, "editor_
     CHECK(!find("module:delay") && !find("param:time"));
     CHECK(p.readEditorState().nodes.size() == 3);
     editor.setSize(600, 600);
-    dynamic_cast<juce::Button *>(find("module:eq"))->onClick();
-    for (const auto *id : {"param:low", "param:mid", "param:mid_freq", "param:high", "moduleBypass", "removeModule"})
+    dynamic_cast<juce::Button *>(find("module:peq"))->onClick(); // Back at its first page.
+    for (const auto *id : {"param:b1_gain", "param:b1_freq", "param:b1_q", "pageNext", "moduleBypass", "removeModule"})
         CHECK(find(id) && find(id)->isVisible() && editor.getLocalBounds().contains(find(id)->getBounds()));
+    for (int page = 1; page < 5; ++page) dynamic_cast<juce::Button *>(find("pageNext"))->onClick();
+    CHECK(find("param:b5_gain") && find("param:b5_gain")->isVisible() && !find("pageNext")->isEnabled());
 }
 
 // A whole pedalboard: every effect type in one chain, named from its caption,
@@ -366,7 +372,7 @@ BESSEL_TEST(editor_effects_full_chain_neutral_settings_and_project_roundtrip, "e
     const char *previous = "g";
     const std::vector<std::pair<const char *, const char *>> chain{
         {"dynamics.gate", "gate"}, {"dynamics.compressor", "comp"}, {"drive.overdrive", "drive"},
-        {"eq.three_band", "eq"}, {"modulation.chorus", "chorus"}, {"delay.digital", "delay"},
+        {"eq.parametric", "peq"}, {"modulation.chorus", "chorus"}, {"delay.digital", "delay"},
         {"reverb.room", "reverb"}};
     for (const auto &[type, id] : chain) { CHECK(insert(p, type, previous)); previous = id; }
     auto shown = p.readEditorState();
@@ -497,8 +503,9 @@ BESSEL_TEST(editor_automation_assign_drive_edit_and_release_keep_the_sound, "edi
 
 // The host's own parameter list names an automated slot after what it drives
 // and shows values in the parameter's units; a freed slot goes back to its
-// number. Expected texts follow from the parameter ranges (EQ mid -15..15 dB,
-// mid_freq 200..5000 Hz), not from the formatting code.
+// number. Expected texts follow from the parameter ranges (Parametric EQ gain
+// -18..18 dB; frequency 20 Hz..20 kHz on a log scale, so its middle is
+// sqrt(20 x 20000) = 632 Hz), not from the formatting code.
 namespace {
 struct InfoListener final : juce::AudioProcessorListener {
     int infoChanges = 0;
@@ -512,36 +519,38 @@ BESSEL_TEST(editor_automation_names_host_parameters_after_their_targets, "editor
     BesselProcessor p;
     InfoListener listener; p.addListener(&listener);
     const auto name = [](BesselProcessor &q, int slot) { return q.getParameters()[slot]->getName(64); };
-    CHECK(insert(p, "eq.three_band", "g"));
-    CHECK(insert(p, "eq.three_band", "eq"));
+    CHECK(insert(p, "eq.parametric", "g"));
+    CHECK(insert(p, "eq.parametric", "peq"));
     const auto second = p.readEditorState().nodes[2].instanceId;
-    CHECK(second != "eq");
+    CHECK(second != "peq");
     CHECK(name(p, 0) == "Host Slot 001" && name(p, 1) == "Host Slot 002");
     CHECK(p.getParameters()[1]->getText(.25f, 64) == "0.25");
     listener.infoChanges = 0;
-    CHECK(p.requestEditorAutomation("eq", "mid", true));
-    CHECK(p.requestEditorAutomation("eq", "mid_freq", true));
-    CHECK(p.requestEditorAutomation("eq", "bypass", true));
-    CHECK(p.requestEditorAutomation(second, "mid", true));
+    CHECK(p.requestEditorAutomation("peq", "b2_gain", true));
+    CHECK(p.requestEditorAutomation("peq", "b2_freq", true));
+    CHECK(p.requestEditorAutomation("peq", "bypass", true));
+    CHECK(p.requestEditorAutomation(second, "b2_gain", true));
     (void)p.readEditorState();
     CHECK(listener.infoChanges >= 1);
     CHECK(name(p, 0) == "Host Slot 001");
-    CHECK(name(p, 1) == "3-Band EQ Mid");
-    CHECK(name(p, 2) == "3-Band EQ Mid freq");
-    CHECK(name(p, 3) == "3-Band EQ Bypass");
-    CHECK(name(p, 4) == juce::String("3-Band EQ (") + second + ") Mid");
+    CHECK(name(p, 1) == "Parametric EQ Band 2 gain");
+    CHECK(name(p, 2) == "Parametric EQ Band 2 freq");
+    CHECK(name(p, 3) == "Parametric EQ Bypass");
+    CHECK(name(p, 4) == juce::String("Parametric EQ (") + second + ") Band 2 gain");
     CHECK(name(p, 5) == "Host Slot 006");
-    CHECK(p.getParameters()[1]->getName(6) == "3-Band");
+    CHECK(p.getParameters()[1]->getName(6) == "Parame");
     // Values in units.
     auto *mid = p.getParameters()[1], *freq = p.getParameters()[2], *bypass = p.getParameters()[3];
     CHECK(mid->getText(.5f, 64) == "0.0 dB");
-    CHECK(mid->getText(.75f, 64) == "7.5 dB");
-    CHECK(mid->getText(0, 64) == "-15.0 dB");
-    CHECK(freq->getText(.5f, 64) == "2600 Hz");
+    CHECK(mid->getText(.75f, 64) == "9.0 dB");
+    CHECK(mid->getText(0, 64) == "-18.0 dB");
+    CHECK(freq->getText(.5f, 64) == "632 Hz");
+    CHECK(freq->getText(0, 64) == "20 Hz" && freq->getText(1, 64) == "20000 Hz");
     CHECK(bypass->getText(0, 64) == "Off" && bypass->getText(1, 64) == "On");
-    CHECK_NEAR(mid->getValueForText("7.5 dB"), .75f, 1e-6);
+    CHECK_NEAR(mid->getValueForText("9 dB"), .75f, 1e-6);
     CHECK_NEAR(mid->getValueForText("-40"), 0, 1e-6);
-    CHECK_NEAR(freq->getValueForText("2600"), .5f, 1e-6);
+    CHECK_NEAR(freq->getValueForText("632.4555"), .5f, 1e-5);
+    CHECK_NEAR(freq->getValueForText("200"), 1.f / 3, 1e-5); // One decade of three.
     CHECK_NEAR(bypass->getValueForText("On"), 1, 1e-6);
     CHECK_NEAR(bypass->getValueForText("off"), 0, 1e-6);
     // Polling again reports nothing new.
@@ -559,19 +568,19 @@ BESSEL_TEST(editor_automation_names_host_parameters_after_their_targets, "editor
         CHECK(restored.lastError().empty());
         (void)restored.readEditorState(); // What the posted refresh does on the message thread.
         CHECK(heard.infoChanges >= 1);
-        CHECK(name(restored, 1) == "3-Band EQ Mid" && name(restored, 3) == "3-Band EQ Bypass");
-        CHECK(name(restored, 4) == juce::String("3-Band EQ (") + second + ") Mid");
+        CHECK(name(restored, 1) == "Parametric EQ Band 2 gain" && name(restored, 3) == "Parametric EQ Bypass");
+        CHECK(name(restored, 4) == juce::String("Parametric EQ (") + second + ") Band 2 gain");
         restored.removeListener(&heard);
     }
     // Released, or its module removed: the slot is a number again.
-    CHECK(p.requestEditorAutomation("eq", "mid_freq", false));
+    CHECK(p.requestEditorAutomation("peq", "b2_freq", false));
     (void)p.readEditorState();
-    CHECK(name(p, 2) == "Host Slot 003" && name(p, 1) == "3-Band EQ Mid");
+    CHECK(name(p, 2) == "Host Slot 003" && name(p, 1) == "Parametric EQ Band 2 gain");
     CHECK(p.getParameters()[2]->getText(.5f, 64) == "0.5");
     const auto token = p.readEditorState().editToken; CHECK(token.has_value());
     CHECK(p.requestEditorGraphEdit({Kind::remove, second, {}, -1, {}, {}}, *token)); waitEffects(p);
     (void)p.readEditorState();
-    CHECK(name(p, 4) == "Host Slot 005" && name(p, 1) == "3-Band EQ Mid");
+    CHECK(name(p, 4) == "Host Slot 005" && name(p, 1) == "Parametric EQ Band 2 gain");
     p.removeListener(&listener);
 }
 
@@ -601,7 +610,7 @@ BESSEL_TEST(editor_edits_apply_while_the_host_sends_no_audio, "editor_effects") 
         CHECK(!shown.pending && shown.editToken.has_value());
         CHECK(shown.nodes.size() == 2 && shown.nodes[1].typeId == "delay.digital");
         // Further edits, a parameter and an automation mapping, still without audio.
-        CHECK(p.requestEditorGraphEdit({Kind::insert, "delay", {}, -1, "eq.three_band", {}}, *shown.editToken));
+        CHECK(p.requestEditorGraphEdit({Kind::insert, "delay", {}, -1, "eq.parametric", {}}, *shown.editToken));
         for (int n = 0; n < 400; ++n) {
             shown = p.readEditorState();
             if (!shown.pending && !shown.editorBusy && shown.nodes.size() == 3) break;
@@ -962,10 +971,10 @@ BESSEL_TEST(editor_levels_sit_in_the_markers_in_decibels, "editor_effects") {
     // Modules go between the two: the grid holds only them, and nothing is
     // placed behind the output level or ahead of the input level.
     CHECK(editor.requestAddModule(0, "delay.digital")); step();
-    CHECK(editor.requestAddModule(7, "eq.three_band")); step(); // On the wire delay -> output level.
+    CHECK(editor.requestAddModule(7, "eq.parametric")); step(); // On the wire delay -> output level.
     std::vector<std::string> order;
     for (const auto &node : p.readEditorState().nodes) order.push_back(node.instanceId);
-    CHECK(order == std::vector<std::string>({"g", "delay", "eq", "level"}));
+    CHECK(order == std::vector<std::string>({"g", "delay", "peq", "level"}));
     const auto token = *p.readEditorState().editToken;
     for (const auto *id : {"g", "level"}) {
         CHECK(!p.requestEditorGraphEdit({Kind::remove, id, {}, -1, {}, {}}, token));
@@ -1023,11 +1032,11 @@ BESSEL_TEST(editor_older_rig_with_gain_mid_chain_opens_and_is_tidied_by_the_next
     CHECK(shown.supportedGain && shown.nodes.size() == 2);
     CHECK(shown.nodes[0].instanceId == "delay" && shown.nodes[1].instanceId == "g");
     CHECK(shownNode(shown, "g").slot == -1 && shownNode(shown, "delay").slot == 1);
-    CHECK(insert(old, "eq.three_band", "delay", 5));
+    CHECK(insert(old, "eq.parametric", "delay", 5));
     shown = old.readEditorState();
     std::vector<std::string> order;
     for (const auto &node : shown.nodes) order.push_back(node.instanceId);
-    CHECK(order == std::vector<std::string>({"g", "delay", "eq"}));
+    CHECK(order == std::vector<std::string>({"g", "delay", "peq"}));
     old.prepareToPlay(48000, 128); CHECK(old.lastError().empty());
     CHECK_NEAR(impulse(old)[0], 1, 1e-5);
     old.releaseResources();
@@ -1317,9 +1326,9 @@ BESSEL_TEST(editor_tuner_closes_on_outside_click_and_mutes_or_passes, "editor_ef
 // modules (about 100 parameters) with Scenes on, prepared and not, saved and
 // reopened, must all work.
 BESSEL_TEST(editor_a_board_of_twenty_modules_fits_with_scenes, "editor_effects") {
-    const char *types[] = {"dynamics.gate", "dynamics.compressor", "drive.overdrive", "drive.mid_boost", "eq.three_band",
+    const char *types[] = {"dynamics.gate", "dynamics.compressor", "drive.overdrive", "drive.mid_boost", "eq.parametric",
                            "modulation.chorus", "modulation.phaser", "modulation.flanger", "modulation.tremolo",
-                           "delay.digital", "reverb.room", "delay.digital", "reverb.room", "eq.three_band",
+                           "delay.digital", "reverb.room", "delay.digital", "reverb.room", "eq.parametric",
                            "dynamics.compressor", "drive.fuzz", "drive.hard_clip", "modulation.chorus", "delay.digital",
                            "reverb.room"};
     for (const bool prepared : {true, false}) {
@@ -1357,26 +1366,26 @@ BESSEL_TEST(editor_a_board_of_twenty_modules_fits_with_scenes, "editor_effects")
 BESSEL_TEST(editor_automation_unprepared_remove_and_bank_roundtrip, "editor_effects") {
     EffectsBank bank; BesselProcessor p;
     CHECK(insert(p, "delay.digital", "g"));
-    CHECK(insert(p, "eq.three_band", "delay"));
+    CHECK(insert(p, "eq.parametric", "delay"));
     setDelay(p, 2, 0, .25f);
     // Unprepared: the mapping lives in the document, the value in the host parameter.
     CHECK(p.requestEditorAutomation("delay", "mix", true));
-    CHECK(p.requestEditorAutomation("eq", "mid", true));
-    CHECK(shownSlot(p, "delay", "mix") == 1 && shownSlot(p, "eq", "mid") == 2);
+    CHECK(p.requestEditorAutomation("peq", "b2_gain", true));
+    CHECK(shownSlot(p, "delay", "mix") == 1 && shownSlot(p, "peq", "b2_gain") == 2);
     CHECK_NEAR(p.getParameters()[1]->getValue(), .25f, 1e-6);
     CHECK_NEAR(p.getParameters()[2]->getValue(), .5f, 1e-6);    // 0 dB in -15..15.
     p.getParameters()[1]->setValue(.8f);
     CHECK_NEAR(shownValue(p, "delay", "mix"), 80, 1e-6);
-    CHECK(p.requestEditorAutomation("eq", "mid", false));
-    CHECK(shownSlot(p, "eq", "mid") == -1 && shownValue(p, "eq", "mid") == 0);
-    CHECK(p.requestEditorAutomation("eq", "low", true));
-    CHECK(shownSlot(p, "eq", "low") == 2);
+    CHECK(p.requestEditorAutomation("peq", "b2_gain", false));
+    CHECK(shownSlot(p, "peq", "b2_gain") == -1 && shownValue(p, "peq", "b2_gain") == 0);
+    CHECK(p.requestEditorAutomation("peq", "b1_gain", true));
+    CHECK(shownSlot(p, "peq", "b1_gain") == 2);
     p.prepareToPlay(48000, 128); CHECK(p.lastError().empty());
     CHECK_NEAR(impulse(p)[96], .8f, 1e-5);
-    CHECK(shownSlot(p, "delay", "mix") == 1 && shownSlot(p, "eq", "low") == 2);
+    CHECK(shownSlot(p, "delay", "mix") == 1 && shownSlot(p, "peq", "b1_gain") == 2);
     // Removing a module frees its slot; the other mapping keeps working.
     auto token = p.readEditorState().editToken; CHECK(token);
-    CHECK(p.requestEditorGraphEdit({Kind::remove, "eq", {}, -1, {}, {}}, *token)); waitEffects(p);
+    CHECK(p.requestEditorGraphEdit({Kind::remove, "peq", {}, -1, {}, {}}, *token)); waitEffects(p);
     settle(p); settle(p);
     CHECK(shownSlot(p, "delay", "mix") == 1);
     CHECK_NEAR(impulse(p)[96], .8f, 1e-5);
@@ -1436,7 +1445,7 @@ BESSEL_TEST(editor_module_replace_keeps_cell_and_chain_position, "editor_effects
         const auto settle = [&] { waitEffects(p); if (prepared) impulse(p); };
         CHECK(editor.requestAddModule(0, "dynamics.gate")); settle();
         CHECK(editor.requestAddModule(3, "delay.digital")); settle();
-        CHECK(editor.requestAddModule(5, "eq.three_band")); settle();
+        CHECK(editor.requestAddModule(5, "eq.parametric")); settle();
         CHECK(p.requestEditorAutomation("delay", "time", true)); settle();
         {
             const auto automated = p.readEditorState();
@@ -1449,8 +1458,8 @@ BESSEL_TEST(editor_module_replace_keeps_cell_and_chain_position, "editor_effects
         // g -> gate -> delay (cell 3) -> eq (cell 5).
         CHECK(!editor.requestReplaceModule("g", "modulation.chorus"));  // Carries Host Slot 001.
         CHECK(!editor.requestReplaceModule("missing", "modulation.chorus"));
-        CHECK(!editor.requestReplaceModule("eq", "cab"));               // Needs a file.
-        CHECK(editor.requestReplaceModule("eq", "modulation.chorus")); settle();
+        CHECK(!editor.requestReplaceModule("peq", "cab"));               // Needs a file.
+        CHECK(editor.requestReplaceModule("peq", "modulation.chorus")); settle();
         auto shown = p.readEditorState();
         std::vector<std::string> order;
         for (const auto &node : shown.nodes) order.push_back(node.instanceId);
@@ -1514,7 +1523,7 @@ BESSEL_TEST(editor_double_click_bypass_dims_module_and_wires_avoid_modules, "edi
     CHECK(editor.requestGraphEdit({Kind::place, "delay", {}, 16, {}, {}})); settle();
     CHECK(editor.requestGraphEdit({Kind::place, "reverb", {}, 2, {}, {}})); settle();
     CHECK(!editor.requestGraphEdit({Kind::place, "g", {}, 29, {}, {}})); // The input level stays in the IN marker.
-    CHECK(chainAt(p, "eq.three_band", 18)); settle();
+    CHECK(chainAt(p, "eq.parametric", 18)); settle();
     CHECK(chainAt(p, "dynamics.gate", 10)); settle();
     editor.refreshFromProcessor();
     const auto &shown = editor.shownState();

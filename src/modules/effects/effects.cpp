@@ -101,7 +101,7 @@ class Effect : public Processor {
 
 bool inside(float value, float minimum, float maximum) { return value >= minimum && value <= maximum; }
 
-// ---------------------------------------------------------------- eq.three_band
+// ---------------------------------------------------------------- biquads (eq.parametric, filters)
 // RBJ Audio EQ Cookbook biquads: low shelf, peaking mid, high shelf in series.
 struct Biquad {
     double b0{1}, b1{}, b2{}, a1{}, a2{};
@@ -121,6 +121,10 @@ struct Biquad {
         const double w = 2 * std::numbers::pi * hz / rate, alpha = std::sin(w) / (2 * q), c = std::cos(w);
         normalise((1 - c) / 2, 1 - c, (1 - c) / 2, 1 + alpha, -2 * c, 1 - alpha);
     }
+    void highpass(double rate, double hz, double q) noexcept {
+        const double w = 2 * std::numbers::pi * hz / rate, alpha = std::sin(w) / (2 * q), c = std::cos(w);
+        normalise((1 + c) / 2, -(1 + c), (1 + c) / 2, 1 + alpha, -2 * c, 1 - alpha);
+    }
     void peaking(double rate, double hz, double q, double db) noexcept {
         const double a = std::pow(10.0, db / 40.0), w = 2 * std::numbers::pi * hz / rate;
         const double alpha = std::sin(w) / (2 * q), c = std::cos(w);
@@ -135,56 +139,93 @@ struct Biquad {
                   -s * 2 * ((a - 1) + s * (a + 1) * c), (a + 1) + s * (a - 1) * c - root);
     }
 };
-class ThreeBandEq final : public Effect {
+// eq.parametric (24): five bands in series, each Peak, Low shelf, High shelf
+// (slope 1), High-pass or Low-pass (Butterworth, 12 or 24 dB/oct), each
+// switchable; frequency, Q (peak only) and gain glide, and the filters are
+// redesigned every `chunk` frames while they do. Frequencies stay below
+// 0.45 x the sample rate.
+class ParametricEq final : public Effect {
   public:
-    ThreeBandEq(const NodeSpec &node, const ProcessSpec &spec) : Effect(node, spec), rate_(spec.sampleRate) {
-        low_.snap(0); mid_.snap(0); high_.snap(0); midHz_.snap(800);
-        design();
+    ParametricEq(const NodeSpec &node, const ProcessSpec &spec) : Effect(node, spec), rate_(spec.sampleRate) {
+        for (std::size_t b = 0; b < peqBands; ++b) {
+            auto &band = bands_[b];
+            band.freq.snap(peqDefaultHz[b]); band.q.snap(1); band.gain.snap(0);
+            design(band);
+        }
     }
 
   private:
-    static constexpr std::uint32_t chunk = 16; // Coefficient update interval while ramping.
-    void design() noexcept {
-        // Keep the mid band below Nyquist at any supported rate.
-        const double hz = std::min<double>(midHz_.current, rate_ * 0.45);
-        lowBand_.shelf(rate_, eqLowShelfHz, low_.current, false);
-        midBand_.peaking(rate_, hz, eqMidQ, mid_.current);
-        highBand_.shelf(rate_, std::min(eqHighShelfHz, rate_ * 0.45), high_.current, true);
+    static constexpr std::uint32_t chunk = 16;
+    struct Band {
+        Ramp freq, q, gain;
+        int type{0}, slope{0};
+        bool on{true};
+        Biquad first, second; // second: the other half of a 24 dB/oct pass filter.
+        bool twoStages() const noexcept { return (type == 3 || type == 4) && slope == 1; }
+        bool moving() const noexcept { return freq.moving() || q.moving() || gain.moving(); }
+    };
+    void design(Band &band) noexcept {
+        const double hz = std::min<double>(band.freq.current, rate_ * 0.45);
+        switch (band.type) {
+        case 0: band.first.peaking(rate_, hz, band.q.current, band.gain.current); break;
+        case 1: band.first.shelf(rate_, hz, band.gain.current, false); break;
+        case 2: band.first.shelf(rate_, hz, band.gain.current, true); break;
+        default: {
+            const bool high = band.type == 3;
+            // Butterworth: one section of Q 1/sqrt(2), or two of 0.5412 and 1.3066.
+            const double q1 = band.slope ? 0.54119610 : 0.70710678, q2 = 1.30656296;
+            if (high) band.first.highpass(rate_, hz, q1); else band.first.lowpass(rate_, hz, q1);
+            if (band.slope) { if (high) band.second.highpass(rate_, hz, q2); else band.second.lowpass(rate_, hz, q2); }
+        }
+        }
     }
     void render(const float *const *in, float *const *out, std::uint32_t frames) noexcept override {
         for (std::uint32_t done = 0; done < frames;) {
             const auto count = std::min(chunk, frames - done);
-            if (low_.moving() || mid_.moving() || high_.moving() || midHz_.moving()) {
-                low_.advance(count); mid_.advance(count); high_.advance(count); midHz_.advance(count);
-                design();
-            }
+            for (auto &band : bands_)
+                if (band.moving()) {
+                    band.freq.advance(count); band.q.advance(count); band.gain.advance(count);
+                    design(band);
+                }
             for (std::size_t c = 0; c < channels_; ++c)
-                for (std::uint32_t f = done; f < done + count; ++f)
-                    out[c][f] = highBand_.tick(midBand_.tick(lowBand_.tick(in[c][f], c), c), c);
+                for (std::uint32_t f = done; f < done + count; ++f) {
+                    float x = in[c][f];
+                    for (auto &band : bands_) {
+                        if (!band.on) continue;
+                        x = band.first.tick(x, c);
+                        if (band.twoStages()) x = band.second.tick(x, c);
+                    }
+                    out[c][f] = x;
+                }
             done += count;
         }
     }
     bool set(std::string_view id, float value, std::uint32_t frames) noexcept override {
-        Ramp *ramp = id == "low" ? &low_ : id == "mid" ? &mid_ : id == "high" ? &high_ : nullptr;
-        if (ramp) {
-            if (!inside(value, -15, 15)) return false;
-            ramp->set(value, frames);
-        } else if (id == "mid_freq") {
-            if (!inside(value, 200, 5000)) return false;
-            midHz_.set(value, frames);
-        } else return false;
-        if (!frames) design();
+        // "b<1-5>_<name>"
+        if (id.size() < 4 || id[0] != 'b' || id[1] < '1' || id[1] > '0' + static_cast<int>(peqBands) || id[2] != '_')
+            return false;
+        auto &band = bands_[static_cast<std::size_t>(id[1] - '1')];
+        const auto name = id.substr(3);
+        const auto whole = [&](float top) { return inside(value, 0, top) && std::trunc(value) == value; };
+        if (name == "on") { if (!whole(1)) return false; band.on = value != 0; }
+        else if (name == "type") { if (!whole(4)) return false; band.type = static_cast<int>(value); }
+        else if (name == "slope") { if (!whole(1)) return false; band.slope = static_cast<int>(value); }
+        else if (name == "freq") { if (!inside(value, 20, 20000)) return false; band.freq.set(value, frames); }
+        else if (name == "q") { if (!inside(value, .2f, 16)) return false; band.q.set(value, frames); }
+        else if (name == "gain") { if (!inside(value, -18, 18)) return false; band.gain.set(value, frames); }
+        else return false;
+        if (!band.moving()) design(band);
         return true;
     }
     void clear() noexcept override {
-        low_.snap(low_.target); mid_.snap(mid_.target); high_.snap(high_.target);
-        midHz_.snap(midHz_.target);
-        lowBand_.clear(); midBand_.clear(); highBand_.clear();
-        design();
+        for (auto &band : bands_) {
+            band.freq.snap(band.freq.target); band.q.snap(band.q.target); band.gain.snap(band.gain.target);
+            band.first.clear(); band.second.clear();
+            design(band);
+        }
     }
     double rate_;
-    Ramp low_, mid_, high_, midHz_;
-    Biquad lowBand_, midBand_, highBand_;
+    std::array<Band, peqBands> bands_;
 };
 
 float onePole(double hz, double rate) noexcept;
@@ -1049,7 +1090,7 @@ constexpr std::array<EffectTypeInfo, 13> types{{{"dynamics.gate", "Noise Gate", 
                                                {"drive.mid_boost", "Mid Boost Overdrive", "Drive", "MIDOD"},
                                                {"drive.hard_clip", "Hard Clip Distortion", "Drive", "DIST"},
                                                {"drive.fuzz", "Fuzz", "Drive", "FUZZ"},
-                                               {"eq.three_band", "3-Band EQ", "EQ", "EQ"},
+                                               {"eq.parametric", "Parametric EQ", "EQ", "PEQ"},
                                                {"modulation.chorus", "Chorus", "Modulation", "CHORUS"},
                                                {"modulation.tremolo", "Tremolo", "Modulation", "TREM"},
                                                {"modulation.phaser", "Phaser", "Modulation", "PHASER"},
@@ -1087,10 +1128,20 @@ std::vector<ParameterDefinition> effectParameters(std::string_view typeId) {
                 {"threshold", "dB", -90, 0, -55, 1, 0, false}, {"ratio", "ratio", 1, 20, 4, 1, 0, false},
                 {"attack", "ms", .1f, 100, 2, 1, 0, false}, {"hold", "ms", 0, 1000, 40, 1, 0, false},
                 {"release", "ms", 1, 3000, 150, 1, 0, false}, bypass};
-    if (typeId == "eq.three_band")
-        return {{"low", "dB", -15, 15, 0, 1, 64, false}, {"mid", "dB", -15, 15, 0, 1, 64, false},
-                {"mid_freq", "Hz", 200, 5000, 800, 1, 64, false},
-                {"high", "dB", -15, 15, 0, 1, 64, false}, bypass};
+    if (typeId == "eq.parametric") {
+        std::vector<ParameterDefinition> out;
+        for (std::size_t b = 0; b < peqBands; ++b) {
+            const auto band = "b" + std::to_string(b + 1) + "_";
+            out.push_back({band + "on", "choice", 0, 1, 1, 1, 0, true});    // Off, On.
+            out.push_back({band + "type", "choice", 0, 4, 0, 1, 0, true});  // Peak ... Low-pass.
+            out.push_back({band + "freq", "Hz", 20, 20000, peqDefaultHz[b], 1, 64, false, true});
+            out.push_back({band + "q", "ratio", .2f, 16, 1, 1, 64, false});
+            out.push_back({band + "gain", "dB", -18, 18, 0, 1, 64, false});
+            out.push_back({band + "slope", "choice", 0, 1, 0, 1, 0, true}); // 12, 24 dB/oct.
+        }
+        out.push_back(bypass);
+        return out;
+    }
     if (typeId == "dynamics.compressor")
         return {{"threshold", "dB", -80, 0, -18, 1, 0, false}, {"ratio", "ratio", 1, 20, 3, 1, 0, false},
                 {"attack", "ms", .1f, 200, 20, 1, 0, false}, {"release", "ms", 5, 2000, 100, 1, 0, false},
@@ -1153,6 +1204,15 @@ std::span<const std::string_view> effectParameterChoices(std::string_view typeId
     static constexpr std::array<std::string_view, 3> tremoloWave{"Sine", "Triangle", "Square"};
     static constexpr std::array<std::string_view, 2> driveInput{"Instrument", "Line"};
     static constexpr std::array<std::string_view, 4> inputChannel{"Left", "Right", "Average", "Stereo"};
+    static constexpr std::array<std::string_view, 2> offOn{"Off", "On"};
+    static constexpr std::array<std::string_view, 5> peqType{"Peak", "Low shelf", "High shelf", "High-pass", "Low-pass"};
+    static constexpr std::array<std::string_view, 2> peqSlope{"12 dB/oct", "24 dB/oct"};
+    if (typeId == "eq.parametric" && parameterId.size() > 3) {
+        const auto name = parameterId.substr(3);
+        if (name == "on") return offOn;
+        if (name == "type") return peqType;
+        if (name == "slope") return peqSlope;
+    }
     if (typeId == "utility.input" && parameterId == "channel") return inputChannel;
     if (typeId == "delay.digital" && parameterId == "mode") return delayMode;
     if (typeId == "delay.digital" && parameterId == "division") return delayDivision;
@@ -1171,7 +1231,7 @@ void registerEffects(ModuleRegistry &registry) {
     add<DriveModel<DriveKind::midBoost>>(registry, "drive.mid_boost", 0);
     add<DriveModel<DriveKind::hardClip>>(registry, "drive.hard_clip", 0);
     add<DriveModel<DriveKind::fuzz>>(registry, "drive.fuzz", 0);
-    add<ThreeBandEq>(registry, "eq.three_band", 0);
+    add<ParametricEq>(registry, "eq.parametric", 0);
     add<Chorus>(registry, "modulation.chorus", 1);
     add<Tremolo>(registry, "modulation.tremolo", 0);
     add<Phaser>(registry, "modulation.phaser", 1);

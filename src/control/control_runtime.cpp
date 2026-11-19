@@ -20,6 +20,7 @@ bool definitionValid(const ParameterDefinition &d) noexcept {
     return idValid(d.id) && idValid(d.unit) && d.schemaVersion == 1 && std::isfinite(d.minimum) &&
            std::isfinite(d.maximum) && d.minimum < d.maximum && std::isfinite(d.defaultValue) &&
            d.defaultValue >= d.minimum && d.defaultValue <= d.maximum &&
+           (!d.logarithmic || (d.minimum > 0 && !d.discrete)) &&
            (!d.discrete ||
             (std::trunc(d.minimum) == d.minimum && std::trunc(d.maximum) == d.maximum &&
              std::trunc(d.defaultValue) == d.defaultValue));
@@ -122,7 +123,11 @@ struct Stomp {
     std::vector<std::pair<std::size_t, float>> values;
 };
 float mapped(const Leaf &l, float position, const ParameterDefinition &d) noexcept {
-    auto v = l.minimum + (l.maximum - l.minimum) * std::pow(position, l.exponent);
+    const auto shaped = std::pow(position, l.exponent);
+    // A log parameter moves on its log scale between the binding's two ends.
+    auto v = d.logarithmic && l.minimum > 0 && l.maximum > 0
+        ? static_cast<float>(l.minimum * std::pow(static_cast<double>(l.maximum) / l.minimum, shaped))
+        : l.minimum + (l.maximum - l.minimum) * shaped;
     return d.discrete ? std::round(v) : v;
 }
 bool reachable(const Leaf &l, float v) noexcept {
@@ -141,12 +146,17 @@ bool semantic(const ParameterSpec &a, const ParameterSpec &b) noexcept {
 std::optional<float> normalizeParameter(const ParameterDefinition &d, float v) noexcept {
     if (!definitionValid(d) || !inRange(d, v))
         return {};
+    if (d.logarithmic)
+        return static_cast<float>(std::log(v / d.minimum) / std::log(d.maximum / d.minimum));
     return (v - d.minimum) / (d.maximum - d.minimum);
 }
 std::optional<float> denormalizeParameter(const ParameterDefinition &d, float v) noexcept {
     if (!definitionValid(d) || !std::isfinite(v) || v < 0 || v > 1)
         return {};
-    auto result = d.minimum + v * (d.maximum - d.minimum);
+    auto result = d.logarithmic
+        ? static_cast<float>(d.minimum * std::pow(static_cast<double>(d.maximum) / d.minimum, v))
+        : d.minimum + v * (d.maximum - d.minimum);
+    result = std::clamp(result, d.minimum, d.maximum); // Against rounding at the ends.
     return d.discrete ? std::round(result) : result;
 }
 std::vector<ParameterSpec> makeBuiltinCatalog(const RigPreset &p) {

@@ -14,6 +14,7 @@ namespace {
 struct Definition {
     std::string_view id;
     float minimum, maximum, defaultValue;
+    bool logarithmic{}; // Host positions on a log scale (ParameterDefinition::logarithmic).
 };
 // One module's parameter values, keyed by parameter ID.
 using Values = std::map<std::string, float, std::less<>>;
@@ -26,6 +27,9 @@ struct TypeChange {
     // Older ID -> newer ID for parameters that only changed name (and maybe unit): host slots,
     // bindings and readback entries follow them instead of losing their target.
     std::vector<std::pair<std::string_view, std::string_view>> renamed{};
+    // The module type after the step: empty keeps it. The node, its manifest entry and every
+    // later step see the new one.
+    std::string_view newType{};
     std::string_view newId(std::string_view id) const {
         for (const auto &[from, to] : renamed)
             if (from == id)
@@ -204,9 +208,53 @@ const std::vector<TypeChange> &step(std::uint32_t from) {
              v["low_cut"] = 20;
          },
          {{"fuzz", "drive"}}}};
+    // 4 -> 5: the 3-band EQ becomes a Parametric EQ that sounds the same: band 1 its low shelf
+    // (150 Hz), band 2 its mid peak (Q 0.8), band 3 its high shelf (4 kHz), bands 4-5 off.
+    static const std::vector<Definition> peq = [] {
+        static const std::array<std::array<std::string, 6>, 5> names = [] {
+            std::array<std::array<std::string, 6>, 5> n;
+            for (int b = 0; b < 5; ++b)
+                for (int k = 0; k < 6; ++k)
+                    n[b][k] = "b" + std::to_string(b + 1) + "_" +
+                              std::array<const char *, 6>{"on", "type", "freq", "q", "gain", "slope"}[k];
+            return n;
+        }();
+        constexpr std::array<float, 5> hz{80, 250, 800, 2500, 8000};
+        std::vector<Definition> d;
+        for (int b = 0; b < 5; ++b) {
+            d.push_back({names[b][0], 0, 1, 1});
+            d.push_back({names[b][1], 0, 4, 0});
+            d.push_back({names[b][2], 20, 20000, hz[b], true});
+            d.push_back({names[b][3], .2f, 16, 1});
+            d.push_back({names[b][4], -18, 18, 0});
+            d.push_back({names[b][5], 0, 1, 0});
+        }
+        d.push_back({"bypass", 0, 1, 0});
+        return d;
+    }();
+    static const std::vector<TypeChange> four{
+        {"eq.three_band",
+         {{"low", -15, 15, 0}, {"mid", -15, 15, 0}, {"mid_freq", 200, 5000, 800}, {"high", -15, 15, 0},
+          {"bypass", 0, 1, 0}},
+         peq,
+         [](Values &v) {
+             const float low = v.at("low"), mid = v.at("mid"), midHz = v.at("mid_freq"), high = v.at("high");
+             for (const auto *old : {"low", "mid", "mid_freq", "high"}) v.erase(old);
+             const std::array<std::array<float, 6>, 5> bands{{{1, 1, 150, 1, low, 0},
+                                                              {1, 0, midHz, .8f, mid, 0},
+                                                              {1, 2, 4000, 1, high, 0},
+                                                              {0, 0, 2500, 1, 0, 0},
+                                                              {0, 0, 8000, 1, 0, 0}}};
+             constexpr std::array<const char *, 6> names{"on", "type", "freq", "q", "gain", "slope"};
+             for (std::size_t b = 0; b < 5; ++b)
+                 for (std::size_t k = 0; k < 6; ++k)
+                     v["b" + std::to_string(b + 1) + "_" + names[k]] = bands[b][k];
+         },
+         {{"low", "b1_gain"}, {"mid", "b2_gain"}, {"mid_freq", "b2_freq"}, {"high", "b3_gain"}},
+         "eq.parametric"}};
     static const std::vector<TypeChange> none;
     // 3 -> 4 adds the Control Map (ControlDocument::bindings), read as empty: no value changes.
-    return from == 1 ? one : from == 2 ? two : none;
+    return from == 1 ? one : from == 2 ? two : from == 4 ? four : none;
 }
 
 const Definition *find(const std::vector<Definition> &defs, std::string_view id) {
@@ -310,13 +358,17 @@ struct Change {
         if (slot.address.instanceId != instance || !old || !(n >= 0 && n <= 1))
             return; // An invalid position is left for validation to reject.
         const auto *d = find(c.after, c.newId(id));
-        auto value = one(id, old->minimum + n * (old->maximum - old->minimum));
+        auto value = one(id, old->logarithmic ? old->minimum * std::pow(old->maximum / old->minimum, n)
+                                              : old->minimum + n * (old->maximum - old->minimum));
         if (!d || !value) {
             slot.targetValid = false;
             return;
         }
         slot.address.parameterId = std::string{d->id};
-        if (d->maximum != d->minimum)
+        if (d->logarithmic && d->minimum > 0 && *value > 0)
+            slot.normalizedValue = std::clamp(
+                static_cast<float>(std::log(*value / d->minimum) / std::log(d->maximum / d->minimum)), 0.f, 1.f);
+        else if (d->maximum != d->minimum)
             slot.normalizedValue =
                 std::clamp((*value - d->minimum) / (d->maximum - d->minimum), 0.f, 1.f);
     }
@@ -375,6 +427,7 @@ struct Step {
                 put(stomp.onValues, instance, change.partial(unfolded(take(stomp.onValues, instance))));
             for (auto &m : doc.macros)
                 std::erase_if(m.targets, [&](BindingTarget &t) { return !change.target(t); });
+            std::erase_if(doc.bindings, [&](ControlBinding &b) { return !change.target(b.target); });
             for (auto &slot : doc.hostSlots)
                 change.position(slot);
             put(doc.baseValues, instance, change.stored());
@@ -424,24 +477,44 @@ struct Step {
     }
 };
 bool known(std::uint32_t schema) { return schema >= 1 && schema < currentPresetSchema; }
+
+// The types after one step: renamed types in the map (for the next step), and on the nodes and
+// manifest of a preset when one is given.
+void retype(const std::vector<TypeChange> &changes, Types &types, RigPreset *p) {
+    for (const auto &c : changes) {
+        if (c.newType.empty()) continue;
+        for (auto &[instance, type] : types)
+            if (type == c.typeId) type = std::string{c.newType};
+        if (!p) continue;
+        for (auto &n : p->graph.nodes)
+            if (n.typeId == c.typeId) n.typeId = std::string{c.newType};
+        for (auto &m : p->modules)
+            if (m.typeId == c.typeId) m.typeId = std::string{c.newType};
+    }
+}
 } // namespace
 
 bool migratePreset(RigPreset &p) {
     if (!known(p.schemaVersion))
         return false;
-    const auto types = typesOf(p);
-    for (; known(p.schemaVersion); ++p.schemaVersion)
-        Step{step(p.schemaVersion), types}.document(p.controls);
+    auto types = typesOf(p);
+    for (; known(p.schemaVersion); ++p.schemaVersion) {
+        const auto &changes = step(p.schemaVersion);
+        Step{changes, types}.document(p.controls);
+        retype(changes, types, &p);
+    }
     return true;
 }
 bool migrateDawState(DawState &d) {
     // The applied frame belongs to the committed rig and was written with its schema.
-    const auto types = typesOf(d.committed);
+    auto types = typesOf(d.committed);
     const bool older = known(d.committed.schemaVersion);
     for (auto schema = d.committed.schemaVersion; known(schema); ++schema) {
-        Step s{step(schema), types};
+        const auto &changes = step(schema);
+        Step s{changes, types};
         s.document(d.applied.document);
         s.state(d.applied.state);
+        retype(changes, types, nullptr);
     }
     // A control source whose every binding went with a removed parameter leaves the readback too.
     if (older) {
@@ -449,6 +522,8 @@ bool migrateDawState(DawState &d) {
         for (const auto &scene : d.applied.document.scenes)
             for (const auto &b : scene.bindings)
                 used.insert(b.sourceId);
+        for (const auto &b : d.applied.document.bindings) // The Control Map's (schema 4).
+            used.insert(b.sourceId);
         std::erase_if(d.applied.state.sources, [&](const SourceReadback &x) { return !used.contains(x.id); });
     }
     bool changed = migratePreset(d.committed);

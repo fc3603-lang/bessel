@@ -57,6 +57,7 @@ double gainDb(Rendered &r, double hz, double rate, std::vector<ParameterEvent> e
 // or an editor would show ranges the audio module does not accept.
 BESSEL_TEST(effects_catalog_matches_compiled_descriptors, "effects") {
     CHECK(effectTypes().size() == 13);
+    CHECK(effectParameters("eq.three_band").empty()); // Became eq.parametric (schema 5).
     CHECK(effectParameters("utility.gain").empty() && effectParameters("unknown").empty());
     for (const auto &type : effectTypes()) {
         RigPreset preset;
@@ -242,45 +243,73 @@ BESSEL_TEST(effects_delay_time_change_crossfades_and_bypass_is_click_free, "effe
     CHECK_NEAR(out[0][100], 1, 1e-6); // The line kept running while bypassed.
 }
 
-// Checked against the design intent, not the coefficient formulas: a peaking
-// band has exactly its gain at the centre, shelves reach theirs away from it.
-BESSEL_TEST(effects_eq_flat_identity_and_band_gains_at_three_sample_rates, "effects") {
+// eq.parametric, checked against the design intent rather than the
+// coefficient formulas: at 0 dB every band is flat; a peak has exactly its
+// gain at its centre; a shelf reaches its gain far from its corner and half of
+// it (in dB) at the corner; a Butterworth pass filter is -3 dB at its corner
+// and falls 12 or 24 dB per octave well inside the stop band; a band that is
+// off does nothing.
+BESSEL_TEST(effects_parametric_eq_bands_at_three_sample_rates, "effects") {
     for (const double rate : {44100.0, 48000.0, 96000.0}) {
-        Rendered flat("eq.three_band", 1, rate);
+        Rendered flat("eq.parametric", 1, rate);
         std::vector<float> input(4096);
         for (std::size_t n = 0; n < input.size(); ++n)
             input[n] = static_cast<float>(std::sin(n * .37) * .4 + std::sin(n * .011) * .3);
         const auto same = flat.run({input});
         for (std::size_t n = 0; n < input.size(); ++n) CHECK_NEAR(same[0][n], input[n], 2e-6);
-
-        Rendered mid("eq.three_band", 1, rate);
-        CHECK_NEAR(gainDb(mid, 1000, rate, {set("mid", 6), set("mid_freq", 1000)}), 6, .02);
-        Rendered cut("eq.three_band", 1, rate);
-        CHECK_NEAR(gainDb(cut, 2500, rate, {set("mid", -12), set("mid_freq", 2500)}), -12, .02);
-        Rendered farFromMid("eq.three_band", 1, rate);
-        CHECK(std::abs(gainDb(farFromMid, 60, rate, {set("mid", 6), set("mid_freq", 1000)})) < .1);
-
-        Rendered low("eq.three_band", 1, rate);
-        CHECK_NEAR(gainDb(low, 25, rate, {set("low", 6)}), 6, .3);
-        Rendered lowHigh("eq.three_band", 1, rate);
-        CHECK(std::abs(gainDb(lowHigh, 6000, rate, {set("low", 6)})) < .1);
-        Rendered lowCorner("eq.three_band", 1, rate);
-        CHECK_NEAR(gainDb(lowCorner, eqLowShelfHz, rate, {set("low", 6)}), 3, .1); // Half gain at the corner.
-
-        Rendered high("eq.three_band", 1, rate);
-        CHECK_NEAR(gainDb(high, 16000, rate, {set("high", -9)}), -9, .4);
-        Rendered highLow("eq.three_band", 1, rate);
-        CHECK(std::abs(gainDb(highLow, 100, rate, {set("high", -9)})) < .1);
+        const auto peq = [&](std::vector<ParameterEvent> events, double hz) {
+            Rendered r("eq.parametric", 1, rate);
+            return gainDb(r, hz, rate, std::move(events));
+        };
+        CHECK_NEAR(peq({set("b3_gain", 6), set("b3_freq", 1000)}, 1000), 6, .02);
+        CHECK_NEAR(peq({set("b2_gain", -12), set("b2_freq", 2500), set("b2_q", 4)}, 2500), -12, .02);
+        CHECK(std::abs(peq({set("b3_gain", 6), set("b3_freq", 1000)}, 60)) < .1);
+        // Low shelf at 150 Hz.
+        const std::vector<ParameterEvent> lowShelf{set("b1_type", 1), set("b1_freq", 150), set("b1_gain", 6)};
+        CHECK_NEAR(peq(lowShelf, 25), 6, .3);
+        CHECK(std::abs(peq(lowShelf, 6000)) < .1);
+        CHECK_NEAR(peq(lowShelf, 150), 3, .1);
+        // High shelf at 4 kHz.
+        const std::vector<ParameterEvent> highShelf{set("b5_type", 2), set("b5_freq", 4000), set("b5_gain", -9)};
+        CHECK_NEAR(peq(highShelf, 16000), -9, .4);
+        CHECK(std::abs(peq(highShelf, 100)) < .1);
+        // High-pass at 400 Hz: -3 dB there, 12 or 24 dB per octave from 100 down to 50 Hz.
+        for (const float slope : {0.f, 1.f}) {
+            const std::vector<ParameterEvent> hp{set("b1_type", 3), set("b1_freq", 400), set("b1_slope", slope)};
+            CHECK_NEAR(peq(hp, 400), -3.01, .05);
+            const double perOctave = peq(hp, 100) - peq(hp, 50);
+            CHECK_NEAR(perOctave, slope ? 24 : 12, .6);
+            CHECK(std::abs(peq(hp, 6000)) < .05);
+            const std::vector<ParameterEvent> lp{set("b5_type", 4), set("b5_freq", 2000), set("b5_slope", slope)};
+            CHECK_NEAR(peq(lp, 2000), -3.01, .05);
+            CHECK(std::abs(peq(lp, 100)) < .05);
+        }
+        // Off: a +12 dB peak that is switched off leaves the signal alone.
+        CHECK(std::abs(peq({set("b2_gain", 12), set("b2_freq", 1000), set("b2_on", 0)}, 1000)) < .01);
     }
     // Smoothed changes must land exactly on the requested response.
-    Rendered ramped("eq.three_band");
-    ParameterEvent event{"fx", "mid", 6, 0, 64};
+    Rendered ramped("eq.parametric");
+    ParameterEvent event{"fx", "b3_gain", 6, 0, 64};
     const auto warm = ramped.run({sine(800, 48000, 4800)}, {event});
     CHECK(std::isfinite(warm[0].back()));
     CHECK_NEAR(gainDb(ramped, 800, 48000, {}), 6, .02);
     const auto stats = ramped.engine.stats().invalidEvents;
-    ramped.run({{0, 0}}, {set("low", 16), set("mid_freq", 100)});
+    ramped.run({{0, 0}}, {set("b1_gain", 19), set("b6_freq", 100)});
     CHECK(ramped.engine.stats().invalidEvents == stats + 2);
+}
+
+// Frequencies are on a log scale: the middle of a knob, host slot or MIDI
+// control is the geometric mean of the ends (20 Hz - 20 kHz: 632 Hz).
+BESSEL_TEST(effects_log_frequency_mapping, "effects") {
+    ParameterDefinition freq;
+    for (const auto &d : effectParameters("eq.parametric"))
+        if (d.id == "b1_freq") freq = d;
+    CHECK(freq.logarithmic && freq.minimum == 20 && freq.maximum == 20000);
+    CHECK_NEAR(*denormalizeParameter(freq, .5f), std::sqrt(20.f * 20000.f), .05);
+    CHECK_NEAR(*denormalizeParameter(freq, 0), 20, 1e-4);
+    CHECK_NEAR(*denormalizeParameter(freq, 1), 20000, 1e-2);
+    CHECK_NEAR(*normalizeParameter(freq, 200), 1.f / 3, 1e-5); // A decade of three.
+    CHECK_NEAR(*denormalizeParameter(freq, *normalizeParameter(freq, 80)), 80, 1e-3);
 }
 
 BESSEL_TEST(effects_gate_opens_holds_releases_and_links_channels, "effects") {

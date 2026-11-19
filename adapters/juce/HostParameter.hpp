@@ -14,6 +14,7 @@ class HostParameter final : public juce::AudioProcessorParameterWithID {
         float minimum{}, maximum{1};
         bool discrete{};
         juce::StringArray choices; // Names of minimum, minimum + 1, ...; else empty.
+        bool logarithmic{};        // 0-1 on a log scale (ParameterDefinition::logarithmic).
         bool operator==(const Target &) const = default;
     };
     explicit HostParameter(std::uint32_t slot, float initial);

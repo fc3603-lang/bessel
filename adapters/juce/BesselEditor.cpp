@@ -246,6 +246,20 @@ BesselEditor::BesselEditor(BesselProcessor &processor)
     };
     tap_.setEnabled(false);
     tap_.setTooltip("Available in a future editor update");
+    pagePrev_.setComponentID("pagePrev");
+    pageNext_.setComponentID("pageNext");
+    pageLabel_.setComponentID("pageLabel");
+    pageLabel_.setJustificationType(juce::Justification::centred);
+    pagePrev_.setTooltip("Previous page of this module's controls");
+    pageNext_.setTooltip("Next page of this module's controls");
+    const auto flip = [this](int by) {
+        knobPage_ = static_cast<std::size_t>(std::max(0, static_cast<int>(knobPage_) + by));
+        learning_.reset(); // Learn was for a knob of the other page.
+        refreshFromProcessor();
+    };
+    pagePrev_.onClick = [flip] { flip(-1); };
+    pageNext_.onClick = [flip] { flip(1); };
+    for (auto *c : std::initializer_list<juce::Component *>{&pagePrev_, &pageLabel_, &pageNext_}) addChildComponent(c);
     midi_.setComponentID("midi");
     midi_.setTooltip("Control Map: the MIDI controls mapped to this rig's knobs");
     midi_.onClick = [this] {
@@ -959,18 +973,42 @@ void BesselEditor::configureKnobs(const EditorNode *selected, bool show, int shi
         knobShift_ = shift;
         resized();
     }
-    std::vector<const EditorParameter *> continuous;
+    std::vector<const EditorParameter *> all;
     const EditorParameter *bypass = nullptr;
     if (selected && show)
         for (const auto &parameter : selected->parameters) {
             if (parameter.id == "bypass") bypass = &parameter;
             // A choice is a stepped knob that names its positions; a count (Chorus voices) is a
             // stepped knob of numbers. On/off switches other than bypass get no knob.
-            else if ((!parameter.discrete || !parameter.choices.empty() ||
-                      parameter.maximum - parameter.minimum > 1) && continuous.size() < knobCount)
-                continuous.push_back(&parameter);
+            else if (!parameter.discrete || !parameter.choices.empty() || parameter.maximum - parameter.minimum > 1)
+                all.push_back(&parameter);
         }
-    std::string signature = selected && show ? selected->instanceId + "/" + selected->typeId : std::string{};
+    // Pages of knobCount knobs (a Parametric EQ band each); a newly selected module starts at
+    // its first page.
+    const std::size_t pages = std::max<std::size_t>(1, (all.size() + knobCount - 1) / knobCount);
+    if (knobsTarget_ != knobPageFor_) {
+        knobPageFor_ = knobsTarget_;
+        knobPage_ = 0;
+    }
+    knobPage_ = std::min(knobPage_, pages - 1);
+    std::vector<const EditorParameter *> continuous;
+    for (std::size_t i = knobPage_ * knobCount; i < std::min(all.size(), (knobPage_ + 1) * knobCount); ++i)
+        continuous.push_back(all[i]);
+    juce::String pageName = juce::String(static_cast<int>(knobPage_) + 1) + " / " + juce::String(static_cast<int>(pages));
+    if (!continuous.empty()) {
+        const auto &first = continuous.front()->id;
+        const bool band = first.size() > 3 && first[0] == 'b' && first[2] == '_' &&
+                          std::all_of(continuous.begin(), continuous.end(),
+                                      [&](const EditorParameter *p) { return p->id.compare(0, 3, first, 0, 3) == 0; });
+        if (band) pageName = "Band " + juce::String::charToString(first[1]);
+    }
+    pageLabel_.setText(pageName, juce::dontSendNotification);
+    for (auto *c : std::initializer_list<juce::Component *>{&pagePrev_, &pageLabel_, &pageNext_})
+        c->setVisible(pages > 1);
+    pagePrev_.setEnabled(knobPage_ > 0);
+    pageNext_.setEnabled(knobPage_ + 1 < pages);
+    std::string signature = selected && show ? selected->instanceId + "/" + selected->typeId + "#" +
+                                                   std::to_string(knobPage_) : std::string{};
     const bool reconfigure = signature != knobsFor_;
     knobsFor_ = std::move(signature);
     const bool enabled = state_.supportedGain && !state_.editorBusy && !chooserActive_ && !presetDialogOpen_;
@@ -997,13 +1035,18 @@ void BesselEditor::configureKnobs(const EditorNode *selected, bool show, int shi
                                           decimals, choices, minimum = parameter.minimum](double value) {
                 const auto choice = static_cast<int>(std::lround(value - minimum));
                 if (choice >= 0 && choice < choices.size()) return choices[choice];
-                return juce::String(value, decimals) + (unit.isEmpty() ? juce::String{} : " " + unit);
+                // (juce::String with 0 places prints every digit, so whole numbers are rounded.)
+                const auto number = decimals == 0 ? juce::String(juce::roundToInt(value)) : juce::String(value, decimals);
+                return number + (unit.isEmpty() ? juce::String{} : " " + unit);
             };
             knob.valueFromTextFunction = [choices, minimum = parameter.minimum](const juce::String &text) {
                 const auto choice = choices.indexOf(text.trim(), true);
                 return choice >= 0 ? static_cast<double>(minimum) + choice : text.getDoubleValue();
             };
             knob.setRange(parameter.minimum, parameter.maximum, parameter.discrete ? 1 : 0);
+            // A log parameter: the knob's middle is the geometric mean of its ends.
+            if (parameter.logarithmic && parameter.minimum > 0)
+                knob.setSkewFactorFromMidPoint(std::sqrt(static_cast<double>(parameter.minimum) * parameter.maximum));
             knob.setDoubleClickReturnValue(true, parameter.defaultValue);
             knob.setValue(parameter.value, juce::dontSendNotification);
             knob.updateText();
@@ -1860,6 +1903,9 @@ void BesselEditor::resized() {
     // Under the file buttons for AMP / CAB, in their place otherwise.
     bounds(bypass_, 757, ampFile_.isVisible() || cabFile_.isVisible() ? 626 : 590, 110, 28);
     bounds(removeModule_, 899, 590, 77, 28);
+    bounds(pagePrev_, 757, 630, 30, 26);
+    bounds(pageLabel_, 790, 630, 76, 26);
+    bounds(pageNext_, 869, 630, 30, 26);
     bounds(model_, 420, 538, 240, 28);
     for (std::size_t i = 0; i < scenes_.size(); ++i)
         bounds(scenes_[i], 520 + static_cast<int>(i) * 44, 178, 40, 26);
