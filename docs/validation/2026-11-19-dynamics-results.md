@@ -99,7 +99,12 @@ checker 子代理找到的问题：
 
 ## 矩阵
 
-（填入本轮结果。）
+审查修正之后，8 个构建配置全部通过，日志在 `build/matrix-<配置>.log`：
+
+- core debug／asan／tsan 各 31 个；
+- desktop-macos-debug 44 个；
+- desktop-amp debug／asan／tsan 各 48 个，用本机素材；
+- desktop-amp-release 45 个。
 
 ## 未做与待本人验证
 
