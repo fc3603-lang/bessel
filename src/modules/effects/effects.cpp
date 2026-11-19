@@ -1120,54 +1120,61 @@ class RingModulator final : public Effect {
     Ramp hz_, mix_, level_;
 };
 
-// modulation.rotary (32): a horn above the crossover and a drum below it (Linkwitz-Riley),
-// each turning at its own speed. The horn's speed heads for Slow, Fast or 0 (Brake), taking
-// about the acceleration time to speed up and the deceleration time to slow down; the drum
-// turns at the bass ratio of it. Two microphones on opposite sides of each rotor: the horn
-// moves its sound back and forth in time (Doppler, through a modulated delay) and level,
-// the drum in level. Width blends the two microphones toward their middle.
+// modulation.rotary (32): a horn above the crossover and a drum below it (Linkwitz-Riley; the
+// crossover glides on a log scale). The horn's speed heads for Slow, Fast or 0 (Brake) at a
+// steady rate: going up it covers the slow-to-fast span in the acceleration time, going down
+// in the deceleration time; the drum turns at the bass ratio of it. Two microphones look at
+// the rotors from directions apart by width x half a turn (100 %: opposite sides; 0 %: the
+// same place, a centred image); the horn moves its sound in time (Doppler, through a modulated
+// delay) and level, the drum in level. A one-channel node hears the first microphone.
 class Rotary final : public Effect {
   public:
     Rotary(const NodeSpec &node, const ProcessSpec &spec)
-        : Effect(node, spec), rate_(spec.sampleRate), line_({TapLine(framesFor(rotaryHornDelayMs * 3, rate_)),
-                                                            TapLine(framesFor(rotaryHornDelayMs * 3, rate_))}) {
+        : Effect(node, spec), rate_(spec.sampleRate), line_(framesFor(rotaryHornDelayMs * 3, rate_)) {
+        crossover_.snap(std::log2(800.f));
         design();
         width_.snap(.75f);
-        hornHz_ = target();
     }
 
   private:
     float target() const noexcept { return speed_ == 0 ? slowHz_ : speed_ == 1 ? fastHz_ : 0.f; }
     void design() noexcept {
-        const double hz = std::min<double>(crossoverHz_, rate_ * 0.45);
-        for (std::size_t c = 0; c < 2; ++c) { low_[c].design(rate_, hz, false); high_[c].design(rate_, hz, true); }
+        const double hz = std::min<double>(std::exp2(crossover_.current), rate_ * 0.45);
+        low_.design(rate_, hz, false);
+        high_.design(rate_, hz, true);
+    }
+    static float approach(float x, float goal, float step) noexcept {
+        return std::abs(goal - x) <= step ? goal : x + (goal > x ? step : -step);
     }
     void render(const float *const *in, float *const *out, std::uint32_t frames) noexcept override {
-        const double accel = 1 - std::exp(-1.0 / (accelS_ * rate_)), decel = 1 - std::exp(-1.0 / (decelS_ * rate_));
+        if (!started_) { hornHz_ = target(); drumHz_ = hornHz_ * bassRatio_; started_ = true; }
         const double base = rotaryHornDelayMs * 0.001 * rate_, swing = rotaryHornSwingMs * 0.001 * rate_;
+        const float span = std::max(fastHz_ - slowHz_, .1f);
         for (std::uint32_t f = 0; f < frames; ++f) {
+            if (f % 16 == 0 && crossover_.moving()) { crossover_.advance(16); design(); }
             const float goal = target();
-            hornHz_ += (goal - hornHz_) * static_cast<float>(goal > hornHz_ ? accel : decel);
-            drumHz_ += (goal * bassRatio_ - drumHz_) * static_cast<float>(goal * bassRatio_ > drumHz_ ? accel : decel);
+            const float step = span / static_cast<float>((goal > hornHz_ ? accelS_ : decelS_) * rate_);
+            hornHz_ = approach(hornHz_, goal, step);
+            drumHz_ = approach(drumHz_, goal * bassRatio_, step * bassRatio_);
             horn_ += hornHz_ / rate_; horn_ -= std::floor(horn_);
             drum_ += drumHz_ / rate_; drum_ -= std::floor(drum_);
             float mono = 0;
             for (std::size_t c = 0; c < channels_; ++c) mono += in[c][f];
             mono /= static_cast<float>(channels_);
-            const float lowPart = low_[0].tick(mono, 0), highPart = high_[0].tick(mono, 0);
-            line_[0].push(highPart);
+            const float lowPart = low_.tick(mono, 0), highPart = high_.tick(mono, 0);
+            const double apart = .5 * width_.next();
             std::array<float, 2> mic{};
             for (std::size_t m = 0; m < 2; ++m) {
-                const double h = 2 * std::numbers::pi * (horn_ + .5 * static_cast<double>(m));
-                const double d = 2 * std::numbers::pi * (drum_ + .5 * static_cast<double>(m));
-                const float hornSound = line_[0].read(static_cast<float>(base + swing * std::sin(h))) *
+                const double h = 2 * std::numbers::pi * (horn_ + apart * static_cast<double>(m));
+                const double d = 2 * std::numbers::pi * (drum_ + apart * static_cast<double>(m));
+                const float hornSound = line_.read(static_cast<float>(base + swing * std::sin(h))) *
                                         static_cast<float>(1 - rotaryHornDepth * (1 - std::cos(h)) * .5);
                 const float drumSound = lowPart * static_cast<float>(1 - rotaryDrumDepth * (1 - std::cos(d)) * .5);
                 mic[m] = hornSound + drumSound;
             }
-            const float width = width_.next(), mid = (mic[0] + mic[1]) * .5f, side = (mic[0] - mic[1]) * .5f * width;
-            if (channels_ < 2) out[0][f] = mid;
-            else { out[0][f] = mid + side; out[1][f] = mid - side; }
+            line_.push(highPart);
+            if (channels_ < 2) out[0][f] = mic[0];
+            else { out[0][f] = mic[0]; out[1][f] = mic[1]; }
         }
     }
     bool set(std::string_view id, float value, std::uint32_t frames) noexcept override {
@@ -1177,64 +1184,82 @@ class Rotary final : public Effect {
         else if (id == "bass_ratio") { if (!inside(value, 50, 120)) return false; bassRatio_ = value / 100; }
         else if (id == "accel") { if (!inside(value, .1f, 10)) return false; accelS_ = value; }
         else if (id == "decel") { if (!inside(value, .1f, 10)) return false; decelS_ = value; }
-        else if (id == "crossover") { if (!inside(value, 300, 1500)) return false; crossoverHz_ = value; design(); }
-        else if (id == "width") { if (!inside(value, 0, 100)) return false; width_.set(value / 100, frames); }
+        else if (id == "crossover") {
+            if (!inside(value, 300, 1500)) return false;
+            crossover_.set(std::log2(value), static_cast<std::uint32_t>(multibandGlideMs * 0.001 * rate_));
+        } else if (id == "width") { if (!inside(value, 0, 100)) return false; width_.set(value / 100, frames); }
         else return false;
         return true;
     }
     void clear() noexcept override {
-        for (auto &l : line_) l.clear();
-        for (std::size_t c = 0; c < 2; ++c) { low_[c].clear(); high_[c].clear(); }
-        hornHz_ = target(); drumHz_ = hornHz_ * bassRatio_;
+        line_.clear();
+        low_.clear(); high_.clear();
+        crossover_.snap(crossover_.target);
+        design();
+        started_ = false; // The rotors start at their speeds, not gliding there.
         width_.snap(width_.target);
     }
     double rate_;
-    std::array<TapLine, 2> line_;
-    std::array<Lr4, 2> low_, high_;
+    TapLine line_;
+    Lr4 low_, high_;
+    Ramp crossover_; // log2 Hz.
     int speed_{0};
-    float slowHz_{.8f}, fastHz_{6}, bassRatio_{.85f}, accelS_{1.5f}, decelS_{2.5f}, crossoverHz_{800};
+    float slowHz_{.8f}, fastHz_{6}, bassRatio_{.85f}, accelS_{1.5f}, decelS_{2.5f};
     float hornHz_{.8f}, drumHz_{.68f};
+    bool started_{};
     double horn_{}, drum_{};
     Ramp width_;
 };
 
-// filter.resonator (29): four voices, each a two-pole resonance (unity gain at its pitch) that
-// rings down 60 dB in the decay time, tuned in Hz or by note (twelve-tone equal temperament,
-// A1 55 Hz to A7 3520 Hz), at its level (the -80 dB bottom is silence). out = dry x (1 - mix)
-// + voices x mix.
+// filter.resonator (29): four voices, each a state-variable band-pass (stable while its pitch
+// moves; the pitch glides on a log scale) whose ringing falls 60 dB in the decay time (Q =
+// decay x pi x f / ln 1000), tuned in Hz or by note (twelve-tone equal temperament, A1 55 Hz
+// to A7 3520 Hz), at its level (the -80 dB bottom is silence). Each voice is scaled by
+// Q^-0.75, between unity at its pitch (a long decay would barely ring when struck) and none
+// (a long decay fed its own pitch would rise by Q): a note at the pitch rises Q^0.25 (about
+// +10 dB at A3 with a 1 s decay), a strike rings 15 dB lower for ten times the decay but that
+// much longer. A soft limit (tanh) keeps the wet sum within +-1.
+// out = dry x (1 - mix) + voices x mix.
 class Resonator final : public Effect {
   public:
     Resonator(const NodeSpec &node, const ProcessSpec &spec) : Effect(node, spec), rate_(spec.sampleRate) {
         for (std::size_t v = 0; v < resonatorVoices; ++v) {
-            voices_[v].hz = resonatorDefaultHz[v];
-            voices_[v].note = static_cast<float>(resonatorDefaultNote[v]);
-            voices_[v].level.snap(v == 0 ? dbToGain(-6) : 0.f);
+            auto &voice = voices_[v];
+            voice.hz = resonatorDefaultHz[v];
+            voice.note = static_cast<float>(resonatorDefaultNote[v]);
+            voice.level.snap(v == 0 ? dbToGain(-6) : 0.f);
+            voice.pitch.snap(static_cast<float>(std::log2(pitchOf(voice))));
+            design(voice);
         }
         mix_.snap(.25f);
-        design();
     }
 
   private:
     struct Voice {
         float hz{220}, note{24};
-        Ramp level;
-        double a1{}, a2{}, gain{};
-        std::array<double, maxChannels> y1{}, y2{};
+        Ramp level, pitch; // pitch: log2 Hz.
+        double a1{}, a2{}, a3{}, scale{};
+        std::array<double, maxChannels> ic1{}, ic2{};
     };
-    void design() noexcept {
-        const double r = std::exp(-std::log(1000.0) / (decayS_ * rate_)); // -60 dB in the decay time.
-        for (auto &v : voices_) {
-            const double hz = byNote_ ? 55.0 * std::exp2(v.note / 12.0) : v.hz;
-            const double w = 2 * std::numbers::pi * std::min(hz, rate_ * 0.45) / rate_;
-            v.a1 = 2 * r * std::cos(w);
-            v.a2 = -r * r;
-            // Unity gain at the pitch: |1 - a1 e^-jw - a2 e^-2jw| at w.
-            const std::complex<double> z = std::polar(1.0, -w);
-            v.gain = std::abs(1.0 - v.a1 * z - v.a2 * z * z);
-        }
+    double pitchOf(const Voice &v) const noexcept { return byNote_ ? 55.0 * std::exp2(v.note / 12.0) : v.hz; }
+    void design(Voice &v) noexcept {
+        const double hz = std::min(std::exp2(static_cast<double>(v.pitch.current)), rate_ * 0.45);
+        const double g = std::tan(std::numbers::pi * hz / rate_);
+        const double q = std::max(.5, decayS_ * std::numbers::pi * hz / std::log(1000.0));
+        const double k = 1 / q;
+        v.a1 = 1 / (1 + g * (g + k));
+        v.a2 = g * v.a1;
+        v.a3 = g * v.a2;
+        v.scale = std::pow(q, -.75);
+    }
+    void retune(Voice &v) noexcept {
+        v.pitch.set(static_cast<float>(std::log2(pitchOf(v))), static_cast<std::uint32_t>(resonatorGlideMs * 0.001 * rate_));
     }
     void render(const float *const *in, float *const *out, std::uint32_t frames) noexcept override {
         for (std::uint32_t f = 0; f < frames; ++f) {
+            if (f % 16 == 0)
+                for (auto &voice : voices_)
+                    if (voice.pitch.moving()) { voice.pitch.advance(16); design(voice); }
             const float mix = mix_.next();
             std::array<float, resonatorVoices> levels{};
             for (std::size_t v = 0; v < resonatorVoices; ++v) levels[v] = voices_[v].level.next();
@@ -1242,32 +1267,44 @@ class Resonator final : public Effect {
                 double wet = 0;
                 for (std::size_t v = 0; v < resonatorVoices; ++v) {
                     auto &voice = voices_[v];
-                    double y = voice.gain * in[c][f] + voice.a1 * voice.y1[c] + voice.a2 * voice.y2[c];
-                    if (std::abs(y) < 1e-30) y = 0;
-                    voice.y2[c] = voice.y1[c];
-                    voice.y1[c] = y;
-                    wet += y * levels[v];
+                    const double v3 = in[c][f] - voice.ic2[c];
+                    const double v1 = voice.a1 * voice.ic1[c] + voice.a2 * v3;
+                    const double v2 = voice.ic2[c] + voice.a2 * voice.ic1[c] + voice.a3 * v3;
+                    voice.ic1[c] = 2 * v1 - voice.ic1[c];
+                    voice.ic2[c] = 2 * v2 - voice.ic2[c];
+                    if (std::abs(voice.ic1[c]) < 1e-30) voice.ic1[c] = 0;
+                    if (std::abs(voice.ic2[c]) < 1e-30) voice.ic2[c] = 0;
+                    wet += v1 * voice.scale * levels[v];
                 }
-                out[c][f] = in[c][f] * (1 - mix) + static_cast<float>(wet) * mix;
+                out[c][f] = in[c][f] * (1 - mix) + static_cast<float>(std::tanh(wet)) * mix;
             }
         }
     }
     bool set(std::string_view id, float value, std::uint32_t frames) noexcept override {
-        if (id == "tuning") { if (value != 0 && value != 1) return false; byNote_ = value == 1; design(); return true; }
-        if (id == "decay") { if (!inside(value, .05f, 8)) return false; decayS_ = value; design(); return true; }
+        if (id == "tuning") {
+            if (value != 0 && value != 1) return false;
+            byNote_ = value == 1;
+            for (auto &voice : voices_) retune(voice);
+            return true;
+        }
+        if (id == "decay") { if (!inside(value, .05f, 8)) return false; decayS_ = value; for (auto &v : voices_) design(v); return true; }
         if (id == "mix") { if (!inside(value, 0, 100)) return false; mix_.set(value / 100, frames); return true; }
         if (id.size() < 4 || id[0] != 'v' || id[1] < '1' || id[1] > '0' + static_cast<int>(resonatorVoices) || id[2] != '_')
             return false;
         auto &voice = voices_[static_cast<std::size_t>(id[1] - '1')];
         const auto name = id.substr(3);
-        if (name == "freq") { if (!inside(value, 55, 3520)) return false; voice.hz = value; design(); }
-        else if (name == "note") { if (!inside(value, 0, 72) || std::trunc(value) != value) return false; voice.note = value; design(); }
+        if (name == "freq") { if (!inside(value, 55, 3520)) return false; voice.hz = value; retune(voice); }
+        else if (name == "note") { if (!inside(value, 0, 72) || std::trunc(value) != value) return false; voice.note = value; retune(voice); }
         else if (name == "level") { if (!inside(value, volumeMuteDb, 0)) return false; voice.level.set(muteOrGain(value), frames); }
         else return false;
         return true;
     }
     void clear() noexcept override {
-        for (auto &v : voices_) { v.y1 = {}; v.y2 = {}; v.level.snap(v.level.target); }
+        for (auto &v : voices_) {
+            v.ic1 = {}; v.ic2 = {};
+            v.level.snap(v.level.target); v.pitch.snap(v.pitch.target);
+            design(v);
+        }
         mix_.snap(mix_.target);
     }
     double rate_;
@@ -1822,13 +1859,15 @@ constexpr float reverbAllpassGain = .6f;
 constexpr std::array<double, 6> reverbEarlyMs{7.3, 11.9, 17.1, 23.3, 29.9, 37.1};
 constexpr std::array<float, 6> reverbEarlyGain{.5f, .43f, .36f, .3f, .25f, .2f};
 // Types (Room, Hall, Plate, Spring): line and early-reflection lengths relative to Room, and
-// the input diffusion. Spring adds six dispersive all-passes and a two-pole 4.5 kHz top.
+// the input diffusion. Plate halves the damping (brighter); Spring adds a short chain of six
+// all-passes and a two-pole 4.5 kHz top. A type change fades the wet sound out and in.
 constexpr std::array<double, 4> reverbTypeLines{1.0, 2.0, .7, .45};
 constexpr std::array<double, 4> reverbTypeEarly{1.0, 1.8, .35, .5};
 constexpr std::array<float, 4> reverbTypeDiffusion{reverbAllpassGain, reverbAllpassGain, .75f, reverbAllpassGain};
 constexpr std::array<double, 6> reverbSpringMs{.9, 1.3, 1.7, 2.1, 2.5, 2.9};
 constexpr float reverbSpringGain = .65f;
 constexpr double reverbSpringTopHz = 4500.0;
+constexpr std::uint32_t reverbTypeFadeFrames = 2048;
 std::uint32_t msFrames(double ms, double rate) {
     return std::max<std::uint32_t>(1, static_cast<std::uint32_t>(std::lround(ms * rate / 1000.0)));
 }
@@ -1875,8 +1914,11 @@ class Reverb final : public Effect {
         }
         diffusion_ = reverbTypeDiffusion[t];
         setDecay(decaySeconds_);
+        setDamping(dampingPercent_);
     }
     void setDamping(float percent) noexcept {
+        dampingPercent_ = percent;
+        if (type_ == 2) percent *= .5f; // Plate: brighter, its highs die away more slowly.
         const double hz = reverbDampingTopHz * std::pow(reverbDampingBottomHz / reverbDampingTopHz, percent / 100.0);
         damping_ = onePole(std::min(hz, rate_ * 0.45), rate_);
     }
@@ -1913,7 +1955,7 @@ class Reverb final : public Effect {
                     step(allpass);
                     x = y;
                 }
-                if (type_ == 3) { // Spring: a dispersive all-pass chain (the "boing"), then darker.
+                if (type_ == 3) { // Spring: a short chain of six all-passes (dense, metallic), then darker.
                     for (std::size_t k = 0; k < reverbSpringMs.size(); ++k) {
                         auto &allpass = springs_[c * reverbSpringMs.size() + k];
                         float &slot = memory[allpass.offset + allpass.cursor];
@@ -1944,7 +1986,16 @@ class Reverb final : public Effect {
                 memory[lines_[i].offset + lines_[i].cursor] = inject + back[i] - sum;
                 step(lines_[i]);
             }
-            const float mix = mix_.next();
+            // A type change: the wet sound fades out, the new space starts, it fades in.
+            if (pendingType_ >= 0 && typeGain_.current == 0 && !typeGain_.moving()) {
+                type_ = pendingType_;
+                pendingType_ = -1;
+                clearMemory();
+                applyType();
+                typeGain_.set(1, reverbTypeFadeFrames);
+            }
+            const float mix = mix_.next() * typeGain_.next();
+            heard_ = heard_ || in[0][f] != 0;
             std::array<float, 2> wet{left * .25f, right * .25f};
             for (std::size_t c = 0; c < channels_; ++c) {
                 if (earlyOn_) wet[c] += earlyLevel * early[c];
@@ -1960,10 +2011,13 @@ class Reverb final : public Effect {
     bool set(std::string_view id, float value, std::uint32_t frames) noexcept override {
         if (id == "type") {
             if (!inside(value, 0, 3) || std::trunc(value) != value) return false;
-            if (static_cast<int>(value) != type_) {
-                type_ = static_cast<int>(value);
-                clear(); // A different space: it starts afresh.
-                applyType();
+            const int type = static_cast<int>(value);
+            if (!heard_) { // Silent so far: the new space at once.
+                pendingType_ = -1;
+                if (type != type_) { type_ = type; clearMemory(); applyType(); }
+            } else if (type != (pendingType_ >= 0 ? pendingType_ : type_)) {
+                pendingType_ = type; // A different space starts afresh, after a fade.
+                typeGain_.set(0, reverbTypeFadeFrames);
             }
             return true;
         }
@@ -1983,9 +2037,15 @@ class Reverb final : public Effect {
         else return false;
         return true;
     }
-    void clear() noexcept override {
+    void clearMemory() noexcept {
         std::fill(memory_.begin(), memory_.end(), 0.f);
         damped_ = {}; cutX_ = {}; cutY_ = {}; spring_ = {}; spring2_ = {};
+    }
+    void clear() noexcept override {
+        if (pendingType_ >= 0) { type_ = pendingType_; pendingType_ = -1; applyType(); }
+        clearMemory();
+        typeGain_.snap(1);
+        heard_ = false;
         mix_.snap(mix_.target); early_level_.snap(early_level_.target);
     }
     double rate_;
@@ -1994,7 +2054,10 @@ class Reverb final : public Effect {
     std::array<Line, maxChannels> predelays_;
     std::array<Line, maxChannels * 6> springs_;
     std::array<float, maxChannels> spring_{}, spring2_{};
-    int type_{0};
+    int type_{0}, pendingType_{-1};
+    Ramp typeGain_{1, 1};
+    bool heard_{};
+    float dampingPercent_{45};
     float diffusion_{reverbAllpassGain}, decaySeconds_{1.8f}, springCut_{};
     std::vector<float> memory_;
     std::array<float, 8> gains_{}, damped_{};
@@ -2458,13 +2521,15 @@ std::vector<ParameterDefinition> effectParameters(std::string_view typeId) {
                 {"crossover", "Hz", 300, 1500, 800, 1, 0, false, true},
                 {"width", "%", 0, 100, 75, 1, 64, false}, bypass};
     if (typeId == "filter.resonator") {
-        std::vector<ParameterDefinition> out{{"tuning", "choice", 0, 1, 1, 1, 0, true}}; // Frequency, Note.
+        // Two whole voices a knob page, then tuning, decay and mix.
+        std::vector<ParameterDefinition> out;
         for (std::size_t v = 0; v < resonatorVoices; ++v) {
             const auto voice = "v" + std::to_string(v + 1) + "_";
             out.push_back({voice + "freq", "Hz", 55, 3520, resonatorDefaultHz[v], 1, 0, false, true});
             out.push_back({voice + "note", "choice", 0, 72, static_cast<float>(resonatorDefaultNote[v]), 1, 0, true});
             out.push_back({voice + "level", "dB", volumeMuteDb, 0, v == 0 ? -6.f : volumeMuteDb, 1, 64, false});
         }
+        out.push_back({"tuning", "choice", 0, 1, 1, 1, 0, true}); // Frequency, Note.
         out.push_back({"decay", "s", .05f, 8, 1, 1, 0, false});
         out.push_back({"mix", "%", 0, 100, 25, 1, 64, false});
         out.push_back(bypass);
@@ -2665,7 +2730,7 @@ void registerEffects(ModuleRegistry &registry) {
     });
     add<RingModulator>(registry, "modulation.ring", 0);
     add<Rotary>(registry, "modulation.rotary", 0, [](const NodeSpec &, const ProcessSpec &spec) {
-        return static_cast<std::uint64_t>(2 * framesFor(rotaryHornDelayMs * 3, spec.sampleRate));
+        return static_cast<std::uint64_t>(framesFor(rotaryHornDelayMs * 3, spec.sampleRate));
     });
     add<Resonator>(registry, "filter.resonator", 8);
     add<DenseDelay>(registry, "delay.dense", 5, [](const NodeSpec &, const ProcessSpec &spec) {
@@ -2685,7 +2750,20 @@ void registerEffects(ModuleRegistry &registry) {
         return static_cast<std::uint64_t>(node.channels) *
                (static_cast<std::uint64_t>(std::ceil(flangerMaximumMs * 2 * spec.sampleRate / 1000.0)) + 8);
     });
-    add<Reverb>(registry, "reverb.room", 20);
+    add<Reverb>(registry, "reverb.room", 20, [](const NodeSpec &, const ProcessSpec &spec) {
+        // What the constructor claims: lines for the longest type, all-passes, a pre-delay line
+        // and six spring all-passes per channel.
+        const double rate = spec.sampleRate;
+        const double longest = *std::max_element(reverbTypeLines.begin(), reverbTypeLines.end());
+        const double earliest = *std::max_element(reverbTypeEarly.begin(), reverbTypeEarly.end());
+        std::uint64_t frames = 0;
+        for (const double ms : reverbLineMs) frames += msFrames(ms * longest, rate);
+        for (const double ms : reverbAllpassMs) frames += msFrames(ms, rate);
+        frames += static_cast<std::uint64_t>(maxChannels) *
+                  (msFrames(reverbPredelayMaximumMs + reverbEarlyMs.back() * earliest, rate) + 1 +
+                   6 * msFrames(reverbSpringMs.back(), rate));
+        return frames;
+    });
     add<DigitalDelay>(registry, "delay.digital", 10, [](const NodeSpec &node, const ProcessSpec &spec) {
         return static_cast<std::uint64_t>(node.channels) * delayLineFrames(spec);
     });

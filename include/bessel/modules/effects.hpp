@@ -84,6 +84,8 @@ inline constexpr double rotaryHornDepth = .5, rotaryDrumDepth = .3;
 inline constexpr std::size_t resonatorVoices = 4;
 inline constexpr std::array<float, resonatorVoices> resonatorDefaultHz{220, 329.63f, 440, 554.37f};
 inline constexpr std::array<int, resonatorVoices> resonatorDefaultNote{24, 31, 36, 40};
+// filter.resonator: how long (ms) a pitch change glides (on a log scale).
+inline constexpr double resonatorGlideMs = 20.0;
 // filter.wah: the crossfade (ms) of its auto-engage.
 inline constexpr double wahFadeMs = 10.0;
 // filter.formant: formants of a sung bass voice (Csound's vowel table):

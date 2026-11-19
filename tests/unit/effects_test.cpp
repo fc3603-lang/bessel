@@ -478,14 +478,18 @@ BESSEL_TEST(effects_dynamics_parameter_changes_do_not_click, "effects") {
         Rendered r(type, 1, rate);
         const auto settle = r.run({sine(hz, rate, 24000, amplitude)}, std::move(before))[0];
         const float baseline = largestStep(settle, 12000);
+        float settledPeak = 0;
+        for (std::size_t n = 12000; n < settle.size(); ++n) settledPeak = std::max(settledPeak, std::abs(settle[n]));
         const auto after = r.run({sine(hz, rate, 4800, amplitude)}, std::move(change))[0];
         if (!(largestStep(after, 0) < baseline * 8 + 1e-4f))
             std::fprintf(stderr, "%s: step %g baseline %g\n", type, largestStep(after, 0), baseline);
         CHECK(largestStep(after, 0) < baseline * 8 + 1e-4f);
         float peak = 0;
         for (const float v : after) peak = std::max(peak, std::abs(v));
-        if (!(peak < amplitude * 2)) std::fprintf(stderr, "%s %g Hz: peak %g\n", type, hz, peak);
-        CHECK(peak < amplitude * 2);
+        // No burst: at most twice the input, or half again the module's own level before.
+        const float limit = std::max(amplitude * 2, settledPeak * 1.5f);
+        if (!(peak < limit)) std::fprintf(stderr, "%s %g Hz: peak %g\n", type, hz, peak);
+        CHECK(peak < limit);
     };
     check("dynamics.multiband", 50, .9f, {set("low_x", 1500)}, {set("low_x", 40)});
     check("dynamics.multiband", 400, .9f, {set("high_x", 12000)}, {set("high_x", 300)});
@@ -506,6 +510,14 @@ BESSEL_TEST(effects_dynamics_parameter_changes_do_not_click, "effects") {
     check("delay.dense", 220, .3f, {set("mix", 50)}, {set("spacing", 1)});
     check("delay.dense", 220, .3f, {set("mix", 50)}, {set("last", -60)});
     check("delay.dense", 220, .3f, {set("mix", 50)}, {set("width", 100)});
+    // Step 7: rotary crossover, resonator pitch and decay, ring carrier, reverb type.
+    check("modulation.rotary", 600, .5f, {set("crossover", 1500)}, {set("crossover", 300)});
+    check("modulation.rotary", 600, .5f, {set("crossover", 300)}, {set("crossover", 1500)});
+    check("filter.resonator", 3520, .25f, {set("v1_note", 72), set("v1_level", 0), set("mix", 100)}, {set("v1_note", 0)});
+    check("filter.resonator", 440, .25f, {set("v1_note", 36), set("v1_level", 0), set("mix", 100)}, {set("v1_note", 24)});
+    check("filter.resonator", 220, .25f, {set("v1_level", 0), set("mix", 50)}, {set("decay", 8)});
+    check("modulation.ring", 440, .3f, {set("freq", 2)}, {set("freq", 2000)});
+    check("reverb.room", 220, .3f, {set("mix", 50)}, {set("type", 1)});
 }
 
 // distortion.dynamic (09): with no dynamic response, soft and hard playing are clipped by the
@@ -1790,3 +1802,51 @@ BESSEL_TEST(effects_resonator_pitch_decay_voices, "effects") {
     CHECK(y[0] == 1 && energyAfter(y, 1) == 0);
 }
 
+
+// Spec 32 check (2): with acceleration 2 s and deceleration 5 s, going to Fast arrives well
+// before going back to Slow does (here: 3 s after each switch, Fast is reached, Slow is not).
+BESSEL_TEST(effects_rotary_acceleration_before_deceleration, "effects") {
+    const double rate = 48000;
+    const auto swings = [&](const std::vector<float> &y, std::size_t from, std::size_t to) {
+        std::vector<double> envelope(y.size());
+        double e = 0;
+        const double k = 1 - std::exp(-2 * std::numbers::pi * 40 / rate);
+        for (std::size_t n = 0; n < y.size(); ++n) { e += (std::abs(y[n]) - e) * k; envelope[n] = e; }
+        double low = 1e9, high = -1e9;
+        for (std::size_t n = from; n < to; ++n) { low = std::min(low, envelope[n]); high = std::max(high, envelope[n]); }
+        if (high - low < high * .05) return 0.;
+        const double up = low + (high - low) * .7, down = low + (high - low) * .3;
+        int rises = 0;
+        bool below = false;
+        for (std::size_t n = from; n < to; ++n) {
+            if (envelope[n] < down) below = true;
+            else if (below && envelope[n] > up) { ++rises; below = false; }
+        }
+        return rises / (static_cast<double>(to - from) / rate);
+    };
+    const auto seconds = [&](double s) { return static_cast<std::size_t>(rate * s); };
+    Rendered r("modulation.rotary", 2);
+    const auto tone = sine(4000, rate, seconds(4), .25f);
+    r.run({tone, tone}, {set("accel", 2), set("decel", 5), set("crossover", 300)}); // Slow.
+    auto y = r.run({tone, tone}, {set("speed", 1)})[0];                              // To Fast.
+    CHECK_NEAR(swings(y, seconds(3), seconds(4)), 6, 1.2);
+    y = r.run({tone, tone}, {set("speed", 0)})[0]; // Back to Slow: 5 s needed, 3 s is not enough.
+    CHECK(swings(y, seconds(3), seconds(4)) > 1.3); // Still well above Slow (0.8 Hz).
+}
+
+// A struck resonator rings audibly whatever its decay (spec 29 check 3): a 5 ms noise burst
+// into voice 1 (A3, level 0 dB, wet only). Just after the strike, a 2 s decay starts within
+// 20 dB of a 0.2 s one and both are well above -60 dBFS; half a second on, the long one is far
+// louder (it rings much longer).
+BESSEL_TEST(effects_resonator_rings_when_struck, "effects") {
+    const auto burst = lowNoise(48000, 240, 48000, 20000);
+    const auto ring = [&](float decay) {
+        Rendered r("filter.resonator");
+        return r.run({burst}, {set("decay", decay), set("v1_level", 0), set("mix", 100)})[0];
+    };
+    const auto shortRing = ring(.2f), longRing = ring(2);
+    const double shortStart = 20 * std::log10(rms(shortRing, 300, 480)), longStart = 20 * std::log10(rms(longRing, 300, 480));
+    CHECK(shortStart - longStart < 20);
+    CHECK(shortStart > -60 && longStart > -60);
+    CHECK(rms(longRing, 24000, 960) > rms(shortRing, 24000, 960) * 100);
+}
