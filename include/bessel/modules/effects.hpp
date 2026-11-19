@@ -62,6 +62,19 @@ inline constexpr float volumeMuteDb = -80.f;
 inline constexpr float volumeCurveFloorDb = -60.f;
 // dynamics.multiband: how long (ms) a crossover change glides (on a log scale).
 inline constexpr double multibandGlideMs = 100.0;
+// delay.multitap: the longest tap time (ms), and each tap's starting time (ms) and note value
+// (an index into delayDivisionBeats: 1/8, 1/8 dotted, 1/4, 1/2).
+inline constexpr double multitapMaximumMs = 2000.0;
+inline constexpr std::array<float, 4> multitapDefaultMs{250, 375, 500, 750};
+inline constexpr std::array<int, 4> multitapDefaultDivision{1, 2, 3, 4};
+// delay.tentap / delay.dense: the longest line (ms): ten taps of 500 ms; the longest span.
+inline constexpr double tenTapMaximumMs = 5000.0, denseMaximumMs = 4000.0;
+// delay.matrix: the longest base time (ms; the lines reach 1.5 x it), its default ratios,
+// the pitch shifter's window (ms) and each line's two all-pass diffuser times (ms).
+inline constexpr double matrixMaximumMs = 1500.0, matrixPitchWindowMs = 40.0;
+inline constexpr std::array<double, 4> matrixDefaultRatio{1.0, .75, .9, 1.1};
+inline constexpr float matrixDiffuserGain = .6f;
+inline constexpr std::array<std::array<double, 2>, 4> matrixDiffuserMs{{{4.7, 11.3}, {5.9, 13.7}, {7.1, 17.1}, {8.3, 19.9}}};
 // filter.wah: the crossfade (ms) of its auto-engage.
 inline constexpr double wahFadeMs = 10.0;
 // filter.formant: formants of a sung bass voice (Csound's vowel table):

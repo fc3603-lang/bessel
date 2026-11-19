@@ -57,7 +57,7 @@ double gainDb(Rendered &r, double hz, double rate, std::vector<ParameterEvent> e
 // The descriptor, the static definitions and the builtin catalog must agree,
 // or an editor would show ranges the audio module does not accept.
 BESSEL_TEST(effects_catalog_matches_compiled_descriptors, "effects") {
-    CHECK(effectTypes().size() == 21);
+    CHECK(effectTypes().size() == 25);
     CHECK(effectParameters("eq.three_band").empty()); // Became eq.parametric (schema 5).
     CHECK(effectParameters("utility.gain").empty() && effectParameters("unknown").empty());
     for (const auto &type : effectTypes()) {
@@ -479,6 +479,8 @@ BESSEL_TEST(effects_dynamics_parameter_changes_do_not_click, "effects") {
         const auto settle = r.run({sine(hz, rate, 24000, amplitude)}, std::move(before))[0];
         const float baseline = largestStep(settle, 12000);
         const auto after = r.run({sine(hz, rate, 4800, amplitude)}, std::move(change))[0];
+        if (!(largestStep(after, 0) < baseline * 8 + 1e-4f))
+            std::fprintf(stderr, "%s: step %g baseline %g\n", type, largestStep(after, 0), baseline);
         CHECK(largestStep(after, 0) < baseline * 8 + 1e-4f);
         float peak = 0;
         for (const float v : after) peak = std::max(peak, std::abs(v));
@@ -490,6 +492,11 @@ BESSEL_TEST(effects_dynamics_parameter_changes_do_not_click, "effects") {
     check("dynamics.multiband", 60, .5f, {set("l_ratio", 20), set("l_threshold", 0)}, {set("l_threshold", -40)});
     check("distortion.dynamic", 220, .3f, {set("drive", 0)}, {set("drive", 10)});
     check("distortion.dynamic", 220, .01f, {set("response", 0)}, {set("response", 100)});
+    // Delay times glide (a jump of a read position would click).
+    check("delay.multitap", 220, .3f, {set("mix", 50)}, {set("t1_time", 1800)});
+    check("delay.dense", 220, .3f, {set("mix", 50)}, {set("span", 3000)});
+    check("delay.tentap", 220, .3f, {set("mix", 50)}, {set("spacing", 400)});
+    check("delay.matrix", 220, .3f, {set("mix", 50)}, {set("time", 1200)});
 }
 
 // distortion.dynamic (09): with no dynamic response, soft and hard playing are clipped by the
@@ -566,6 +573,120 @@ BESSEL_TEST(effects_volume_pan_pedal_and_pan, "effects") {
     CHECK_NEAR(l, 0, 1e-6); CHECK_NEAR(r, 1, 1e-6);
     std::tie(l, r) = level({set("pan", -50)}, 2);
     CHECK_NEAR(l, 1, 1e-6); CHECK_NEAR(r, .5f, 1e-5);
+}
+
+// The multi-tap delays, from the manual's own checks ("设置与核对"). An impulse goes in; the
+// echo at a time is the energy within two samples of it (taps read between samples).
+namespace {
+std::vector<std::vector<float>> impulseThrough(const char *type, std::uint32_t channels, std::size_t frames,
+                                               std::vector<ParameterEvent> events) {
+    Rendered r(type, channels);
+    std::vector<std::vector<float>> in(channels, std::vector<float>(frames));
+    for (auto &c : in) c[0] = 1;
+    return r.run(in, std::move(events));
+}
+float echoAround(const std::vector<float> &x, double at) {
+    float sum = 0;
+    const auto centre = static_cast<std::size_t>(std::lround(at));
+    for (std::size_t n = centre - 2; n <= centre + 2 && n < x.size(); ++n) sum += x[n];
+    return sum;
+}
+float energyAfter(const std::vector<float> &x, std::size_t from) {
+    float sum = 0;
+    for (std::size_t n = from; n < x.size(); ++n) sum += x[n] * x[n];
+    return sum;
+}
+}
+// delay.multitap (22): taps 1 and 2 at 250 and 375 ms, left and right: the left first, the
+// right after, each at -6 dB. Tap 1's feedback at 50 % repeats every 250 ms, half as loud each
+// time; the right still sounds once. Sync: a quarter note at 120 BPM is 500 ms.
+BESSEL_TEST(effects_multitap_delay_taps_pan_feedback_sync, "effects") {
+    const float level = std::pow(10.f, -6.f / 20);
+    auto out = impulseThrough("delay.multitap", 2, 48000,
+                              {set("t2_on", 1), set("t1_pan", -100), set("t2_pan", 100), set("mix", 100)});
+    CHECK_NEAR(echoAround(out[0], 12000), level, 1e-5); CHECK_NEAR(echoAround(out[1], 12000), 0, 1e-6);
+    CHECK_NEAR(echoAround(out[1], 18000), level, 1e-5); CHECK_NEAR(echoAround(out[0], 18000), 0, 1e-6);
+    CHECK(energyAfter(out[0], 12010) < 1e-9 && energyAfter(out[1], 18010) < 1e-9); // Once each.
+    out = impulseThrough("delay.multitap", 2, 48000,
+                         {set("t2_on", 1), set("t1_pan", -100), set("t2_pan", 100), set("t1_feedback", 50), set("mix", 100)});
+    CHECK_NEAR(echoAround(out[0], 24000), level * .5f, 1e-5);
+    CHECK_NEAR(echoAround(out[0], 36000), level * .25f, 1e-5);
+    CHECK(energyAfter(out[1], 18010) < 1e-9);
+    // Mix 0 is the dry input only; a muted tap is silent.
+    out = impulseThrough("delay.multitap", 1, 20000, {set("mix", 0)});
+    CHECK(out[0][0] == 1 && energyAfter(out[0], 1) == 0);
+    out = impulseThrough("delay.multitap", 1, 20000, {set("t1_level", volumeMuteDb), set("mix", 100)});
+    CHECK(energyAfter(out[0], 0) == 0);
+    Rendered r("delay.multitap");
+    const auto synced = withTempo(r.engine, 120, 30000, true, {set("sync", 1), set("t1_division", 3), set("mix", 100)});
+    CHECK_NEAR(echoAround(synced, 24000), level, 1e-5);
+    CHECK(energyAfter(synced, 24010) < 1e-9 && echoAround(synced, 12000) == 0);
+}
+
+// delay.tentap (36): five taps 100 ms apart: echoes at 100 ... 500 ms, the first at its -3 dB
+// and each next 2 dB lower, so the last is 8 dB below the first. Accelerating keeps the last at
+// 500 ms and shortens the later gaps. Alternate pan: the first tap left, the second right.
+BESSEL_TEST(effects_tentap_delay_spacing_levels_distribution, "effects") {
+    auto out = impulseThrough("delay.tentap", 1, 30000, {set("spacing", 100), set("mix", 100), set("pan_mode", 0)});
+    for (int n = 1; n <= 5; ++n)
+        CHECK_NEAR(echoAround(out[0], 4800.0 * n), std::pow(10.f, (-3.f - 2.f * (n - 1)) / 20), 1e-4);
+    CHECK_NEAR(20 * std::log10(echoAround(out[0], 24000) / echoAround(out[0], 4800)), -8, .01);
+    CHECK(energyAfter(out[0], 24010) < 1e-9);
+    out = impulseThrough("delay.tentap", 1, 30000,
+                         {set("spacing", 100), set("mix", 100), set("pan_mode", 0), set("distribution", 1)});
+    std::vector<double> times;
+    for (std::size_t n = 1; n + 1 < out[0].size(); ++n)
+        if (out[0][n] > 1e-4f && out[0][n] >= out[0][n - 1] && out[0][n] >= out[0][n + 1]) times.push_back(static_cast<double>(n));
+    CHECK(times.size() == 5);
+    CHECK(std::abs(times.back() - 24000) <= 1);
+    for (std::size_t i = 2; i < times.size(); ++i) CHECK(times[i] - times[i - 1] < times[i - 1] - times[i - 2]);
+    out = impulseThrough("delay.tentap", 2, 15000, {set("spacing", 100), set("mix", 100), set("taps", 2)});
+    CHECK(echoAround(out[0], 4800) > .5f && echoAround(out[1], 4800) == 0);
+    CHECK(echoAround(out[1], 9600) > .5f && echoAround(out[0], 9600) == 0);
+}
+
+// delay.dense (18): four taps over 400 ms, even: echoes at 100, 200, 300 and 400 ms, the
+// first at 0 dB and the last 18 dB down, in dB along the taps, all scaled by 1 / sqrt(taps).
+BESSEL_TEST(effects_dense_delay_taps_and_envelope, "effects") {
+    const auto out = impulseThrough("delay.dense", 1, 25000, {set("taps", 4), set("span", 400), set("mix", 100)});
+    for (int n = 1; n <= 4; ++n)
+        CHECK_NEAR(echoAround(out[0], 4800.0 * n), .5f * std::pow(10.f, -18.f * (n - 1) / 3 / 20), 1e-4);
+    CHECK(energyAfter(out[0], 19210) < 1e-9);
+}
+
+// delay.matrix (27): with no feedback and no diffusion, the four lines give one echo each at
+// 300 ms and its 75 / 90 / 110 % (225, 270, 330 ms), each a quarter of the input on a mono
+// node; with feedback the echoes go on. With +12 st on the recirculation, the tail of a 440 Hz
+// note is mostly an octave up (880 Hz); at 0 st it stays at 440 Hz.
+BESSEL_TEST(effects_matrix_delay_lines_feedback_pitch, "effects") {
+    const std::vector<ParameterEvent> plain{set("feedback", 0), set("diffusion", 0), set("mix", 100), set("high_cut", 20000)};
+    auto out = impulseThrough("delay.matrix", 1, 30000, plain);
+    for (const double ms : {300.0, 225.0, 270.0, 330.0}) {
+        float sum = 0;
+        const auto at = static_cast<std::size_t>(ms * 48);
+        for (std::size_t n = at - 2; n < at + 40; ++n) sum += out[0][n]; // The high cut's tail.
+        CHECK_NEAR(sum, .25f, .01);
+    }
+    CHECK(energyAfter(out[0], 16500) < 1e-9);
+    auto more = impulseThrough("delay.matrix", 1, 60000, {set("feedback", 50), set("diffusion", 0), set("mix", 100)});
+    CHECK(energyAfter(more[0], 30000) > 1e-4);
+    const auto tail = [&](float pitch) {
+        Rendered r("delay.matrix", 1);
+        auto tone = sine(440, 48000, 96000, .25f);
+        std::fill(tone.begin() + 2400, tone.end(), 0.f); // A 50 ms note.
+        const auto y = r.run({tone}, {set("feedback", 70), set("pitch", pitch), set("mix", 100), set("diffusion", 0)})[0];
+        const auto power = [&](double hz) { // Goertzel over 0.9-2 s.
+            double s1 = 0, s2 = 0;
+            const double k = 2 * std::cos(2 * std::numbers::pi * hz / 48000);
+            for (std::size_t n = 43200; n < y.size(); ++n) { const double s0 = y[n] + k * s1 - s2; s2 = s1; s1 = s0; }
+            return s1 * s1 + s2 * s2 - k * s1 * s2;
+        };
+        return std::pair{power(440), power(880)};
+    };
+    const auto [up440, up880] = tail(12);
+    CHECK(up880 > up440 * 4);
+    const auto [flat440, flat880] = tail(0);
+    CHECK(flat440 > flat880 * 4);
 }
 
 // Frequencies are on a log scale: the middle of a knob, host slot or MIDI

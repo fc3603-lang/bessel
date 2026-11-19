@@ -1028,10 +1028,10 @@ void BesselEditor::configureKnobs(const EditorNode *selected, bool show, int shi
     juce::String pageName = juce::String(static_cast<int>(knobPage_) + 1) + " / " + juce::String(static_cast<int>(pages));
     if (!continuous.empty()) {
         const auto &first = continuous.front()->id;
-        const bool band = first.size() > 3 && first[0] == 'b' && first[2] == '_' &&
+        const bool band = first.size() > 3 && (first[0] == 'b' || first[0] == 't') && first[2] == '_' &&
                           std::all_of(continuous.begin(), continuous.end(),
                                       [&](const EditorParameter *p) { return p->id.compare(0, 3, first, 0, 3) == 0; });
-        if (band) pageName = "Band " + juce::String::charToString(first[1]);
+        if (band) pageName = (first[0] == 'b' ? "Band " : "Tap ") + juce::String::charToString(first[1]);
     }
     pageLabel_.setText(pageName, juce::dontSendNotification);
     for (auto *c : std::initializer_list<juce::Component *>{&pagePrev_, &pageLabel_, &pageNext_})

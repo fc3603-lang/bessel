@@ -2419,9 +2419,11 @@ juce::String editorParameterCaption(const std::string &id) {
         if (centre == "31") return "31.5 Hz";
         return centre.endsWith("k") ? centre.dropLastCharacters(1) + " kHz" : centre + " Hz";
     }
-    // Parametric EQ "b<n>_<name>": "Band <n> <name>".
-    if (id.size() > 3 && id[0] == 'b' && id[1] >= '1' && id[1] <= '9' && id[2] == '_')
-        return "Band " + juce::String::charToString(id[1]) + " " + juce::String(id.substr(3)).replaceCharacter('_', ' ');
+    // Parametric EQ "b<n>_<name>": "Band <n> <name>"; Multitap "t<n>_<name>": "Tap <n> <name>".
+    if (id.size() > 3 && (id[0] == 'b' || id[0] == 't') && id[1] >= '1' && id[1] <= '9' && id[2] == '_')
+        return (id[0] == 'b' ? "Band " : "Tap ") + juce::String::charToString(id[1]) + " " +
+               juce::String(id.substr(3)).replaceCharacter('_', ' ');
+    if (id.rfind("ratio_", 0) == 0) return "Line " + juce::String(id.substr(6)) + " ratio"; // Matrix Delay.
     auto words = juce::String(id).replaceCharacter('_', ' ');
     return words.substring(0, 1).toUpperCase() + words.substring(1);
 }
