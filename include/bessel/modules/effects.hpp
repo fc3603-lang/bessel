@@ -24,6 +24,8 @@ struct EffectTypeInfo {
 
 // routing.crossover: a change of slope crossfades over this time once heard.
 inline constexpr double crossoverSlopeFadeMs = 20;
+// routing.send / routing.return: a level at this bottom is silent.
+inline constexpr float sendMuteDb = -80;
 // routing.mixer: an input level at this bottom is silent.
 inline constexpr float mixerMuteDb = -80;
 

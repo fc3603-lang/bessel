@@ -62,7 +62,7 @@ double gainDb(Rendered &r, double hz, double rate, std::vector<ParameterEvent> e
 // The descriptor, the static definitions and the builtin catalog must agree,
 // or an editor would show ranges the audio module does not accept.
 BESSEL_TEST(effects_catalog_matches_compiled_descriptors, "effects") {
-    CHECK(effectTypes().size() == 36);
+    CHECK(effectTypes().size() == 38);
     CHECK(effectParameters("eq.three_band").empty()); // Became eq.parametric (schema 5).
     CHECK(effectParameters("utility.gain").empty() && effectParameters("unknown").empty());
     for (const auto &type : effectTypes()) {
@@ -2935,4 +2935,112 @@ BESSEL_TEST(looper_overdub_undo_feedback_and_buttons, "effects") {
     CHECK(l.module.processor->setParameter("level", -6.0206f));
     y = l.run(std::vector<float>(1000, 0.f));
     for (std::size_t i = 0; i < 1000; i += 37) CHECK_NEAR(y[i], .25f * ramp(1000)[i], 1e-5);
+}
+
+// ---------------------------------------------------------------- routing.send / routing.return (34)
+namespace {
+// in -> [nodes...] -> out, at one channel; events set parameters at the start.
+std::vector<float> runRig(const RigDocument &rig, const std::vector<float> &x, std::uint32_t block,
+                          std::vector<ParameterEvent> events, const ModuleRegistry &registry = makeBuiltinRegistry()) {
+    Engine e;
+    e.prepare({48000, 4096, 8});
+    const auto errors = e.loadRig(rig, {}, registry);
+    for (const auto &d : errors) std::fprintf(stderr, "runRig: %s %s %s\n", d.code.c_str(), d.nodeId.c_str(), d.message.c_str());
+    CHECK(errors.empty());
+    std::vector<float> y(x.size());
+    for (std::size_t at = 0; at < x.size(); at += block) {
+        const auto n = static_cast<std::uint32_t>(std::min<std::size_t>(block, x.size() - at));
+        const float *in[1]{x.data() + at};
+        float *out[1]{y.data() + at};
+        e.process({std::span<const float *const>(in, 1), std::span<float *const>(out, 1), n},
+                  at == 0 ? std::span<const ParameterEvent>(events) : std::span<const ParameterEvent>{});
+    }
+    return y;
+}
+RigDocument chainOf(std::vector<std::pair<std::string, std::string>> modules) {
+    auto rig = identity(1);
+    std::string previous = "i";
+    std::size_t at = 1;
+    for (auto &[id, type] : modules) {
+        auto n = node(id, "gain", 1);
+        n.typeId = type;
+        rig.nodes.insert(rig.nodes.begin() + static_cast<std::ptrdiff_t>(at++), n);
+    }
+    rig.connections.clear();
+    for (auto &[id, type] : modules) { rig.connections.push_back(wire(previous, id)); previous = id; }
+    rig.connections.push_back(wire(previous, "o"));
+    return rig;
+}
+}
+// Spec 34 check 3: Return before a 250 ms delay (no feedback of its own, wet only), Send after
+// it, return at -12 dB: one click gives echoes 250 ms + the bus delay apart, each 12 dB down;
+// with the return silent again, only the first. The output is the same at host blocks of 1,
+// 32, 128 and 4096 frames.
+BESSEL_TEST(send_return_feedback_loop_echoes, "effects") {
+    const auto rig = chainOf({{"ret", "routing.return"}, {"mt", "delay.multitap"}, {"snd", "routing.send"}});
+    std::vector<float> click(96000, 0.f);
+    click[0] = 1;
+    const std::vector<ParameterEvent> events{{"ret", "level", -12.0412f, 0, 0}, {"mt", "mix", 100, 0, 0},
+                                             {"mt", "t1_time", 250, 0, 0},     {"mt", "t1_level", 0, 0, 0}};
+    std::vector<std::vector<float>> outputs;
+    for (const std::uint32_t block : {1u, 32u, 128u, 4096u}) outputs.push_back(runRig(rig, click, block, events));
+    for (const auto &y : outputs) CHECK(y == outputs.front());
+    const auto &y = outputs.front();
+    const std::size_t delay = 12000, bus = internalBusDelayFrames;
+    CHECK_NEAR(y[delay], 1, 1e-5);
+    CHECK_NEAR(y[2 * delay + bus], .25f, 1e-4);
+    CHECK_NEAR(y[3 * delay + 2 * bus], .0625f, 1e-4);
+    float elsewhere = 0;
+    for (std::size_t n = 0; n < y.size(); ++n)
+        if (n != delay && n != 2 * delay + bus && n != 3 * delay + 2 * bus && n != 4 * delay + 3 * bus && n != 5 * delay + 4 * bus &&
+            n != 6 * delay + 5 * bus && n != 7 * delay + 6 * bus)
+            elsewhere = std::max(elsewhere, std::abs(y[n]));
+    CHECK(elsewhere < 1e-5f);
+    auto silent = events;
+    silent[0].value = sendMuteDb;
+    const auto once = runRig(rig, click, 128, silent);
+    CHECK_NEAR(once[delay], 1, 1e-5);
+    CHECK(energyAfter(once, delay + 1) < 1e-10);
+}
+// The return hears the send internalBusDelayFrames later whichever runs first; two plans from
+// one registry do not hear each other's buses; a loop with gain above one stays finite.
+BESSEL_TEST(send_return_order_plans_and_limits, "effects") {
+    std::vector<float> x(4096);
+    for (std::size_t n = 0; n < x.size(); ++n) x[n] = .1f * static_cast<float>(std::sin(.01 * double(n)));
+    const std::vector<ParameterEvent> events{{"ret", "level", 0, 0, 0}, {"ret", "through", sendMuteDb, 0, 0}};
+    // Send then Return in one chain.
+    const auto chain = runRig(chainOf({{"snd", "routing.send"}, {"ret", "routing.return"}}), x, 128, events);
+    for (std::size_t n = internalBusDelayFrames; n < x.size(); ++n) CHECK_NEAR(chain[n], x[n - internalBusDelayFrames], 1e-6);
+    // Return listed (and run) before the Send, side by side: the same.
+    auto side = identity(1);
+    auto ret = node("ret", "gain", 1); ret.typeId = "routing.return";
+    auto snd = node("snd", "gain", 1); snd.typeId = "routing.send";
+    side.nodes.insert(side.nodes.begin() + 1, {ret, snd});
+    side.connections = {wire("i", "ret"), wire("i", "snd"), wire("ret", "o")};
+    const auto parallel = runRig(side, x, 128, events);
+    for (std::size_t n = internalBusDelayFrames; n < x.size(); ++n) CHECK_NEAR(parallel[n], x[n - internalBusDelayFrames], 1e-6);
+    // Two plans: one sending, the other's return hears nothing of it.
+    const auto registry = makeBuiltinRegistry();
+    Engine a, b;
+    a.prepare({48000, 128, 8});
+    b.prepare({48000, 128, 8});
+    CHECK(a.loadRig(chainOf({{"snd", "routing.send"}}), {}, registry).empty());
+    CHECK(b.loadRig(chainOf({{"ret", "routing.return"}}), {}, registry).empty());
+    std::vector<float> outA(128), outB(128), silence(128, 0.f);
+    const std::vector<ParameterEvent> open{{"ret", "level", 0, 0, 0}};
+    for (int block = 0; block < 4; ++block) {
+        const float *inA[1]{x.data() + block * 128}, *inB[1]{silence.data()};
+        float *oa[1]{outA.data()}, *ob[1]{outB.data()};
+        a.process({std::span<const float *const>(inA, 1), std::span<float *const>(oa, 1), 128}, {});
+        b.process({std::span<const float *const>(inB, 1), std::span<float *const>(ob, 1), 128},
+                  block == 0 ? std::span<const ParameterEvent>(open) : std::span<const ParameterEvent>{});
+        for (const float v : outB) CHECK(v == 0);
+    }
+    // A loop that gains: Return -> +12 dB gain -> Send, return at 0 dB: limited, finite.
+    auto loud = chainOf({{"ret", "routing.return"}, {"boost", "utility.gain"}, {"snd", "routing.send"}});
+    for (auto &n : loud.nodes) if (n.instanceId == "boost") n.gain = 4;
+    std::vector<float> kick(48000, 0.f);
+    kick[0] = 1;
+    const auto y = runRig(loud, kick, 128, {{"ret", "level", 0, 0, 0}});
+    for (const float v : y) CHECK(std::isfinite(v) && std::abs(v) <= 4 * 4 + 4);
 }

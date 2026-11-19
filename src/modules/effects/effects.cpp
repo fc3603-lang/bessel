@@ -2859,6 +2859,82 @@ class Looper final : public Processor {
     Ramp level_, gate_, wet_;
 };
 
+// ---------------------------------------------------------------- routing.send / routing.return (34)
+// Send: passes its signal on unchanged and copies it, at its send level, onto the internal bus
+// of its pair (A-D). Return: its own signal at the through level plus that bus at the return
+// level (silent at first: raise it slowly when building a feedback loop), heard
+// internalBusDelayFrames later. The bus is limited to +-busLimit, so a loop with gain above
+// one stays finite. For parallel wet paths draw cables (summed at once); Send / Return is for
+// feedback loops, where the delay is part of the echo spacing.
+inline constexpr float busLimit = 4;
+class Send final : public Processor, public InternalBusUser {
+  public:
+    Send(const NodeSpec &node, const ProcessSpec &) : channels_(node.channels) { level_.snap(1); wet_.snap(1); }
+    void attachBuses(InternalBuses &buses) noexcept override { buses_ = &buses; }
+    void process(std::span<const ConstAudioPort> inputs, std::span<const AudioPort> outputs, std::uint32_t frames) noexcept override {
+        if (outputs.empty()) return;
+        for (std::uint32_t f = 0; f < frames; ++f) {
+            const auto at = [&](std::size_t c) { return inputs.empty() || c >= inputs[0].channels.size() ? 0.f : inputs[0].channels[c][f]; };
+            const float l = at(0), r = channels_ > 1 ? at(1) : l, gain = level_.next() * wet_.next();
+            if (buses_ && gain != 0) buses_->add(pair_, time_ + f + internalBusDelayFrames, l * gain, r * gain);
+            outputs[0].channels[0][f] = l;
+            if (channels_ > 1) outputs[0].channels[1][f] = r;
+        }
+        time_ += frames;
+    }
+    void reset() noexcept override { time_ = 0; level_.snap(level_.target); wet_.snap(wet_.target); }
+    bool setParameter(std::string_view id, float value) noexcept override { return setParameterSmooth(id, value, 0); }
+    bool setParameterSmooth(std::string_view id, float value, std::uint32_t frames) noexcept override {
+        if (!std::isfinite(value)) return false;
+        if (id == "bypass") { if (value != 0 && value != 1) return false; wet_.set(value != 0 ? 0.f : 1.f, bypassFrames); return true; } // Sends nothing.
+        if (id == "pair") { if (value < 0 || value > 3 || std::trunc(value) != value) return false; pair_ = static_cast<std::size_t>(value); return true; }
+        if (id == "level") { if (!inside(value, sendMuteDb, 0)) return false; level_.set(value <= sendMuteDb ? 0.f : dbToGain(value), frames); return true; }
+        return false;
+    }
+
+  private:
+    std::size_t channels_, pair_{};
+    InternalBuses *buses_{};
+    std::uint64_t time_{};
+    Ramp level_, wet_;
+};
+class Return final : public Processor, public InternalBusUser {
+  public:
+    Return(const NodeSpec &node, const ProcessSpec &) : channels_(node.channels) { level_.snap(0); through_.snap(1); wet_.snap(1); }
+    void attachBuses(InternalBuses &buses) noexcept override { buses_ = &buses; }
+    void process(std::span<const ConstAudioPort> inputs, std::span<const AudioPort> outputs, std::uint32_t frames) noexcept override {
+        if (outputs.empty()) return;
+        for (std::uint32_t f = 0; f < frames; ++f) {
+            const auto [bl, br] = buses_ ? buses_->at(pair_, time_ + f) : std::pair{0.f, 0.f};
+            const float gain = level_.next(), through = through_.next(), wet = wet_.next();
+            for (std::size_t c = 0; c < channels_; ++c) {
+                const float x = inputs.empty() || c >= inputs[0].channels.size() ? 0.f : inputs[0].channels[c][f];
+                const float bus = std::clamp(c == 0 ? bl : br, -busLimit, busLimit);
+                const float y = x * through + bus * gain;
+                outputs[0].channels[c][f] = wet == 1 ? y : x + (y - x) * wet; // Bypassed: its own input.
+            }
+        }
+        time_ += frames;
+    }
+    void reset() noexcept override { time_ = 0; level_.snap(level_.target); through_.snap(through_.target); wet_.snap(wet_.target); }
+    bool setParameter(std::string_view id, float value) noexcept override { return setParameterSmooth(id, value, 0); }
+    bool setParameterSmooth(std::string_view id, float value, std::uint32_t frames) noexcept override {
+        if (!std::isfinite(value)) return false;
+        if (id == "pair") { if (value < 0 || value > 3 || std::trunc(value) != value) return false; pair_ = static_cast<std::size_t>(value); return true; }
+        if (id == "bypass") { if (value != 0 && value != 1) return false; wet_.set(value != 0 ? 0.f : 1.f, bypassFrames); return true; }
+        const auto gain = [&] { return value <= sendMuteDb ? 0.f : dbToGain(value); };
+        if (id == "level") { if (!inside(value, sendMuteDb, 0)) return false; level_.set(gain(), frames); return true; }
+        if (id == "through") { if (!inside(value, sendMuteDb, 0)) return false; through_.set(gain(), frames); return true; }
+        return false;
+    }
+
+  private:
+    std::size_t channels_, pair_{};
+    InternalBuses *buses_{};
+    std::uint64_t time_{};
+    Ramp level_, through_, wet_;
+};
+
 // ---------------------------------------------------------------- head.* (02 Amp)
 // A tube-style amplifier head in three styles (clean, edge, high gain) of one structure:
 // input trim -> Bright shelf -> preamp stages (asymmetric tanh, coupling high-pass and a top
@@ -3053,7 +3129,7 @@ template <int style> class Head final : public Effect {
     bool heard_{};
 };
 
-constexpr std::array<EffectTypeInfo, 36> types{{{"head.clean", "Clean Head", "Amp", "HEAD"},
+constexpr std::array<EffectTypeInfo, 38> types{{{"head.clean", "Clean Head", "Amp", "HEAD"},
                                                {"head.edge", "Edge Head", "Amp", "HEAD"},
                                                {"head.high_gain", "High Gain Head", "Amp", "HEAD"},
                                                {"dynamics.gate", "Noise Gate", "Dynamics", "GATE"},
@@ -3088,7 +3164,9 @@ constexpr std::array<EffectTypeInfo, 36> types{{{"head.clean", "Clean Head", "Am
                                                {"routing.mixer", "Mixer", "Routing", "MIXER"},
                                                {"routing.multiplexer", "Multiplexer", "Routing", "MUX"},
                                                {"analysis.rta", "Spectrum Analyzer", "Utility", "RTA"},
-                                               {"tool.looper", "Looper", "Utility", "LOOP"}}};
+                                               {"tool.looper", "Looper", "Utility", "LOOP"},
+                                               {"routing.send", "Send", "Routing", "SEND"},
+                                               {"routing.return", "Return", "Routing", "RETURN"}}};
 
 template <class T> void add(ModuleRegistry &registry, const char *typeId, std::uint32_t tailSeconds,
                            ModuleStateEstimator estimator = {}) {
@@ -3489,6 +3567,11 @@ std::vector<ParameterDefinition> effectParameters(std::string_view typeId) {
     if (typeId == "routing.multiplexer") // Multiplexer (21): A-D, crossfaded.
         // fade first: a Scene recalling both sends them in this order, and the switch takes the new time.
         return {{"fade", "ms", 0, 100, 10, 1, 0, false}, {"select", "segment", 0, 3, 0, 1, 0, true}, bypass};
+    if (typeId == "routing.send") // Send (34): pair A-D, send level (bottom: none sent).
+        return {{"pair", "choice", 0, 3, 0, 1, 0, true}, {"level", "dB", sendMuteDb, 0, 0, 1, 64, false}, bypass};
+    if (typeId == "routing.return") // Return (34): pair, return level (silent at first), through level.
+        return {{"pair", "choice", 0, 3, 0, 1, 0, true}, {"level", "dB", sendMuteDb, 0, sendMuteDb, 1, 64, false},
+                {"through", "dB", sendMuteDb, 0, 0, 1, 64, false}, bypass};
     if (typeId == "tool.looper") // Looper (17): five buttons (act on 0 -> 1), playback level, overdub feedback.
         return {{"record", "button", 0, 1, 0, 1, 0, true}, {"play", "button", 0, 1, 0, 1, 0, true},
                 {"overdub", "button", 0, 1, 0, 1, 0, true}, {"undo", "button", 0, 1, 0, 1, 0, true},
@@ -3734,6 +3817,7 @@ std::span<const std::string_view> effectParameterChoices(std::string_view typeId
     if (typeId == "routing.crossover" && parameterId == "slope") return crossoverSlope;
     static constexpr std::array<std::string_view, 4> multiplexerInput{"A", "B", "C", "D"};
     if (typeId == "routing.multiplexer" && parameterId == "select") return multiplexerInput;
+    if ((typeId == "routing.send" || typeId == "routing.return") && parameterId == "pair") return multiplexerInput;
     static constexpr std::array<std::string_view, 3> rtaChannel{"Left", "Right", "Both"};
     static constexpr std::array<std::string_view, 2> rtaAxis{"Log", "Linear"};
     static constexpr std::array<std::string_view, 3> rtaHold{"Off", "1 s", "Hold"};
@@ -3860,6 +3944,9 @@ void registerEffects(ModuleRegistry &registry) {
                  [](const NodeSpec &node, const ProcessSpec &) {
                      return 2ull * node.channels * looperMaximumFrames; // The loop and its undo.
                  });
+    // Not wrapped (the engine hands them the plan's buses); their bypass passes the signal on.
+    addRouting<Send>(registry, "routing.send");
+    addRouting<Return>(registry, "routing.return");
     addRouting<Crossover>(registry, "routing.crossover");
     addRouting<Mixer>(registry, "routing.mixer");
     addRouting<Multiplexer>(registry, "routing.multiplexer");

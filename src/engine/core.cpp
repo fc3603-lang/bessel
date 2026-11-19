@@ -113,6 +113,8 @@ struct RuntimePlan::Impl {
     std::uint32_t latency{};
     std::uint32_t tail{};
     double tempo{}; // 0: none delivered yet.
+    std::unique_ptr<InternalBuses> buses; // Only when a module uses them.
+    std::uint32_t chunk{};                 // The most frames rendered at once.
 
     void render(AudioBlockView block, std::uint32_t offset, std::uint32_t frames,
                 EngineStats &stats) noexcept {
@@ -292,7 +294,7 @@ void RuntimePlan::process(AudioBlockView block, std::span<const ParameterEvent> 
         }
         const std::uint32_t end = next ? next->sampleOffset : block.frames;
         while (rendered < end) {
-            const auto count = std::min(impl_->spec.maxBlockFrames, end - rendered);
+            const auto count = std::min(impl_->chunk, end - rendered);
             impl_->render(block, rendered, count, stats);
             rendered += count;
         }
@@ -588,6 +590,14 @@ CompileResult compileRig(const RigDocument &document, const DeviceProfile &profi
         }
         // Every sample allocation below has now been included in the budget.
         impl->inputScratch = std::make_unique<Buffer>(spec.maxChannels, spec.maxBlockFrames);
+        // Send / Return: this plan's own buses, and chunks no longer than their delay.
+        impl->chunk = spec.maxBlockFrames;
+        for (auto &node : impl->nodes)
+            if (auto *user = dynamic_cast<InternalBusUser *>(node.definition.processor.get())) {
+                if (!impl->buses) impl->buses = std::make_unique<InternalBuses>();
+                user->attachBuses(*impl->buses);
+                impl->chunk = std::min(spec.maxBlockFrames, internalBusDelayFrames);
+            }
         for (auto &node : impl->nodes) {
             const auto &descriptor = node.definition.descriptor;
             node.inputs.reserve(descriptor.inputs.size());

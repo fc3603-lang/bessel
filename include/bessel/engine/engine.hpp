@@ -7,7 +7,9 @@
 #include <functional>
 #include <map>
 #include <memory>
+#include <array>
 #include <span>
+#include <utility>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -105,6 +107,42 @@ class Processor {
     // Host tempo in beats per minute, on the audio thread before the first
     // block and whenever it changes. A module wrapping another forwards it.
     virtual void setTempo(double) noexcept {}
+};
+
+// Internal buses (Send / Return, 34): four, A-D, made for each plan that has a module using
+// them and handed to those modules once, when the plan is compiled. A return hears what its
+// send wrote internalBusDelayFrames earlier: such a plan renders in chunks of at most that
+// many frames, so the delay is the same whatever blocks the host sends, and whichever of the
+// two runs first.
+inline constexpr std::uint32_t internalBusDelayFrames = 64;
+struct InternalBuses {
+    static constexpr std::uint32_t slots = 2 * internalBusDelayFrames;
+    struct Bus {
+        std::array<float, 2 * slots> value{};
+        std::array<std::uint64_t, slots> stamp{}; // The frame a slot holds (+1; 0: none).
+    };
+    std::array<Bus, 4> buses{};
+    // Adds a frame for time `at` (a send writes internalBusDelayFrames ahead of its own time).
+    void add(std::size_t bus, std::uint64_t at, float left, float right) noexcept {
+        auto &b = buses[bus];
+        const auto slot = static_cast<std::size_t>(at % slots);
+        if (b.stamp[slot] != at + 1) { b.stamp[slot] = at + 1; b.value[2 * slot] = 0; b.value[2 * slot + 1] = 0; }
+        b.value[2 * slot] += left;
+        b.value[2 * slot + 1] += right;
+    }
+    // The frame for time `at`, or silence when no send wrote one.
+    std::pair<float, float> at(std::size_t bus, std::uint64_t at) const noexcept {
+        const auto &b = buses[bus];
+        const auto slot = static_cast<std::size_t>(at % slots);
+        if (b.stamp[slot] != at + 1) return {0.f, 0.f};
+        return {b.value[2 * slot], b.value[2 * slot + 1]};
+    }
+};
+// A processor that uses the internal buses (besides Processor).
+class InternalBusUser {
+  public:
+    virtual ~InternalBusUser() = default;
+    virtual void attachBuses(InternalBuses &) noexcept = 0;
 };
 
 struct ModuleDefinition {
