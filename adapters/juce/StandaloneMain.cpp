@@ -253,7 +253,8 @@ class MainContent final : public juce::Component, private juce::Timer {
         refresh();
     }
     // Device channel choices; the main pair is as wide as the main-pair
-    // setting, the other pairs are stereo. No device is enumerated here.
+    // setting, the other pairs are stereo. Channel numbers only: the device's own channel
+    // names are known once it is open.
     void fillPorts() {
         const bool monoIn = routing_.getSelectedId() != 3, monoOut = routing_.getSelectedId() == 1;
         for (std::size_t pair = 0; pair < devicePairs; ++pair)

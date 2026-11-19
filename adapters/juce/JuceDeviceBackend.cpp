@@ -20,7 +20,8 @@ std::string JuceDeviceBackend::open(const DeviceSettings &settings) {
         !isSupported({settings.inputChannels, settings.outputChannels, 2, 2, 3}) ||
         !validName(settings.inputName) || !validName(settings.outputName))
         return "Invalid device settings";
-    // Native device discovery and allocation begin only after explicit enable.
+    // The device is opened and allocated only after explicit enable (the settings panel only
+    // lists device names, through deviceNames, when it is shown).
     type_.reset(juce::AudioIODeviceType::createAudioIODeviceType_CoreAudio());
     if (!type_)
         return "CoreAudio is unavailable";

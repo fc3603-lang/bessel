@@ -68,7 +68,7 @@
   - 设置面板加 IN1–IN4、OUT1–OUT4 八行，各选“Not connected”或起始声卡通道。
   - 音频开启后，每行显示峰值和声卡通道名，详情行列出共用的输出。
   - 只能在 Disable 后修改，再 Apply、Enable。
-  - Enable 之前不枚举设备，所以 Enable 前选的是通道号；`--verify-closed` 仍为 `{"deviceClosed":true}`。
+  - Enable 之前不打开设备，所以 Enable 前选的是通道号；`--verify-closed` 仍为 `{"deviceClosed":true}`。（2026-11-20 起，打开 Global Setup 时会列出本机设备名称供选择，但仍不打开设备。）
 
 ## 审查修正
 
