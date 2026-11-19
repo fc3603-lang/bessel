@@ -2390,7 +2390,8 @@ BESSEL_TEST(cab_controls_changes_do_not_click, "effects") {
         // and a change lands where the signal is not near zero.
         std::vector<float> x(9600);
         for (std::size_t n = 0; n < x.size(); ++n) x[n] = .1f * static_cast<float>(std::cos(2 * std::numbers::pi * 220 * double(n) / 48000));
-        const float last = stage.run({x, x})[0].back(); // Heard before the change.
+        const auto heard = stage.run({x, x}); // Heard before the change.
+        const float last = heard[0].back(), lastRight = heard[1].back();
         std::uint32_t frames = 0; // Each parameter's own smoothing, as the control runtime sends it.
         for (const auto &d : effectParameters("cab.ir")) if (d.id == id) frames = d.smoothingFrames;
         const auto there = stage.run({x, x}, {{id, value}}, frames);
@@ -2398,13 +2399,13 @@ BESSEL_TEST(cab_controls_changes_do_not_click, "effects") {
         // Reference: the largest settled step and level of the input and of both settled ends.
         float baseline = 0, settled = 0;
         for (std::size_t n = 6001; n < x.size(); ++n)
-            for (const std::vector<float> *y : std::array<const std::vector<float> *, 3>{&x, &there[0], &back[0]}) {
+            for (const std::vector<float> *y : std::array<const std::vector<float> *, 5>{&x, &there[0], &back[0], &there[1], &back[1]}) {
                 baseline = std::max(baseline, std::abs((*y)[n] - (*y)[n - 1]));
                 settled = std::max(settled, std::abs((*y)[n]));
             }
         // Each run joined to the end of the one before it: a change lands on the first sample.
-        for (const auto &[y, previous] : std::array<std::pair<const std::vector<float> *, float>, 2>{
-                 {{&there[0], last}, {&back[0], there[0].back()}}}) {
+        for (const auto &[y, previous] : std::array<std::pair<const std::vector<float> *, float>, 4>{
+                 {{&there[0], last}, {&back[0], there[0].back()}, {&there[1], lastRight}, {&back[1], there[1].back()}}}) {
             float step = std::abs((*y)[0] - previous), peak = 0;
             for (std::size_t n = 1; n < x.size(); ++n) {
                 step = std::max(step, std::abs((*y)[n] - (*y)[n - 1]));
@@ -2475,4 +2476,28 @@ BESSEL_TEST(head_power_switch_crossfades, "effects") {
         if (!(step < baseline * 2)) std::fprintf(stderr, "%s power: step %g baseline %g\n", type, step, baseline);
         CHECK(step < baseline * 2);
     }
+}
+
+// A delay knob turned while its crossfade runs (each value under 1024 frames apart, as a drag
+// or automation sends them) does not click: the next crossfade waits for the current one.
+BESSEL_TEST(cab_delay_moved_during_its_crossfade_does_not_click, "effects") {
+    CabStage stage(1);
+    stage.block = 32;
+    std::vector<float> x(600);
+    float baseline = 0, step = 0, previous = 0;
+    std::size_t at = 0;
+    const auto tone = [&](std::size_t n) { return .1f * static_cast<float>(std::cos(2 * std::numbers::pi * 220 * double(n) / 48000)); };
+    for (int round = 0; round < 30; ++round) {
+        for (std::size_t n = 0; n < x.size(); ++n) x[n] = tone(at + n);
+        const auto y = stage.run({x}, round >= 5 ? std::vector<std::pair<const char *, float>>{{"a_delay", float(round % 20 + 1)}}
+                                                 : std::vector<std::pair<const char *, float>>{}, 0)[0];
+        for (std::size_t n = 0; n < y.size(); ++n) {
+            if (at + n > 0) step = std::max(step, std::abs(y[n] - previous));
+            if (at + n > 0) baseline = std::max(baseline, std::abs(x[n] - (n ? x[n - 1] : tone(at - 1))));
+            previous = y[n];
+        }
+        at += x.size();
+    }
+    if (!(step < baseline * 3)) std::fprintf(stderr, "cab delay drag: step %g baseline %g\n", step, baseline);
+    CHECK(step < baseline * 3);
 }

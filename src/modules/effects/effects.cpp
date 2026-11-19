@@ -112,6 +112,8 @@ struct Biquad {
         const double y = b0 * x + z1[channel];
         z1[channel] = b1 * x - a1 * y + z2[channel];
         z2[channel] = b2 * x - a2 * y;
+        if (std::abs(z1[channel]) < 1e-30) z1[channel] = 0; // No subnormals once the input is silent.
+        if (std::abs(z2[channel]) < 1e-30) z2[channel] = 0;
         return static_cast<float>(y);
     }
     void clear() noexcept { z1 = {}; z2 = {}; }
@@ -2847,7 +2849,8 @@ class CabControls final : public Processor {
         mic_->reset();
         for (auto *r : {&level_, &sign_, &balance_, &lowHz_, &highHz_, &lowMix_, &highMix_}) r->snap(r->target);
         std::fill(line_.begin(), line_.end(), 0.f);
-        from_ = to_; fade_ = 0;
+        from_ = to_ = pendingDelay_; fade_ = 0;
+        heard_ = false;
         low_.clear(); high_.clear();
         design();
     }
@@ -2867,10 +2870,8 @@ class CabControls final : public Processor {
             if (!inside(value, 0, static_cast<float>(cabDelayMaximumMs))) return false;
             const auto target = static_cast<std::uint32_t>(std::lround(value * 0.001 * rate_));
             delayUsed_ = delayUsed_ || target != 0;
-            if (target != to_) {
-                if (!heard_) { from_ = to_ = target; fade_ = 0; }
-                else { from_ = currentDelay(); to_ = target; fade_ = cabDelayFadeFrames; }
-            }
+            pendingDelay_ = target; // Started when any crossfade under way has finished.
+            if (!heard_) { from_ = to_ = target; fade_ = 0; }
         } else if (id == "low_cut" || id == "high_cut") {
             const bool lowCut = id == "low_cut";
             const double bottom = lowCut ? cabLowCutOffHz : 1000, top = lowCut ? 400 : cabHighCutOffHz;
@@ -2885,18 +2886,12 @@ class CabControls final : public Processor {
                 else hz.set(std::log2(value), slow);
             }
             mix.set(off ? 0.f : 1.f, slow);
-            (lowCut ? lowUsed_ : highUsed_) = true;
             if (!hz.moving()) design();
         } else return false;
         return true;
     }
 
   private:
-    std::uint32_t currentDelay() const noexcept {
-        if (fade_ == 0) return to_;
-        const float t = 1 - static_cast<float>(fade_) / cabDelayFadeFrames;
-        return t < .5f ? from_ : to_;
-    }
     void design() noexcept {
         low_.highpass(rate_, std::min<double>(std::exp2(lowHz_.current), rate_ * 0.45), std::numbers::sqrt2 / 2);
         high_.lowpass(rate_, std::min<double>(std::exp2(highHz_.current), rate_ * 0.45), std::numbers::sqrt2 / 2);
@@ -2907,9 +2902,12 @@ class CabControls final : public Processor {
             if (clock_++ % 16 == 0 && (lowHz_.moving() || highHz_.moving())) { lowHz_.advance(16); highHz_.advance(16); design(); }
             const float gain = levelUsed_ ? level_.next() * sign_.next() : 1.f;
             const float balance = panUsed_ ? balance_.next() : 0.f;
+            if (fade_ == 0 && pendingDelay_ != to_) { from_ = to_; to_ = pendingDelay_; fade_ = cabDelayFadeFrames; }
             const float t = fade_ ? 1 - static_cast<float>(fade_) / cabDelayFadeFrames : 1;
             if (fade_) --fade_;
-            const float lowMix = lowUsed_ ? lowMix_.next() : 0.f, highMix = highUsed_ ? highMix_.next() : 0.f;
+            // A cut is skipped while it is Off and not fading.
+            const bool lowOn = lowMix_.moving() || lowMix_.current != 0, highOn = highMix_.moving() || highMix_.current != 0;
+            const float lowMix = lowOn ? lowMix_.next() : 0.f, highMix = highOn ? highMix_.next() : 0.f;
             for (std::uint32_t c = 0; c < channels_; ++c) {
                 float y = wet_[c * block_ + f] * gain;
                 // The line is always written, so a delay first set reads the signal, not silence.
@@ -2921,8 +2919,8 @@ class CabControls final : public Processor {
                 }
                 if (panUsed_ && channels_ == 2) // Balance: the far side goes down, the centre is unchanged.
                     y *= c == 0 ? std::min(1.f, 1 - balance) : std::min(1.f, 1 + balance);
-                if (lowUsed_) { const float cut = low_.tick(y, c); y += (cut - y) * lowMix; }
-                if (highUsed_) { const float cut = high_.tick(y, c); y += (cut - y) * highMix; }
+                if (lowOn) { const float cut = low_.tick(y, c); y += (cut - y) * lowMix; }
+                if (highOn) { const float cut = high_.tick(y, c); y += (cut - y) * highMix; }
                 wet_[c * block_ + f] = y;
             }
             if (++cursor_ == lineLength_) cursor_ = 0;
@@ -2934,10 +2932,10 @@ class CabControls final : public Processor {
     std::vector<float> staged_, wet_;
     std::size_t lineLength_, cursor_{};
     std::vector<float> line_;
-    std::uint32_t from_{}, to_{}, fade_{};
+    std::uint32_t from_{}, to_{}, fade_{}, pendingDelay_{};
     Ramp level_, sign_, balance_, lowHz_, highHz_, lowMix_, highMix_;
     Biquad low_, high_;
-    bool levelUsed_{}, panUsed_{}, delayUsed_{}, lowUsed_{}, highUsed_{}, heard_{};
+    bool levelUsed_{}, panUsed_{}, delayUsed_{}, heard_{};
     std::uint32_t clock_{};
 };
 } // namespace
@@ -2964,7 +2962,8 @@ std::vector<ParameterDefinition> effectParameters(std::string_view typeId) {
     if (typeId == "cab.ir") // Cab (03): microphone A, then the cuts (Off at the range ends).
         return {{"a_level", "dB", -60, 12, 0, 1, 64, false},   {"a_pan", "%", -100, 100, 0, 1, 64, false},
                 {"a_polarity", "choice", 0, 1, 0, 1, 0, true},  {"a_delay", "ms", 0, 20, 0, 1, 0, false},
-                {"low_cut", "Hz", 20, 400, 20, 1, 64, false},  {"high_cut", "Hz", 1000, 20000, 20000, 1, 64, false},
+                {"low_cut", "Hz", 20, 400, 20, 1, 64, false, true},
+                {"high_cut", "Hz", 1000, 20000, 20000, 1, 64, false, true},
                 bypass};
     if (typeId == "ir.player") // IR Player (16): Left, Right, Match.
         return {{"channel", "choice", 0, 2, 2, 1, 0, true}, {"level", "dB", -60, 12, 0, 1, 64, false}, bypass};

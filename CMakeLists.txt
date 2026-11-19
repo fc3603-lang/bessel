@@ -76,7 +76,7 @@ if(BUILD_TESTING)
         set_tests_properties("core_${_bessel_group}" PROPERTIES LABELS "${_bessel_group}" TIMEOUT 60)
     endforeach()
     set_tests_properties(core_stress PROPERTIES TIMEOUT 300)
-    set_tests_properties(core_cab core_assets PROPERTIES TIMEOUT 180)
+    set_tests_properties(core_cab core_assets core_effects PROPERTIES TIMEOUT 180)
     add_executable(bessel_host_contract_tests tests/test_main.cpp tests/support/allocation_probe.cpp
         tests/desktop/host_contract_test.cpp tests/desktop/host_contract_integration_test.cpp)
     target_link_libraries(bessel_host_contract_tests PRIVATE bessel_desktop_contract)

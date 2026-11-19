@@ -168,9 +168,10 @@ BESSEL_TEST(assets_nam_model_has_its_panel, "assets") {
         std::vector<float> x(4800),y(4800);
         for(std::size_t n=0;n<x.size();++n) x[n]=.3f*static_cast<float>(std::sin(2*3.14159265*220*double(n)/48000));
         for(std::size_t at=0;at<x.size();at+=128) {
+            const auto n=static_cast<std::uint32_t>(std::min<std::size_t>(128,x.size()-at));
             const float*in[1]{x.data()+at}; float*out[1]{y.data()+at};
             const ConstAudioPort ip{std::span<const float*const>(in,1)}; const AudioPort op{std::span<float*const>(out,1)};
-            module.processor->process({&ip,1},{&op,1},128);
+            module.processor->process({&ip,1},{&op,1},n);
         }
         return y;
     };

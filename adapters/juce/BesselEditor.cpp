@@ -1835,8 +1835,8 @@ void BesselEditor::refreshFromProcessor() {
     } else modelTypes_.clear();
     removeModule_.setVisible(generic);
     removeModule_.setEnabled(canEdit);
-    // The Gain readout line belongs to the host-mapped Gain knob.
-    stateLabel_.setVisible(!generic);
+    // The Gain readout line belongs to the host-mapped Gain knob (not to a module with knobs).
+    stateLabel_.setVisible(!generic && !selectedAmp && !selectedCab);
     juce::String assetStatus;
     if (state_.assetLoading) assetStatus = "Preparing assets... Current chain preserved.";
     else if (state_.editorBusy) assetStatus = juce::String(state_.presetStatus);
@@ -1919,9 +1919,9 @@ void BesselEditor::resized() {
     bounds(gain_, 38, 575, 144, 142);
     bounds(inspectorTitle_, 24, 536, 700, 32);
     bounds(stateLabel_, 212, 660, 758, 28);
-    // Below the knobs: NAM, Cab and IR Player modules have settings of their own now.
-    bounds(ampFile_, 212, 696, 536, 36);
-    bounds(cabFile_, 212, 696, 536, 36);
+    // On the title line: NAM, Cab and IR Player modules have knobs of their own.
+    bounds(ampFile_, 430, 536, 318, 32);
+    bounds(cabFile_, 430, 536, 318, 32);
     // On the selected NAM / Cab module in the inspector; otherwise in the top
     // bar, to add the rig's own one.
     const auto *shownSelected = shownNode(selected_);
@@ -1937,12 +1937,14 @@ void BesselEditor::resized() {
         bounds(automate_[i], 30 + column * 118 + 84, 580, 26, 16);
         bounds(learn_[i], 30 + column * 118 + 84, 598, 26, 16);
     }
-    // Under the file buttons for AMP / CAB, in their place otherwise.
+    // Under the file buttons (Choose / Remove) of a NAM, Cab or IR Player module, in their place otherwise.
     bounds(bypass_, 757, ampFile_.isVisible() || cabFile_.isVisible() ? 626 : 590, 110, 28);
     bounds(removeModule_, 899, 590, 77, 28);
-    bounds(pagePrev_, 757, 630, 30, 26);
-    bounds(pageLabel_, 790, 630, 76, 26);
-    bounds(pageNext_, 869, 630, 30, 26);
+    // Below the bypass when the file buttons push it down.
+    const int pageY = ampFile_.isVisible() || cabFile_.isVisible() ? 662 : 630;
+    bounds(pagePrev_, 757, pageY, 30, 26);
+    bounds(pageLabel_, 790, pageY, 76, 26);
+    bounds(pageNext_, 869, pageY, 30, 26);
     bounds(model_, 420, 538, 240, 28);
     for (std::size_t i = 0; i < scenes_.size(); ++i)
         bounds(scenes_[i], 520 + static_cast<int>(i) * 44, 178, 40, 26);
@@ -2143,8 +2145,8 @@ void BesselEditor::paint(juce::Graphics &g) {
             g.drawText(knobs_[i].getName(),
                        juce::Rectangle<float>(30.f + static_cast<float>(static_cast<int>(i) + knobShift_) * 118, 564, 108, 16),
                        juce::Justification::centred, true);
-    if (ampFile_.isVisible()) text("Model file", 26, 700, 180, 28, 13);
-    if (cabFile_.isVisible()) text("Impulse response", 26, 700, 180, 28, 13);
+    if (ampFile_.isVisible()) text("File", 380, 538, 48, 28, 13);
+    if (cabFile_.isVisible()) text("File", 380, 538, 48, 28, 13);
     text("Preset library: 120 positions     |     Tap and MIDI coming later", 24, 740, 950, 18, 10);
 }
 void BesselEditor::paintOverChildren(juce::Graphics &g) {

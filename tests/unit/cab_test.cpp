@@ -317,3 +317,23 @@ BESSEL_TEST(ir_player_rejects_invalid_files_and_specs, "cab") {
     file.channels[1][4] = std::numeric_limits<float>::infinity();
     bad(playerNode(2), {48000, 128, 2}, file);
 }
+
+// Once the player has been heard, a channel change sent as the control runtime sends a switch
+// (no smoothing) still crossfades: here between a response and its inverse, where an instant
+// switch would jump by twice the signal.
+BESSEL_TEST(ir_player_channel_switch_fades_once_heard, "cab") {
+    CabImpulse file; file.channels = {{1.f}, {-1.f}};
+    auto module = makeIrPlayerModule(playerNode(1), {48000, 128, 2}, file);
+    Signal tone(1, std::vector<float>(9600));
+    for (std::size_t n = 0; n < tone[0].size(); ++n) tone[0][n] = .1f * std::cos(2 * 3.14159265f * 300 * float(n) / 48000);
+    const auto before = render(*module.processor, tone, {128});
+    CHECK(module.processor->setParameterSmooth("channel", 1, 0));
+    const auto after = render(*module.processor, tone, {128});
+    float baseline = 0, step = std::abs(after[0][0] - before[0].back());
+    for (std::size_t n = 1; n < tone[0].size(); ++n) {
+        baseline = std::max(baseline, std::abs(before[0][n] - before[0][n - 1]));
+        step = std::max(step, std::abs(after[0][n] - after[0][n - 1]));
+    }
+    CHECK(step < baseline * 1.5f);
+    CHECK_NEAR(after[0].back(), -tone[0].back(), 1e-6); // Now the inverse.
+}
