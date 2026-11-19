@@ -175,17 +175,20 @@ namespace {
 struct FixtureSet {
     const char *directory, *suffix;
     std::size_t rotation;
-    bool macro, map{};
+    bool macro, map{}, allTypes{};
 };
-constexpr std::array<FixtureSet, 6> fixtureSets{{{"v1-state", "", 0, false},
+// v5-state: every effect type of the schema-5 build of step 8 (31), before schema 6.
+constexpr std::array<FixtureSet, 7> fixtureSets{{{"v1-state", "", 0, false},
                                                  {"v1-state-rotated", "-r1", 1, true},
                                                  {"v1-state-rotated", "-r2", 2, true},
                                                  {"v2-state", "", 1, true},
                                                  {"v3-state", "", 2, true},
-                                                 {"v4-state", "", 2, true, true}}};
+                                                 {"v4-state", "", 2, true, true},
+                                                 {"v5-state", "", 1, true, true, true}}};
 // The schema-2 and later Delays render 1.7 s, long enough for two repeats of their 600 ms time.
 int blocksFor(const FixtureSet &set, std::string_view type) {
     const std::string_view directory{set.directory};
+    if (set.allTypes && type.rfind("delay.", 0) == 0) return 320; // Every delay: two repeats.
     return directory != "v1-state" && directory != "v1-state-rotated" && type == "delay.digital" ? 320 : blocks;
 }
 std::vector<float> floats(const std::string &bytes) {
@@ -204,7 +207,8 @@ void same(std::string_view what, const std::vector<float> &audio, const std::vec
     if (worst > 1e-5f)
         std::fprintf(stderr, "%s differs by %g (peak %g)\n", std::string{what}.c_str(), worst, peak);
     CHECK(worst <= 1e-5f);
-    CHECK(peak > 1e-3f); // The render is not silence.
+    if (!(peak > 1e-4f)) std::fprintf(stderr, "%s renders silence (peak %g)\n", std::string{what}.c_str(), peak);
+    CHECK(peak > 1e-4f); // The render is not silence (some set their output level low).
 }
 } // namespace
 
@@ -219,7 +223,12 @@ BESSEL_TEST(legacy_v1_states_open_and_sound_the_same, "legacy_state") {
             continue;
         if (write)
             std::filesystem::create_directories(dir);
-        for (auto type : legacyTypes) {
+        std::vector<std::string_view> types(legacyTypes.begin(), legacyTypes.end());
+        if (set.allTypes) {
+            types.clear();
+            for (const auto &t : effectTypes()) types.push_back(t.typeId);
+        }
+        for (auto type : types) {
             const auto name = [&](const char *extension) {
                 return dir / fileName(type, std::string{set.suffix} + extension);
             };
@@ -414,5 +423,94 @@ BESSEL_TEST(legacy_asset_states_open_and_sound_the_same, "legacy_state") {
         auto libraryBytes = encodeHostState(library);
         CHECK(libraryBytes);
         same(nam ? "nam_cab library" : "cab library", render(*libraryBytes.value), golden);
+    }
+}
+
+// Schema-5 asset rigs with their panels in use, written by the build of step 8 before schema 6
+// (asset roles): a Cab with every microphone A setting and both cuts on, a NAM panel, an IR
+// Player. A Scene and a host slot each hold one of the values. Written with
+// BESSEL_WRITE_V1_FIXTURES=v5-panels in a build with NAM.
+namespace {
+const std::filesystem::path panelDir = fixtureDir.parent_path() / "v5-panels";
+RigPreset panelRig(std::string_view kind) {
+    RigPreset p;
+    p.graph.rigId = "legacy-" + std::string{kind};
+    p.graph.nodes = {{"in", "utility.input", 2}, {"g", "utility.gain", 2}};
+    std::vector<std::string> chain{"g"};
+    const auto add = [&](std::string id, std::string type) { p.graph.nodes.push_back({id, type, 2}); chain.push_back(id); };
+    std::vector<ParameterValue> values;
+    const auto value = [&](const char *node, const char *id, float v) { values.push_back({{node, id}, v}); };
+    if (kind == "nam_panel") {
+        add("amp", "amp.nam.lstm");
+        for (auto [id, v] : std::vector<std::pair<const char *, float>>{{"input", 3}, {"gain", 6}, {"tight", 40}, {"bass", 4},
+                                                                          {"mid", -3}, {"treble", 2}, {"presence", 3}, {"level", -2}})
+            value("amp", id, v);
+        p.assets.push_back({"amp", "model.nam", sha256(syntheticLstm())});
+    }
+    if (kind == "ir_player") {
+        add("ir", "ir.player");
+        value("ir", "channel", 0); value("ir", "level", -4);
+        p.assets.push_back({"ir", "cab.wav", sha256(syntheticIr())});
+    } else {
+        add("cab", "cab.ir");
+        if (kind == "cab_panel")
+            for (auto [id, v] : std::vector<std::pair<const char *, float>>{{"a_level", -3}, {"a_pan", 30}, {"a_polarity", 1},
+                                                                              {"a_delay", 2.5f}, {"low_cut", 90}, {"high_cut", 7000}})
+                value("cab", id, v);
+        p.assets.push_back({"cab", "cab.wav", sha256(syntheticIr())});
+    }
+    p.graph.nodes.push_back({"out", "utility.output", 2});
+    p.graph.connections = {{"in", "out", "g", "in"}};
+    for (std::size_t i = 1; i < chain.size(); ++i) p.graph.connections.push_back({chain[i - 1], "out", chain[i], "in"});
+    p.graph.connections.push_back({chain.back(), "out", "out", "in"});
+    p.controls.baseValues = {{{"g", "gain"}, 1}};
+    // The first value goes to Scene A, the second to host slot 1, the rest are stored.
+    for (std::size_t i = 2; i < values.size(); ++i) p.controls.baseValues.push_back(values[i]);
+    p.controls.baseValues.push_back(values[0]);
+    p.controls.scenes = {{"A", {values[0]}, {}}, {"B", {}, {}}};
+    p.controls.defaultScene = "A";
+    p.controls.hostSlots = {{0, {"g", "gain"}, .53125f}};
+    if (values.size() > 1) {
+        const auto &d = [&] {
+            for (const auto &def : effectParameters(p.graph.nodes[2].typeId)) if (def.id == values[1].address.parameterId) return def;
+            return ParameterDefinition{};
+        }();
+        p.controls.hostSlots.push_back({1, values[1].address, (values[1].value - d.minimum) / (d.maximum - d.minimum)});
+    }
+    return p;
+}
+} // namespace
+
+BESSEL_TEST(legacy_asset_panel_states_open_and_sound_the_same, "legacy_state") {
+    const char *writeSet = std::getenv("BESSEL_WRITE_V1_FIXTURES");
+    const bool write = writeSet && std::string_view{writeSet} == "v5-panels";
+    if (writeSet && !write) return;
+    if (write) {
+        CHECK(BESSEL_ENABLE_NAM);
+        std::filesystem::create_directories(panelDir);
+        writeFile(panelDir / "cab.wav", syntheticIr());
+        writeFile(panelDir / "model.nam", syntheticLstm());
+    }
+    for (const std::string_view kind : {"cab_panel", "nam_panel", "ir_player"}) {
+        if (kind == "nam_panel" && !BESSEL_ENABLE_NAM) continue;
+        const auto name = [&](const char *extension) { return panelDir / (std::string{kind} + extension); };
+        if (write) {
+            auto p = panelRig(kind);
+            auto control = compileControl(p, makeBuiltinCatalog(p));
+            CHECK(control);
+            control.control->activate(3, nullptr);
+            control.control->publish();
+            auto frame = control.control->snapshot();
+            CHECK(frame);
+            HostState state{makeDawState(p, *frame)};
+            for (const auto &s : p.controls.hostSlots) state.hostValues[s.slot] = s.normalizedValue;
+            auto bytes = encodeHostState(state);
+            CHECK(bytes);
+            writeFile(name(".hoststate"), *bytes.value);
+            const auto audio = render(relocated(*bytes.value, panelDir));
+            writeFile(name(".f32"), {reinterpret_cast<const char *>(audio.data()), audio.size() * sizeof(float)});
+            continue;
+        }
+        same(kind, render(relocated(readFile(name(".hoststate")), panelDir)), floats(readFile(name(".f32"))));
     }
 }
