@@ -114,6 +114,16 @@ M7正式面板已有模型／IR选择与移除，见 `docs/validation/2026-11-10
 - **Program Change**：由处理器拥有的线程处理，只在 prepare 之后运行，prepare／release／销毁之前先 join；只有收到 PC 时才调用 `readEditorState`。
 - **Standalone MIDI**：设备只在 Enable 时枚举和打开；经固定的无锁队列交给音频回调，不能加锁。
 
+## 滤波与均衡、对数参数
+
+第 4 步结果见 `docs/validation/2026-11-19-filters-eq-results.md`。
+
+- **对数参数**：频率参数设 `ParameterDefinition::logarithmic`（最小值必须大于 0，且不能是离散值）。旋钮、宿主槽和 MIDI 映射都在对数刻度上移动。不要把原有的线性参数直接改成对数，那会改变旧宿主槽和旧绑定的含义，必须先做迁移。
+- **迁移中的类型变化**：迁移步骤可以改变模块类型（`TypeChange::newType`）。从线性参数移到对数参数的绑定，要设 `BindingTarget::linear`，保持原来的扫动曲线。
+- **参数名 `gain`**：只有 `utility.gain` 的 `gain` 从节点上存的值起步。效果模块可以用 `gain` 作参数名。
+- **检查器分页**：每页 6 个旋钮。参数多的模块按页排布，PEQ 每段一页。
+- **三段 EQ**：`eq.three_band` 已经不存在，读取旧文件时转成 `eq.parametric`。新代码不要再引用它。
+
 ## 宿主不送音频与空闲应用
 
 宿主可能长期不送音频块（Logic 停止状态下的非活动轨）：已发布未应用的 Rig 会一直等待。编辑器状态与工程保存都必须在这种状态下正确，测试里要有“恢复后不调用 processBlock”的用例；不要假设 pending 是瞬时的。

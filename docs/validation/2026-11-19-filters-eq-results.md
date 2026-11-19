@@ -135,7 +135,14 @@ checker 子代理找到 9 个问题。下面 6 个已修正：
 
 ## 矩阵
 
-（填入本轮结果。）
+审查修正之后，8 个构建配置全部通过，日志在 `build/matrix-<配置>.log`：
+
+- core debug／asan／tsan：各 31 个测试；
+- desktop-macos-debug：44 个；
+- desktop-amp debug／asan／tsan：各 48 个，打开了 `BESSEL_TEST_USER_ASSETS`，用本机素材；
+- desktop-amp-release：45 个。
+
+审查修正之前的那一轮，8 个配置也全部通过。
 
 ## 未做与待本人验证
 
