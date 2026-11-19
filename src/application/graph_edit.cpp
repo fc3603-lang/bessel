@@ -164,7 +164,9 @@ std::optional<GridCableProblem> gridCableProblem(const RigDocument &g) {
         if (const auto it = cell.find(id); it != cell.end()) return gridColumn(it->second);
         return after.contains(id) ? gridColumns : -1;
     };
-    std::map<std::int32_t, std::string_view> crossing; // Empty cell -> the source whose cable crosses it.
+    // Empty cell -> the source (and its port: a crossover's Low and High are two signals) whose
+    // cable crosses it.
+    std::map<std::int32_t, std::pair<std::string_view, std::string_view>> crossing;
     for (const auto &c : g.connections) {
         const auto problem = [&](std::string reason) { return GridCableProblem{c, std::move(reason)}; };
         const auto *source = find(g, c.sourceId), *destination = find(g, c.destinationId);
@@ -181,9 +183,10 @@ std::optional<GridCableProblem> gridCableProblem(const RigDocument &g) {
                 for (std::int32_t col = 0; col < gridColumns; ++col) {
                     const auto slot = gridSlot(markerRow(g, c.sourceId), col);
                     if (std::any_of(cell.begin(), cell.end(), [&](const auto &e) { return e.second == slot; }))
-                        return problem("A cable straight from IN to OUT runs along its IN's row, which must be empty");
-                    const auto [it, added] = crossing.try_emplace(slot, c.sourceId);
-                    if (!added && it->second != c.sourceId)
+                        return problem("A cable straight from IN to OUT runs along its IN's row, which must be empty "
+                                       "(remove that cable, or use another row)");
+                    const auto [it, added] = crossing.try_emplace(slot, std::pair{std::string_view(c.sourceId), std::string_view(c.sourcePort)});
+                    if (!added && it->second != std::pair{std::string_view(c.sourceId), std::string_view(c.sourcePort)})
                         return problem("Two cables would run through the same empty cell");
                 }
             continue; // Before or after the grid only.
@@ -197,8 +200,8 @@ std::optional<GridCableProblem> gridCableProblem(const RigDocument &g) {
             const auto slot = gridSlot(row, col);
             if (std::any_of(cell.begin(), cell.end(), [&](const auto &e) { return e.second == slot; }))
                 return problem("A cable crosses only empty cells on its row");
-            const auto [it, added] = crossing.try_emplace(slot, c.sourceId);
-            if (!added && it->second != c.sourceId)
+            const auto [it, added] = crossing.try_emplace(slot, std::pair{std::string_view(c.sourceId), std::string_view(c.sourcePort)});
+            if (!added && it->second != std::pair{std::string_view(c.sourceId), std::string_view(c.sourcePort)})
                 return problem("Two cables would run through the same empty cell");
         }
     }
@@ -680,6 +683,23 @@ CodecResult<RigPreset> replaceKeepingCables(const RigPreset &p, std::string_view
     auto out = normalizeLayout(p);
     replacement.layoutSlot = find(out.graph, id)->layoutSlot;
     const std::string old(id); // id may name the replacement too.
+    // A shunt taking a module with several outputs keeps the cables of its first (where its
+    // bypass passes the input: a crossover's Low), so the rig is heard at the same level; the
+    // others' cables go, with the shunts of their runs that then lead nowhere.
+    if (toShunt && portsOf(node->typeId) == Ports::multi) {
+        const auto first = std::string(effectPorts(node->typeId).outputs.front());
+        std::vector<std::string> ends;
+        for (const auto &c : out.graph.connections)
+            if (c.sourceId == old && c.sourcePort != first) ends.push_back(c.destinationId);
+        std::erase_if(out.graph.connections, [&](const Connection &c) { return c.sourceId == old && c.sourcePort != first; });
+        for (std::size_t i = 0; i < ends.size(); ++i) {
+            const auto *n = find(out.graph, ends[i]);
+            if (!n || !isShunt(*n) || !audioSources(out.graph, ends[i]).empty()) continue;
+            for (const auto &c : out.graph.connections)
+                if (c.sourceId == ends[i]) ends.push_back(c.destinationId);
+            removeShunt(out, ends[i]);
+        }
+    }
     for (auto &c : out.graph.connections) {
         if (c.sourceId == old) { c.sourceId = replacement.instanceId; if (toShunt) c.sourcePort = "out"; }
         if (c.destinationId == old) { c.destinationId = replacement.instanceId; if (toShunt) c.destinationPort = "in"; }

@@ -3509,21 +3509,30 @@ BESSEL_TEST(editor_crossover_wired_by_port, "editor_effects") {
         if (c.sourceId == "xover" && c.sourcePort == "high") ++high;
     }
     CHECK(low == 1 && high == 1);
-    // A steady tone comes out at its own level: low + high is flat.
-    juce::AudioBuffer<float> audio(2, 128);
-    juce::MidiBuffer midi;
-    float inPeak = 0, outPeak = 0;
-    for (int block = 0; block < 300; ++block) {
-        audio.clear();
-        for (int f = 0; f < 128; ++f) {
-            const float v = .1f * std::sin(2 * 3.14159265f * 180 * float(block * 128 + f) / 48000);
-            audio.setSample(0, f, v); audio.setSample(1, f, v);
+    // Steady tones well below and above the crossover (180 Hz) come out at their own level:
+    // each goes its own way and low + high is flat. Energy, not peaks (the phase moves).
+    const auto level = [&](float hz) {
+        juce::AudioBuffer<float> audio(2, 128);
+        juce::MidiBuffer midi;
+        double in = 0, out = 0;
+        for (int block = 0; block < 300; ++block) {
+            audio.clear();
+            for (int f = 0; f < 128; ++f) {
+                const float v = .1f * std::sin(2 * 3.14159265f * hz * float(block * 128 + f) / 48000);
+                audio.setSample(0, f, v); audio.setSample(1, f, v);
+                if (block > 200) in += double(v) * v;
+            }
+            p.processBlock(audio, midi);
+            if (block > 200) for (int f = 0; f < 128; ++f) out += double(audio.getSample(0, f)) * audio.getSample(0, f);
         }
-        if (block > 200) inPeak = std::max(inPeak, audio.getMagnitude(0, 0, 128));
-        p.processBlock(audio, midi);
-        if (block > 200) outPeak = std::max(outPeak, audio.getMagnitude(0, 0, 128));
-    }
-    CHECK(std::abs(20 * std::log10(outPeak / inPeak)) < .1);
+        return 10 * std::log10(out / in);
+    };
+    CHECK(std::abs(level(40)) < .1 && std::abs(level(3000)) < .1);
+    // High's cable cut: the high tone is gone, the low one stays.
+    EditorGraphEdit cut{Kind::disconnect, "xover", "out", -1, {}, {}};
+    cut.firstPort = "high";
+    edit(cut);
+    CHECK(level(3000) < -20 && std::abs(level(40)) < .3);
     p.releaseResources();
 }
 

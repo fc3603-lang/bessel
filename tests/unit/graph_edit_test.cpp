@@ -802,6 +802,33 @@ BESSEL_TEST(graph_edit_cables_to_a_module_with_several_ports, "graph_edit") {
     CHECK(removed);
     CHECK(std::none_of(removed.value->graph.nodes.begin(), removed.value->graph.nodes.end(),
                        [](const NodeSpec &n) { return n.instanceId == "x"; }));
-    CHECK(std::abs(peak(render(*removed.value, low)) - .3f) < .01f); // 2 + 1 times the input.
+    // Only Low's cable is kept (the crossover's bypass passes the input there): a at x2.
+    CHECK(std::abs(peak(render(*removed.value, low)) - .2f) < .01f);
+    CHECK(std::abs(peak(render(*removed.value, high)) - .2f) < .01f);
     CHECK(!swapNodes(*r.value, "x", "a"));
+    // Low and High into the same module, then the crossover removed: one cable remains (the
+    // engine refuses the same cable twice), and the level is the input's.
+    auto twice = connectCable(*r.value, "x", "a", -1, "high");
+    CHECK(twice);
+    auto folded = removeKeepingCables(*twice.value, "x");
+    CHECK(folded);
+    CHECK(std::abs(peak(render(*folded.value, high)) - .2f) < .01f);
+    // Low and High may not run through the same empty cells (two signals): direct cables from
+    // a crossover in row A to modules four columns on both cross row A's empty cells.
+    RigPreset crossing = p;
+    NodeSpec xa{"x", "routing.crossover", 1};
+    xa.layoutSlot = gridSlot(0, 0);
+    crossing.graph.nodes.push_back(xa);
+    for (auto &n : crossing.graph.nodes) {
+        if (n.instanceId == "a") n.layoutSlot = gridSlot(0, 4);
+        if (n.instanceId == "c") n.layoutSlot = gridSlot(2, 4);
+    }
+    crossing.graph.connections = {wire("i", "g"), wire("level", "o"), {"g", "out", "x", "in", PortKind::audio},
+                                  {"x", "low", "a", "in", PortKind::audio}, {"x", "high", "c", "in", PortKind::audio},
+                                  wire("a", "level"), wire("c", "level")};
+    const auto problem = gridCableProblem(crossing.graph);
+    CHECK(problem && problem->reason.find("same empty cell") != std::string::npos);
+    // Low alone along that row is fine.
+    std::erase_if(crossing.graph.connections, [](const Connection &c) { return c.sourcePort == "high"; });
+    CHECK(!gridCableProblem(crossing.graph));
 }

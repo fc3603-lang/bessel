@@ -804,34 +804,41 @@ BESSEL_TEST(effects_process_parameters_and_reset_do_not_allocate, "effects") {
         NodeSpec spec = node("fx", "gain", 2);
         spec.typeId = std::string(type.typeId);
         auto module = makeBuiltinRegistry().create(spec, {48000, 128, 8});
-        std::vector<float> left(4097, .1f), right(4097, -.1f), outLeft(4097), outRight(4097);
+        std::vector<float> left(4097, .1f), right(4097, -.1f), outLeft(4097), outRight(4097), spareLeft(4097),
+            spareRight(4097);
         const float *inputs[] = {left.data(), right.data()};
         float *outputs[] = {outLeft.data(), outRight.data()};
+        float *spares[] = {spareLeft.data(), spareRight.data()};
+        // Every declared port, as the engine passes them: modules with several (routing) too.
+        const std::vector<ConstAudioPort> ins(module.descriptor.inputs.size(), ConstAudioPort{inputs});
+        std::vector<AudioPort> outs{AudioPort{outputs}};
+        for (std::size_t o = 1; o < module.descriptor.outputs.size(); ++o) outs.push_back(AudioPort{spares});
         const ConstAudioPort in{inputs};
         const AudioPort out{outputs};
         const auto definitions = effectParameters(type.typeId);
         std::size_t allocations, deallocations;
         {
             AllocationProbe probe;
-            module.processor->process({&in, 1}, {&out, 1}, 0);
-            module.processor->process({&in, 1}, {&out, 1}, 4097);
+            module.processor->process(ins, outs, 0);
+            module.processor->process(ins, outs, 4097);
             for (const auto &definition : definitions) {
                 CHECK(module.processor->setParameterSmooth(definition.id, definition.maximum, 64));
                 CHECK(module.processor->setParameter(definition.id, definition.minimum));
                 CHECK(!module.processor->setParameter(definition.id, definition.maximum + 1));
             }
-            module.processor->process({&in, 1}, {&out, 1}, 4097);
+            module.processor->process(ins, outs, 4097);
             module.processor->reset();
             // In-place use: the engine may pass the same buffers both ways.
             float *inPlace[] = {left.data(), right.data()};
-            const AudioPort alias{inPlace};
-            module.processor->process({&in, 1}, {&alias, 1}, 4097);
+            outs[0] = AudioPort{inPlace};
+            module.processor->process(ins, outs, 4097);
             allocations = allocationCount;
             deallocations = deallocationCount;
         }
         CHECK(allocations == 0);
         CHECK(deallocations == 0);
         for (auto sample : left) CHECK(std::isfinite(sample));
+        for (auto sample : spareLeft) CHECK(std::isfinite(sample));
     }
 }
 
@@ -2632,8 +2639,13 @@ BESSEL_TEST(crossover_bypass_and_changes_do_not_click, "effects") {
     {
         Split s;
         const auto x = sine(300, 48000, 9600, .3f);
+        s.run(x);
         const auto y = s.run(x, {{"bypass", 1}});
         for (std::size_t n = 4800; n < x.size(); ++n) { CHECK(y[0][n] == x[n]); CHECK(y[1][n] == 0); }
+        // The change fades (over bypassFrames): half way, high is still part there.
+        float early = 0;
+        for (std::size_t n = 0; n < 16; ++n) early = std::max(early, std::abs(y[1][n]));
+        CHECK(early > 0);
     }
     for (auto [id, a, b] : std::vector<std::tuple<const char *, float, float>>{{"freq", 8000, 40}, {"freq", 40, 8000},
                                                                                {"slope", 0, 2}, {"slope", 2, 0}}) {

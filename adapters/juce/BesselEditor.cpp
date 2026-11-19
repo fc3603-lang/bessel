@@ -1512,7 +1512,9 @@ bool BesselEditor::finishCable(const std::string &target, std::int32_t emptySlot
         std::vector<std::string_view> ports;
         if (const auto *node = shownNode(id); node && !hasPlainPorts(node->typeId)) {
             const auto all = effectPorts(node->typeId);
-            for (const auto port : output ? all.outputs : all.inputs) ports.push_back(port);
+            const auto side = output ? all.outputs : all.inputs;
+            if (side.size() > 1) // Only a side with a choice asks.
+                for (const auto port : side) ports.push_back(port);
         }
         return ports;
     };
