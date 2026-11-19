@@ -2,7 +2,8 @@
 //
 // The files in tests/fixtures/v1-state* were written by schema-1 code (c0560d7) and those in
 // v2-state by the schema-2 build a0b8ee8 (only Compressor converted), v3-state by the
-// schema-3 build f0902ea (before the Control Map field of schema 4), each with
+// schema-3 build f0902ea (before the Control Map field of schema 4), v4-state by the schema-4
+// build of step 3 (with a Control Map entry a CC moves), each with
 // BESSEL_WRITE_V1_FIXTURES=<directory>. Later versions cannot regenerate them: the writer
 // produces states of whatever schema the code it runs in has.
 #include "BesselProcessor.hpp"
@@ -67,7 +68,7 @@ struct Legacy {
     HostState daw;
     RigPreset library;
 };
-Legacy legacyState(std::string_view type, std::size_t rotation = 0, bool macro = false) {
+Legacy legacyState(std::string_view type, std::size_t rotation = 0, bool macro = false, bool map = false) {
     RigPreset p;
     p.graph.rigId = "legacy-" + std::string{type};
     p.graph.nodes = {{"in", "utility.input", 2},
@@ -100,6 +101,14 @@ Legacy legacyState(std::string_view type, std::size_t rotation = 0, bool macro =
     macro = macro && free;
     if (macro)
         p.controls.macros = {{"m", {{{"fx", free->id}, along(*free, .2f), along(*free, .8f), 1}}}};
+    // With `map` (schema 4 on): a Control Map entry on the last stored parameter other than the
+    // first, which a CC then moves to 60 % of its range.
+    const ParameterDefinition *mapped = nullptr;
+    for (std::size_t i = 1; map && i < defs.size(); ++i)
+        if ((i + rotation) % 3 == 0) mapped = &defs[i];
+    if (mapped)
+        p.controls.bindings = {{"map", midiCcSourceId(1, 20), {{"fx", mapped->id}, mapped->minimum, mapped->maximum, 1},
+                                "", TakeoverPolicy::immediate}};
     auto control = compileControl(p, makeBuiltinCatalog(p));
     CHECK(control);
     control.control->activate(3, nullptr);
@@ -110,6 +119,15 @@ Legacy legacyState(std::string_view type, std::size_t rotation = 0, bool macro =
         command.kind = ControlCommandKind::macro;
         command.id = "m";
         command.value = .5f;
+        CHECK(control.control->apply(command) == ControlOutcome::applied);
+    }
+    if (mapped) {
+        ControlCommand command;
+        command.generation = 3;
+        command.sequence = 2;
+        command.kind = ControlCommandKind::physical;
+        command.id = midiCcSourceId(1, 20);
+        command.value = .6f;
         CHECK(control.control->apply(command) == ControlOutcome::applied);
     }
     control.control->publish();
@@ -156,13 +174,14 @@ namespace {
 struct FixtureSet {
     const char *directory, *suffix;
     std::size_t rotation;
-    bool macro;
+    bool macro, map{};
 };
-constexpr std::array<FixtureSet, 5> fixtureSets{{{"v1-state", "", 0, false},
+constexpr std::array<FixtureSet, 6> fixtureSets{{{"v1-state", "", 0, false},
                                                  {"v1-state-rotated", "-r1", 1, true},
                                                  {"v1-state-rotated", "-r2", 2, true},
                                                  {"v2-state", "", 1, true},
-                                                 {"v3-state", "", 2, true}}};
+                                                 {"v3-state", "", 2, true},
+                                                 {"v4-state", "", 2, true, true}}};
 // The schema-2 and later Delays render 1.7 s, long enough for two repeats of their 600 ms time.
 int blocksFor(const FixtureSet &set, std::string_view type) {
     const std::string_view directory{set.directory};
@@ -205,7 +224,7 @@ BESSEL_TEST(legacy_v1_states_open_and_sound_the_same, "legacy_state") {
             };
             const auto what = std::string{type} + set.suffix;
             if (write) {
-                const auto legacy = legacyState(type, set.rotation, set.macro);
+                const auto legacy = legacyState(type, set.rotation, set.macro, set.map);
                 auto bytes = encodeHostState(legacy.daw);
                 CHECK(bytes);
                 writeFile(name(".hoststate"), *bytes.value);
