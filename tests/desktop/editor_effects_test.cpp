@@ -3044,6 +3044,35 @@ BESSEL_TEST(processor_midi_cc_moves_a_mapped_parameter, "editor_effects") {
     CHECK_NEAR(impulse(p)[96], 64.f / 127, 1e-4); // The echo at 2 ms is at the new Mix.
     sendCc(p, 2, 11, 127);  // Another channel: not this map.
     CHECK_NEAR(shownParameter(p.readEditorState(), "delay", "mix").value, 64.f / 127 * 100, 1e-3);
+    // Turning the knob takes Mix back from the CC: it stays at 80 % until the
+    // CC reaches 80 % again (pickup), then follows it.
+    CHECK(p.requestEditorParameter("delay", "mix", 80)); settle(p);
+    state = p.readEditorState();
+    CHECK(!shownParameter(state, "delay", "mix").midiOwns);
+    CHECK_NEAR(shownParameter(state, "delay", "mix").value, 80, 1e-4);
+    sendCc(p, 1, 11, 70); // 55 %: below 80, coming from 50: no crossing.
+    CHECK_NEAR(shownValue(p, "delay", "mix"), 80, 1e-4);
+    sendCc(p, 1, 11, 127); // Crossed 80.
+    CHECK_NEAR(shownValue(p, "delay", "mix"), 100, 1e-3);
+    sendCc(p, 1, 11, 64);
+    // A long SysEx in the same buffer as a CC: the CC still applies; Bank
+    // Select and channel-mode CCs are no controls (Learn does not see them).
+    {
+        juce::AudioBuffer<float> audio(2, 128);
+        juce::MidiBuffer midi;
+        std::array<std::uint8_t, 24> sysex{};
+        sysex.fill(0x11);
+        midi.addEvent(juce::MidiMessage::createSysExMessage(sysex.data(), static_cast<int>(sysex.size())), 0);
+        midi.addEvent(juce::MidiMessage::controllerEvent(1, 11, 127), 1);
+        const auto before = p.lastMidiCc() >> 32;
+        midi.addEvent(juce::MidiMessage::controllerEvent(1, 0, 5), 2);
+        midi.addEvent(juce::MidiMessage::controllerEvent(1, 121, 0), 3);
+        p.processBlock(audio, midi);
+        settle(p);
+        CHECK((p.lastMidiCc() >> 32) == before + 1); // Only CC 11 counted.
+        CHECK_NEAR(shownValue(p, "delay", "mix"), 100, 1e-3);
+    }
+    sendCc(p, 1, 11, 64);
     // Saved and restored with the project, shown before any audio.
     juce::MemoryBlock project; p.getStateInformation(project);
     BesselProcessor restored(BesselProcessor::Interfaces::plugin, true);
@@ -3054,9 +3083,9 @@ BESSEL_TEST(processor_midi_cc_moves_a_mapped_parameter, "editor_effects") {
     const auto shown = p.readEditorState();
     CHECK(p.requestEditorUndo(false, *shown.editToken)); waitEffects(p); settle(p); settle(p);
     CHECK(shownParameter(p.readEditorState(), "delay", "mix").midiChannel == -1);
-    CHECK_NEAR(shownValue(p, "delay", "mix"), 20, 1e-4);
+    CHECK_NEAR(shownValue(p, "delay", "mix"), 80, 1e-4); // The knob's 80 % (stored above).
     sendCc(p, 1, 11, 127);
-    CHECK_NEAR(shownValue(p, "delay", "mix"), 20, 1e-4);
+    CHECK_NEAR(shownValue(p, "delay", "mix"), 80, 1e-4);
     // Mapped again, then the module goes: its map goes with it and the rig still plays.
     CHECK(midiMap(p, "delay", "mix", 1, 11));
     const auto again = p.readEditorState();
@@ -3173,7 +3202,10 @@ BESSEL_TEST(processor_program_change_recalls_a_library_position, "editor_effects
         juce::MidiBuffer midi;
         midi.addEvent(juce::MidiMessage::programChange(1, number), 0);
         p.processBlock(audio, midi);
-        for (int i = 0; i < 100; ++i) { // The worker looks every 20 ms.
+        // The worker looks every 20 ms; wait for it to act (or, for a PC it
+        // ignores, long enough for it to have looked several times).
+        const bool acts = number < 2;
+        for (int i = 0; i < 1000 && (acts ? p.lastProgramChange() != number : i < 60); ++i) {
             juce::MidiBuffer none;
             audio.clear();
             p.processBlock(audio, none);

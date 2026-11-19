@@ -774,17 +774,22 @@ struct BesselProcessor::Impl {
     std::atomic<std::uint64_t> lastCc{};
     std::atomic<std::int32_t> pendingProgram{-1}, actedProgram{-1};
     void takeMidi(const juce::MidiBuffer &midi) noexcept {
+        // The raw bytes: a MidiMessage of a long (SysEx) event would allocate.
         for (const auto metadata : midi) {
-            const auto message = metadata.getMessage();
-            if (message.isProgramChange()) {
-                pendingProgram.store(message.getProgramChangeNumber(), std::memory_order_release);
+            if (metadata.numBytes < 2 || !metadata.data) continue;
+            const auto status = metadata.data[0] & 0xf0u, channel = (metadata.data[0] & 0x0fu) + 1u;
+            if (status == 0xc0u) {
+                pendingProgram.store(metadata.data[1] & 0x7f, std::memory_order_release);
                 continue;
             }
-            if (!message.isController()) continue;
-            const auto key = midiCcKey(static_cast<std::uint32_t>(message.getChannel()),
-                                       static_cast<std::uint32_t>(message.getControllerNumber()));
+            if (status != 0xb0u || metadata.numBytes < 3) continue;
+            const auto controller = static_cast<std::uint32_t>(metadata.data[1] & 0x7fu);
+            const auto key = midiCcKey(channel, controller);
             if (key == 0) continue;
-            const float position = static_cast<float>(message.getControllerValue()) / 127.f;
+            const float position = static_cast<float>(metadata.data[2] & 0x7f) / 127.f;
+            // Channel-mode messages (120-127) and Bank Select (0, 32) are not
+            // controls: a host's stop button sends some of them.
+            if (controller >= 120 || controller == 0 || controller == 32) continue;
             lastCc.store((static_cast<std::uint64_t>(++ccHeard) << 32) | key, std::memory_order_release);
             std::size_t i = 0;
             while (i < physicalCount && physical[i].key != key) ++i;
@@ -1689,7 +1694,9 @@ void BesselProcessor::render(juce::AudioBuffer<float> &buffer, bool idle) {
             }
         }
     x.engine->process(buses.block(), {}, x.clock.resolve(time, static_cast<std::uint32_t>(frames)),
-                      {x.events.data(), count}, {x.physical.data(), idle ? 0 : x.physicalCount});
+                      {x.events.data(), count},
+                      // Held back during a restore, as host values are.
+                      {x.physical.data(), idle || gate ? 0 : x.physicalCount});
     x.tailSeconds.store(x.engine->audioApplied().tailFrames / x.spec.sampleRate,
                         std::memory_order_release);
     const auto after = x.gate.load(std::memory_order_acquire);
@@ -2679,10 +2686,14 @@ void BesselProcessor::startProgramChanges() {
     impl_->pendingProgram.store(-1);
     programChanges_ = std::jthread([this](std::stop_token stop) {
         auto &x = *impl_;
-        int attempts = 0;
+        int attempts = 0, settle = 0;
         while (!stop.stop_requested()) {
             std::this_thread::sleep_for(std::chrono::milliseconds(20));
             const auto program = x.pendingProgram.load(std::memory_order_acquire);
+            if (settle > 0) { // After a recall: let readEditorState tell the host (latency, names).
+                --settle;
+                readEditorState();
+            }
             if (program < 0) { attempts = 0; continue; }
             const auto slot = static_cast<std::uint32_t>(program);
             const auto drop = [&] {
@@ -2695,6 +2706,7 @@ void BesselProcessor::startProgramChanges() {
             std::string refusal;
             if (requestEditorLoadPreset(slot, shown.bank->slots[slot]->token, &refusal)) {
                 x.actedProgram.store(program, std::memory_order_release);
+                settle = 100; // About two seconds.
                 drop();
             } else if (++attempts > 50) drop(); // Still busy after a second: give it up.
         }
@@ -2706,7 +2718,8 @@ std::uint64_t BesselProcessor::lastMidiCc() const noexcept {
 bool BesselProcessor::requestEditorMidiMap(const std::string &instanceId, const std::string &parameterId,
                                            std::uint32_t channel, std::uint32_t controller,
                                            NativeEditToken expected) {
-    if (channel > 16 || (channel && controller > 127)) return false;
+    // Channel-mode messages and Bank Select are not controls.
+    if (channel > 16 || (channel && (controller >= 120 || controller == 0 || controller == 32))) return false;
     const auto shown = readEditorState();
     auto &x = *impl_;
     std::unique_lock lifecycle(x.assetLifecycle, std::try_to_lock);

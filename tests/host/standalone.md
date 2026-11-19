@@ -13,6 +13,8 @@
 | 48 kHz／128 帧固定负载长时运行 | 记录真实回调分布、最大值、dropout、资源与监听意见；当前模拟或离线测试不能替代 |
 | Global Setup 把 IN1–IN4／OUT1–OUT4 分别设到不同声卡通道，Apply 后 Enable | 只打开用到的通道；在对应声卡输入拨弦，只有对应 IN 的读数变化；每个 OUT 只从设定的声卡输出出声；两个 OUT 设到同一输出时显示“summed”并且两路叠加。待本人验证 |
 | 主对为 Stereo to Stereo；IN 标记选中后调“Channel”为 Left／Right，只向声卡右路送信号 | Left 无声、Right 有声、Stereo 只有右边；门限从最低（关闭）调高，最轻的拨弦能否开门。待本人验证 |
+| Global Setup 填 MIDI input 设备名，Apply、Enable；在旋钮旁点 M，再拧控制器 | 详情行显示 MIDI 设备；M 变成 “M<CC 号>”；旋钮到达当前值后随控制器变化；Control Map 列出这条映射。待本人验证 |
+| 控制器发送 Program Change 0 和 1 | 分别调出预设库的 001 和 002；发送超过 119 的 PC 时不动作。待本人验证 |
 | 关闭 App | 本轮设备／回调停止，无残留本轮进程；保留日志和设置 |
 
 设备名仍是手填文本；声卡通道名只在 Enable 之后显示（Enable 之前不枚举设备）。

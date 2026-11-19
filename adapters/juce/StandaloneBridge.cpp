@@ -52,6 +52,9 @@ bool StandaloneBridge::prepare(double rate, int frames, const ChannelRouting &ro
         scratch_.setSize(std::max(processor_.getTotalNumInputChannels(), processor_.getTotalNumOutputChannels()),
                          frames);
         midi_.ensureSize(static_cast<std::size_t>(midiCapacity) * 16); // Room for a full queue.
+        // Nothing from before this start (the MIDI input starts after the
+        // audio device, so it is not writing now).
+        midiFifo_.reset();
         frames_ = frames;
         routing_ = routing;
         for (auto *peaks : {&inputPeaks_, &outputPeaks_})

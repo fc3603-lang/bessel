@@ -239,3 +239,20 @@ BESSEL_TEST(control_map_realtime_physical_events_without_allocation, "control") 
     CHECK(engine.stats().invalidEvents == before + 2); // Key 0 and position 2.
     CHECK_NEAR(out[63], 1.f, 1e-5);                    // .5 x gain 2.
 }
+
+// A manual (knob) edit of a parameter its map owns: the knob's value holds
+// and the map picks it up again from there (pickup, anchor = the new value).
+BESSEL_TEST(control_map_manual_edit_takes_the_value_back, "control") {
+    auto c = prep(rig());
+    cc(*c, 0);
+    cc(*c, 64);
+    CHECK_NEAR(gain(*c), 64.f / 127 * 10, 1e-5);
+    ControlCommand edit = command(ControlCommandKind::manual, {}, 8);
+    edit.address = {"g", "gain"};
+    CHECK(c->apply(edit) == ControlOutcome::applied);
+    CHECK_NEAR(gain(*c), 8, 0);
+    cc(*c, 90); // 7.09: not yet at 8.
+    CHECK_NEAR(gain(*c), 8, 0);
+    cc(*c, 110); // 8.66: crossed 8.
+    CHECK_NEAR(gain(*c), 110.f / 127 * 10, 1e-5);
+}

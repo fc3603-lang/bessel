@@ -97,6 +97,23 @@ M7正式面板已有模型／IR选择与移除，见 `docs/validation/2026-11-10
 
 模块参数的宿主自动化见 `docs/validation/2026-11-12-host-automation-results.md`：用 `requestEditorAutomation` 分配／释放 Host Slot（001 固定给 Gain），被自动化的参数由宿主参数驱动；调用宿主通知前必须先放开处理器主锁。
 
+## MIDI 与 Control Map
+
+第 3 步结果见 `docs/validation/2026-11-19-midi-control-map-results.md`。
+
+- **Control Map**：映射存在 `ControlDocument::bindings`（schema 4），在每个 Scene 中都生效，关闭 Scene 时也生效（运行时编进每个 Scene，或编进一个 ID 为 "" 的隐藏 Scene）。同一参数不能既在 Control Map 里，又被某个 Scene 自己的绑定占用。
+- **来源 ID**：一律用 `midiCcSourceId`／`midiCcKey`，不要手写字符串。
+- **音频线程**：CC 经 `RealtimeEngine::process` 的 `PhysicalEvent` 进入，不经 `postControl`。
+- **编辑**：一律用 `requestEditorMidiMap`，走 `startGraphJob`，可撤销。图编辑后，失去目标的映射由 `dropStaleMaps` 删除。
+- **插件目标**：
+  - AU 必须保持 `aufx Bssl Hnkl`、不收 MIDI（`bessel_plugin`）；
+  - VST3 用同一组代码并接收 MIDI（`bessel_vst`）；
+  - 并存的 `aumf` 试验版（`bessel_midi_au`，Bsmc）只暂存，不安装；
+  - `desktop_plugin_identity` 守住这三个身份；
+  - 不要给 `bessel_plugin` 打开 `NEEDS_MIDI_INPUT`，否则 JUCE 会把它变成 aumf。
+- **Program Change**：由处理器拥有的线程处理，只在 prepare 之后运行，prepare／release／销毁之前先 join；只有收到 PC 时才调用 `readEditorState`。
+- **Standalone MIDI**：设备只在 Enable 时枚举和打开；经固定的无锁队列交给音频回调，不能加锁。
+
 ## 宿主不送音频与空闲应用
 
 宿主可能长期不送音频块（Logic 停止状态下的非活动轨）：已发布未应用的 Rig 会一直等待。编辑器状态与工程保存都必须在这种状态下正确，测试里要有“恢复后不调用 processBlock”的用例；不要假设 pending 是瞬时的。

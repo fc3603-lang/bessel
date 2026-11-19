@@ -348,7 +348,7 @@ struct PreparedControl::Impl {
         if (b == none)
             return true;
         const auto &v = state.bindings[b];
-        if (v.owns && !release)
+        if (v.owns && !release && !bindings[b].map) // A Control Map binding gives way (below).
             return false;
         if (v.state == TakeoverState::waiting && bindings[b].policy == TakeoverPolicy::pickup &&
             !reachable(bindings[b].leaf, value))
@@ -370,6 +370,12 @@ struct PreparedControl::Impl {
                 v.released = true;
                 v.owns = false;
                 v.state = TakeoverState::inactive;
+            } else if (bindings[b].map && v.state != TakeoverState::offline &&
+                       v.state != TakeoverState::hostSuspended) {
+                // A knob edit takes the value back from its MIDI control,
+                // which picks it up again once it reaches the new value.
+                v.owns = false;
+                v.state = TakeoverState::waiting;
             }
         }
     }

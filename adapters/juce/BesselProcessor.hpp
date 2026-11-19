@@ -274,9 +274,10 @@ class BesselProcessor final : public juce::AudioProcessor {
     // The last MIDI CC processBlock saw: (count << 32) | midiCcKey, 0 before
     // any. Learn waits for the count to change. Lock-free; any thread.
     std::uint64_t lastMidiCc() const noexcept;
-    // MIDI Program Change n (0-127, any channel) recalls library position
-    // n + 1 (PC 0 = 001); one past 120 or an empty position is ignored,
-    // never wrapped. Handled by a processor-owned worker that runs while the
+    // MIDI Program Change n (0-127, any channel) that reaches processBlock
+    // recalls library position n + 1 (PC 0 = 001); one past 120 or an empty
+    // position is ignored, never wrapped. (A VST3 host has no Program Change
+    // event for an effect; whether Cubase delivers one is not verified.) Handled by a processor-owned worker that runs while the
     // processor is prepared (with or without an editor), latest PC first.
     // The last one acted on, or -1; for tests and the editor's note.
     std::int32_t lastProgramChange() const noexcept;

@@ -665,12 +665,17 @@ void BesselEditor::checkLearn() {
     if (heard == 0 || (heard >> 32) == learning_->since) return;
     const auto key = static_cast<std::uint32_t>(heard & 0xffffffffu);
     const auto channel = (key - 1) / 128 + 1, controller = (key - 1) % 128;
+    if (controller >= 120 || controller == 0 || controller == 32) return; // Not a control: keep waiting.
     const auto current = processor_.readEditorState();
     // Busy (another edit in hand): try again on the next tick.
-    if (!current.editToken ||
-        !processor_.requestEditorMidiMap(learning_->instance, learning_->parameter, channel, controller,
-                                         *current.editToken))
+    if (!current.editToken || current.editorBusy) return;
+    if (!processor_.requestEditorMidiMap(learning_->instance, learning_->parameter, channel, controller,
+                                         *current.editToken)) {
+        if (processor_.readEditorState().editorBusy) return;
+        assetNote_ = "That parameter cannot take a MIDI control now";
+        learning_.reset();
         return;
+    }
     assetNote_ = parameterCaption(learning_->parameter) + " follows MIDI CC " + juce::String(controller) +
                  " on channel " + juce::String(channel) + ". It takes over once it reaches the knob's value.";
     learning_.reset();
@@ -763,7 +768,8 @@ void BesselEditor::MapPanel::resized() {
     }
 }
 bool BesselEditor::MapPanel::keyPressed(const juce::KeyPress &key) {
-    if (key == juce::KeyPress::escapeKey) setVisible(false);
+    if (key != juce::KeyPress::escapeKey) return false;
+    setVisible(false);
     return true;
 }
 BesselEditor::SavePanel::SavePanel() {
