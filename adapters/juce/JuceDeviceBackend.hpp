@@ -22,6 +22,9 @@ class JuceDeviceBackend final : public DeviceBackend {
     StandaloneBridge &bridge() noexcept;
     const std::vector<std::string> &conflicts() const noexcept;
     juce::StringArray channelNames(bool input) const;
+    // The CoreAudio input or output devices of this computer, by name. Only lists them: no
+    // device is opened (the settings panel asks when it is shown).
+    static juce::StringArray deviceNames(bool input);
     juce::String midiInputName() const; // The open MIDI input, or empty.
 
   private:

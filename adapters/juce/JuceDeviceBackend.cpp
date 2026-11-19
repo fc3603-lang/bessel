@@ -115,6 +115,12 @@ bool JuceDeviceBackend::isStreaming() const noexcept { return device_ && device_
 StandaloneBridge &JuceDeviceBackend::bridge() noexcept { return bridge_; }
 juce::String JuceDeviceBackend::midiInputName() const { return midiInput_ ? midiInput_->getName() : juce::String{}; }
 const std::vector<std::string> &JuceDeviceBackend::conflicts() const noexcept { return conflicts_; }
+juce::StringArray JuceDeviceBackend::deviceNames(bool input) {
+    std::unique_ptr<juce::AudioIODeviceType> type(juce::AudioIODeviceType::createAudioIODeviceType_CoreAudio());
+    if (!type) return {};
+    type->scanForDevices();
+    return type->getDeviceNames(input);
+}
 juce::StringArray JuceDeviceBackend::channelNames(bool input) const {
     if (!isOpen()) return {};
     return input ? device_->getInputChannelNames() : device_->getOutputChannelNames();

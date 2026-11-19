@@ -16,16 +16,17 @@ class MainContent final : public juce::Component, private juce::Timer {
         addChildComponent(settingsPanel_);
         editor_.setGlobalSetupCallback([this] {
             settingsVisible_ = !settingsVisible_;
+            if (settingsVisible_) fillDevices(); // The lists are read when the panel opens.
             refresh();
             resized();
         });
         inputLabel_.setText("Input device", juce::dontSendNotification);
         outputLabel_.setText("Output device", juce::dontSendNotification);
-        input_.setTextToShowWhenEmpty("Default input", juce::Colours::grey);
+        input_.setTooltip("The audio interface to play from. System default follows macOS Sound settings.");
         midiLabel_.setText("MIDI input", juce::dontSendNotification);
         midiInput_.setTextToShowWhenEmpty("None (type the MIDI device's name)", juce::Colours::grey);
         midiInput_.setTooltip("For the Control Map: opened with the audio device on Enable audio");
-        output_.setTextToShowWhenEmpty("Default output", juce::Colours::grey);
+        output_.setTooltip("The audio interface to play to. System default follows macOS Sound settings.");
         rateLabel_.setText("Sample rate", juce::dontSendNotification);
         blockLabel_.setText("Buffer", juce::dontSendNotification);
         routingLabel_.setText("Main pair", juce::dontSendNotification);
@@ -69,8 +70,8 @@ class MainContent final : public juce::Component, private juce::Timer {
                  &output_, &midiLabel_, &midiInput_, &rateLabel_, &rate_, &blockLabel_, &block_,
                  &routingLabel_, &routing_, &apply_, &enable_, &disable_})
             settingsPanel_.addAndMakeVisible(component);
-        input_.onTextChange = [this] { changed(); };
-        output_.onTextChange = [this] { changed(); };
+        input_.onChange = [this] { changed(); };
+        output_.onChange = [this] { changed(); };
         midiInput_.onTextChange = [this] { changed(); };
         rate_.onChange = [this] { changed(); };
         block_.onChange = [this] { changed(); };
@@ -80,8 +81,9 @@ class MainContent final : public juce::Component, private juce::Timer {
         };
         apply_.onClick = [this] {
             DeviceSettings settings;
-            settings.inputName = input_.getText().toStdString();
-            settings.outputName = output_.getText().toStdString();
+            // Item 1 is the system default (an empty name), the others are the devices by name.
+            settings.inputName = input_.getSelectedId() > 1 ? input_.getText().toStdString() : std::string{};
+            settings.outputName = output_.getSelectedId() > 1 ? output_.getText().toStdString() : std::string{};
             settings.midiInputName = midiInput_.getText().trim().toStdString();
             settings.sampleRate = rate_.getSelectedId();
             settings.bufferFrames = static_cast<std::uint32_t>(block_.getSelectedId());
@@ -221,6 +223,19 @@ class MainContent final : public juce::Component, private juce::Timer {
         juce::Label name, level;
         juce::ComboBox port;
     };
+    // The devices of this computer; the one chosen before stays chosen when it is still there.
+    void fillDevices() {
+        for (const bool input : {true, false}) {
+            auto &box = input ? input_ : output_;
+            const auto chosen = box.getSelectedId() > 1 ? box.getText() : juce::String{};
+            box.clear(juce::dontSendNotification);
+            box.addItem("System default", 1);
+            const auto names = JuceDeviceBackend::deviceNames(input);
+            for (int i = 0; i < names.size(); ++i) box.addItem(names[i], i + 2);
+            const auto at = names.indexOf(chosen);
+            box.setSelectedId(at >= 0 ? at + 2 : 1, juce::dontSendNotification);
+        }
+    }
     void changed() {
         applied_ = false;
         uiError_.clear();
@@ -251,7 +266,8 @@ class MainContent final : public juce::Component, private juce::Timer {
     DeviceSession session_;
     juce::Label status_, detail_, inputLabel_, outputLabel_, midiLabel_, rateLabel_,
         blockLabel_, routingLabel_;
-    juce::TextEditor input_, output_, midiInput_;
+    juce::ComboBox input_, output_;
+    juce::TextEditor midiInput_;
     juce::ComboBox rate_, block_, routing_;
     juce::TextButton apply_, enable_, disable_;
     juce::Label mappingLabel_;

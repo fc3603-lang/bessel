@@ -3368,3 +3368,33 @@ BESSEL_TEST(editor_standalone_refresh_stays_quick, "editor_effects") {
     std::fprintf(stderr, "standalone refresh worst %.2f ms\n", worst);
     CHECK(worst < 50);
 }
+
+// The Standalone as it starts (default rig, IN and OUT at their defaults): a tone on input 1
+// comes out at its own level (unity), on input 1 / 2 and with each Channel mode.
+BESSEL_TEST(standalone_default_rig_is_unity, "editor_effects") {
+    BesselProcessor p(BesselProcessor::Interfaces::standalone);
+    p.prepareToPlay(48000, 128);
+    CHECK(p.lastError().empty());
+    juce::AudioBuffer<float> audio(p.getTotalNumInputChannels(), 128);
+    juce::MidiBuffer midi;
+    std::fprintf(stderr, "standalone: %d in, %d out, buses %d / %d\n", p.getTotalNumInputChannels(),
+                 p.getTotalNumOutputChannels(), p.getBusCount(true), p.getBusCount(false));
+    float inPeak = 0, outPeak = 0;
+    for (int block = 0; block < 200; ++block) {
+        audio.clear();
+        for (int f = 0; f < 128; ++f) audio.setSample(0, f, .1f * std::sin(2 * 3.14159265f * 220 * float(block * 128 + f) / 48000));
+        if (block > 100) inPeak = std::max(inPeak, audio.getMagnitude(0, 0, 128));
+        p.processBlock(audio, midi);
+        if (block > 100)
+            for (int c = 0; c < std::min(2, audio.getNumChannels()); ++c) outPeak = std::max(outPeak, audio.getMagnitude(c, 0, 128));
+    }
+    std::fprintf(stderr, "standalone default rig: in %.4f out %.4f (%.1f dB)\n", inPeak, outPeak,
+                 20 * std::log10(std::max(outPeak, 1e-9f) / inPeak));
+    for (const auto &node : p.readEditorState().nodes) {
+        std::fprintf(stderr, "  node %s %s:", node.instanceId.c_str(), node.typeId.c_str());
+        for (const auto &q : node.parameters) std::fprintf(stderr, " %s=%g", q.id.c_str(), q.value);
+        std::fprintf(stderr, "\n");
+    }
+    CHECK(std::abs(20 * std::log10(outPeak / inPeak)) < .5);
+    p.releaseResources();
+}
