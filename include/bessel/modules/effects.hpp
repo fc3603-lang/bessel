@@ -23,6 +23,8 @@ struct EffectTypeInfo {
 
 // routing.crossover: a change of slope crossfades over this time once heard.
 inline constexpr double crossoverSlopeFadeMs = 20;
+// routing.mixer: an input level at this bottom is silent.
+inline constexpr float mixerMuteDb = -80;
 
 // Audio ports of a module type, in descriptor order: {"in"} / {"out"} for every single-path
 // effect; the routing modules (step 9) have several. The single source for descriptors, the

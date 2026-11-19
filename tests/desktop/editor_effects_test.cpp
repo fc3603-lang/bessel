@@ -137,7 +137,7 @@ BESSEL_TEST(editor_effects_catalog_lists_addable_modules, "editor_effects") {
                                            "modulation.ring", "modulation.rotary", "filter.resonator",
                                            "modulation.chorus",
                                            "modulation.tremolo", "modulation.phaser", "modulation.flanger",
-                                           "delay.digital", "reverb.room", "routing.crossover", "utility.gain"}));
+                                           "delay.digital", "reverb.room", "routing.crossover", "routing.mixer", "routing.multiplexer", "utility.gain"}));
     CHECK(types[0].file == "nam" && types[1].file == "wav" && types[2].file == "wav" && types[6].file.empty());
     CHECK(types[2].title == "IR Player" && types[2].category == "Cab");
     CHECK(types[3].title == "Clean Head" && types[3].category == "Amp" && types[3].file.empty());
@@ -3524,5 +3524,55 @@ BESSEL_TEST(editor_crossover_wired_by_port, "editor_effects") {
         if (block > 200) outPeak = std::max(outPeak, audio.getMagnitude(0, 0, 128));
     }
     CHECK(std::abs(20 * std::log10(outPeak / inPeak)) < .1);
+    p.releaseResources();
+}
+
+// Port by port into a mixer: crossover Low -> Mixer A, High -> Mixer B, Mixer -> OUT. With the
+// default chain to OUT cut, the mixer's sum of the two is the input (flat), and its B level
+// at the bottom leaves the low side only.
+BESSEL_TEST(editor_crossover_into_mixer_by_port, "editor_effects") {
+    BesselProcessor p;
+    p.prepareToPlay(48000, 128);
+    const auto edit = [&](EditorGraphEdit e) {
+        const auto token = p.readEditorState().editToken;
+        CHECK(token);
+        const bool accepted = p.requestEditorGraphEdit(std::move(e), *token);
+        if (!accepted) std::fprintf(stderr, "edit refused: %s\n", p.lastError().c_str());
+        CHECK(accepted);
+        waitEffects(p);
+        impulse(p);
+    };
+    using Kind = EditorGraphEdit::Kind;
+    edit({Kind::insert, "g", "", gridSlot(1, 1), "routing.crossover", {}});
+    edit({Kind::insert, "g", "", gridSlot(1, 4), "routing.mixer", {}});
+    edit({Kind::connect, "g", "out", -1, {}, {}}); // Cut the default A-row chain first: row A is its.
+    edit({Kind::connect, "g", "xover", -1, {}, {}});
+    for (auto [out, in] : std::vector<std::pair<const char *, const char *>>{{"low", "a"}, {"high", "b"}}) {
+        EditorGraphEdit cable{Kind::connect, "xover", "mixer", -1, {}, {}};
+        cable.firstPort = out;
+        cable.secondPort = in;
+        edit(cable);
+    }
+    edit({Kind::connect, "mixer", "out", -1, {}, {}});
+    const auto level = [&](float hz) {
+        juce::AudioBuffer<float> audio(2, 128);
+        juce::MidiBuffer midi;
+        double in = 0, out = 0; // Energy (RMS): the crossover shifts the phase, so sampled peaks would mislead.
+        for (int block = 0; block < 300; ++block) {
+            audio.clear();
+            for (int f = 0; f < 128; ++f) {
+                const float v = .1f * std::sin(2 * 3.14159265f * hz * float(block * 128 + f) / 48000);
+                audio.setSample(0, f, v); audio.setSample(1, f, v);
+                if (block > 200) in += double(v) * v;
+            }
+            p.processBlock(audio, midi);
+            if (block > 200) for (int f = 0; f < 128; ++f) out += double(audio.getSample(0, f)) * audio.getSample(0, f);
+        }
+        return static_cast<float>(10 * std::log10(out / in));
+    };
+    const float l180 = level(180), l3000 = level(3000);
+    CHECK(std::abs(l180) < .1 && std::abs(l3000) < .1);
+    CHECK(p.requestEditorParameter("mixer", "b_level", mixerMuteDb)); waitEffects(p);
+    CHECK(level(3000) < -20 && std::abs(level(40)) < .3);
     p.releaseResources();
 }

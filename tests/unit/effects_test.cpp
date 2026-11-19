@@ -61,7 +61,7 @@ double gainDb(Rendered &r, double hz, double rate, std::vector<ParameterEvent> e
 // The descriptor, the static definitions and the builtin catalog must agree,
 // or an editor would show ranges the audio module does not accept.
 BESSEL_TEST(effects_catalog_matches_compiled_descriptors, "effects") {
-    CHECK(effectTypes().size() == 32);
+    CHECK(effectTypes().size() == 34);
     CHECK(effectParameters("eq.three_band").empty()); // Became eq.parametric (schema 5).
     CHECK(effectParameters("utility.gain").empty() && effectParameters("unknown").empty());
     for (const auto &type : effectTypes()) {
@@ -2658,4 +2658,107 @@ BESSEL_TEST(crossover_bypass_and_changes_do_not_click, "effects") {
             CHECK(step < baseline * 3 + 1e-4f && peak < level * 1.5f + 1e-3f);
         }
     }
+}
+
+// ---------------------------------------------------------------- routing.mixer (19), routing.multiplexer (21)
+namespace {
+// A routing module with inputs a-d at the node's width.
+struct Router {
+    ModuleDefinition module;
+    std::size_t channels;
+    Router(const char *type, std::uint32_t c = 1) : module(makeBuiltinRegistry().create(NodeSpec{"r", type, c}, {48000, 128, 2})), channels(c) {}
+    // inputs[i][c]: input port i, channel c (missing ports are not passed, as with no cable).
+    std::vector<std::vector<float>> run(const std::vector<std::vector<std::vector<float>>> &inputs,
+                                        std::vector<std::pair<const char *, float>> set = {}, std::uint32_t frames = 0,
+                                        std::uint32_t block = 128) {
+        for (auto [id, v] : set) CHECK(module.processor->setParameterSmooth(id, v, frames));
+        const auto length = inputs[0][0].size();
+        std::vector<std::vector<float>> y(channels, std::vector<float>(length));
+        for (std::size_t at = 0; at < length; at += block) {
+            const auto n = static_cast<std::uint32_t>(std::min<std::size_t>(block, length - at));
+            std::array<std::array<const float *, 2>, 4> in{};
+            std::vector<ConstAudioPort> ports;
+            for (std::size_t i = 0; i < inputs.size(); ++i) {
+                for (std::size_t c = 0; c < channels; ++c) in[i][c] = inputs[i][c].data() + at;
+                ports.push_back(ConstAudioPort{std::span<const float *const>(in[i].data(), channels)});
+            }
+            std::array<float *, 2> out{};
+            for (std::size_t c = 0; c < channels; ++c) out[c] = y[c].data() + at;
+            const AudioPort op{std::span<float *const>(out.data(), channels)};
+            module.processor->process(ports, {&op, 1}, n);
+        }
+        return y;
+    }
+};
+std::vector<std::vector<float>> mono(std::vector<float> x) { return {std::move(x)}; }
+}
+// Spec 19: two equal signals at 0 dB, summed in phase, are +6 dB; an input at the bottom is
+// silent; an input beyond "inputs" takes no part; pan on a stereo node sends it to one side;
+// the output level is exact in dB; bypassed, the inputs are summed at unity.
+BESSEL_TEST(mixer_levels_pans_and_sums, "effects") {
+    const auto tone = sine(440, 48000, 9600, .1f);
+    const auto gainOf = [&](const std::vector<float> &y) { return db(rms(y, 4800, 4800) / rms(tone, 4800, 4800)); };
+    CHECK_NEAR(gainOf(Router("routing.mixer").run({mono(tone), mono(tone)})[0]), 6.02, .01);
+    CHECK_NEAR(gainOf(Router("routing.mixer").run({mono(tone), mono(tone)}, {{"b_level", mixerMuteDb}})[0]), 0, .01);
+    CHECK_NEAR(gainOf(Router("routing.mixer").run({mono(tone), mono(tone)}, {{"inputs", 1}})[0]), 0, .01);
+    CHECK_NEAR(gainOf(Router("routing.mixer").run({mono(tone)}, {{"level", -6}, {"a_level", -6}})[0]), -12, .01);
+    const auto silent = std::vector<float>(tone.size(), 0.f);
+    const auto panned = Router("routing.mixer", 2).run({{tone, tone}, {silent, silent}}, {{"a_pan", -100}});
+    CHECK(rms(panned[1], 4800, 4800) == 0 && std::abs(gainOf(panned[0])) < .01);
+    const auto bypassed = Router("routing.mixer").run({mono(tone), mono(tone)}, {{"bypass", 1}, {"a_level", -20}});
+    CHECK_NEAR(gainOf(bypassed[0]), 6.02, .01);
+}
+// Spec 21: the selected input alone is heard; an input with no cable is silent; a change
+// crossfades over "fade" once heard (here 50 ms: half way after 25 ms), with no step larger
+// than the inputs' own; bypassed, A.
+BESSEL_TEST(multiplexer_selects_and_crossfades, "effects") {
+    const auto a = sine(220, 48000, 9600, .1f), b = sine(330, 48000, 9600, .2f);
+    Router m("routing.multiplexer");
+    auto y = m.run({mono(a), mono(b)}, {{"select", 1}});
+    for (std::size_t n = 0; n < a.size(); ++n) CHECK(y[0][n] == b[n]); // Not heard yet: at once.
+    y = m.run({mono(a), mono(b)}, {{"select", 2}}); // C has no cable: silence, after the fade.
+    CHECK(rms(y[0], 4800, 4800) == 0);
+    Router f("routing.multiplexer");
+    f.run({mono(a), mono(b)}, {{"fade", 50}});
+    std::vector<float> cosine(9600);
+    for (std::size_t n = 0; n < cosine.size(); ++n) cosine[n] = .1f * static_cast<float>(std::cos(2 * std::numbers::pi * 220 * double(n) / 48000));
+    const auto settled = f.run({mono(cosine), mono(b)});
+    y = f.run({mono(cosine), mono(b)}, {{"select", 1}});
+    const std::size_t half = 1200; // 25 ms.
+    CHECK_NEAR(y[0][half], .5f * cosine[half] + .5f * b[half], 1e-3);
+    float step = std::abs(y[0][0] - settled[0].back()), baseline = 0;
+    for (std::size_t n = 1; n < y[0].size(); ++n) {
+        step = std::max(step, std::abs(y[0][n] - y[0][n - 1]));
+        baseline = std::max({baseline, std::abs(cosine[n] - cosine[n - 1]), std::abs(b[n] - b[n - 1])});
+    }
+    CHECK(step < baseline * 1.5f);
+    Router by("routing.multiplexer");
+    y = by.run({mono(a), mono(b)}, {{"select", 1}, {"bypass", 1}});
+    for (std::size_t n = 4800; n < a.size(); ++n) CHECK(y[0][n] == a[n]);
+}
+// A choice moved by a Control Map takes equal segments of the CC: the multiplexer's four
+// inputs at 0-31, 32-63, 64-95, 96-127 (spec 21).
+BESSEL_TEST(control_map_moves_a_choice_in_equal_segments, "effects") {
+    RigPreset p;
+    p.graph = effectRig("routing.multiplexer", 1);
+    p.controls.bindings = {{"map", midiCcSourceId(1, 20), {{"fx", "select"}, 0, 3, 1}, "", TakeoverPolicy::immediate}};
+    auto control = compileControl(p, makeBuiltinCatalog(p));
+    CHECK(control);
+    control.control->activate(1, nullptr);
+    std::uint64_t sequence = 0;
+    const auto at = [&](int cc) {
+        ControlCommand command;
+        command.generation = 1;
+        command.sequence = ++sequence;
+        command.kind = ControlCommandKind::physical;
+        command.id = midiCcSourceId(1, 20);
+        command.value = static_cast<float>(cc) / 127;
+        CHECK(control.control->apply(command) == ControlOutcome::applied);
+        control.control->publish();
+        const auto frame = control.control->snapshot();
+        for (const auto &v : frame->state.parameters)
+            if (v.address == ParameterAddress{"fx", "select"}) return v.effectiveValue;
+        return -1.f;
+    };
+    CHECK(at(0) == 0 && at(31) == 0 && at(32) == 1 && at(63) == 1 && at(64) == 2 && at(95) == 2 && at(96) == 3 && at(127) == 3);
 }

@@ -2526,6 +2526,138 @@ class Crossover final : public Processor {
     bool heard_{};
 };
 
+// ---------------------------------------------------------------- routing.mixer (19)
+// Inputs a-d, each with its level (the bottom, mixerMuteDb, is silent) and pan (balance on a
+// stereo node; none on one channel), summed, then the output level. "inputs" (1-4) sets how
+// many take part; the others are silent. Bypassed: the inputs summed at unity.
+class Mixer final : public Processor {
+  public:
+    Mixer(const NodeSpec &node, const ProcessSpec &) : channels_(node.channels) {
+        for (auto &g : gain_) g.snap(1);
+        for (auto &b : balance_) b.snap(0);
+        for (auto &u : used_) u.snap(1);
+        level_.snap(1); wet_.snap(1);
+    }
+    void process(std::span<const ConstAudioPort> inputs, std::span<const AudioPort> outputs, std::uint32_t frames) noexcept override {
+        if (outputs.empty()) return;
+        for (std::uint32_t f = 0; f < frames; ++f) {
+            std::array<float, 4> gain{}, balance{};
+            for (std::size_t i = 0; i < 4; ++i) { gain[i] = gain_[i].next() * used_[i].next(); balance[i] = balance_[i].next(); }
+            const float level = level_.next(), wet = wet_.next();
+            for (std::size_t c = 0; c < channels_; ++c) {
+                float mixed = 0, plain = 0;
+                for (std::size_t i = 0; i < 4 && i < inputs.size(); ++i) {
+                    const float x = c < inputs[i].channels.size() ? inputs[i].channels[c][f] : 0.f;
+                    plain += x;
+                    float side = 1;
+                    if (channels_ == 2) side = c == 0 ? std::min(1.f, 1 - balance[i]) : std::min(1.f, 1 + balance[i]);
+                    mixed += x * gain[i] * side;
+                }
+                outputs[0].channels[c][f] = wet == 1 ? mixed * level : plain + (mixed * level - plain) * wet;
+            }
+        }
+    }
+    void reset() noexcept override {
+        for (auto *r : {&gain_[0], &gain_[1], &gain_[2], &gain_[3], &balance_[0], &balance_[1], &balance_[2], &balance_[3],
+                        &used_[0], &used_[1], &used_[2], &used_[3], &level_, &wet_})
+            r->snap(r->target);
+    }
+    bool setParameter(std::string_view id, float value) noexcept override { return setParameterSmooth(id, value, 0); }
+    bool setParameterSmooth(std::string_view id, float value, std::uint32_t frames) noexcept override {
+        if (!std::isfinite(value)) return false;
+        if (id == "bypass") {
+            if (value != 0 && value != 1) return false;
+            wet_.set(value != 0 ? 0.f : 1.f, bypassFrames);
+        } else if (id == "inputs") {
+            if (value < 1 || value > 4 || std::trunc(value) != value) return false;
+            for (std::size_t i = 0; i < 4; ++i) used_[i].set(i < static_cast<std::size_t>(value) ? 1.f : 0.f, bypassFrames);
+        } else if (id == "level") {
+            if (!inside(value, -60, 12)) return false;
+            level_.set(dbToGain(value), frames);
+        } else if (id.size() > 2 && id[0] >= 'a' && id[0] <= 'd' && id[1] == '_') {
+            const auto i = static_cast<std::size_t>(id[0] - 'a');
+            const auto name = id.substr(2);
+            if (name == "level") {
+                if (!inside(value, mixerMuteDb, 12)) return false;
+                gain_[i].set(value <= mixerMuteDb ? 0.f : dbToGain(value), frames);
+            } else if (name == "pan") {
+                if (!inside(value, -100, 100)) return false;
+                balance_[i].set(value / 100, frames);
+            } else return false;
+        } else return false;
+        return true;
+    }
+
+  private:
+    std::size_t channels_;
+    std::array<Ramp, 4> gain_, balance_, used_;
+    Ramp level_, wet_;
+};
+
+// ---------------------------------------------------------------- routing.multiplexer (21)
+// Inputs a-d; "select" (A-D) is heard, crossfading from the one before over "fade" (0-100 ms).
+// An input with no cable is silent. The spec's control source is the rig's own: a Scene
+// recalls the selection, a Control Map moves it in four equal segments of a CC (0-31 A ...
+// 96-127 D). Bypassed: A.
+class Multiplexer final : public Processor {
+  public:
+    Multiplexer(const NodeSpec &node, const ProcessSpec &spec) : channels_(node.channels), rate_(spec.sampleRate) {
+        for (std::size_t i = 0; i < 4; ++i) weight_[i].snap(i == 0 ? 1.f : 0.f);
+        wet_.snap(1);
+    }
+    void process(std::span<const ConstAudioPort> inputs, std::span<const AudioPort> outputs, std::uint32_t frames) noexcept override {
+        if (outputs.empty()) return;
+        for (std::uint32_t f = 0; f < frames; ++f) {
+            std::array<float, 4> w{};
+            for (std::size_t i = 0; i < 4; ++i) w[i] = weight_[i].next();
+            const float wet = wet_.next();
+            for (std::size_t c = 0; c < channels_; ++c) {
+                const auto at = [&](std::size_t i) {
+                    return i < inputs.size() && c < inputs[i].channels.size() ? inputs[i].channels[c][f] : 0.f;
+                };
+                float y = 0;
+                for (std::size_t i = 0; i < 4; ++i) {
+                    heard_ = heard_ || at(i) != 0;
+                    if (w[i] != 0) y += at(i) * w[i];
+                }
+                const float a = at(0);
+                outputs[0].channels[c][f] = wet == 1 ? y : a + (y - a) * wet;
+            }
+        }
+    }
+    void reset() noexcept override {
+        for (auto &w : weight_) w.snap(w.target);
+        wet_.snap(wet_.target);
+        heard_ = false;
+    }
+    bool setParameter(std::string_view id, float value) noexcept override { return setParameterSmooth(id, value, 0); }
+    bool setParameterSmooth(std::string_view id, float value, std::uint32_t) noexcept override {
+        if (!std::isfinite(value)) return false;
+        if (id == "bypass") {
+            if (value != 0 && value != 1) return false;
+            wet_.set(value != 0 ? 0.f : 1.f, bypassFrames);
+        } else if (id == "select") {
+            if (value < 0 || value > 3 || std::trunc(value) != value) return false;
+            // Once heard, the switch fades over the set time whatever smoothing it arrives with;
+            // before (loading), at once.
+            const auto frames = heard_ ? static_cast<std::uint32_t>(fadeMs_ * 0.001 * rate_) : 0u;
+            for (std::size_t i = 0; i < 4; ++i) weight_[i].set(i == static_cast<std::size_t>(value) ? 1.f : 0.f, frames);
+        } else if (id == "fade") {
+            if (!inside(value, 0, 100)) return false;
+            fadeMs_ = value;
+        } else return false;
+        return true;
+    }
+
+  private:
+    std::size_t channels_;
+    double rate_;
+    std::array<Ramp, 4> weight_;
+    Ramp wet_;
+    float fadeMs_{10};
+    bool heard_{};
+};
+
 // ---------------------------------------------------------------- head.* (02 Amp)
 // A tube-style amplifier head in three styles (clean, edge, high gain) of one structure:
 // input trim -> Bright shelf -> preamp stages (asymmetric tanh, coupling high-pass and a top
@@ -2720,7 +2852,7 @@ template <int style> class Head final : public Effect {
     bool heard_{};
 };
 
-constexpr std::array<EffectTypeInfo, 32> types{{{"head.clean", "Clean Head", "Amp", "HEAD"},
+constexpr std::array<EffectTypeInfo, 34> types{{{"head.clean", "Clean Head", "Amp", "HEAD"},
                                                {"head.edge", "Edge Head", "Amp", "HEAD"},
                                                {"head.high_gain", "High Gain Head", "Amp", "HEAD"},
                                                {"dynamics.gate", "Noise Gate", "Dynamics", "GATE"},
@@ -2751,7 +2883,9 @@ constexpr std::array<EffectTypeInfo, 32> types{{{"head.clean", "Clean Head", "Am
                                                {"modulation.flanger", "Flanger", "Modulation", "FLANGE"},
                                                {"delay.digital", "Digital Delay", "Delay", "DELAY"},
                                                {"reverb.room", "Reverb", "Reverb", "REVERB"},
-                                               {"routing.crossover", "Crossover", "Routing", "XOVER"}}};
+                                               {"routing.crossover", "Crossover", "Routing", "XOVER"},
+                                               {"routing.mixer", "Mixer", "Routing", "MIXER"},
+                                               {"routing.multiplexer", "Multiplexer", "Routing", "MUX"}}};
 
 template <class T> void add(ModuleRegistry &registry, const char *typeId, std::uint32_t tailSeconds,
                            ModuleStateEstimator estimator = {}) {
@@ -3138,6 +3272,18 @@ std::vector<ParameterDefinition> effectParameters(std::string_view typeId) {
                 {"b_pan", "%", -100, 100, 0, 1, 64, false},        {"b_polarity", "choice", 0, 1, 0, 1, 0, true},
                 {"b_delay", "ms", 0, 20, 0, 1, 0, false},
                 bypass};
+    if (typeId == "routing.mixer") { // Mixer (19): inputs a-d, each level (bottom: silent) and pan.
+        std::vector<ParameterDefinition> d{{"inputs", "count", 1, 4, 4, 1, 0, true}};
+        for (const char *input : {"a", "b", "c", "d"}) {
+            d.push_back({std::string(input) + "_level", "dB", mixerMuteDb, 12, 0, 1, 64, false});
+            d.push_back({std::string(input) + "_pan", "%", -100, 100, 0, 1, 64, false});
+        }
+        d.push_back({"level", "dB", -60, 12, 0, 1, 64, false});
+        d.push_back(bypass);
+        return d;
+    }
+    if (typeId == "routing.multiplexer") // Multiplexer (21): A-D, crossfaded.
+        return {{"select", "choice", 0, 3, 0, 1, 0, true}, {"fade", "ms", 0, 100, 10, 1, 0, false}, bypass};
     if (typeId == "routing.crossover") // Crossover (06): 12, 24 or 48 dB/oct.
         return {{"freq", "Hz", 40, 8000, 180, 1, 64, false, true}, {"slope", "choice", 0, 2, 1, 1, 0, true},
                 {"low_level", "dB", -60, 12, 0, 1, 64, false},     {"high_level", "dB", -60, 12, 0, 1, 64, false},
@@ -3372,6 +3518,8 @@ std::span<const std::string_view> effectParameterChoices(std::string_view typeId
     }
     static constexpr std::array<std::string_view, 3> crossoverSlope{"12 dB/oct", "24 dB/oct", "48 dB/oct"};
     if (typeId == "routing.crossover" && parameterId == "slope") return crossoverSlope;
+    static constexpr std::array<std::string_view, 4> multiplexerInput{"A", "B", "C", "D"};
+    if (typeId == "routing.multiplexer" && parameterId == "select") return multiplexerInput;
     static constexpr std::array<std::string_view, 3> irChannel{"Left", "Right", "Match"};
     if (typeId == "ir.player" && parameterId == "channel") return irChannel;
     static constexpr std::array<std::string_view, 3> wahAuto{"Off", "Heel", "Motion"};
@@ -3470,6 +3618,8 @@ template <class T> void addRouting(ModuleRegistry &registry, const char *typeId)
 
 void registerEffects(ModuleRegistry &registry) {
     addRouting<Crossover>(registry, "routing.crossover");
+    addRouting<Mixer>(registry, "routing.mixer");
+    addRouting<Multiplexer>(registry, "routing.multiplexer");
     add<Head<0>>(registry, "head.clean", 0);
     add<Head<1>>(registry, "head.edge", 0);
     add<Head<2>>(registry, "head.high_gain", 0);

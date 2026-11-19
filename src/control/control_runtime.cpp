@@ -126,6 +126,13 @@ struct Stomp {
 float mapped(const Leaf &l, float position, const ParameterDefinition &d) noexcept {
     const auto shaped = std::pow(position, l.exponent);
     // A log parameter moves on its log scale between the binding's two ends.
+    // A choice moves in equal segments of the travel: with four, 0-31, 32-63, 64-95 and 96-127
+    // of a CC (spec 21). With two, the change is at the middle, as rounding put it.
+    if (d.unit == "choice" && l.minimum != l.maximum) {
+        const float low = std::min(l.minimum, l.maximum), high = std::max(l.minimum, l.maximum);
+        const float along = l.maximum > l.minimum ? shaped : 1 - shaped;
+        return std::min(high, low + std::floor(along * (high - low + 1)));
+    }
     auto v = d.logarithmic && !l.linear && l.minimum > 0 && l.maximum > 0
         ? static_cast<float>(l.minimum * std::pow(static_cast<double>(l.maximum) / l.minimum, shaped))
         : l.minimum + (l.maximum - l.minimum) * shaped;
