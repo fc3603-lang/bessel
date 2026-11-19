@@ -57,7 +57,7 @@ double gainDb(Rendered &r, double hz, double rate, std::vector<ParameterEvent> e
 // The descriptor, the static definitions and the builtin catalog must agree,
 // or an editor would show ranges the audio module does not accept.
 BESSEL_TEST(effects_catalog_matches_compiled_descriptors, "effects") {
-    CHECK(effectTypes().size() == 28);
+    CHECK(effectTypes().size() == 31);
     CHECK(effectParameters("eq.three_band").empty()); // Became eq.parametric (schema 5).
     CHECK(effectParameters("utility.gain").empty() && effectParameters("unknown").empty());
     for (const auto &type : effectTypes()) {
@@ -2174,4 +2174,132 @@ BESSEL_TEST(amp_panel_returns_to_neutral_and_sets_at_once, "effects") {
     Panel low(1e9f, 0, 8000);
     const auto quiet = sine(500, 8000, 8000, .1f);
     for (const float v : low.run(quiet, {{"presence", 6}, {"treble", 12}, {"tight", 100}})) CHECK(std::isfinite(v));
+}
+
+// ---------------------------------------------------------------- head.* (02 Amp)
+namespace {
+constexpr std::array<const char *, 3> headTypes{"head.clean", "head.edge", "head.high_gain"};
+float defaultOf(const char *type, std::string_view id) {
+    for (const auto &d : effectParameters(type)) if (d.id == id) return d.defaultValue;
+    return -1000;
+}
+// Harmonics 2-5 against the fundamental of a 220 Hz tone, over the last half second.
+double distortion(const std::vector<float> &y) {
+    double harmonics = 0;
+    for (int k = 2; k <= 5; ++k) harmonics += goertzel(y, 24000, 48000, 220.0 * k);
+    return harmonics / goertzel(y, 24000, 48000, 220);
+}
+std::vector<float> headRun(const char *type, std::vector<float> x, std::vector<ParameterEvent> events) {
+    Rendered r(type);
+    return r.run({std::move(x)}, std::move(events))[0];
+}
+}
+// Spec 02 footnote 1: the styles' starting values; the rest of the panel is the spec's table.
+BESSEL_TEST(head_styles_start_from_the_spec_defaults, "effects") {
+    const std::array<float, 3> gain{2, 4, 6}, master{5, 5, 3}, sag{30, 45, 20}, speaker{1, 1, 2};
+    for (std::size_t s = 0; s < 3; ++s) {
+        CHECK(defaultOf(headTypes[s], "gain") == gain[s] && defaultOf(headTypes[s], "master") == master[s]);
+        CHECK(defaultOf(headTypes[s], "sag") == sag[s] && defaultOf(headTypes[s], "speaker") == speaker[s]);
+        for (const char *id : {"bass", "mid", "treble", "presence"}) CHECK(defaultOf(headTypes[s], id) == 5);
+        CHECK(defaultOf(headTypes[s], "depth") == 3 && defaultOf(headTypes[s], "feedback") == 50);
+        CHECK(defaultOf(headTypes[s], "bias") == 0 && defaultOf(headTypes[s], "bright") == 0);
+        CHECK(defaultOf(headTypes[s], "power") == 1 && defaultOf(headTypes[s], "level") == 0);
+        CHECK(defaultOf(headTypes[s], "input") == 0);
+        CHECK(effectParameterChoices(headTypes[s], "speaker").size() == 3);
+    }
+}
+// Gain drives the preamp harder (more harmonics) in every style; at the same Gain the high-gain
+// style distorts more than the clean one; Level moves the output exactly in dB.
+BESSEL_TEST(head_gain_distorts_and_level_is_exact, "effects") {
+    const auto tone = sine(220, 48000, 48000, .1f);
+    for (const char *type : headTypes) {
+        const double low = distortion(headRun(type, tone, {set("gain", 0), set("master", 0)}));
+        const double high = distortion(headRun(type, tone, {set("gain", 10), set("master", 0)}));
+        CHECK(high > low * 4);
+        const auto a = headRun(type, tone, {});
+        const auto b = headRun(type, tone, {set("level", -6.0206f)});
+        for (std::size_t n = 0; n < a.size(); n += 97) CHECK_NEAR(b[n], a[n] * .5f, 1e-5);
+    }
+    CHECK(distortion(headRun("head.high_gain", tone, {set("gain", 5)})) >
+          distortion(headRun("head.clean", tone, {set("gain", 5)})) * 4);
+}
+// The tone stack: on a quiet signal (nearly linear), Bass at 10 against 0 lifts 80 Hz, Treble
+// lifts 6 kHz, Mid lifts 700 Hz, each by well over 10 dB; Bright at low Gain lifts 6 kHz more
+// than at high Gain.
+BESSEL_TEST(head_tone_stack_and_bright_directions, "effects") {
+    const auto at = [](std::vector<ParameterEvent> events, double hz) {
+        const auto x = sine(hz, 48000, 48000, .002f);
+        auto all = std::vector<ParameterEvent>{set("gain", 0), set("power", 0)};
+        for (auto &e : events) all.push_back(e);
+        const auto y = headRun("head.clean", x, std::move(all));
+        return db(rms(y, 24000, 24000));
+    };
+    CHECK(at({set("bass", 10)}, 80) - at({set("bass", 0)}, 80) > 10);
+    CHECK(at({set("treble", 10)}, 6000) - at({set("treble", 0)}, 6000) > 10);
+    CHECK(at({set("mid", 10)}, 700) - at({set("mid", 0)}, 700) > 10);
+    CHECK(std::abs(at({set("treble", 10)}, 80) - at({set("treble", 0)}, 80)) < 1.5);
+    const auto bright = [&](float gain) {
+        return at({set("gain", gain), set("bright", 1)}, 6000) - at({set("gain", gain)}, 6000);
+    };
+    CHECK(bright(0) > 4);
+    CHECK(bright(0) > bright(10) + 2);
+}
+// With the power stage off its controls do nothing (sample for sample); on, Master drives it.
+BESSEL_TEST(head_power_off_makes_power_controls_inert, "effects") {
+    const auto tone = sine(220, 48000, 24000, .2f);
+    for (const char *type : headTypes) {
+        const auto a = headRun(type, tone, {set("power", 0)});
+        const auto b = headRun(type, tone, {set("power", 0), set("master", 10), set("presence", 0), set("depth", 10),
+                                            set("feedback", 0), set("bias", 80), set("sag", 100), set("speaker", 0)});
+        CHECK(a == b);
+        const double quiet = distortion(headRun(type, sine(220, 48000, 48000, .1f), {set("gain", 0), set("master", 0)}));
+        const double loud = distortion(headRun(type, sine(220, 48000, 48000, .1f), {set("gain", 0), set("master", 10)}));
+        CHECK(loud > quiet * 2);
+    }
+}
+// Sag: a loud chord-like tone at full Master: with Sag the level after the attack falls further
+// below the first moments than without; Bias adds even harmonics.
+BESSEL_TEST(head_sag_compresses_after_the_attack_and_bias_adds_even_harmonics, "effects") {
+    const auto tone = sine(110, 48000, 48000, .5f);
+    const auto settleRatio = [&](float sag) {
+        const auto y = headRun("head.clean", tone, {set("master", 10), set("sag", sag), set("gain", 6)});
+        return rms(y, 14400, 4800) / rms(y, 240, 480);
+    };
+    CHECK(settleRatio(100) < settleRatio(0) * .85);
+    const auto second = [&](float bias) {
+        const auto y = headRun("head.clean", sine(220, 48000, 48000, .2f), {set("master", 8), set("bias", bias)});
+        return goertzel(y, 24000, 48000, 440) / goertzel(y, 24000, 48000, 220);
+    };
+    CHECK(second(80) > second(0) * 4);
+}
+// Every control glides (and the power switch crossfades): no step much larger than the
+// output's own (8 x), no burst above 1.5 x its settled peak.
+BESSEL_TEST(head_changes_do_not_click, "effects") {
+    const auto largestStep = [](const std::vector<float> &x, std::size_t from, std::size_t to) {
+        float worst = 0;
+        for (std::size_t n = from + 1; n < to; ++n) worst = std::max(worst, std::abs(x[n] - x[n - 1]));
+        return worst;
+    };
+    // As the editor, Scenes and automation send them: with the parameters' 64-frame smoothing.
+    const auto set = [](std::string_view id, float value) { return ParameterEvent{"fx", id, value, 0, 64}; };
+    const std::vector<ParameterEvent> changes{set("input", 24), set("gain", 10), set("gain", 0), set("bass", 10),
+                                              set("mid", 0), set("treble", 10), set("bright", 1), set("power", 0),
+                                              set("master", 10), set("presence", 10), set("depth", 0), set("feedback", 0),
+                                              set("bias", 100), set("sag", 100), set("speaker", 0), set("speaker", 2),
+                                              set("level", -60), set("level", 12)};
+    for (const char *type : headTypes)
+        for (const auto &change : changes) {
+            Rendered r(type);
+            const auto before = r.run({sine(220, 48000, 24000, .1f)})[0];
+            const auto after = r.run({sine(220, 48000, 24000, .1f)}, {change})[0];
+            // Reference: the larger of the output's settled steps before and after the change.
+            const float baseline = std::max(largestStep(before, 12000, before.size()), largestStep(after, 12000, after.size()));
+            float settled = 0, peak = 0;
+            for (std::size_t n = 0; n < before.size(); ++n) settled = std::max({settled, std::abs(before[n]), n >= 12000 ? std::abs(after[n]) : 0.f});
+            for (std::size_t n = 0; n < 12000; ++n) peak = std::max(peak, std::abs(after[n]));
+            const bool ok = largestStep(after, 0, 12000) < baseline * 8 + 1e-4f && peak < settled * 1.5f + 1e-4f;
+            if (!ok) std::fprintf(stderr, "%s %s: step %g baseline %g peak %g settled %g\n", type, std::string(change.parameterId).c_str(),
+                                  largestStep(after, 0, 12000), baseline, peak, settled);
+            CHECK(ok);
+        }
 }

@@ -2424,7 +2424,183 @@ template <DriveKind kind> class DriveModel final : public Effect {
     DriveLowCut lowCut_;
 };
 
-constexpr std::array<EffectTypeInfo, 28> types{{{"dynamics.gate", "Noise Gate", "Dynamics", "GATE"},
+// ---------------------------------------------------------------- head.* (02 Amp)
+// A tube-style amplifier head in three styles (clean, edge, high gain) of one structure:
+// input trim -> Bright shelf -> preamp stages (asymmetric tanh, coupling high-pass and a top
+// low-pass between stages, at 4x the rate) -> tone stack (Bass low shelf, Mid peak, Treble
+// high shelf) -> power stage (4x; Master drive, Bias offset, Sag supply droop, Negative
+// feedback lowering the drive and deepening Presence / Depth) -> speaker load curve -> Level.
+// With the power stage off the preamp is heard directly (Master, Presence, Depth, feedback,
+// Bias, Sag and Speaker do nothing); switching crossfades.
+template <int style> class Head final : public Effect {
+  public:
+    Head(const NodeSpec &node, const ProcessSpec &spec) : Effect(node, spec), rate_(spec.sampleRate) {
+        const auto &s = headStyles[style];
+        constexpr std::array<double, 4> q{0.50979558, 0.60134489, 0.89997622, 2.56291545};
+        const double fast = rate_ * headOversampling, cutoff = std::min(20000.0, rate_ * 0.45);
+        for (std::size_t k = 0; k < q.size(); ++k) {
+            upPre_[k].lowpass(fast, cutoff, q[k]);
+            downPre_[k] = upPre_[k]; upPower_[k] = upPre_[k]; downPower_[k] = upPre_[k];
+        }
+        couple_ = onePoleAt(headCouplingHz, fast);
+        tight_ = onePoleAt(headInterstageHz, fast);
+        top_ = onePoleAt(headStageTopHz, fast);
+        trim_.snap(1); level_.snap(dbToGain(headLevelTrimDb));
+        gain_.snap(stageGain(s.gain)); gainValue_ = s.gain;
+        master_.snap(powerDrive(s.master, .5f)); masterValue_ = s.master; feedbackValue_ = .5f;
+        bias_.snap(0); sag_.snap(s.sag / 100); power_.snap(1);
+        tone_[0].snap(0); tone_[1].snap(0); tone_[2].snap(0);
+        presenceValue_ = 5; depthValue_ = 3;
+        presence_.snap(presenceDb()); depth_.snap(depthDb());
+        speaker_ = s.speaker;
+        speakerPeak_.snap(headSpeakerPeakDb[speaker_]); speakerShelf_.snap(headSpeakerShelfDb[speaker_]);
+        bright_.snap(0);
+        designAll();
+    }
+
+  private:
+    static float onePoleAt(double hz, double rate) noexcept {
+        return static_cast<float>(1 - std::exp(-2 * std::numbers::pi * hz / rate));
+    }
+    static float stageGain(float gain) noexcept {
+        const auto &s = headStyles[style];
+        return dbToGain((s.baseDb + gain * s.dbPerStep) / static_cast<float>(s.stages));
+    }
+    // Master 0-10 adds -12..+18 dB into the power stage; feedback takes some back.
+    static float powerDrive(float master, float feedback) noexcept {
+        return dbToGain(headPowerBaseDb + master * headPowerDbPerStep) / (1 + headFeedbackDepth * feedback);
+    }
+    // Presence and Depth work through the feedback loop: more feedback, more effect.
+    float presenceDb() const noexcept { return (presenceValue_ - 5) * 1.2f * (.5f + feedbackValue_); }
+    float depthDb() const noexcept { return depthValue_ * 1.f * (.5f + feedbackValue_); }
+    float brightDb() const noexcept { return brightOn_ ? headBrightDb * (1 - .07f * gainValue_) : 0.f; }
+    void designAll() noexcept {
+        brightFilter_.shelf(rate_, headBrightHz, bright_.current, true);
+        bass_.shelf(rate_, headBassHz, tone_[0].current, false);
+        mid_.peaking(rate_, headMidHz, headMidQ, tone_[1].current);
+        treble_.shelf(rate_, headTrebleHz, tone_[2].current, true);
+        presenceFilter_.shelf(rate_, headPresenceHz, presence_.current, true);
+        depthFilter_.shelf(rate_, headDepthHz, depth_.current, false);
+        peak_.peaking(rate_, headSpeakerPeakHz, headSpeakerPeakQ, speakerPeak_.current);
+        shelf_.shelf(rate_, headSpeakerShelfHz, speakerShelf_.current, true);
+    }
+    bool gliding() const noexcept {
+        return bright_.moving() || tone_[0].moving() || tone_[1].moving() || tone_[2].moving() || presence_.moving() ||
+               depth_.moving() || speakerPeak_.moving() || speakerShelf_.moving();
+    }
+    void render(const float *const *in, float *const *out, std::uint32_t frames) noexcept override {
+        const auto &s = headStyles[style];
+        const float sagAttack = onePoleAt(1000.0 / (2 * std::numbers::pi * headSagAttackMs), rate_);
+        const float sagRelease = onePoleAt(1000.0 / (2 * std::numbers::pi * headSagReleaseMs), rate_);
+        for (std::uint32_t f = 0; f < frames; ++f) {
+            if (f % 16 == 0 && gliding()) {
+                for (auto *r : {&bright_, &tone_[0], &tone_[1], &tone_[2], &presence_, &depth_, &speakerPeak_, &speakerShelf_})
+                    r->advance(16);
+                designAll();
+            }
+            const float trim = trim_.next(), gain = gain_.next(), drive = master_.next(), offset = bias_.next();
+            const float sag = sag_.next(), power = power_.next(), level = level_.next();
+            const float stageOffset = s.stageBias;
+            for (std::size_t c = 0; c < channels_; ++c) {
+                float x = brightFilter_.tick(in[c][f] * trim, c);
+                // Preamp at 4x.
+                float pre = 0;
+                for (std::uint32_t phase = 0; phase < headOversampling; ++phase) {
+                    float v = phase == 0 ? x * static_cast<float>(headOversampling) : 0.f;
+                    for (auto &stage : upPre_) v = stage.tick(v, c);
+                    for (std::uint32_t n = 0; n < s.stages; ++n) {
+                        auto &state = stages_[c][n];
+                        state.low += (n == 0 ? couple_ : tight_) * (v - state.low);
+                        v -= state.low; // Coupling high-pass.
+                        v = std::tanh(gain * v + stageOffset) - std::tanh(stageOffset);
+                        state.top += top_ * (v - state.top);
+                        v = state.top;
+                    }
+                    for (auto &stage : downPre_) v = stage.tick(v, c);
+                    pre = v;
+                }
+                pre = treble_.tick(mid_.tick(bass_.tick(pre, c), c), c);
+                // Power stage at 4x: the supply droops with the recent output (Sag).
+                const float supply = 1 - sag * headSagDepth * std::min(1.f, envelope_[c]);
+                float amp = 0;
+                const float push = std::tanh(offset);
+                for (std::uint32_t phase = 0; phase < headOversampling; ++phase) {
+                    float v = phase == 0 ? pre * static_cast<float>(headOversampling) : 0.f;
+                    for (auto &stage : upPower_) v = stage.tick(v, c);
+                    v = std::tanh(drive * supply * v + offset) - push;
+                    for (auto &stage : downPower_) v = stage.tick(v, c);
+                    amp = v;
+                }
+                amp *= .6f + .4f * supply;
+                const float heard = std::abs(amp);
+                envelope_[c] += (heard > envelope_[c] ? sagAttack : sagRelease) * (heard - envelope_[c]);
+                amp = depthFilter_.tick(presenceFilter_.tick(amp, c), c);
+                amp = shelf_.tick(peak_.tick(amp, c), c);
+                out[c][f] = (pre + (amp - pre) * power) * level;
+            }
+        }
+    }
+    bool set(std::string_view id, float value, std::uint32_t frames) noexcept override {
+        const auto toneFrames = frames ? std::max(frames, static_cast<std::uint32_t>(headToneGlideMs * 0.001 * rate_)) : 0u;
+        const auto onOff = [&] { return value == 0 || value == 1; };
+        if (id == "input") { if (!inside(value, -24, 24)) return false; trim_.set(dbToGain(value), frames); }
+        else if (id == "gain") {
+            if (!inside(value, 0, 10)) return false;
+            gainValue_ = value; gain_.set(stageGain(value), frames);
+            bright_.set(brightDb(), toneFrames);
+        } else if (id == "bass" || id == "mid" || id == "treble") {
+            if (!inside(value, 0, 10)) return false;
+            tone_[id == "bass" ? 0 : id == "mid" ? 1 : 2].set((value - 5) * headToneDbPerStep, toneFrames);
+        } else if (id == "bright") { if (!onOff()) return false; brightOn_ = value != 0; bright_.set(brightDb(), toneFrames); }
+        else if (id == "power") { if (!onOff()) return false; power_.set(value, frames ? std::max(frames, static_cast<std::uint32_t>(headPowerFadeMs * 0.001 * rate_)) : 0); }
+        else if (id == "master") { if (!inside(value, 0, 10)) return false; masterValue_ = value; master_.set(powerDrive(value, feedbackValue_), frames); }
+        else if (id == "presence") { if (!inside(value, 0, 10)) return false; presenceValue_ = value; presence_.set(presenceDb(), toneFrames); }
+        else if (id == "depth") { if (!inside(value, 0, 10)) return false; depthValue_ = value; depth_.set(depthDb(), toneFrames); }
+        else if (id == "feedback") {
+            if (!inside(value, 0, 100)) return false;
+            feedbackValue_ = value / 100;
+            master_.set(powerDrive(masterValue_, feedbackValue_), frames);
+            presence_.set(presenceDb(), toneFrames); depth_.set(depthDb(), toneFrames);
+        } else if (id == "bias") { if (!inside(value, -100, 100)) return false; bias_.set(value / 100 * headBiasRange, frames); }
+        else if (id == "sag") { if (!inside(value, 0, 100)) return false; sag_.set(value / 100, frames); }
+        else if (id == "speaker") {
+            if (!inside(value, 0, 2) || std::trunc(value) != value) return false;
+            speaker_ = static_cast<int>(value);
+            speakerPeak_.set(headSpeakerPeakDb[speaker_], toneFrames);
+            speakerShelf_.set(headSpeakerShelfDb[speaker_], toneFrames);
+        } else if (id == "level") { if (!inside(value, -60, 12)) return false; level_.set(dbToGain(value + headLevelTrimDb), frames); }
+        else return false;
+        if (!gliding()) designAll();
+        return true;
+    }
+    void clear() noexcept override {
+        for (auto *r : {&trim_, &gain_, &master_, &bias_, &sag_, &power_, &level_, &bright_, &tone_[0], &tone_[1], &tone_[2],
+                        &presence_, &depth_, &speakerPeak_, &speakerShelf_})
+            r->snap(r->target);
+        designAll();
+        for (auto *b : {&brightFilter_, &bass_, &mid_, &treble_, &presenceFilter_, &depthFilter_, &peak_, &shelf_}) b->clear();
+        for (auto *set : {&upPre_, &downPre_, &upPower_, &downPower_})
+            for (auto &b : *set) b.clear();
+        stages_ = {}; envelope_ = {};
+    }
+    struct StageState { float low{}, top{}; };
+    double rate_;
+    Ramp trim_, gain_, master_, bias_, sag_, power_, level_, bright_, presence_, depth_, speakerPeak_, speakerShelf_;
+    std::array<Ramp, 3> tone_;
+    float gainValue_{}, masterValue_{}, feedbackValue_{}, presenceValue_{}, depthValue_{};
+    bool brightOn_{};
+    int speaker_{};
+    float couple_{}, tight_{}, top_{};
+    Biquad brightFilter_, bass_, mid_, treble_, presenceFilter_, depthFilter_, peak_, shelf_;
+    std::array<Biquad, 4> upPre_, downPre_, upPower_, downPower_;
+    std::array<std::array<StageState, 3>, maxChannels> stages_{};
+    std::array<float, maxChannels> envelope_{};
+};
+
+constexpr std::array<EffectTypeInfo, 31> types{{{"head.clean", "Clean Head", "Amp", "HEAD"},
+                                               {"head.edge", "Edge Head", "Amp", "HEAD"},
+                                               {"head.high_gain", "High Gain Head", "Amp", "HEAD"},
+                                               {"dynamics.gate", "Noise Gate", "Dynamics", "GATE"},
                                                {"dynamics.compressor", "Compressor", "Dynamics", "COMP"},
                                                {"drive.overdrive", "Overdrive", "Drive", "DRIVE"},
                                                {"drive.mid_boost", "Mid Boost Overdrive", "Drive", "MIDOD"},
@@ -2614,6 +2790,19 @@ std::vector<ParameterDefinition> effectParameters(std::string_view typeId) {
     // {id, unit, minimum, maximum, default, schemaVersion, smoothingFrames, discrete}
     const ParameterDefinition bypass{"bypass", "boolean", 0, 1, 0, 1, 0, true};
     const ParameterDefinition driveInput{"input", "choice", 0, 1, 0, 1, 0, true}; // Instrument, Line.
+    for (std::size_t style = 0; style < headStyles.size(); ++style)
+        if (typeId == std::array<std::string_view, 3>{"head.clean", "head.edge", "head.high_gain"}[style]) {
+            const auto &h = headStyles[style];
+            return {{"input", "dB", -24, 24, 0, 1, 64, false},     {"gain", "ratio", 0, 10, h.gain, 1, 64, false},
+                    {"bass", "ratio", 0, 10, 5, 1, 64, false},          {"mid", "ratio", 0, 10, 5, 1, 64, false},
+                    {"treble", "ratio", 0, 10, 5, 1, 64, false},        {"bright", "choice", 0, 1, 0, 1, 0, true},
+                    {"power", "choice", 0, 1, 1, 1, 0, true},      {"master", "ratio", 0, 10, h.master, 1, 64, false},
+                    {"presence", "ratio", 0, 10, 5, 1, 64, false},      {"depth", "ratio", 0, 10, 3, 1, 64, false},
+                    {"feedback", "%", 0, 100, 50, 1, 64, false},   {"bias", "%", -100, 100, 0, 1, 64, false},
+                    {"sag", "%", 0, 100, h.sag, 1, 64, false},
+                    {"speaker", "choice", 0, 2, static_cast<float>(h.speaker), 1, 0, true},
+                    {"level", "dB", -60, 12, 0, 1, 64, false},     bypass};
+        }
     if (typeId == "ir.player") // IR Player (16): Left, Right, Match.
         return {{"channel", "choice", 0, 2, 2, 1, 0, true}, {"level", "dB", -60, 12, 0, 1, 64, false}, bypass};
     if (typeId == "amp.nam.lstm" || typeId == "amp.nam.wavenet") // The NAM panel (23).
@@ -2833,6 +3022,11 @@ std::span<const std::string_view> effectParameterChoices(std::string_view typeId
     static constexpr std::array<std::string_view, 5> filterType{"Low-pass", "High-pass", "Band-pass", "Low shelf",
                                                                 "High shelf"};
     if (typeId == "filter.basic" && parameterId == "type") return filterType;
+    static constexpr std::array<std::string_view, 3> speakerLoad{"Flat", "Open back", "Closed back"};
+    if (typeId.rfind("head.", 0) == 0) {
+        if (parameterId == "bright" || parameterId == "power") return offOn;
+        if (parameterId == "speaker") return speakerLoad;
+    }
     static constexpr std::array<std::string_view, 3> irChannel{"Left", "Right", "Match"};
     if (typeId == "ir.player" && parameterId == "channel") return irChannel;
     static constexpr std::array<std::string_view, 3> wahAuto{"Off", "Heel", "Motion"};
@@ -2894,6 +3088,9 @@ std::uint64_t ampPanelStateSamples(std::uint32_t channels, const ProcessSpec &sp
 }
 
 void registerEffects(ModuleRegistry &registry) {
+    add<Head<0>>(registry, "head.clean", 0);
+    add<Head<1>>(registry, "head.edge", 0);
+    add<Head<2>>(registry, "head.high_gain", 0);
     add<NoiseGate>(registry, "dynamics.gate", 0);
     add<Compressor>(registry, "dynamics.compressor", 0);
     add<Overdrive>(registry, "drive.overdrive", 0);

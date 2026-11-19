@@ -127,7 +127,7 @@ BESSEL_TEST(editor_effects_catalog_lists_addable_modules, "editor_effects") {
     const auto types = BesselProcessor::editorModuleTypes();
     std::vector<std::string> ids;
     for (const auto &type : types) ids.push_back(type.typeId);
-    CHECK(ids == std::vector<std::string>({"amp", "cab", "ir.player", "dynamics.gate", "dynamics.compressor",
+    CHECK(ids == std::vector<std::string>({"amp", "cab", "ir.player", "head.clean", "head.edge", "head.high_gain", "dynamics.gate", "dynamics.compressor",
                                            "drive.overdrive", "drive.mid_boost", "drive.hard_clip",
                                            "drive.fuzz", "eq.parametric", "eq.graphic", "filter.basic",
                                            "filter.wah", "filter.formant", "dynamics.multiband",
@@ -137,13 +137,15 @@ BESSEL_TEST(editor_effects_catalog_lists_addable_modules, "editor_effects") {
                                            "modulation.chorus",
                                            "modulation.tremolo", "modulation.phaser", "modulation.flanger",
                                            "delay.digital", "reverb.room", "utility.gain"}));
-    CHECK(types[0].file == "nam" && types[1].file == "wav" && types[2].file == "wav" && types[3].file.empty());
+    CHECK(types[0].file == "nam" && types[1].file == "wav" && types[2].file == "wav" && types[6].file.empty());
     CHECK(types[2].title == "IR Player" && types[2].category == "Cab");
-    CHECK(types[29].title == "Digital Delay" && types[29].category == "Delay");
-    CHECK(types[30].title == "Reverb" && types[30].category == "Reverb");
-    CHECK(types[18].title == "Multitap Delay" && types[18].category == "Delay");
-    CHECK(types[11].title == "Filter" && types[11].category == "Filter");
-    CHECK(types[6].title == "Mid Boost Overdrive" && types[6].category == "Drive");
+    CHECK(types[3].title == "Clean Head" && types[3].category == "Amp" && types[3].file.empty());
+    CHECK(types[5].title == "High Gain Head" && types[5].category == "Amp");
+    CHECK(types[32].title == "Digital Delay" && types[32].category == "Delay");
+    CHECK(types[33].title == "Reverb" && types[33].category == "Reverb");
+    CHECK(types[21].title == "Multitap Delay" && types[21].category == "Delay");
+    CHECK(types[14].title == "Filter" && types[14].category == "Filter");
+    CHECK(types[9].title == "Mid Boost Overdrive" && types[9].category == "Drive");
 }
 
 // Unprepared edits live in the configured document and must reach the DSP on
@@ -3323,4 +3325,26 @@ BESSEL_TEST(editor_add_ir_player_plays_file_as_recorded, "editor_effects") {
     CHECK(shownNode(restored.readEditorState(), "ir").typeId == "ir.player");
     CHECK_NEAR(impulse(restored)[0], .25f, 1e-5);
     p.releaseResources(); restored.releaseResources();
+}
+
+// An amp head (02) from the add menu is an ordinary module named "head": its whole panel with
+// the style's defaults, its choices named, and it is not taken for the rig's NAM "amp".
+BESSEL_TEST(editor_add_amp_head_shows_its_panel, "editor_effects") {
+    BesselProcessor p;
+    CHECK(insert(p, "head.high_gain", "g"));
+    CHECK(insert(p, "head.clean", "head"));
+    const auto shown = p.readEditorState();
+    const auto &head = shownNode(shown, "head");
+    CHECK(head.typeId == "head.high_gain" && shownNode(shown, "head2").typeId == "head.clean");
+    CHECK(head.parameters.size() == 16 && head.parameters.back().id == "bypass");
+    std::vector<std::string> ids;
+    for (const auto &q : head.parameters) ids.push_back(q.id);
+    CHECK((ids == std::vector<std::string>{"input", "gain", "bass", "mid", "treble", "bright", "power", "master", "presence",
+                                           "depth", "feedback", "bias", "sag", "speaker", "level", "bypass"}));
+    CHECK(head.parameters[1].value == 6 && head.parameters[7].value == 3 && head.parameters[12].value == 20);
+    CHECK(head.parameters[13].choices.size() == 3 && head.parameters[13].value == 2);
+    CHECK(head.parameters[6].choices.size() == 2 && head.parameters[6].value == 1);
+    CHECK(shown.ampPath.empty() && shown.cabPath.empty());
+    CHECK(p.requestEditorParameter("head", "gain", 9)); waitEffects(p);
+    CHECK(shownValue(p, "head", "gain") == 9);
 }

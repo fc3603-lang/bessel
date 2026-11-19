@@ -149,6 +149,30 @@ inline constexpr double reverbLowCutOffHz = 20.0;
 inline constexpr float inputGateOffDb = -90.f, inputGateTopDb = -20.f;
 inline constexpr double inputGateAttackMs = 1.0, inputGateHoldMs = 50.0, inputGateReleaseMs = 100.0;
 
+// Amp heads (02): "head.clean", "head.edge", "head.high_gain", one structure (see effects.cpp).
+// Per style: preamp stages; preamp gain in dB = baseDb + Gain x dbPerStep, shared by the stages;
+// each stage's bias (asymmetry, even harmonics); the style's defaults for Gain, Master, Sag and
+// Speaker (spec 02 footnote 1: Gain 2 / 4 / 6, Master 5 / 5 / 3, Sag 30 / 45 / 20 %, Speaker
+// open / open / closed back). Speaker: 0 flat, 1 open back, 2 closed back.
+struct HeadStyle {
+    std::uint32_t stages;
+    float baseDb, dbPerStep, stageBias, gain, master, sag;
+    int speaker;
+};
+inline constexpr std::array<HeadStyle, 3> headStyles{{{1, 0, 3.f, .1f, 2, 5, 30, 1},
+                                                      {2, 6, 3.6f, .15f, 4, 5, 45, 1},
+                                                      {3, 10, 4.6f, .2f, 6, 3, 20, 2}}};
+inline constexpr std::uint32_t headOversampling = 4;
+inline constexpr double headCouplingHz = 30, headInterstageHz = 150, headStageTopHz = 6500;
+inline constexpr double headBrightHz = 2500, headBassHz = 100, headMidHz = 700, headMidQ = .7,
+                        headTrebleHz = 2500, headPresenceHz = 3500, headDepthHz = 90;
+inline constexpr float headBrightDb = 6, headToneDbPerStep = 2.4f; // Tone controls: (value - 5) x this.
+inline constexpr float headPowerBaseDb = -6, headPowerDbPerStep = 3.6f, headFeedbackDepth = 2;
+inline constexpr float headBiasRange = .6f, headSagDepth = 1.f, headLevelTrimDb = -6;
+inline constexpr double headSagAttackMs = 30, headSagReleaseMs = 200, headPowerFadeMs = 20, headToneGlideMs = 30;
+inline constexpr double headSpeakerPeakHz = 90, headSpeakerPeakQ = 1.3, headSpeakerShelfHz = 3500;
+inline constexpr std::array<float, 3> headSpeakerPeakDb{0, 4, 6}, headSpeakerShelfDb{0, 3, 4};
+
 void registerEffects(ModuleRegistry &);
 
 // NAM panel (23) around a captured model (amp.nam.*): input trim and gain (dB) -> Tight (a
