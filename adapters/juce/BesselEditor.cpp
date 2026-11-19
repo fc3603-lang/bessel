@@ -1919,8 +1919,9 @@ void BesselEditor::resized() {
     bounds(gain_, 38, 575, 144, 142);
     bounds(inspectorTitle_, 24, 536, 700, 32);
     bounds(stateLabel_, 212, 660, 758, 28);
-    bounds(ampFile_, 212, 586, 536, 40);
-    bounds(cabFile_, 212, 586, 536, 40);
+    // Below the knobs: NAM, Cab and IR Player modules have settings of their own now.
+    bounds(ampFile_, 212, 696, 536, 36);
+    bounds(cabFile_, 212, 696, 536, 36);
     // On the selected NAM / Cab module in the inspector; otherwise in the top
     // bar, to add the rig's own one.
     const auto *shownSelected = shownNode(selected_);
@@ -2142,8 +2143,8 @@ void BesselEditor::paint(juce::Graphics &g) {
             g.drawText(knobs_[i].getName(),
                        juce::Rectangle<float>(30.f + static_cast<float>(static_cast<int>(i) + knobShift_) * 118, 564, 108, 16),
                        juce::Justification::centred, true);
-    if (ampFile_.isVisible()) text("Model file", 26, 590, 180, 28, 13);
-    if (cabFile_.isVisible()) text("Impulse response", 26, 590, 180, 28, 13);
+    if (ampFile_.isVisible()) text("Model file", 26, 700, 180, 28, 13);
+    if (cabFile_.isVisible()) text("Impulse response", 26, 700, 180, 28, 13);
     text("Preset library: 120 positions     |     Tap and MIDI coming later", 24, 740, 950, 18, 10);
 }
 void BesselEditor::paintOverChildren(juce::Graphics &g) {

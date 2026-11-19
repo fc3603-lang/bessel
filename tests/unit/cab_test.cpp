@@ -279,7 +279,7 @@ BESSEL_TEST(ir_player_level_channel_change_and_allocation, "cab") {
     Signal tone(1, std::vector<float>(9600));
     for (std::size_t n = 0; n < tone[0].size(); ++n) tone[0][n] = .1f * std::sin(2 * 3.14159265f * 300 * float(n) / 48000);
     const auto before = render(*module.processor, tone, {128});
-    CHECK(module.processor->setParameterSmooth("channel", 1, 64));
+    CHECK(module.processor->setParameterSmooth("channel", 1, 0)); // As the control runtime sends a switch.
     std::size_t allocations, deallocations;
     Signal after(1, std::vector<float>(tone[0].size()));
     {

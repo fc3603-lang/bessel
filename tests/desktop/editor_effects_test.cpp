@@ -3,6 +3,7 @@
 #include "HostState.hpp"
 #include "AssetLibrary.hpp"
 #include "bessel/application/graph_edit.hpp"
+#include "bessel/modules/effects.hpp"
 #include "support/test_harness.hpp"
 #include <bit>
 #include <chrono>
@@ -1654,7 +1655,8 @@ BESSEL_TEST(editor_project_saved_before_asset_bypass_existed_still_restores, "ed
     CHECK(state);
     auto &daw = std::get<DawState>(state.value->core);
     const auto cabValue = [](const auto &value) { return value.address.instanceId == "cab"; };
-    CHECK(std::erase_if(daw.applied.state.parameters, cabValue) == 1); // As the older build wrote it.
+    // As the older build wrote it: no value for the Cab at all (its settings came later).
+    CHECK(std::erase_if(daw.applied.state.parameters, cabValue) == effectParameters("cab.ir").size());
     std::erase_if(daw.applied.document.baseValues, cabValue);
     std::erase_if(daw.committed.controls.baseValues, cabValue);
     const auto older = encodeHostState(*state.value);
@@ -1675,7 +1677,8 @@ BESSEL_TEST(editor_project_saved_before_asset_bypass_existed_still_restores, "ed
     // A state naming a parameter the module does not have is still refused.
     state = decodeHostState({static_cast<const char *>(bytes.getData()), bytes.getSize()});
     auto &broken = std::get<DawState>(state.value->core);
-    for (auto &value : broken.applied.state.parameters) if (cabValue(value)) value.address.parameterId = "nonsense";
+    for (auto &value : broken.applied.state.parameters)
+        if (cabValue(value)) { value.address.parameterId = "nonsense"; break; }
     const auto refused = encodeHostState(*state.value);
     CHECK(refused);
     BesselProcessor fresh;

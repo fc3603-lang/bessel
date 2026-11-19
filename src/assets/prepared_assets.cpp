@@ -1,8 +1,8 @@
 #include "bessel/engine/bypass.hpp"
 #include "bessel/engine/rate_adapter.hpp"
 #include "bessel/assets/prepared_assets.hpp"
-#if BESSEL_ENABLE_NAM
 #include "bessel/modules/effects.hpp"
+#if BESSEL_ENABLE_NAM
 #include "bessel/modules/nam_amp.hpp"
 #include "bessel/modules/nam_wavenet.hpp"
 #endif
@@ -177,13 +177,13 @@ CodecResult<ModuleRegistry> preparePresetRegistry(const RigPreset &preset) {
             require(found != cabs.end(), "Cab asset was not prepared for this node");
             // A response recorded at another rate is converted here, off the
             // audio thread; the file and its hash are unchanged.
-            return makeBypassable(node.channels, spec,
-                makeCabModule(node, spec, resampleCabImpulse(*found->second, spec.sampleRate)));
+            return makeBypassable(node.channels, spec, makeCabControls(node.channels, spec,
+                makeCabModule(node, spec, resampleCabImpulse(*found->second, spec.sampleRate))));
         }, [cabs](const NodeSpec &node, const ProcessSpec &spec) {
             const auto found = cabs.find(node.instanceId);
             require(found != cabs.end(), "Cab asset was not prepared for this node");
             return cabStateSamples(node, resampleCabImpulse(*found->second, spec.sampleRate)) +
-                bypassStateSamples(node.channels, spec, 0);
+                cabControlsStateSamples(node.channels, spec) + bypassStateSamples(node.channels, spec, 0);
         });
 #if BESSEL_ENABLE_NAM
         registry.add("amp.nam.lstm", [amps](const NodeSpec &node, const ProcessSpec &spec) {

@@ -181,13 +181,6 @@ std::vector<ParameterSpec> makeBuiltinCatalog(const RigPreset &p) {
                 result.push_back({{n.instanceId, definitions[side].id}, n.typeId, 1,
                                   std::move(definitions[side]), initial});
             }
-        } else if (n.typeId == "cab.ir") {
-            // Asset modules are wrapped with a bypass when they are prepared.
-            result.push_back({{n.instanceId, "bypass"},
-                              n.typeId,
-                              1,
-                              {"bypass", "boolean", 0, 1, 0, 1, 0, true},
-                              0});
         } else
             for (auto &definition : effectParameters(n.typeId)) {
                 const auto initial = definition.defaultValue;

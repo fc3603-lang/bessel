@@ -149,6 +149,15 @@ inline constexpr double reverbLowCutOffHz = 20.0;
 inline constexpr float inputGateOffDb = -90.f, inputGateTopDb = -20.f;
 inline constexpr double inputGateAttackMs = 1.0, inputGateHoldMs = 50.0, inputGateReleaseMs = 100.0;
 
+// Cab (03) controls around its convolution: microphone A's level (dB), pan (balance), polarity
+// (ramped through zero over cabFadeMs) and delay (0-20 ms, crossfaded over cabDelayFadeFrames),
+// then the low and high cuts (12 dB/oct; Off at cabLowCutOffHz / cabHighCutOffHz, the ends of
+// their ranges). Stages are skipped until first used: a Cab at its defaults is unchanged.
+inline constexpr double cabDelayMaximumMs = 20, cabFadeMs = 20, cabLowCutOffHz = 20, cabHighCutOffHz = 20000;
+inline constexpr std::uint32_t cabDelayFadeFrames = 1024;
+[[nodiscard]] ModuleDefinition makeCabControls(std::uint32_t channels, const ProcessSpec &, ModuleDefinition mic);
+[[nodiscard]] std::uint64_t cabControlsStateSamples(std::uint32_t channels, const ProcessSpec &);
+
 // Amp heads (02): "head.clean", "head.edge", "head.high_gain", one structure (see effects.cpp).
 // Per style: preamp stages; preamp gain in dB = baseDb + Gain x dbPerStep, shared by the stages;
 // each stage's bias (asymmetry, even harmonics); the style's defaults for Gain, Master, Sag and
@@ -170,6 +179,7 @@ inline constexpr float headBrightDb = 6, headToneDbPerStep = 2.4f; // Tone contr
 inline constexpr float headPowerBaseDb = -6, headPowerDbPerStep = 3.6f, headFeedbackDepth = 2;
 inline constexpr float headBiasRange = .6f, headSagDepth = 1.f, headLevelTrimDb = -6;
 inline constexpr double headSagAttackMs = 30, headSagReleaseMs = 200, headPowerFadeMs = 20, headToneGlideMs = 30;
+inline constexpr double headDcBlockHz = 5;
 inline constexpr double headSpeakerPeakHz = 90, headSpeakerPeakQ = 1.3, headSpeakerShelfHz = 3500;
 inline constexpr std::array<float, 3> headSpeakerPeakDb{0, 4, 6}, headSpeakerShelfDb{0, 3, 4};
 

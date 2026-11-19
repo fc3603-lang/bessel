@@ -139,7 +139,7 @@ class IrPlayerProcessor final : public Processor {
                  std::uint32_t frames) noexcept override {
         for (std::uint32_t f = 0; f < frames; ++f) {
             std::array<float, 2> x{};
-            for (std::uint32_t c = 0; c < channels_; ++c) x[c] = inputs[0].channels[c][f];
+            for (std::uint32_t c = 0; c < channels_; ++c) { x[c] = inputs[0].channels[c][f]; heard_ = heard_ || x[c] != 0; }
             // A changed choice crossfades from the kernels in use to the new ones.
             if (fade_ == 0 && pending_ != mode_) { from_ = mode_; mode_ = pending_; fade_ = irPlayerChannelFadeFrames; }
             const float t = fade_ ? 1 - static_cast<float>(fade_) / irPlayerChannelFadeFrames : 1;
@@ -158,6 +158,7 @@ class IrPlayerProcessor final : public Processor {
         for (auto &convolver : convolvers_) convolver.reset();
         mode_ = from_ = pending_; fade_ = 0;
         level_.snap(level_.target);
+        heard_ = false;
     }
     bool setParameter(std::string_view id, float value) noexcept override { return setParameterSmooth(id, value, 0); }
     bool setParameterSmooth(std::string_view id, float value, std::uint32_t frames) noexcept override {
@@ -165,7 +166,8 @@ class IrPlayerProcessor final : public Processor {
         if (id == "channel") {
             if (value < 0 || value > 2 || std::trunc(value) != value) return false;
             pending_ = static_cast<int>(value);
-            if (frames == 0) { mode_ = from_ = pending_; fade_ = 0; } // Loading: at once.
+            // A switch arrives with no smoothing: once heard it still crossfades; before (loading), at once.
+            if (!heard_) { mode_ = from_ = pending_; fade_ = 0; }
             return true;
         }
         if (id == "level") {
@@ -202,6 +204,7 @@ class IrPlayerProcessor final : public Processor {
     std::vector<Convolver> convolvers_;
     int mode_{2}, from_{2}, pending_{2};
     std::uint32_t fade_{};
+    bool heard_{};
     Glide level_;
 };
 } // namespace

@@ -2475,14 +2475,20 @@ template <int style> class Head final : public Effect {
     float depthDb() const noexcept { return depthValue_ * 1.f * (.5f + feedbackValue_); }
     float brightDb() const noexcept { return brightOn_ ? headBrightDb * (1 - .07f * gainValue_) : 0.f; }
     void designAll() noexcept {
-        brightFilter_.shelf(rate_, headBrightHz, bright_.current, true);
-        bass_.shelf(rate_, headBassHz, tone_[0].current, false);
-        mid_.peaking(rate_, headMidHz, headMidQ, tone_[1].current);
-        treble_.shelf(rate_, headTrebleHz, tone_[2].current, true);
-        presenceFilter_.shelf(rate_, headPresenceHz, presence_.current, true);
-        depthFilter_.shelf(rate_, headDepthHz, depth_.current, false);
-        peak_.peaking(rate_, headSpeakerPeakHz, headSpeakerPeakQ, speakerPeak_.current);
-        shelf_.shelf(rate_, headSpeakerShelfHz, speakerShelf_.current, true);
+        const auto below = [&](double hz) { return std::min(hz, rate_ * 0.45); };
+        brightFilter_.shelf(rate_, below(headBrightHz), bright_.current, true);
+        bass_.shelf(rate_, below(headBassHz), tone_[0].current, false);
+        mid_.peaking(rate_, below(headMidHz), headMidQ, tone_[1].current);
+        treble_.shelf(rate_, below(headTrebleHz), tone_[2].current, true);
+        presenceFilter_.shelf(rate_, below(headPresenceHz), presence_.current, true);
+        depthFilter_.shelf(rate_, below(headDepthHz), depth_.current, false);
+        peak_.peaking(rate_, below(headSpeakerPeakHz), headSpeakerPeakQ, speakerPeak_.current);
+        shelf_.shelf(rate_, below(headSpeakerShelfHz), speakerShelf_.current, true);
+    }
+    // Switches and tone changes fade once the head has been heard (a parameter that is a
+    // switch arrives with no smoothing); before that (loading) they are set at once.
+    std::uint32_t fadeFor(std::uint32_t frames, double ms) const noexcept {
+        return heard_ ? std::max(frames, static_cast<std::uint32_t>(ms * 0.001 * rate_)) : frames;
     }
     bool gliding() const noexcept {
         return bright_.moving() || tone_[0].moving() || tone_[1].moving() || tone_[2].moving() || presence_.moving() ||
@@ -2493,7 +2499,8 @@ template <int style> class Head final : public Effect {
         const float sagAttack = onePoleAt(1000.0 / (2 * std::numbers::pi * headSagAttackMs), rate_);
         const float sagRelease = onePoleAt(1000.0 / (2 * std::numbers::pi * headSagReleaseMs), rate_);
         for (std::uint32_t f = 0; f < frames; ++f) {
-            if (f % 16 == 0 && gliding()) {
+            // Every 16 frames of audio, however the host splits its blocks.
+            if (glideClock_++ % 16 == 0 && gliding()) {
                 for (auto *r : {&bright_, &tone_[0], &tone_[1], &tone_[2], &presence_, &depth_, &speakerPeak_, &speakerShelf_})
                     r->advance(16);
                 designAll();
@@ -2502,6 +2509,7 @@ template <int style> class Head final : public Effect {
             const float sag = sag_.next(), power = power_.next(), level = level_.next();
             const float stageOffset = s.stageBias;
             for (std::size_t c = 0; c < channels_; ++c) {
+                heard_ = heard_ || in[c][f] != 0;
                 float x = brightFilter_.tick(in[c][f] * trim, c);
                 // Preamp at 4x.
                 float pre = 0;
@@ -2515,6 +2523,8 @@ template <int style> class Head final : public Effect {
                         v = std::tanh(gain * v + stageOffset) - std::tanh(stageOffset);
                         state.top += top_ * (v - state.top);
                         v = state.top;
+                        if (std::abs(state.low) < 1e-30f) state.low = 0; // No subnormals in silence.
+                        if (std::abs(state.top) < 1e-30f) state.top = 0;
                     }
                     for (auto &stage : downPre_) v = stage.tick(v, c);
                     pre = v;
@@ -2534,14 +2544,21 @@ template <int style> class Head final : public Effect {
                 amp *= .6f + .4f * supply;
                 const float heard = std::abs(amp);
                 envelope_[c] += (heard > envelope_[c] ? sagAttack : sagRelease) * (heard - envelope_[c]);
+                if (envelope_[c] < 1e-30f) envelope_[c] = 0;
                 amp = depthFilter_.tick(presenceFilter_.tick(amp, c), c);
                 amp = shelf_.tick(peak_.tick(amp, c), c);
-                out[c][f] = (pre + (amp - pre) * power) * level;
+                // The output transformer passes no DC: asymmetric clipping (Bias) shapes the wave,
+                // it does not offset it.
+                const float mixed = pre + (amp - pre) * power;
+                const float blocked = mixed - dcIn_[c] + dcPole_ * dcOut_[c];
+                dcIn_[c] = mixed;
+                dcOut_[c] = std::abs(blocked) < 1e-30f ? 0.f : blocked;
+                out[c][f] = dcOut_[c] * level;
             }
         }
     }
     bool set(std::string_view id, float value, std::uint32_t frames) noexcept override {
-        const auto toneFrames = frames ? std::max(frames, static_cast<std::uint32_t>(headToneGlideMs * 0.001 * rate_)) : 0u;
+        const auto toneFrames = fadeFor(frames, headToneGlideMs);
         const auto onOff = [&] { return value == 0 || value == 1; };
         if (id == "input") { if (!inside(value, -24, 24)) return false; trim_.set(dbToGain(value), frames); }
         else if (id == "gain") {
@@ -2552,7 +2569,7 @@ template <int style> class Head final : public Effect {
             if (!inside(value, 0, 10)) return false;
             tone_[id == "bass" ? 0 : id == "mid" ? 1 : 2].set((value - 5) * headToneDbPerStep, toneFrames);
         } else if (id == "bright") { if (!onOff()) return false; brightOn_ = value != 0; bright_.set(brightDb(), toneFrames); }
-        else if (id == "power") { if (!onOff()) return false; power_.set(value, frames ? std::max(frames, static_cast<std::uint32_t>(headPowerFadeMs * 0.001 * rate_)) : 0); }
+        else if (id == "power") { if (!onOff()) return false; power_.set(value, fadeFor(frames, headPowerFadeMs)); }
         else if (id == "master") { if (!inside(value, 0, 10)) return false; masterValue_ = value; master_.set(powerDrive(value, feedbackValue_), frames); }
         else if (id == "presence") { if (!inside(value, 0, 10)) return false; presenceValue_ = value; presence_.set(presenceDb(), toneFrames); }
         else if (id == "depth") { if (!inside(value, 0, 10)) return false; depthValue_ = value; depth_.set(depthDb(), toneFrames); }
@@ -2581,7 +2598,8 @@ template <int style> class Head final : public Effect {
         for (auto *b : {&brightFilter_, &bass_, &mid_, &treble_, &presenceFilter_, &depthFilter_, &peak_, &shelf_}) b->clear();
         for (auto *set : {&upPre_, &downPre_, &upPower_, &downPower_})
             for (auto &b : *set) b.clear();
-        stages_ = {}; envelope_ = {};
+        stages_ = {}; envelope_ = {}; dcIn_ = {}; dcOut_ = {};
+        heard_ = false;
     }
     struct StageState { float low{}, top{}; };
     double rate_;
@@ -2594,7 +2612,10 @@ template <int style> class Head final : public Effect {
     Biquad brightFilter_, bass_, mid_, treble_, presenceFilter_, depthFilter_, peak_, shelf_;
     std::array<Biquad, 4> upPre_, downPre_, upPower_, downPower_;
     std::array<std::array<StageState, 3>, maxChannels> stages_{};
-    std::array<float, maxChannels> envelope_{};
+    std::array<float, maxChannels> envelope_{}, dcIn_{}, dcOut_{};
+    float dcPole_{static_cast<float>(std::exp(-2 * std::numbers::pi * headDcBlockHz / rate_))};
+    std::uint32_t glideClock_{};
+    bool heard_{};
 };
 
 constexpr std::array<EffectTypeInfo, 31> types{{{"head.clean", "Clean Head", "Amp", "HEAD"},
@@ -2759,7 +2780,7 @@ class AmpPanel final : public Processor {
             if (!b.on && !b.db.moving() && b.db.current == 0) continue;
             if (!b.on) { b.on = true; b.filter.clear(); design(i); }
             for (std::uint32_t f = 0; f < count; ++f) {
-                if (f % 16 == 0 && b.db.moving()) { b.db.advance(16); design(i); }
+                if ((clock_ + f) % 16 == 0 && b.db.moving()) { b.db.advance(16); design(i); }
                 for (std::uint32_t c = 0; c < channels_; ++c) {
                     float &y = wet_[c * block_ + f];
                     y = b.filter.tick(y, c);
@@ -2771,6 +2792,7 @@ class AmpPanel final : public Processor {
                 const float g = level_.next();
                 for (std::uint32_t c = 0; c < channels_; ++c) wet_[c * block_ + f] *= g;
             }
+        clock_ += count;
     }
     std::uint32_t channels_, block_;
     double rate_;
@@ -2781,6 +2803,142 @@ class AmpPanel final : public Processor {
     Ramp pre_, level_, tight_;
     std::array<float, maxChannels> low_{};
     std::array<Band, 4> bands_;
+    std::uint32_t clock_{};
+};
+// ---------------------------------------------------------------- Cab controls (03)
+// Around the Cab's convolution: the microphone's level, polarity (ramped through zero), delay
+// (crossfaded on change) and pan (balance; none on a one-channel node), then the low and high
+// cuts on the result (12 dB/oct; Off at the bottom / top of their ranges, faded in and out).
+// Each stage is skipped until it is first used, so a Cab at its defaults is exactly as before.
+class CabControls final : public Processor {
+  public:
+    CabControls(std::uint32_t channels, const ProcessSpec &spec, std::unique_ptr<Processor> mic)
+        : channels_(channels), block_(spec.maxBlockFrames), rate_(spec.sampleRate), mic_(std::move(mic)),
+          staged_(static_cast<std::size_t>(channels) * block_), wet_(static_cast<std::size_t>(channels) * block_),
+          lineLength_(static_cast<std::size_t>(std::ceil(cabDelayMaximumMs * 0.001 * rate_)) + 2),
+          line_(static_cast<std::size_t>(channels) * lineLength_) {
+        level_.snap(1); sign_.snap(1); balance_.snap(0);
+        lowHz_.snap(std::log2(static_cast<float>(cabLowCutOffHz))); highHz_.snap(std::log2(static_cast<float>(cabHighCutOffHz)));
+        lowMix_.snap(0); highMix_.snap(0);
+    }
+    void process(std::span<const ConstAudioPort> inputs, std::span<const AudioPort> outputs,
+                 std::uint32_t frames) noexcept override {
+        if (outputs.empty()) return;
+        for (std::uint32_t done = 0; done < frames;) {
+            const auto count = std::min(block_, frames - done);
+            std::array<const float *, maxChannels> in{};
+            std::array<float *, maxChannels> out{};
+            for (std::uint32_t c = 0; c < channels_; ++c) {
+                const auto *source = inputs.empty() || c >= inputs[0].channels.size() ? nullptr : inputs[0].channels[c];
+                auto *staged = staged_.data() + static_cast<std::size_t>(c) * block_;
+                if (source) std::copy_n(source + done, count, staged); else std::fill_n(staged, count, 0.f);
+                in[c] = staged;
+                out[c] = wet_.data() + static_cast<std::size_t>(c) * block_;
+            }
+            const ConstAudioPort micIn{std::span<const float *const>(in.data(), channels_)};
+            const AudioPort micOut{std::span<float *const>(out.data(), channels_)};
+            mic_->process({&micIn, 1}, {&micOut, 1}, count);
+            shape(count);
+            for (std::uint32_t c = 0; c < channels_; ++c) std::copy_n(out[c], count, outputs[0].channels[c] + done);
+            done += count;
+        }
+    }
+    void reset() noexcept override {
+        mic_->reset();
+        for (auto *r : {&level_, &sign_, &balance_, &lowHz_, &highHz_, &lowMix_, &highMix_}) r->snap(r->target);
+        std::fill(line_.begin(), line_.end(), 0.f);
+        from_ = to_; fade_ = 0;
+        low_.clear(); high_.clear();
+        design();
+    }
+    void setTempo(double beatsPerMinute) noexcept override { mic_->setTempo(beatsPerMinute); }
+    bool setParameter(std::string_view id, float value) noexcept override { return setParameterSmooth(id, value, 0); }
+    bool setParameterSmooth(std::string_view id, float value, std::uint32_t frames) noexcept override {
+        if (!std::isfinite(value)) return false;
+        // Switches (polarity, delay) arrive with no smoothing: once heard they still fade.
+        const auto slow = heard_ ? std::max(frames, static_cast<std::uint32_t>(cabFadeMs * 0.001 * rate_)) : frames;
+        if (id == "a_level") { if (!inside(value, -60, 12)) return false; level_.set(dbToGain(value), frames); levelUsed_ = true; }
+        else if (id == "a_polarity") {
+            if (value != 0 && value != 1) return false;
+            sign_.set(value != 0 ? -1.f : 1.f, slow); // Through zero: no jump.
+            levelUsed_ = true;
+        } else if (id == "a_pan") { if (!inside(value, -100, 100)) return false; balance_.set(value / 100, frames); panUsed_ = true; }
+        else if (id == "a_delay") {
+            if (!inside(value, 0, static_cast<float>(cabDelayMaximumMs))) return false;
+            const auto target = static_cast<std::uint32_t>(std::lround(value * 0.001 * rate_));
+            delayUsed_ = delayUsed_ || target != 0;
+            if (target != to_) {
+                if (!heard_) { from_ = to_ = target; fade_ = 0; }
+                else { from_ = currentDelay(); to_ = target; fade_ = cabDelayFadeFrames; }
+            }
+        } else if (id == "low_cut" || id == "high_cut") {
+            const bool lowCut = id == "low_cut";
+            const double bottom = lowCut ? cabLowCutOffHz : 1000, top = lowCut ? 400 : cabHighCutOffHz;
+            if (!inside(value, static_cast<float>(bottom), static_cast<float>(top))) return false;
+            const bool off = lowCut ? value <= cabLowCutOffHz : value >= cabHighCutOffHz;
+            auto &hz = lowCut ? lowHz_ : highHz_;
+            auto &mix = lowCut ? lowMix_ : highMix_;
+            auto &filter = lowCut ? low_ : high_;
+            if (!off) {
+                // From Off the filter starts at its new corner and fades in; otherwise it glides.
+                if (mix.target == 0 && mix.current == 0) { hz.snap(std::log2(value)); filter.clear(); }
+                else hz.set(std::log2(value), slow);
+            }
+            mix.set(off ? 0.f : 1.f, slow);
+            (lowCut ? lowUsed_ : highUsed_) = true;
+            if (!hz.moving()) design();
+        } else return false;
+        return true;
+    }
+
+  private:
+    std::uint32_t currentDelay() const noexcept {
+        if (fade_ == 0) return to_;
+        const float t = 1 - static_cast<float>(fade_) / cabDelayFadeFrames;
+        return t < .5f ? from_ : to_;
+    }
+    void design() noexcept {
+        low_.highpass(rate_, std::min<double>(std::exp2(lowHz_.current), rate_ * 0.45), std::numbers::sqrt2 / 2);
+        high_.lowpass(rate_, std::min<double>(std::exp2(highHz_.current), rate_ * 0.45), std::numbers::sqrt2 / 2);
+    }
+    void shape(std::uint32_t count) noexcept {
+        for (std::uint32_t f = 0; f < count; ++f) {
+            for (std::uint32_t c = 0; c < channels_; ++c) heard_ = heard_ || wet_[c * block_ + f] != 0;
+            if (clock_++ % 16 == 0 && (lowHz_.moving() || highHz_.moving())) { lowHz_.advance(16); highHz_.advance(16); design(); }
+            const float gain = levelUsed_ ? level_.next() * sign_.next() : 1.f;
+            const float balance = panUsed_ ? balance_.next() : 0.f;
+            const float t = fade_ ? 1 - static_cast<float>(fade_) / cabDelayFadeFrames : 1;
+            if (fade_) --fade_;
+            const float lowMix = lowUsed_ ? lowMix_.next() : 0.f, highMix = highUsed_ ? highMix_.next() : 0.f;
+            for (std::uint32_t c = 0; c < channels_; ++c) {
+                float y = wet_[c * block_ + f] * gain;
+                // The line is always written, so a delay first set reads the signal, not silence.
+                float *line = line_.data() + static_cast<std::size_t>(c) * lineLength_;
+                line[cursor_] = y;
+                if (delayUsed_) {
+                    const auto read = [&](std::uint32_t delay) { return line[(cursor_ + lineLength_ - delay) % lineLength_]; };
+                    y = t < 1 ? read(from_) + (read(to_) - read(from_)) * t : read(to_);
+                }
+                if (panUsed_ && channels_ == 2) // Balance: the far side goes down, the centre is unchanged.
+                    y *= c == 0 ? std::min(1.f, 1 - balance) : std::min(1.f, 1 + balance);
+                if (lowUsed_) { const float cut = low_.tick(y, c); y += (cut - y) * lowMix; }
+                if (highUsed_) { const float cut = high_.tick(y, c); y += (cut - y) * highMix; }
+                wet_[c * block_ + f] = y;
+            }
+            if (++cursor_ == lineLength_) cursor_ = 0;
+        }
+    }
+    std::uint32_t channels_, block_;
+    double rate_;
+    std::unique_ptr<Processor> mic_;
+    std::vector<float> staged_, wet_;
+    std::size_t lineLength_, cursor_{};
+    std::vector<float> line_;
+    std::uint32_t from_{}, to_{}, fade_{};
+    Ramp level_, sign_, balance_, lowHz_, highHz_, lowMix_, highMix_;
+    Biquad low_, high_;
+    bool levelUsed_{}, panUsed_{}, delayUsed_{}, lowUsed_{}, highUsed_{}, heard_{};
+    std::uint32_t clock_{};
 };
 } // namespace
 
@@ -2803,6 +2961,11 @@ std::vector<ParameterDefinition> effectParameters(std::string_view typeId) {
                     {"speaker", "choice", 0, 2, static_cast<float>(h.speaker), 1, 0, true},
                     {"level", "dB", -60, 12, 0, 1, 64, false},     bypass};
         }
+    if (typeId == "cab.ir") // Cab (03): microphone A, then the cuts (Off at the range ends).
+        return {{"a_level", "dB", -60, 12, 0, 1, 64, false},   {"a_pan", "%", -100, 100, 0, 1, 64, false},
+                {"a_polarity", "choice", 0, 1, 0, 1, 0, true},  {"a_delay", "ms", 0, 20, 0, 1, 0, false},
+                {"low_cut", "Hz", 20, 400, 20, 1, 64, false},  {"high_cut", "Hz", 1000, 20000, 20000, 1, 64, false},
+                bypass};
     if (typeId == "ir.player") // IR Player (16): Left, Right, Match.
         return {{"channel", "choice", 0, 2, 2, 1, 0, true}, {"level", "dB", -60, 12, 0, 1, 64, false}, bypass};
     if (typeId == "amp.nam.lstm" || typeId == "amp.nam.wavenet") // The NAM panel (23).
@@ -3022,6 +3185,8 @@ std::span<const std::string_view> effectParameterChoices(std::string_view typeId
     static constexpr std::array<std::string_view, 5> filterType{"Low-pass", "High-pass", "Band-pass", "Low shelf",
                                                                 "High shelf"};
     if (typeId == "filter.basic" && parameterId == "type") return filterType;
+    static constexpr std::array<std::string_view, 2> polarity{"Normal", "Inverted"};
+    if (typeId == "cab.ir" && parameterId == "a_polarity") return polarity;
     static constexpr std::array<std::string_view, 3> speakerLoad{"Flat", "Open back", "Closed back"};
     if (typeId.rfind("head.", 0) == 0) {
         if (parameterId == "bright" || parameterId == "power") return offOn;
@@ -3082,6 +3247,20 @@ ModuleDefinition makeAmpPanel(std::uint32_t channels, const ProcessSpec &spec, M
     for (auto &definition : effectParameters("amp.nam.lstm"))
         if (definition.id != "bypass") descriptor.parameters.push_back(std::move(definition));
     return {std::move(descriptor), std::make_unique<AmpPanel>(channels, spec, std::move(inner.processor))};
+}
+ModuleDefinition makeCabControls(std::uint32_t channels, const ProcessSpec &spec, ModuleDefinition mic) {
+    const auto &d = mic.descriptor;
+    if (!mic.processor || channels == 0 || channels > maxChannels || spec.maxBlockFrames == 0 ||
+        d.inputs.size() != 1 || d.outputs.size() != 1 || d.inputs[0].channels != channels ||
+        d.outputs[0].channels != channels)
+        throw std::invalid_argument("Cab controls need one input and one output of the node's width");
+    ModuleDescriptor descriptor = d;
+    for (auto &definition : effectParameters("cab.ir"))
+        if (definition.id != "bypass") descriptor.parameters.push_back(std::move(definition));
+    return {std::move(descriptor), std::make_unique<CabControls>(channels, spec, std::move(mic.processor))};
+}
+std::uint64_t cabControlsStateSamples(std::uint32_t channels, const ProcessSpec &spec) {
+    return channels * (2ull * spec.maxBlockFrames + static_cast<std::uint64_t>(std::ceil(cabDelayMaximumMs * 0.001 * spec.sampleRate)) + 2) + 64;
 }
 std::uint64_t ampPanelStateSamples(std::uint32_t channels, const ProcessSpec &spec) {
     return 2ull * channels * spec.maxBlockFrames + 64;

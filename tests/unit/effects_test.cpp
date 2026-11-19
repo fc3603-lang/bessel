@@ -2280,8 +2280,13 @@ BESSEL_TEST(head_changes_do_not_click, "effects") {
         for (std::size_t n = from + 1; n < to; ++n) worst = std::max(worst, std::abs(x[n] - x[n - 1]));
         return worst;
     };
-    // As the editor, Scenes and automation send them: with the parameters' 64-frame smoothing.
-    const auto set = [](std::string_view id, float value) { return ParameterEvent{"fx", id, value, 0, 64}; };
+    // As the editor, Scenes and automation send them: with each parameter's own smoothing (64
+    // frames for the knobs, none for the switches).
+    const auto set = [](std::string_view id, float value) {
+        std::uint32_t frames = 0;
+        for (const auto &d : effectParameters("head.clean")) if (d.id == id) frames = d.smoothingFrames;
+        return ParameterEvent{"fx", id, value, 0, frames};
+    };
     const std::vector<ParameterEvent> changes{set("input", 24), set("gain", 10), set("gain", 0), set("bass", 10),
                                               set("mid", 0), set("treble", 10), set("bright", 1), set("power", 0),
                                               set("master", 10), set("presence", 10), set("depth", 0), set("feedback", 0),
@@ -2302,4 +2307,172 @@ BESSEL_TEST(head_changes_do_not_click, "effects") {
                                   largestStep(after, 0, 12000), baseline, peak, settled);
             CHECK(ok);
         }
+}
+
+// ---------------------------------------------------------------- Cab controls (03)
+namespace {
+struct CabStage {
+    ModuleDefinition module;
+    std::size_t block{128};
+    explicit CabStage(std::uint32_t channels = 1) {
+        ModuleDefinition inner;
+        inner.descriptor.inputs = {{"in", channels, PortKind::audio}};
+        inner.descriptor.outputs = {{"out", channels, PortKind::audio}};
+        inner.processor = std::make_unique<StandIn>(1e9f); // The convolution's stand-in: the identity.
+        module = makeCabControls(channels, {48000, 128, 2}, std::move(inner));
+    }
+    std::vector<std::vector<float>> run(std::vector<std::vector<float>> x, std::vector<std::pair<const char *, float>> set = {},
+                                        std::uint32_t frames = 64) {
+        for (auto [id, value] : set) CHECK(module.processor->setParameterSmooth(id, value, frames));
+        std::vector<std::vector<float>> y(x.size(), std::vector<float>(x[0].size()));
+        for (std::size_t at = 0; at < x[0].size(); at += block) {
+            const auto n = static_cast<std::uint32_t>(std::min(block, x[0].size() - at));
+            std::array<const float *, 2> in{}; std::array<float *, 2> out{};
+            for (std::size_t c = 0; c < x.size(); ++c) { in[c] = x[c].data() + at; out[c] = y[c].data() + at; }
+            const ConstAudioPort ip{std::span<const float *const>(in.data(), x.size())};
+            const AudioPort op{std::span<float *const>(out.data(), x.size())};
+            module.processor->process({&ip, 1}, {&op, 1}, n);
+        }
+        return y;
+    }
+    double gain(double hz, std::vector<std::pair<const char *, float>> set) {
+        const auto x = sine(hz, 48000, 48000, .1f);
+        const auto y = run({x}, std::move(set))[0];
+        return db(rms(y, 24000, 24000) / rms(x, 24000, 24000));
+    }
+};
+}
+// At the defaults (as a rig sends them on loading) the microphone's sound is untouched.
+BESSEL_TEST(cab_controls_defaults_are_exact, "effects") {
+    CabStage stage(2);
+    const auto left = sine(220, 48000, 4800, .5f), right = sine(330, 48000, 4800, .4f);
+    const auto definitions = effectParameters("cab.ir");
+    std::vector<std::pair<const char *, float>> defaults;
+    for (const auto &d : definitions) if (d.id != "bypass") defaults.push_back({d.id.c_str(), d.defaultValue});
+    const auto y = stage.run({left, right}, defaults);
+    CHECK(y[0] == left && y[1] == right);
+}
+// Spec 03: level in dB; polarity flips the sign; a 1 ms delay moves the response 48 samples
+// later (with an undelayed copy it would cancel first at 500 Hz); pan as balance; the cuts
+// are 12 dB/oct, -3 dB at their corner, Off at the ends.
+BESSEL_TEST(cab_controls_level_polarity_delay_pan_and_cuts, "effects") {
+    CHECK_NEAR(CabStage().gain(1000, {{"a_level", -6}}), -6, .01);
+    const auto tone = sine(220, 48000, 9600, .3f);
+    auto y = CabStage().run({tone}, {{"a_polarity", 1}}, 0)[0];
+    for (std::size_t n = 0; n < tone.size(); ++n) CHECK(y[n] == -tone[n]);
+    std::vector<float> pulse(4800, 0.f); pulse[100] = 1;
+    y = CabStage().run({pulse}, {{"a_delay", 1}}, 0)[0];
+    CHECK(y[148] == 1 && energyAfter(y, 149) == 0 && energyAfter(y, 0) == 1);
+    const auto pan = CabStage(2).run({tone, tone}, {{"a_pan", 50}}, 0);
+    CHECK_NEAR(pan[0][1000], tone[1000] * .5f, 1e-6);
+    CHECK(pan[1][1000] == tone[1000]);
+    const auto mono = CabStage(1).run({tone}, {{"a_pan", 100}}, 0)[0]; // No pan on one channel.
+    CHECK(mono == tone);
+    CHECK_NEAR(CabStage().gain(70, {{"low_cut", 70}}), -3.01, .1);
+    CHECK_NEAR(CabStage().gain(35, {{"low_cut", 70}}), -12.3, .6);
+    CHECK(std::abs(CabStage().gain(1000, {{"low_cut", 70}})) < .05);
+    CHECK_NEAR(CabStage().gain(8000, {{"high_cut", 8000}}), -3.01, .1);
+    CHECK(std::abs(CabStage().gain(500, {{"high_cut", 8000}})) < .05);
+    CHECK(std::abs(CabStage().gain(25, {{"low_cut", 70}, {"low_cut", 20}})) < .05);   // Back to Off.
+    CHECK(std::abs(CabStage().gain(15000, {{"high_cut", 8000}, {"high_cut", 20000}})) < .05);
+}
+// Every change glides or crossfades, going there and coming back, at small host blocks: no
+// step much larger than the signal's own, no burst.
+BESSEL_TEST(cab_controls_changes_do_not_click, "effects") {
+    const std::vector<std::pair<const char *, float>> changes{{"a_level", -60}, {"a_level", 12}, {"a_polarity", 1},
+                                                              {"a_delay", 20}, {"a_pan", -100}, {"low_cut", 400},
+                                                              {"high_cut", 1000}};
+    for (auto [id, value] : changes) {
+        const auto neutral = [&] { for (const auto &d : effectParameters("cab.ir")) if (d.id == id) return d.defaultValue; return 0.f; }();
+        CabStage stage(2);
+        stage.block = 32;
+        // 44 whole periods, starting off a zero crossing, so each run continues the last one
+        // and a change lands where the signal is not near zero.
+        std::vector<float> x(9600);
+        for (std::size_t n = 0; n < x.size(); ++n) x[n] = .1f * static_cast<float>(std::cos(2 * std::numbers::pi * 220 * double(n) / 48000));
+        const float last = stage.run({x, x})[0].back(); // Heard before the change.
+        std::uint32_t frames = 0; // Each parameter's own smoothing, as the control runtime sends it.
+        for (const auto &d : effectParameters("cab.ir")) if (d.id == id) frames = d.smoothingFrames;
+        const auto there = stage.run({x, x}, {{id, value}}, frames);
+        const auto back = stage.run({x, x}, {{id, neutral}}, frames);
+        // Reference: the largest settled step and level of the input and of both settled ends.
+        float baseline = 0, settled = 0;
+        for (std::size_t n = 6001; n < x.size(); ++n)
+            for (const std::vector<float> *y : std::array<const std::vector<float> *, 3>{&x, &there[0], &back[0]}) {
+                baseline = std::max(baseline, std::abs((*y)[n] - (*y)[n - 1]));
+                settled = std::max(settled, std::abs((*y)[n]));
+            }
+        // Each run joined to the end of the one before it: a change lands on the first sample.
+        for (const auto &[y, previous] : std::array<std::pair<const std::vector<float> *, float>, 2>{
+                 {{&there[0], last}, {&back[0], there[0].back()}}}) {
+            float step = std::abs((*y)[0] - previous), peak = 0;
+            for (std::size_t n = 1; n < x.size(); ++n) {
+                step = std::max(step, std::abs((*y)[n] - (*y)[n - 1]));
+                peak = std::max(peak, std::abs((*y)[n]));
+            }
+            if (!(step < baseline * 3 && peak < settled * 1.5f))
+                std::fprintf(stderr, "cab %s: step %g baseline %g peak %g\n", id, step, baseline, peak);
+            CHECK(step < baseline * 3 && peak < settled * 1.5f);
+        }
+    }
+}
+BESSEL_TEST(cab_controls_do_not_allocate, "effects") {
+    CabStage stage(2);
+    std::vector<float> l(4097, .1f), r(4097, -.1f), ol(4097), orr(4097);
+    const float *in[2]{l.data(), r.data()};
+    float *out[2]{ol.data(), orr.data()};
+    const ConstAudioPort ip{std::span<const float *const>(in, 2)};
+    const AudioPort op{std::span<float *const>(out, 2)};
+    std::size_t allocations, deallocations;
+    {
+        AllocationProbe probe;
+        stage.module.processor->process({&ip, 1}, {&op, 1}, 4097);
+        for (const auto &d : stage.module.descriptor.parameters) {
+            CHECK(stage.module.processor->setParameterSmooth(d.id, d.maximum, 64));
+            CHECK(stage.module.processor->setParameter(d.id, d.minimum));
+            CHECK(!stage.module.processor->setParameter(d.id, d.maximum + 1));
+            CHECK(stage.module.processor->setParameterSmooth(d.id, d.maximum, 64));
+        }
+        stage.module.processor->process({&ip, 1}, {&op, 1}, 4097);
+        stage.module.processor->reset();
+        stage.module.processor->process({&ip, 1}, {&op, 1}, 4097);
+        allocations = allocationCount; deallocations = deallocationCount;
+    }
+    CHECK(allocations == 0 && deallocations == 0);
+    for (const float v : ol) CHECK(std::isfinite(v));
+}
+
+// The head's output carries no DC, even with full Bias, Master, feedback and Depth (asymmetric
+// clipping shapes the wave; the output transformer passes no DC).
+BESSEL_TEST(head_output_has_no_dc, "effects") {
+    for (const char *type : headTypes)
+        for (const float bias : {-100.f, 100.f}) {
+            const auto y = headRun(type, sine(110, 48000, 96000, .5f),
+                                   {set("bias", bias), set("master", 10), set("feedback", 100), set("depth", 10)});
+            double mean = 0;
+            for (std::size_t n = 48000; n < y.size(); ++n) mean += y[n];
+            mean /= 48000;
+            CHECK(std::abs(mean) < rms(y, 48000, 48000) * .01);
+        }
+}
+
+// The power switch where the two paths differ most (high gain, full Bias and Master), sent as
+// the control runtime sends a switch (no smoothing): it still crossfades.
+BESSEL_TEST(head_power_switch_crossfades, "effects") {
+    for (const char *type : headTypes) {
+        Rendered r(type);
+        std::vector<float> x(9600);
+        for (std::size_t n = 0; n < x.size(); ++n) x[n] = .5f * static_cast<float>(std::cos(2 * std::numbers::pi * 110 * double(n) / 48000));
+        r.run({x}, {set("bias", 100), set("master", 10)});
+        const auto on = r.run({x})[0];
+        const auto off = r.run({x}, {set("power", 0)})[0];
+        const auto settledOff = r.run({x})[0];
+        float baseline = 0, step = std::abs(off[0] - on.back());
+        for (std::size_t n = 1; n < x.size(); ++n) {
+            baseline = std::max({baseline, std::abs(on[n] - on[n - 1]), std::abs(settledOff[n] - settledOff[n - 1])});
+            step = std::max(step, std::abs(off[n] - off[n - 1]));
+        }
+        if (!(step < baseline * 2)) std::fprintf(stderr, "%s power: step %g baseline %g\n", type, step, baseline);
+        CHECK(step < baseline * 2);
+    }
 }
