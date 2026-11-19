@@ -144,7 +144,12 @@ checker 子代理审查了每个切片，以下问题都已复现并修正：
   - core-tsan、desktop-amp-tsan 的效果测试超时（60 s）。
   - desktop-amp-asan 报告测试本身的越界读取。
   - 这几项见“审查修正”第 10 条。
-- 修正后：（填入本轮结果。）
+- 提交 `5b1d9ea`（修正后）上的矩阵：8 个配置全部通过。
+  - core debug／asan／tsan 各 31 个；
+  - desktop-macos-debug 44 个；
+  - desktop-amp debug／asan／tsan 各 48 个，用本机素材；
+  - desktop-amp-release 45 个。
+  - 日志在 `build/matrix-<配置>.log`。
 
 ## 未做与待本人验证
 
