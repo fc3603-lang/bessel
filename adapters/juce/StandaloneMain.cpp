@@ -103,7 +103,7 @@ class MainContent final : public juce::Component, private juce::Timer {
             uiError_.clear();
             refresh();
         };
-        setSize(1000, 860);
+        setSize(1000, 760);
         refresh();
         startTimer(100);
     }

@@ -1902,6 +1902,14 @@ EditorState BesselProcessor::readEditorState() const {
         state.outputId = serial.outputId;
         state.inputs = std::move(serial.inputs);
         state.outputs = std::move(serial.outputs);
+        for (auto &marker : state.inputs) // As for modules: an automated value is the host's.
+            for (auto &parameter : marker.parameters)
+                if (parameter.hostSlot >= 0) {
+                    const auto mapped = parameter.minimum +
+                        x.parameters[static_cast<std::size_t>(parameter.hostSlot)]->getValue() *
+                        (parameter.maximum - parameter.minimum);
+                    parameter.value = parameter.discrete ? std::round(mapped) : mapped;
+                }
     }
     const auto carried = layoutOf(getBusesLayout());
     for (std::int32_t pair = 0; pair < interfacePairs; ++pair) {

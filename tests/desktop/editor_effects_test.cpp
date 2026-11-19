@@ -2926,3 +2926,66 @@ BESSEL_TEST(editor_input_marker_sets_channel_mode_and_threshold, "editor_effects
     // The output marker has no such controls.
     p.releaseResources();
 }
+
+// The endpoint's values are saved with the project and restored, shown at the
+// marker even while the host sends no audio, and heard once it does; Channel
+// can be assigned to a host slot like any module parameter.
+BESSEL_TEST(editor_input_channel_and_threshold_survive_save_and_restore, "editor_effects") {
+    juce::ScopedJuceInitialiser_GUI gui;
+    BesselProcessor p;
+    CHECK(insert(p, "delay.digital", "g")); // An edited rig (the built-in one keeps slot 001 only).
+    p.prepareToPlay(48000, 128); CHECK(p.lastError().empty());
+    settle(p);
+    CHECK(p.requestEditorParameter("in", "channel", 0)); settle(p);
+    CHECK(p.requestEditorParameter("in", "threshold", -40)); settle(p);
+    const auto value = [](const EditorState &state, std::string_view id) {
+        for (const auto &parameter : state.inputs[0].parameters) if (parameter.id == id) return parameter.value;
+        CHECK(false); return 0.f;
+    };
+    CHECK(value(p.readEditorState(), "channel") == 0 && value(p.readEditorState(), "threshold") == -40);
+    // Each Scene keeps its own Channel.
+    CHECK(scene(p, 0));
+    CHECK(scene(p, 1));
+    CHECK(p.requestEditorParameter("in", "channel", 1)); settle(p);
+    CHECK(value(p.readEditorState(), "channel") == 1);
+    CHECK(scene(p, 0));
+    CHECK(value(p.readEditorState(), "channel") == 0);
+    CHECK(p.requestEditorAutomation("in", "channel", true));
+    std::int32_t slot = -1;
+    for (int i = 0; i < 20 && slot < 0; ++i) {
+        settle(p);
+        const auto state = p.readEditorState();
+        for (const auto &parameter : state.inputs[0].parameters)
+            if (parameter.id == "channel") slot = parameter.hostSlot;
+    }
+    CHECK(slot > 0);
+    CHECK(value(p.readEditorState(), "channel") == 0); // Assigning keeps the value.
+    p.getParameters()[static_cast<std::size_t>(slot)]->setValue(0); // Host drives it: Left.
+    settle(p);
+    CHECK(value(p.readEditorState(), "channel") == 0);
+    juce::MemoryBlock saved;
+    p.getStateInformation(saved);
+    p.releaseResources();
+    // Restored and never sent audio.
+    BesselProcessor q;
+    q.prepareToPlay(48000, 128); CHECK(q.lastError().empty());
+    q.setStateInformation(saved.getData(), static_cast<int>(saved.getSize()));
+    CHECK(q.lastError().empty());
+    const auto waiting = q.readEditorState();
+    CHECK(value(waiting, "channel") == 0 && value(waiting, "threshold") == -40);
+    juce::MemoryBlock again;
+    q.getStateInformation(again);
+    BesselProcessor r;
+    r.setStateInformation(again.getData(), static_cast<int>(again.getSize()));
+    CHECK(value(r.readEditorState(), "channel") == 0 && value(r.readEditorState(), "threshold") == -40);
+    // Then audio: Left to both sides, loud enough to pass the gate.
+    juce::AudioBuffer<float> audio(2, 128); juce::MidiBuffer midi;
+    for (int block = 0; block < 6; ++block) {
+        std::fill_n(audio.getWritePointer(0), 128, .5f);
+        std::fill_n(audio.getWritePointer(1), 128, -.25f);
+        q.processBlock(audio, midi);
+    }
+    CHECK_NEAR(audio.getSample(0, 127), .5f, 1e-6);
+    CHECK_NEAR(audio.getSample(1, 127), .5f, 1e-6);
+    q.releaseResources();
+}
