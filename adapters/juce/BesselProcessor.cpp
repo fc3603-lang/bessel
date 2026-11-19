@@ -841,6 +841,9 @@ struct BesselProcessor::Impl {
             registry.add("analysis.rta", [board](const NodeSpec &node, const ProcessSpec &spec) {
                 return makeRtaModule(node, spec, board->tapFor(node.instanceId));
             });
+            registry.add("tool.looper", [board](const NodeSpec &node, const ProcessSpec &spec) {
+                return makeLooperModule(node, spec, board->looperFor(node.instanceId));
+            }, [](const NodeSpec &node, const ProcessSpec &) { return 2ull * node.channels * looperMaximumFrames; });
         };
     }
     RigService::Task deferred;
@@ -2890,6 +2893,12 @@ bool BesselProcessor::requestEditorUndo(bool redo, NativeEditToken expected) {
     x.nextHistory = redo ? Impl::History::redo : Impl::History::undo;
     return x.startGraphJob(buses, shown, std::move(target), shown.ampPath, shown.cabPath, true,
                            [](RigPreset &) {});
+}
+std::optional<LooperReading> BesselProcessor::readLooper(const std::string &instanceId) const {
+    const auto status = impl_->taps->findLooper(instanceId);
+    if (!status) return std::nullopt;
+    return LooperReading{status->state.load(std::memory_order_relaxed), status->length.load(std::memory_order_relaxed),
+                         status->position.load(std::memory_order_relaxed), status->undoable.load(std::memory_order_relaxed)};
 }
 bool BesselProcessor::readAnalyser(const std::string &instanceId, std::vector<float> &left, std::vector<float> &right,
                                    std::size_t frames) const {

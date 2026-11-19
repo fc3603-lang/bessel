@@ -309,6 +309,15 @@ BesselEditor::BesselEditor(BesselProcessor &processor)
     selectCab_.onClick = [this] { chooseAsset(false); };
     micB_.setComponentID("micB");
     micB_.onClick = [this] { chooseMicB(); };
+    for (std::size_t b = 0; b < looper_.size(); ++b) {
+        static constexpr std::array<const char *, 5> ids{"record", "play", "overdub", "undo", "stop"};
+        looper_[b].setComponentID(juce::String("looper_") + ids[b]);
+        looper_[b].onClick = [this, b] {
+            const std::string id = ids[b];
+            if (processor_.requestEditorParameter(selected_, id, 1)) releases_.push_back({selected_, id});
+        };
+        addChildComponent(looper_[b]);
+    }
     spectrum_.setComponentID("spectrum");
     spectrum_.setTooltip("Show or hide this analyser's spectrum");
     spectrum_.onClick = [this] {
@@ -1734,6 +1743,8 @@ void BesselEditor::endDrag(ModuleButton &button, juce::Point<int> position) {
     }
 }
 void BesselEditor::refreshFromProcessor() {
+    // Buttons pressed since the last refresh: released now, a block or more later.
+    for (const auto &[module, button] : std::exchange(releases_, {})) processor_.requestEditorParameter(module, button, 0);
     checkLearn();
     auto read = processor_.readEditorState();
     // A busy moment keeps what is shown (a stale token is refused by the
@@ -1854,6 +1865,8 @@ void BesselEditor::refreshFromProcessor() {
     removeAmp_.setVisible(selectedAmp);
     removeCab_.setVisible(selectedCab);
     // An analyser module: its spectrum on demand; the view goes when its module does.
+    const bool looper = showChain && selected && selected->typeId == "tool.looper";
+    for (auto &button : looper_) button.setVisible(looper);
     const bool analyser = showChain && selected && selected->typeId == "analysis.rta";
     spectrum_.setVisible(analyser);
     if (!analyser_.shown().empty() && !shownNode(analyser_.shown())) analyser_.show({});
@@ -1890,6 +1903,15 @@ void BesselEditor::refreshFromProcessor() {
     swapNext_.setEnabled(canEdit && index >= 0 && index + 1 < gridModules);
     inspectorTitle_.setText(!showChain || !selected ? "Rig controls unavailable"
                                                     : moduleTitle(*selected), juce::dontSendNotification);
+    // A looper: its transport and loop length beside the title.
+    if (showChain && selected && selected->typeId == "tool.looper")
+        if (const auto reading = processor_.readLooper(selected->instanceId)) {
+            static constexpr std::array<const char *, 5> states{"Empty", "Recording", "Playing", "Overdub", "Stopped"};
+            const double rate = processor_.getSampleRate() > 0 ? processor_.getSampleRate() : 48000;
+            inspectorTitle_.setText(inspectorTitle_.getText() + "  |  " + states[std::clamp(reading->state, 0, 4)] +
+                                        (reading->length ? "  " + juce::String(reading->length / rate, 1) + " s" : juce::String{}),
+                                    juce::dontSendNotification);
+        }
     // An IN marker: its level, and beside it the endpoint's channel and threshold (01).
     const EditorNode *knobNode = levelSelected ? nullptr : selected;
     int knobShift = 0;
@@ -2021,6 +2043,7 @@ void BesselEditor::resized() {
     bounds(removeCab_, 899, 590, 77, 28);
     bounds(micB_, 870, 626, 106, 28);
     bounds(spectrum_, 870, 626, 106, 28);
+    for (std::size_t b = 0; b < looper_.size(); ++b) bounds(looper_[b], 430 + static_cast<int>(b) * 64, 538, 60, 26);
     bounds(analyser_, 24, 190, 952, 336); // Over the grid, below the top bar.
     for (std::size_t i = 0; i < knobCount; ++i) {
         const auto column = static_cast<int>(i) + knobShift_;

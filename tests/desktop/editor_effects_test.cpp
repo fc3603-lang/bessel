@@ -138,7 +138,7 @@ BESSEL_TEST(editor_effects_catalog_lists_addable_modules, "editor_effects") {
                                            "modulation.ring", "modulation.rotary", "filter.resonator",
                                            "modulation.chorus",
                                            "modulation.tremolo", "modulation.phaser", "modulation.flanger",
-                                           "delay.digital", "reverb.room", "routing.crossover", "routing.mixer", "routing.multiplexer", "analysis.rta", "utility.gain"}));
+                                           "delay.digital", "reverb.room", "routing.crossover", "routing.mixer", "routing.multiplexer", "analysis.rta", "tool.looper", "utility.gain"}));
     CHECK(types[0].file == "nam" && types[1].file == "wav" && types[2].file == "wav" && types[6].file.empty());
     CHECK(types[2].title == "IR Player" && types[2].category == "Cab");
     CHECK(types[3].title == "Clean Head" && types[3].category == "Amp" && types[3].file.empty());
@@ -3629,5 +3629,41 @@ BESSEL_TEST(editor_analyser_reads_its_module, "editor_effects") {
     for (std::size_t k = 1; k < again.size(); ++k) if (again[k] > again[peak]) peak = k;
     CHECK(std::abs(static_cast<double>(peak) * 48000 / 8192 - 1000) < 6);
     CHECK(!p.readAnalyser("missing", left, right, 8192));
+    p.releaseResources();
+}
+
+// The looper's buttons through the editor's path (1, then 0 a block later): Record, Play, Stop
+// move its transport, which the processor reads back for the editor.
+BESSEL_TEST(editor_looper_transport, "editor_effects") {
+    BesselProcessor p;
+    p.prepareToPlay(48000, 128);
+    CHECK(insert(p, "tool.looper", "g"));
+    const auto blocks = [&](int count) {
+        juce::AudioBuffer<float> audio(2, 128);
+        juce::MidiBuffer midi;
+        for (int block = 0; block < count; ++block) {
+            for (int f = 0; f < 128; ++f) { audio.setSample(0, f, .1f); audio.setSample(1, f, .1f); }
+            p.processBlock(audio, midi);
+        }
+    };
+    const auto press = [&](const char *button) { // As the editor: 1, a block or more, then 0.
+        CHECK(p.requestEditorParameter("loop", button, 1));
+        blocks(2);
+        CHECK(p.requestEditorParameter("loop", button, 0));
+        blocks(2);
+    };
+    blocks(4);
+    auto reading = p.readLooper("loop");
+    CHECK(reading && reading->state == 0);
+    press("record");
+    blocks(100);
+    reading = p.readLooper("loop");
+    CHECK(reading && reading->state == 1);
+    press("play");
+    reading = p.readLooper("loop");
+    CHECK(reading && reading->state == 2 && reading->length > 100 * 128);
+    press("stop");
+    reading = p.readLooper("loop");
+    CHECK(reading && reading->state == 4);
     p.releaseResources();
 }

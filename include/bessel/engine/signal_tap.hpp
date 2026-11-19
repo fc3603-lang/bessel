@@ -50,6 +50,13 @@ class SignalTap {
     std::atomic<std::uint64_t> written_{0};
 };
 
+// A looper's transport for the editor: one audio writer, any reader.
+struct LooperStatus {
+    std::atomic<int> state{0}; // Empty, Recording, Playing, Overdub, Stopped.
+    std::atomic<std::uint32_t> length{0}, position{0};
+    std::atomic<bool> undoable{false};
+};
+
 // The taps of one rig's modules by instance ID, shared by every plan that builds them, so a
 // module rebuilt by an edit keeps writing where the reader looks. Not for the audio thread.
 class TapBoard {
@@ -60,6 +67,17 @@ class TapBoard {
         if (!tap) tap = std::make_shared<SignalTap>();
         return tap;
     }
+    std::shared_ptr<LooperStatus> looperFor(std::string_view instanceId) {
+        std::lock_guard lock(mutex_);
+        auto &status = loopers_[std::string(instanceId)];
+        if (!status) status = std::make_shared<LooperStatus>();
+        return status;
+    }
+    std::shared_ptr<const LooperStatus> findLooper(std::string_view instanceId) const {
+        std::lock_guard lock(mutex_);
+        const auto found = loopers_.find(std::string(instanceId));
+        return found == loopers_.end() ? nullptr : found->second;
+    }
     std::shared_ptr<const SignalTap> find(std::string_view instanceId) const {
         std::lock_guard lock(mutex_);
         const auto found = taps_.find(std::string(instanceId));
@@ -69,5 +87,6 @@ class TapBoard {
   private:
     mutable std::mutex mutex_;
     std::map<std::string, std::shared_ptr<SignalTap>> taps_;
+    std::map<std::string, std::shared_ptr<LooperStatus>> loopers_;
 };
 } // namespace bessel

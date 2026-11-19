@@ -62,7 +62,7 @@ double gainDb(Rendered &r, double hz, double rate, std::vector<ParameterEvent> e
 // The descriptor, the static definitions and the builtin catalog must agree,
 // or an editor would show ranges the audio module does not accept.
 BESSEL_TEST(effects_catalog_matches_compiled_descriptors, "effects") {
-    CHECK(effectTypes().size() == 35);
+    CHECK(effectTypes().size() == 36);
     CHECK(effectParameters("eq.three_band").empty()); // Became eq.parametric (schema 5).
     CHECK(effectParameters("utility.gain").empty() && effectParameters("unknown").empty());
     for (const auto &type : effectTypes()) {
@@ -2842,4 +2842,97 @@ BESSEL_TEST(rta_passes_audio_unchanged_and_fills_its_tap, "effects") {
     // Without a tap (the core registry) it only passes audio.
     auto plain = makeBuiltinRegistry().create(NodeSpec{"rta", "analysis.rta", 1}, {48000, 128, 1});
     CHECK(plain.descriptor.inputs.size() == 1 && plain.descriptor.outputs.size() == 1);
+}
+
+// ---------------------------------------------------------------- tool.looper (17)
+namespace {
+struct Loop {
+    ModuleDefinition module = makeLooperModule(NodeSpec{"loop", "tool.looper", 1}, {48000, 4096, 1}, nullptr);
+    std::uint32_t block{128};
+    std::vector<float> run(const std::vector<float> &x) {
+        std::vector<float> y(x.size());
+        for (std::size_t at = 0; at < x.size(); at += block) {
+            const auto n = static_cast<std::uint32_t>(std::min<std::size_t>(block, x.size() - at));
+            const float *in[1]{x.data() + at};
+            float *out[1]{y.data() + at};
+            const ConstAudioPort ip{std::span<const float *const>(in, 1)};
+            const AudioPort op{std::span<float *const>(out, 1)};
+            module.processor->process({&ip, 1}, {&op, 1}, n);
+        }
+        return y;
+    }
+    void press(const char *button) {
+        CHECK(module.processor->setParameter(button, 1));
+        CHECK(module.processor->setParameter(button, 0));
+    }
+};
+std::vector<float> ramp(std::size_t n) { // A recognisable phrase: 1, 2, 3 ... / 10000.
+    std::vector<float> x(n);
+    for (std::size_t i = 0; i < n; ++i) x[i] = static_cast<float>(i + 1) / 10000;
+    return x;
+}
+}
+// Spec 17: record a phrase, Play closes the loop at its length and repeats it exactly (after
+// the start fade); the loop and where it repeats are the same at host blocks of 1, 32, 128 and
+// 4096 frames; Stop in the first pass keeps the loop, stopped (silent), and Play resumes.
+BESSEL_TEST(looper_records_closes_and_repeats_exactly, "effects") {
+    std::vector<std::vector<float>> results;
+    for (const std::uint32_t block : {1u, 32u, 128u, 4096u}) {
+        Loop l;
+        l.block = block;
+        l.run(std::vector<float>(64, 0.f)); // Running: buttons now act.
+        l.press("record");
+        l.run(ramp(1000));
+        l.press("play");
+        results.push_back(l.run(std::vector<float>(3000, 0.f)));
+    }
+    for (const auto &r : results) CHECK(r == results.front());
+    const auto &y = results.front();
+    for (std::size_t i = 240; i < 1000; ++i) CHECK(y[i] == ramp(1000)[i]);        // After the 5 ms fade in.
+    for (std::size_t i = 0; i < 1000; ++i) CHECK(y[1000 + i] == ramp(1000)[i]);   // Second pass, exact.
+    Loop s;
+    s.run(std::vector<float>(64, 0.f));
+    s.press("record");
+    s.run(ramp(500));
+    s.press("stop");
+    const auto stopped = s.run(std::vector<float>(1000, 0.f));
+    CHECK(energyAfter(stopped, 0) == 0);
+    s.press("play");
+    const auto resumed = s.run(std::vector<float>(1000, 0.f));
+    CHECK(resumed[400] == ramp(500)[400]);
+}
+// Overdub adds a layer on the same time line; Undo takes it back (the first layer alone again,
+// within a second); feedback 50 % halves the old loop each overdub pass; level in dB. The
+// buttons act on 0 -> 1 only and not before the module runs (loading), so sending the same
+// value again (a Scene recall) presses nothing.
+BESSEL_TEST(looper_overdub_undo_feedback_and_buttons, "effects") {
+    Loop l;
+    l.module.processor->setParameter("record", 1); // Before it runs: a baseline, not a press.
+    l.run(std::vector<float>(64, 0.f));
+    CHECK(energyAfter(l.run(ramp(100)), 0) > 0); // Nothing recorded: the input passes.
+    l.module.processor->setParameter("record", 1);  // The same value again: no press.
+    l.module.processor->setParameter("record", 0);
+    l.press("record");
+    l.run(ramp(1000));
+    l.press("play");
+    l.run(std::vector<float>(1000, 0.f)); // One pass.
+    l.press("overdub");
+    l.run(std::vector<float>(1000, .5f)); // A layer of 0.5 over the whole loop.
+    l.press("play");
+    auto y = l.run(std::vector<float>(1000, 0.f));
+    for (std::size_t i = 0; i < 1000; ++i) CHECK_NEAR(y[i], ramp(1000)[i] + .5f, 1e-6);
+    l.press("undo");
+    l.run(std::vector<float>(48000, 0.f)); // The restore finishes within a second.
+    y = l.run(std::vector<float>(1000, 0.f));
+    for (std::size_t i = 0; i < 1000; ++i) CHECK_NEAR(y[i], ramp(1000)[i], 1e-6);
+    // Feedback 50 %, overdubbing silence for one pass: the loop halves.
+    CHECK(l.module.processor->setParameter("feedback", 50));
+    l.press("overdub");
+    l.run(std::vector<float>(1000, 0.f));
+    l.press("play");
+    y = l.run(std::vector<float>(1000, 0.f));
+    for (std::size_t i = 0; i < 1000; ++i) CHECK_NEAR(y[i], .5f * ramp(1000)[i], 1e-6);
+    CHECK(l.module.processor->setParameter("level", -6.0206f));
+    y = l.run(std::vector<float>(1000, 0.f));
+    for (std::size_t i = 0; i < 1000; i += 37) CHECK_NEAR(y[i], .25f * ramp(1000)[i], 1e-5);
 }

@@ -2702,6 +2702,163 @@ class Rta final : public Processor {
     const std::vector<ParameterDefinition> definitions_ = effectParameters("analysis.rta");
 };
 
+// ---------------------------------------------------------------- utility.looper (17)
+// Transport (spec 17): Empty -> Record (first pass) -> Play (closes the loop at its length) /
+// Stop (closes it, stopped); Play -> Overdub -> Play; Undo takes back the last finished layer;
+// Stop stops playback. The buttons are parameters that act on 0 -> 1 only, and only once the
+// module runs, so loading a rig or recalling a Scene never presses one. Playback level in dB;
+// overdub feedback: how much of the old loop each pass keeps. Starting and stopping fade
+// over looperFadeMs. At most looperMaximumFrames (30 s at 48 kHz) of loop.
+//
+// Undo never copies the whole loop on the audio thread: an overdub saves each sample it
+// overwrites the first time (one pass), and undo puts them back a slice per block, reading
+// the saved value meanwhile.
+class Looper final : public Processor {
+  public:
+    Looper(const NodeSpec &node, const ProcessSpec &spec, std::shared_ptr<LooperStatus> status)
+        : channels_(node.channels), rate_(spec.sampleRate), status_(std::move(status)),
+          loop_(static_cast<std::size_t>(node.channels) * looperMaximumFrames),
+          undo_(static_cast<std::size_t>(node.channels) * looperMaximumFrames) {
+        level_.snap(1); gate_.snap(0); wet_.snap(1);
+    }
+    void process(std::span<const ConstAudioPort> inputs, std::span<const AudioPort> outputs, std::uint32_t frames) noexcept override {
+        if (outputs.empty()) return;
+        running_ = true;
+        for (std::uint32_t f = 0; f < frames; ++f) {
+            restoreSome();
+            const float gain = level_.next(), gate = gate_.next(), wet = wet_.next();
+            for (std::size_t c = 0; c < channels_; ++c) {
+                const float x = inputs.empty() || c >= inputs[0].channels.size() ? 0.f : inputs[0].channels[c][f];
+                float played = 0;
+                if (state_ == State::recording) {
+                    if (length_ < looperMaximumFrames) loop_[c * looperMaximumFrames + length_] = x;
+                } else if (length_ > 0 && (state_ == State::playing || state_ == State::overdub || gate > 0)) {
+                    auto &cell = loop_[c * looperMaximumFrames + position_];
+                    played = restoring(position_) ? undo_[c * looperMaximumFrames + position_] : cell;
+                    if (state_ == State::overdub) {
+                        if (layerFrames_ < length_) undo_[c * looperMaximumFrames + position_] = played; // First pass: save.
+                        cell = played * feedback_ + x;
+                    }
+                }
+                outputs[0].channels[c][f] = x + played * gain * gate * wet;
+            }
+            advance();
+        }
+        publish();
+    }
+    void reset() noexcept override {
+        state_ = State::empty; length_ = position_ = layerFrames_ = 0; undoable_ = false; restore_ = 0;
+        level_.snap(level_.target); gate_.snap(0);
+        running_ = false;
+        publish();
+    }
+    bool setParameter(std::string_view id, float value) noexcept override { return setParameterSmooth(id, value, 0); }
+    bool setParameterSmooth(std::string_view id, float value, std::uint32_t frames) noexcept override {
+        if (!std::isfinite(value)) return false;
+        if (id == "bypass") { // Bypassed: the input alone; the transport carries on.
+            if (value != 0 && value != 1) return false;
+            wet_.set(value != 0 ? 0.f : 1.f, bypassFrames);
+            return true;
+        }
+        if (id == "level") { if (!inside(value, -60, 12)) return false; level_.set(dbToGain(value), frames); return true; }
+        if (id == "feedback") { if (!inside(value, 0, 100)) return false; feedback_ = value / 100; return true; }
+        for (std::size_t b = 0; b < buttons.size(); ++b)
+            if (id == buttons[b]) {
+                if (value != 0 && value != 1) return false;
+                const bool pressed = value == 1 && !down_[b] && running_; // A rising edge while running.
+                down_[b] = value == 1;
+                if (pressed) press(b);
+                return true;
+            }
+        return false;
+    }
+
+  private:
+    enum class State { empty, recording, playing, overdub, stopped };
+    static constexpr std::array<std::string_view, 5> buttons{"record", "play", "overdub", "undo", "stop"};
+    std::uint32_t fadeFrames() const noexcept { return static_cast<std::uint32_t>(looperFadeMs * 0.001 * rate_); }
+    void press(std::size_t button) noexcept {
+        switch (button) {
+        case 0: // Record: the first pass, from empty.
+            if (state_ == State::empty) { state_ = State::recording; length_ = 0; }
+            break;
+        case 1: // Play: closes the first pass, or plays again.
+            if (state_ == State::recording) close();
+            else if (state_ == State::overdub) finishLayer();
+            if (length_ > 0 && state_ != State::playing) { state_ = State::playing; gate_.set(1, fadeFrames()); }
+            break;
+        case 2: // Overdub: from playing.
+            if (state_ == State::playing && restore_ == 0) { state_ = State::overdub; layerStart_ = position_; layerFrames_ = 0; }
+            break;
+        case 3: // Undo: the last finished layer.
+            if (undoable_ && state_ != State::overdub && state_ != State::recording) {
+                undoable_ = false;
+                restore_ = std::min(layerFrames_, length_);
+                restoreAt_ = layerStart_;
+                restored_ = 0;
+            }
+            break;
+        case 4: // Stop: in the first pass it closes and keeps the loop.
+            if (state_ == State::recording) close();
+            else if (state_ == State::overdub) finishLayer();
+            if (length_ > 0) { state_ = State::stopped; gate_.set(0, fadeFrames()); }
+            break;
+        }
+    }
+    void close() noexcept {
+        length_ = std::max<std::uint32_t>(1, std::min(length_, looperMaximumFrames));
+        position_ = 0;
+        state_ = State::stopped;
+        gate_.snap(0);
+    }
+    void finishLayer() noexcept {
+        state_ = State::playing;
+        undoable_ = layerFrames_ > 0;
+    }
+    bool restoring(std::uint32_t at) const noexcept {
+        if (restore_ == 0) return false;
+        const auto offset = (at + length_ - restoreAt_) % length_;
+        return offset >= restored_ && offset < restore_;
+    }
+    // Puts back saved samples, a slice per frame of audio (all of them within a second).
+    void restoreSome() noexcept {
+        if (restore_ == 0) return;
+        const auto slice = std::max<std::uint32_t>(1, static_cast<std::uint32_t>(looperMaximumFrames / rate_) + 1);
+        for (std::uint32_t k = 0; k < slice && restored_ < restore_; ++k, ++restored_) {
+            const auto at = (restoreAt_ + restored_) % length_;
+            for (std::size_t c = 0; c < channels_; ++c)
+                loop_[c * looperMaximumFrames + at] = undo_[c * looperMaximumFrames + at];
+        }
+        if (restored_ >= restore_) restore_ = 0;
+    }
+    void advance() noexcept {
+        if (state_ == State::recording) {
+            if (++length_ >= looperMaximumFrames) { close(); state_ = State::playing; gate_.set(1, fadeFrames()); } // Full: plays.
+            return;
+        }
+        if (length_ == 0) return;
+        if (state_ == State::overdub) ++layerFrames_;
+        if (state_ != State::stopped || gate_.moving()) position_ = (position_ + 1) % length_;
+    }
+    void publish() noexcept {
+        if (!status_) return;
+        status_->state.store(static_cast<int>(state_), std::memory_order_relaxed);
+        status_->length.store(length_, std::memory_order_relaxed);
+        status_->position.store(position_, std::memory_order_relaxed);
+        status_->undoable.store(undoable_, std::memory_order_relaxed);
+    }
+    std::size_t channels_;
+    double rate_;
+    std::shared_ptr<LooperStatus> status_;
+    std::vector<float> loop_, undo_;
+    State state_{State::empty};
+    std::uint32_t length_{}, position_{}, layerStart_{}, layerFrames_{}, restore_{}, restoreAt_{}, restored_{};
+    bool undoable_{}, running_{};
+    std::array<bool, 5> down_{};
+    float feedback_{1};
+    Ramp level_, gate_, wet_;
+};
+
 // ---------------------------------------------------------------- head.* (02 Amp)
 // A tube-style amplifier head in three styles (clean, edge, high gain) of one structure:
 // input trim -> Bright shelf -> preamp stages (asymmetric tanh, coupling high-pass and a top
@@ -2896,7 +3053,7 @@ template <int style> class Head final : public Effect {
     bool heard_{};
 };
 
-constexpr std::array<EffectTypeInfo, 35> types{{{"head.clean", "Clean Head", "Amp", "HEAD"},
+constexpr std::array<EffectTypeInfo, 36> types{{{"head.clean", "Clean Head", "Amp", "HEAD"},
                                                {"head.edge", "Edge Head", "Amp", "HEAD"},
                                                {"head.high_gain", "High Gain Head", "Amp", "HEAD"},
                                                {"dynamics.gate", "Noise Gate", "Dynamics", "GATE"},
@@ -2930,7 +3087,8 @@ constexpr std::array<EffectTypeInfo, 35> types{{{"head.clean", "Clean Head", "Am
                                                {"routing.crossover", "Crossover", "Routing", "XOVER"},
                                                {"routing.mixer", "Mixer", "Routing", "MIXER"},
                                                {"routing.multiplexer", "Multiplexer", "Routing", "MUX"},
-                                               {"analysis.rta", "Spectrum Analyzer", "Utility", "RTA"}}};
+                                               {"analysis.rta", "Spectrum Analyzer", "Utility", "RTA"},
+                                               {"tool.looper", "Looper", "Utility", "LOOP"}}};
 
 template <class T> void add(ModuleRegistry &registry, const char *typeId, std::uint32_t tailSeconds,
                            ModuleStateEstimator estimator = {}) {
@@ -3331,6 +3489,11 @@ std::vector<ParameterDefinition> effectParameters(std::string_view typeId) {
     if (typeId == "routing.multiplexer") // Multiplexer (21): A-D, crossfaded.
         // fade first: a Scene recalling both sends them in this order, and the switch takes the new time.
         return {{"fade", "ms", 0, 100, 10, 1, 0, false}, {"select", "segment", 0, 3, 0, 1, 0, true}, bypass};
+    if (typeId == "tool.looper") // Looper (17): five buttons (act on 0 -> 1), playback level, overdub feedback.
+        return {{"record", "button", 0, 1, 0, 1, 0, true}, {"play", "button", 0, 1, 0, 1, 0, true},
+                {"overdub", "button", 0, 1, 0, 1, 0, true}, {"undo", "button", 0, 1, 0, 1, 0, true},
+                {"stop", "button", 0, 1, 0, 1, 0, true},   {"level", "dB", -60, 12, 0, 1, 64, false},
+                {"feedback", "%", 0, 100, 100, 1, 0, false}, bypass};
     if (typeId == "analysis.rta") // RTA (28): the display's settings; the audio passes unchanged.
         return {{"channel", "choice", 0, 2, 2, 1, 0, true},   {"axis", "choice", 0, 1, 0, 1, 0, true},
                 {"floor", "dB", -120, -48, -96, 1, 0, false}, {"average", "ms", 0, 2000, 250, 1, 0, false},
@@ -3635,6 +3798,14 @@ ModuleDefinition makeAmpPanel(std::uint32_t channels, const ProcessSpec &spec, M
         if (definition.id != "bypass") descriptor.parameters.push_back(std::move(definition));
     return {std::move(descriptor), std::make_unique<AmpPanel>(channels, spec, std::move(inner.processor))};
 }
+ModuleDefinition makeLooperModule(const NodeSpec &node, const ProcessSpec &spec, std::shared_ptr<LooperStatus> status) {
+    if (node.channels != 1 && node.channels != 2) throw std::invalid_argument("the looper takes one or two channels");
+    ModuleDescriptor descriptor;
+    descriptor.inputs = {{"in", node.channels, PortKind::audio}};
+    descriptor.outputs = {{"out", node.channels, PortKind::audio}};
+    descriptor.parameters = effectParameters("tool.looper");
+    return {std::move(descriptor), std::make_unique<Looper>(node, spec, std::move(status))};
+}
 ModuleDefinition makeRtaModule(const NodeSpec &node, const ProcessSpec &, std::shared_ptr<SignalTap> tap) {
     if (node.channels != 1 && node.channels != 2) throw std::invalid_argument("the analyser takes one or two channels");
     ModuleDescriptor descriptor;
@@ -3685,6 +3856,10 @@ template <class T> void addRouting(ModuleRegistry &registry, const char *typeId)
 
 void registerEffects(ModuleRegistry &registry) {
     registry.add("analysis.rta", [](const NodeSpec &node, const ProcessSpec &spec) { return makeRtaModule(node, spec, nullptr); });
+    registry.add("tool.looper", [](const NodeSpec &node, const ProcessSpec &spec) { return makeLooperModule(node, spec, nullptr); },
+                 [](const NodeSpec &node, const ProcessSpec &) {
+                     return 2ull * node.channels * looperMaximumFrames; // The loop and its undo.
+                 });
     addRouting<Crossover>(registry, "routing.crossover");
     addRouting<Mixer>(registry, "routing.mixer");
     addRouting<Multiplexer>(registry, "routing.multiplexer");

@@ -217,6 +217,11 @@ class BesselEditor final : public juce::AudioProcessorEditor, private juce::Time
     juce::TextButton setup_{"Global Setup"}, tap_{"Tap"}, tuner_{"Tuner"}, midi_{"MIDI"},
         save_{"Save"}, saveAs_{"Save As"}, library_{"Library..."}, preset_{"Choose library..."};
     juce::TextButton spectrum_{"Spectrum"}; // The selected analyser module's display.
+    // The selected looper's transport: a click sends its button 1, the next refresh 0 (the
+    // engine takes one value per parameter a block, so the two must not arrive together).
+    std::vector<std::pair<std::string, std::string>> releases_;
+    std::array<juce::TextButton, 5> looper_{juce::TextButton{"Record"}, juce::TextButton{"Play"}, juce::TextButton{"Overdub"},
+                                            juce::TextButton{"Undo"}, juce::TextButton{"Stop"}};
     juce::TextButton selectAmp_{"NAM library..."}, selectCab_{"IR library..."},
         removeAmp_{"Remove"}, removeCab_{"Remove"}, micB_{"Mic B..."};
     juce::Label stateLabel_, meterIn_, meterOut_, setupNote_, ampFile_, cabFile_, assetState_, presetState_, inspectorTitle_;

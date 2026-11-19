@@ -32,6 +32,12 @@ inline constexpr float mixerMuteDb = -80;
 // Its parameters (channel, axis, floor, averaging, peak hold) are the display's: the module
 // takes them and changes nothing. Without a tap (the core registry) it only passes audio.
 class SignalTap;
+struct LooperStatus;
+// tool.looper (17): its loop (at most looperMaximumFrames, with as much again for undo) and,
+// given one, the status it publishes for the editor. Fades of looperFadeMs on start and stop.
+inline constexpr std::uint32_t looperMaximumFrames = 1'440'000; // 30 s at 48 kHz.
+inline constexpr double looperFadeMs = 5;
+[[nodiscard]] ModuleDefinition makeLooperModule(const NodeSpec &, const ProcessSpec &, std::shared_ptr<LooperStatus>);
 [[nodiscard]] ModuleDefinition makeRtaModule(const NodeSpec &, const ProcessSpec &, std::shared_ptr<SignalTap>);
 
 // Audio ports of a module type, in descriptor order: {"in"} / {"out"} for every single-path
