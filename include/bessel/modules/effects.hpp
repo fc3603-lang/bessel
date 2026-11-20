@@ -26,6 +26,7 @@ struct EffectTypeInfo {
 inline constexpr double crossoverSlopeFadeMs = 20;
 // routing.send / routing.return: a level at this bottom is silent.
 inline constexpr float sendMuteDb = -80;
+inline constexpr std::uint32_t internalBusPairFadeFrames = 1024; // A change of pair crossfades.
 // routing.mixer: an input level at this bottom is silent.
 inline constexpr float mixerMuteDb = -80;
 

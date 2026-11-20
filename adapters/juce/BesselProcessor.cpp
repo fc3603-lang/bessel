@@ -360,7 +360,7 @@ RigView inspectRig(const RigPreset &preset, const ControlDocument &controls, Bus
     return result;
 }
 // The editor's Scenes: none at all, or exactly editorSceneCount of them named
-// sceneId(0..), each holding a value for every editable parameter.
+// sceneId(0..), each holding a value for every editable parameter but buttons (presses).
 std::string sceneId(std::size_t index) { return "scene" + std::to_string(index + 1); }
 bool nativeControls(const ControlDocument &controls) {
     if (!controls.macros.empty() || !controls.stomps.empty()) return false;

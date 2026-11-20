@@ -3065,3 +3065,75 @@ BESSEL_TEST(looper_overdub_waits_for_undo, "effects") {
     for (std::size_t i = 0; i < 1000; ++i) layer += y[i] - ramp(1000)[i];
     CHECK(layer / 1000 > .2); // The new 0.25 layers are there (many passes at feedback 100 %).
 }
+
+// A pair change crossfades (no step); a stereo send into a mono return gives both sides; an
+// engine reset leaves nothing on the buses; Stop cancels an overdub waiting for an undo.
+BESSEL_TEST(send_return_pairs_mono_reset_and_overdub_cancel, "effects") {
+    std::vector<float> steady(9600, .5f);
+    const auto rig = chainOf({{"snd", "routing.send"}, {"ret", "routing.return"}});
+    {
+        Engine e;
+        e.prepare({48000, 128, 8});
+        CHECK(e.loadRig(rig, {}, makeBuiltinRegistry()).empty());
+        std::vector<float> y(steady.size());
+        const std::vector<ParameterEvent> open{{"ret", "level", 0, 0, 0}, {"ret", "through", sendMuteDb, 0, 0}};
+        const std::vector<ParameterEvent> move{{"ret", "pair", 1, 0, 0}, {"snd", "pair", 1, 0, 0}};
+        for (std::size_t at = 0; at < steady.size(); at += 128) {
+            const float *in[1]{steady.data() + at};
+            float *out[1]{y.data() + at};
+            const auto events = at == 0 ? std::span<const ParameterEvent>(open)
+                              : at == 4736 ? std::span<const ParameterEvent>(move) : std::span<const ParameterEvent>{};
+            e.process({std::span<const float *const>(in, 1), std::span<float *const>(out, 1), 128}, events);
+        }
+        float step = 0;
+        for (std::size_t n = 1000; n < y.size(); ++n) step = std::max(step, std::abs(y[n] - y[n - 1]));
+        CHECK(step < .01f); // Moving both to pair B together: the level barely moves.
+        // After a reset, the buses hold nothing from before.
+        e.reset();
+        std::vector<float> silence(256, 0.f), after(256);
+        const float *in[1]{silence.data()};
+        float *out[1]{after.data()};
+        e.process({std::span<const float *const>(in, 1), std::span<float *const>(out, 1), 256}, {});
+        for (const float v : after) CHECK(v == 0);
+    }
+    {
+        // Stereo send (left 0, right 1) into a mono return: half of each side is heard.
+        auto send = makeBuiltinRegistry().create(NodeSpec{"snd", "routing.send", 2}, {48000, 64, 2});
+        auto ret = makeBuiltinRegistry().create(NodeSpec{"ret", "routing.return", 1}, {48000, 64, 1});
+        InternalBuses buses;
+        dynamic_cast<InternalBusUser &>(*send.processor).attachBuses(buses);
+        dynamic_cast<InternalBusUser &>(*ret.processor).attachBuses(buses);
+        CHECK(ret.processor->setParameter("level", 0));
+        std::vector<float> l(64, 0.f), r(64, 1.f), ol(64), orr(64), m(64, 0.f), om(64);
+        for (int block = 0; block < 3; ++block) {
+            const float *si[2]{l.data(), r.data()};
+            float *so[2]{ol.data(), orr.data()};
+            const ConstAudioPort sip{std::span<const float *const>(si, 2)};
+            const AudioPort sop{std::span<float *const>(so, 2)};
+            send.processor->process({&sip, 1}, {&sop, 1}, 64);
+            const float *ri[1]{m.data()};
+            float *ro[1]{om.data()};
+            const ConstAudioPort rip{std::span<const float *const>(ri, 1)};
+            const AudioPort rop{std::span<float *const>(ro, 1)};
+            ret.processor->process({&rip, 1}, {&rop, 1}, 64);
+        }
+        CHECK_NEAR(om[10], .5f, 1e-6);
+    }
+    {
+        Loop l;
+        l.run(std::vector<float>(64, 0.f));
+        l.press("record");
+        l.run(ramp(1000));
+        l.press("play");
+        l.press("overdub");
+        l.run(std::vector<float>(1000, .5f));
+        l.press("play");
+        l.press("undo");
+        l.press("overdub"); // Waits for the undo...
+        l.press("stop");    // ...and is cancelled.
+        l.press("play");
+        l.run(std::vector<float>(48000, .25f));
+        const auto y = l.run(std::vector<float>(1000, 0.f));
+        for (std::size_t i = 0; i < 1000; ++i) CHECK_NEAR(y[i], ramp(1000)[i], 1e-6);
+    }
+}

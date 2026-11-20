@@ -250,6 +250,7 @@ void RuntimePlan::setTempo(double beatsPerMinute) noexcept {
 void RuntimePlan::reset() noexcept {
     if (!impl_)
         return;
+    if (impl_->buses) *impl_->buses = InternalBuses{}; // The modules start their time again.
     for (auto &node : impl_->nodes) {
         node.definition.processor->reset();
         for (auto &links : node.links)

@@ -482,7 +482,8 @@ void BesselEditor::chooseAsset(bool amp) {
 void BesselEditor::sendReleases(bool now) {
     std::erase_if(releases_, [&](const Release &r) {
         if (!now && processor_.processedBlocks() < r.pressedAt + 2) return false;
-        return processor_.requestEditorParameter(r.module, r.button, 0) || now;
+        // Sent, or its module is gone: done.
+        return processor_.requestEditorParameter(r.module, r.button, 0) || now || !shownNode(r.module);
     });
 }
 AnalyserSettings BesselEditor::analyserSettings() const {

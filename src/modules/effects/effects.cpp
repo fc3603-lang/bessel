@@ -2783,6 +2783,7 @@ class Looper final : public Processor {
             if (state_ == State::empty) { state_ = State::recording; length_ = 0; }
             break;
         case 1: // Play: closes the first pass, or plays again.
+            overdubWaiting_ = false;
             if (state_ == State::recording) close();
             else if (state_ == State::overdub) finishLayer();
             if (length_ > 0 && state_ != State::playing) { state_ = State::playing; gate_.set(1, fadeFrames()); }
@@ -2802,6 +2803,7 @@ class Looper final : public Processor {
             }
             break;
         case 4: // Stop: in the first pass it closes and keeps the loop.
+            overdubWaiting_ = false;
             if (state_ == State::recording) close();
             else if (state_ == State::overdub) finishLayer();
             if (length_ > 0) { state_ = State::stopped; gate_.set(0, fadeFrames()); }
@@ -2883,24 +2885,42 @@ class Send final : public Processor, public InternalBusUser {
         for (std::uint32_t f = 0; f < frames; ++f) {
             const auto at = [&](std::size_t c) { return inputs.empty() || c >= inputs[0].channels.size() ? 0.f : inputs[0].channels[c][f]; };
             const float l = at(0), r = channels_ > 1 ? at(1) : l, gain = level_.next() * wet_.next();
-            if (buses_ && gain != 0) buses_->add(pair_, time_ + f + internalBusDelayFrames, l * gain, r * gain);
+            // A new pair: the old bus fades out as the new one fades in.
+            const float t = fade_ ? 1 - static_cast<float>(fade_) / internalBusPairFadeFrames : 1;
+            if (fade_) --fade_;
+            if (buses_ && gain != 0) {
+                buses_->add(pair_, time_ + f + internalBusDelayFrames, l * gain * t, r * gain * t);
+                if (t < 1) buses_->add(from_, time_ + f + internalBusDelayFrames, l * gain * (1 - t), r * gain * (1 - t));
+            }
             outputs[0].channels[0][f] = l;
             if (channels_ > 1) outputs[0].channels[1][f] = r;
         }
         time_ += frames;
     }
-    void reset() noexcept override { time_ = 0; level_.snap(level_.target); wet_.snap(wet_.target); }
+    void reset() noexcept override { time_ = 0; fade_ = 0; level_.snap(level_.target); wet_.snap(wet_.target); }
     bool setParameter(std::string_view id, float value) noexcept override { return setParameterSmooth(id, value, 0); }
     bool setParameterSmooth(std::string_view id, float value, std::uint32_t frames) noexcept override {
         if (!std::isfinite(value)) return false;
         if (id == "bypass") { if (value != 0 && value != 1) return false; wet_.set(value != 0 ? 0.f : 1.f, bypassFrames); return true; } // Sends nothing.
-        if (id == "pair") { if (value < 0 || value > 3 || std::trunc(value) != value) return false; pair_ = static_cast<std::size_t>(value); return true; }
+        if (id == "pair") return choosePair(value);
         if (id == "level") { if (!inside(value, sendMuteDb, 0)) return false; level_.set(value <= sendMuteDb ? 0.f : dbToGain(value), frames); return true; }
         return false;
     }
 
   private:
-    std::size_t channels_, pair_{};
+    // Once running, a change of pair crossfades (a switch arrives with no smoothing).
+    bool choosePair(float value) noexcept {
+        if (value < 0 || value > 3 || std::trunc(value) != value) return false;
+        const auto pair = static_cast<std::size_t>(value);
+        if (pair != pair_) {
+            from_ = pair_;
+            fade_ = time_ ? internalBusPairFadeFrames : 0;
+            pair_ = pair;
+        }
+        return true;
+    }
+    std::size_t channels_, pair_{}, from_{};
+    std::uint32_t fade_{};
     InternalBuses *buses_{};
     std::uint64_t time_{};
     Ramp level_, wet_;
@@ -2912,7 +2932,14 @@ class Return final : public Processor, public InternalBusUser {
     void process(std::span<const ConstAudioPort> inputs, std::span<const AudioPort> outputs, std::uint32_t frames) noexcept override {
         if (outputs.empty()) return;
         for (std::uint32_t f = 0; f < frames; ++f) {
-            const auto [bl, br] = buses_ ? buses_->at(pair_, time_ + f) : std::pair{0.f, 0.f};
+            auto [bl, br] = buses_ ? buses_->at(pair_, time_ + f) : std::pair{0.f, 0.f};
+            if (fade_) { // A new pair: from the old bus to the new one.
+                const float t = 1 - static_cast<float>(fade_--) / internalBusPairFadeFrames;
+                const auto [ol, orr] = buses_ ? buses_->at(from_, time_ + f) : std::pair{0.f, 0.f};
+                bl = ol + (bl - ol) * t;
+                br = orr + (br - orr) * t;
+            }
+            if (channels_ == 1) bl = .5f * (bl + br); // A stereo send into a mono return: both sides.
             const float gain = level_.next(), through = through_.next(), wet = wet_.next();
             for (std::size_t c = 0; c < channels_; ++c) {
                 const float x = inputs.empty() || c >= inputs[0].channels.size() ? 0.f : inputs[0].channels[c][f];
@@ -2923,11 +2950,16 @@ class Return final : public Processor, public InternalBusUser {
         }
         time_ += frames;
     }
-    void reset() noexcept override { time_ = 0; level_.snap(level_.target); through_.snap(through_.target); wet_.snap(wet_.target); }
+    void reset() noexcept override { time_ = 0; fade_ = 0; level_.snap(level_.target); through_.snap(through_.target); wet_.snap(wet_.target); }
     bool setParameter(std::string_view id, float value) noexcept override { return setParameterSmooth(id, value, 0); }
     bool setParameterSmooth(std::string_view id, float value, std::uint32_t frames) noexcept override {
         if (!std::isfinite(value)) return false;
-        if (id == "pair") { if (value < 0 || value > 3 || std::trunc(value) != value) return false; pair_ = static_cast<std::size_t>(value); return true; }
+        if (id == "pair") {
+            if (value < 0 || value > 3 || std::trunc(value) != value) return false;
+            const auto pair = static_cast<std::size_t>(value);
+            if (pair != pair_) { from_ = pair_; fade_ = time_ ? internalBusPairFadeFrames : 0; pair_ = pair; }
+            return true;
+        }
         if (id == "bypass") { if (value != 0 && value != 1) return false; wet_.set(value != 0 ? 0.f : 1.f, bypassFrames); return true; }
         const auto gain = [&] { return value <= sendMuteDb ? 0.f : dbToGain(value); };
         if (id == "level") { if (!inside(value, sendMuteDb, 0)) return false; level_.set(gain(), frames); return true; }
@@ -2936,7 +2968,8 @@ class Return final : public Processor, public InternalBusUser {
     }
 
   private:
-    std::size_t channels_, pair_{};
+    std::size_t channels_, pair_{}, from_{};
+    std::uint32_t fade_{};
     InternalBuses *buses_{};
     std::uint64_t time_{};
     Ramp level_, through_, wet_;
