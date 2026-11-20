@@ -314,10 +314,12 @@ BesselEditor::BesselEditor(BesselProcessor &processor)
         looper_[b].setComponentID(juce::String("looper_") + ids[b]);
         looper_[b].onClick = [this, b] {
             const std::string id = ids[b];
-            if (processor_.requestEditorParameter(selected_, id, 1)) releases_.push_back({selected_, id});
+            if (processor_.requestEditorParameter(selected_, id, 1))
+                releases_.push_back({selected_, id, processor_.processedBlocks()});
         };
         addChildComponent(looper_[b]);
     }
+    analyser_.setAlwaysOnTop(true); // Module buttons added later stay beneath it.
     spectrum_.setComponentID("spectrum");
     spectrum_.setTooltip("Show or hide this analyser's spectrum");
     spectrum_.onClick = [this] {
@@ -428,6 +430,7 @@ BesselEditor::BesselEditor(BesselProcessor &processor)
 BesselEditor::~BesselEditor() {
     closing_ = true;
     stopTimer();
+    sendReleases(true); // A button pressed just before closing is not left held.
     processor_.setTunerShown(false); // A closed window never leaves the output muted.
     chooser_.reset();
     savePanel_.close(false);
@@ -472,6 +475,15 @@ void BesselEditor::chooseAsset(bool amp) {
                 safe->requestAssets(amp ? file : now.ampPath, amp ? now.cabPath : file);
             }
         });
+}
+// A pressed button's release, once the processor has run a block since the press (the press
+// and its release must not reach the engine together, or the press is lost). One the
+// processor cannot take now stays for the next refresh; closing the editor sends them all.
+void BesselEditor::sendReleases(bool now) {
+    std::erase_if(releases_, [&](const Release &r) {
+        if (!now && processor_.processedBlocks() < r.pressedAt + 2) return false;
+        return processor_.requestEditorParameter(r.module, r.button, 0) || now;
+    });
 }
 AnalyserSettings BesselEditor::analyserSettings() const {
     AnalyserSettings settings;
@@ -1743,8 +1755,7 @@ void BesselEditor::endDrag(ModuleButton &button, juce::Point<int> position) {
     }
 }
 void BesselEditor::refreshFromProcessor() {
-    // Buttons pressed since the last refresh: released now, a block or more later.
-    for (const auto &[module, button] : std::exchange(releases_, {})) processor_.requestEditorParameter(module, button, 0);
+    sendReleases(false);
     checkLearn();
     auto read = processor_.readEditorState();
     // A busy moment keeps what is shown (a stale token is refused by the

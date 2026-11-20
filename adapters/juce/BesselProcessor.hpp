@@ -242,6 +242,8 @@ class BesselProcessor final : public juce::AudioProcessor {
     // passed on, per channel, oldest first. False while that module has passed nothing yet.
     bool readAnalyser(const std::string &instanceId, std::vector<float> &left, std::vector<float> &right,
                       std::size_t frames) const;
+    // How many audio blocks have been processed (a button's release waits for one).
+    std::uint64_t processedBlocks() const noexcept;
     // Non-RT: the looper module instanceId's transport as it last published it.
     std::optional<LooperReading> readLooper(const std::string &instanceId) const;
     // Tuner settings, kept for this processor's lifetime (not in the project).

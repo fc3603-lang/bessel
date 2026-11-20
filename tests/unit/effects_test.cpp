@@ -3044,3 +3044,24 @@ BESSEL_TEST(send_return_order_plans_and_limits, "effects") {
     const auto y = runRig(loud, kick, 128, {{"ret", "level", 0, 0, 0}});
     for (const float v : y) CHECK(std::isfinite(v) && std::abs(v) <= 4 * 4 + 4);
 }
+
+// Overdub pressed right after Undo (while the loop is being put back) starts once it is back,
+// instead of being lost.
+BESSEL_TEST(looper_overdub_waits_for_undo, "effects") {
+    Loop l;
+    l.run(std::vector<float>(64, 0.f));
+    l.press("record");
+    l.run(ramp(1000));
+    l.press("play");
+    l.press("overdub");
+    l.run(std::vector<float>(1000, .5f));
+    l.press("play");
+    l.press("undo");
+    l.press("overdub"); // While restoring.
+    l.run(std::vector<float>(48000, .25f)); // Restored, then overdubbing 0.25 for the rest.
+    l.press("play");
+    const auto y = l.run(std::vector<float>(1000, 0.f));
+    double layer = 0;
+    for (std::size_t i = 0; i < 1000; ++i) layer += y[i] - ramp(1000)[i];
+    CHECK(layer / 1000 > .2); // The new 0.25 layers are there (many passes at feedback 100 %).
+}

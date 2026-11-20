@@ -2747,7 +2747,7 @@ class Looper final : public Processor {
         publish();
     }
     void reset() noexcept override {
-        state_ = State::empty; length_ = position_ = layerFrames_ = 0; undoable_ = false; restore_ = 0;
+        state_ = State::empty; length_ = position_ = layerFrames_ = 0; undoable_ = false; restore_ = 0; overdubWaiting_ = false;
         level_.snap(level_.target); gate_.snap(0);
         running_ = false;
         publish();
@@ -2787,8 +2787,11 @@ class Looper final : public Processor {
             else if (state_ == State::overdub) finishLayer();
             if (length_ > 0 && state_ != State::playing) { state_ = State::playing; gate_.set(1, fadeFrames()); }
             break;
-        case 2: // Overdub: from playing.
-            if (state_ == State::playing && restore_ == 0) { state_ = State::overdub; layerStart_ = position_; layerFrames_ = 0; }
+        case 2: // Overdub: from playing; just after an undo, once the loop is put back.
+            if (state_ == State::playing) {
+                if (restore_ != 0) overdubWaiting_ = true;
+                else { state_ = State::overdub; layerStart_ = position_; layerFrames_ = 0; }
+            }
             break;
         case 3: // Undo: the last finished layer.
             if (undoable_ && state_ != State::overdub && state_ != State::recording) {
@@ -2829,7 +2832,11 @@ class Looper final : public Processor {
             for (std::size_t c = 0; c < channels_; ++c)
                 loop_[c * looperMaximumFrames + at] = undo_[c * looperMaximumFrames + at];
         }
-        if (restored_ >= restore_) restore_ = 0;
+        if (restored_ >= restore_) {
+            restore_ = 0;
+            if (overdubWaiting_ && state_ == State::playing) { state_ = State::overdub; layerStart_ = position_; layerFrames_ = 0; }
+            overdubWaiting_ = false;
+        }
     }
     void advance() noexcept {
         if (state_ == State::recording) {
@@ -2853,7 +2860,7 @@ class Looper final : public Processor {
     std::vector<float> loop_, undo_;
     State state_{State::empty};
     std::uint32_t length_{}, position_{}, layerStart_{}, layerFrames_{}, restore_{}, restoreAt_{}, restored_{};
-    bool undoable_{}, running_{};
+    bool undoable_{}, running_{}, overdubWaiting_{};
     std::array<bool, 5> down_{};
     float feedback_{1};
     Ramp level_, gate_, wet_;

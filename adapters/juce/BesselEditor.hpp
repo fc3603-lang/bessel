@@ -219,7 +219,12 @@ class BesselEditor final : public juce::AudioProcessorEditor, private juce::Time
     juce::TextButton spectrum_{"Spectrum"}; // The selected analyser module's display.
     // The selected looper's transport: a click sends its button 1, the next refresh 0 (the
     // engine takes one value per parameter a block, so the two must not arrive together).
-    std::vector<std::pair<std::string, std::string>> releases_;
+    struct Release {
+        std::string module, button;
+        std::uint64_t pressedAt; // processedBlocks() when pressed: released after a block more.
+    };
+    std::vector<Release> releases_;
+    void sendReleases(bool now);
     std::array<juce::TextButton, 5> looper_{juce::TextButton{"Record"}, juce::TextButton{"Play"}, juce::TextButton{"Overdub"},
                                             juce::TextButton{"Undo"}, juce::TextButton{"Stop"}};
     juce::TextButton selectAmp_{"NAM library..."}, selectCab_{"IR library..."},

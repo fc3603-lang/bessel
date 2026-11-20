@@ -392,6 +392,9 @@ void completeScenes(RigPreset &preset) {
         std::vector<ParameterValue> values;
         for (const auto &node : preset.graph.nodes)
             for (const auto &definition : editableParameters(node)) {
+                // A button (the looper's) is a press, not a setting: no Scene holds one, so a
+                // Scene recall never presses it.
+                if (definition.unit == "button") continue;
                 const ParameterAddress address{node.instanceId, definition.id};
                 float value = definition.defaultValue;
                 if (node.typeId == "utility.gain" && definition.id == "gain") value = node.gain;
@@ -836,6 +839,7 @@ struct BesselProcessor::Impl {
     // The analyser modules' signals by instance ID, kept across edits (each plan's modules write
     // to the tap of their ID).
     std::shared_ptr<TapBoard> taps{std::make_shared<TapBoard>()};
+    std::atomic<std::uint64_t> blocks{0}; // processBlock calls so far.
     RegistryExtension analysers() const {
         return [board = taps](ModuleRegistry &registry) {
             registry.add("analysis.rta", [board](const NodeSpec &node, const ProcessSpec &spec) {
@@ -1587,6 +1591,7 @@ double BesselProcessor::getTailLengthSeconds() const {
     return impl_->tailSeconds.load(std::memory_order_acquire);
 }
 void BesselProcessor::processBlock(juce::AudioBuffer<float> &buffer, juce::MidiBuffer &midi) {
+    impl_->blocks.fetch_add(1, std::memory_order_relaxed); // Read by the editor (a button's release).
     auto &x = *impl_;
     if (!buffer.getNumSamples())
         return;
@@ -2900,6 +2905,7 @@ std::optional<LooperReading> BesselProcessor::readLooper(const std::string &inst
     return LooperReading{status->state.load(std::memory_order_relaxed), status->length.load(std::memory_order_relaxed),
                          status->position.load(std::memory_order_relaxed), status->undoable.load(std::memory_order_relaxed)};
 }
+std::uint64_t BesselProcessor::processedBlocks() const noexcept { return impl_->blocks.load(std::memory_order_relaxed); }
 bool BesselProcessor::readAnalyser(const std::string &instanceId, std::vector<float> &left, std::vector<float> &right,
                                    std::size_t frames) const {
     const auto tap = impl_->taps->find(instanceId);

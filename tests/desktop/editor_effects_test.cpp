@@ -3667,3 +3667,62 @@ BESSEL_TEST(editor_looper_transport, "editor_effects") {
     CHECK(reading && reading->state == 4);
     p.releaseResources();
 }
+
+// Looper buttons are presses, not settings: no Scene holds one, so recalling a Scene presses
+// nothing (a Stop held while the Scene changed did). The editor's own click path (1, then 0
+// once the processor has run a block) records; the analyser view stays above the grid.
+BESSEL_TEST(editor_looper_buttons_and_scenes, "editor_effects") {
+    juce::ScopedJuceInitialiser_GUI gui;
+    BesselProcessor p;
+    p.prepareToPlay(48000, 128);
+    BesselEditor editor(p);
+    const auto blocks = [&](int count) {
+        juce::AudioBuffer<float> audio(2, 128);
+        juce::MidiBuffer midi;
+        for (int block = 0; block < count; ++block) {
+            for (int f = 0; f < 128; ++f) { audio.setSample(0, f, .1f); audio.setSample(1, f, .1f); }
+            p.processBlock(audio, midi);
+        }
+    };
+    CHECK(editor.requestAddModule(2, "tool.looper")); waitEffects(p); blocks(4);
+    // Scenes on, and each chosen once, first: that rebuilds the rig, which empties a looper
+    // (not done yet: a loop does not survive a rebuild).
+    CHECK(editor.requestScene(1)); waitEffects(p); blocks(4); // Each Scene chosen once already.
+    CHECK(editor.requestScene(0)); waitEffects(p); blocks(4);
+    editor.refreshFromProcessor();
+    // The editor's click: Record (the looper selected by its grid button).
+    auto *moduleButton = dynamic_cast<juce::Button *>(editor.findChildWithID("module:loop"));
+    CHECK(moduleButton);
+    moduleButton->onClick();
+    editor.refreshFromProcessor();
+    auto *record = dynamic_cast<juce::Button *>(editor.findChildWithID("looper_record"));
+    CHECK(record && record->isVisible());
+    record->onClick();
+    editor.refreshFromProcessor(); // No block yet: the release waits.
+    blocks(4);
+    editor.refreshFromProcessor(); // Released now.
+    blocks(50);
+    auto reading = p.readLooper("loop");
+    CHECK(reading && reading->state == 1);
+    // Play in Scene 1, Stop held while Scene 2 is chosen, released, Play again: recalling
+    // Scene 1 leaves it playing.
+    const auto press = [&](const char *button) {
+        CHECK(p.requestEditorParameter("loop", button, 1)); blocks(2);
+        CHECK(p.requestEditorParameter("loop", button, 0)); blocks(2);
+    };
+    press("play");
+    reading = p.readLooper("loop");
+    CHECK(reading && reading->state == 2);
+    CHECK(p.requestEditorParameter("loop", "stop", 1)); blocks(2);
+    CHECK(editor.requestScene(1)); waitEffects(p); blocks(2);
+    CHECK(p.requestEditorParameter("loop", "stop", 0)); blocks(2);
+    press("play");
+    reading = p.readLooper("loop");
+    CHECK(reading && reading->state == 2);
+    CHECK(editor.requestScene(0)); waitEffects(p); blocks(4);
+    reading = p.readLooper("loop");
+    CHECK(reading && reading->state == 2);
+    auto *view = editor.findChildWithID("analyserView");
+    CHECK(view && view->isAlwaysOnTop());
+    p.releaseResources();
+}
