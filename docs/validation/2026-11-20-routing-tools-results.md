@@ -167,7 +167,12 @@
 
 ## 矩阵
 
-（填入本轮结果。）
+提交 `3d5da36` 上的矩阵：8 个配置全部通过，日志在 `build/matrix-<配置>.log`。
+
+- core debug／asan／tsan 各 31 个；
+- desktop-macos-debug 44 个；
+- desktop-amp debug／asan／tsan 各 48 个，用本机素材；
+- desktop-amp-release 45 个。
 
 ## 未做与待本人验证
 
