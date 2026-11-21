@@ -139,7 +139,7 @@ BESSEL_TEST(editor_effects_catalog_lists_addable_modules, "editor_effects") {
                                            "modulation.ring", "modulation.rotary", "filter.resonator",
                                            "modulation.chorus",
                                            "modulation.tremolo", "modulation.phaser", "modulation.flanger",
-                                           "delay.digital", "reverb.room", "routing.crossover", "routing.mixer", "routing.multiplexer", "analysis.rta", "tool.looper", "routing.send", "routing.return", "pitch.shifter", "pitch.synth", "pitch.vocoder", "utility.gain"}));
+                                           "delay.digital", "reverb.room", "routing.crossover", "routing.mixer", "routing.multiplexer", "analysis.rta", "tool.looper", "routing.send", "routing.return", "pitch.shifter", "pitch.synth", "pitch.vocoder", "eq.tonematch", "utility.gain"}));
     CHECK(types[0].file == "nam" && types[1].file == "wav" && types[2].file == "wav" && types[6].file.empty());
     CHECK(types[2].title == "IR Player" && types[2].category == "Cab");
     CHECK(types[3].title == "Clean Head" && types[3].category == "Amp" && types[3].file.empty());

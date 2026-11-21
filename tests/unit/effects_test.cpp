@@ -63,7 +63,7 @@ double gainDb(Rendered &r, double hz, double rate, std::vector<ParameterEvent> e
 // The descriptor, the static definitions and the builtin catalog must agree,
 // or an editor would show ranges the audio module does not accept.
 BESSEL_TEST(effects_catalog_matches_compiled_descriptors, "effects") {
-    CHECK(effectTypes().size() == 41);
+    CHECK(effectTypes().size() == 42);
     CHECK(effectParameters("eq.three_band").empty()); // Became eq.parametric (schema 5).
     CHECK(effectParameters("utility.gain").empty() && effectParameters("unknown").empty());
     for (const auto &type : effectTypes()) {
@@ -3249,10 +3249,11 @@ BESSEL_TEST(synth_fixed_track_voices_and_release, "effects") {
     const auto shortTail = wet({set("source", 1), set("release", 5)}, x), longTail = wet({set("source", 1), set("release", 2000)}, x);
     CHECK(rms(longTail, 48000 + 19200, 2400) > rms(shortTail, 48000 + 19200, 2400) * 10);
 }
-// An interval jump glides (phase continuous: no step much larger than the tone's own).
+// An interval jump glides and a waveform change crossfades (phase continuous: no step much
+// larger than the tone's own); the runs are not whole periods long, so a phase reset shows.
 BESSEL_TEST(synth_changes_do_not_click, "effects") {
     Rendered r("pitch.synth");
-    std::vector<float> x(48000, .2f);
+    std::vector<float> x(47989, .2f);
     r.run({x}, {set("source", 1), set("fixed_hz", 220), set("v1_wave", 0), set("v1_level", 0), set("mix", 100)});
     const auto settled = r.run({x});
     const auto jumped = r.run({x}, {set("v1_interval", 7)});
@@ -3262,6 +3263,28 @@ BESSEL_TEST(synth_changes_do_not_click, "effects") {
         step = std::max(step, std::abs(jumped[0][n] - jumped[0][n - 1]));
     }
     CHECK(step < baseline * 2);
+    const auto waved = r.run({x}, {set("v1_wave", 1)});
+    step = std::abs(waved[0][0] - jumped[0].back());
+    for (std::size_t n = 1; n < x.size(); ++n) step = std::max(step, std::abs(waved[0][n] - waved[0][n - 1]));
+    CHECK(step < baseline * 2);
+}
+// A short release is short in Fixed mode too (the input's level falls with it); stereo input
+// out of phase still plays; the tracker is off below 8 kHz (no crash).
+BESSEL_TEST(synth_short_release_stereo_and_low_rate, "effects") {
+    auto x = plucked(110, 96000);
+    std::fill(x.begin() + 48000, x.end(), 0.f);
+    Rendered r("pitch.synth");
+    const auto y = r.run({x}, {set("source", 1), set("release", 5), set("mix", 100)})[0];
+    CHECK(rms(y, 48000 + 4800, 2400) < rms(y, 48000 - 2400, 2400) * 1e-3); // 100 ms on: -60 dB.
+    Rendered s("pitch.synth", 2);
+    auto inverted = plucked(110, 48000);
+    for (auto &v : inverted) v = -v;
+    const auto wide = s.run({plucked(110, 48000), inverted}, {set("source", 1), set("mix", 100)});
+    CHECK(rms(wide[0], 24000, 24000) > 1e-3);
+    RealtimePitchTracker slow;
+    slow.prepare(4000);
+    for (int n = 0; n < 8000; ++n) slow.push(.1f * static_cast<float>(std::sin(n * .3)));
+    CHECK(!slow.heard());
 }
 
 // ---------------------------------------------------------------- pitch.vocoder (39)
@@ -3331,4 +3354,38 @@ BESSEL_TEST(vocoder_band_change_and_mix, "effects") {
     CHECK(step < baseline * 2);
     const auto dry = Router("pitch.vocoder").run({mono(carrier), mono(modulator)}, {{"mix", 0}})[0];
     CHECK(dry == carrier);
+}
+
+// At its defaults (Fixed, no shift, mix 50 %) Pitch is the input exactly (no comb). Across
+// guitar notes (E2-E4) and shifts of +12, +7, -5 and -12 st, the tuner reads the shifted note
+// on the wet sound within 15 cents (-12 st where the note stays in the tuner's range); E2 up an
+// octave has its energy at 164.8 Hz, not on sidebands.
+BESSEL_TEST(pitch_shifts_guitar_notes_in_tune, "effects") {
+    {
+        Rendered r("pitch.shifter");
+        const auto x = plucked(220, 9600);
+        CHECK(r.run({x})[0] == x);
+    }
+    const auto wetHz = [](double inHz, float semitones) {
+        Rendered r("pitch.shifter");
+        const auto y = r.run({plucked(inHz, 96000)}, {set("mix", 100), set("semitones", semitones)})[0];
+        std::vector<double> readings;
+        for (std::size_t end = 48000; end <= y.size(); end += 4800)
+            if (const auto reading = detectPitch(std::span<const float>(y.data(), end), 48000)) readings.push_back(reading->hz);
+        if (readings.empty()) return 0.0;
+        std::sort(readings.begin(), readings.end());
+        return readings[readings.size() / 2];
+    };
+    for (int note = 40; note <= 64; note += 3)
+        for (const float shift : {12.f, 7.f, -5.f, -12.f}) {
+            if (midiHz(note) * std::exp2(shift / 12) < pitchMinimumHz * 1.05) continue;
+            const double want = midiHz(note) * std::exp2(shift / 12), got = wetHz(midiHz(note), shift);
+            const double off = got > 0 ? 1200 * std::log2(got / want) : 1e9;
+            if (!(std::abs(off) < 15)) std::fprintf(stderr, "pitch: note %d %+g st: %g Hz (want %g)\n", note, shift, got, want);
+            CHECK(std::abs(off) < 15);
+        }
+    Rendered e2("pitch.shifter");
+    const auto y = e2.run({plucked(82.41, 96000)}, {set("mix", 100), set("semitones", 12)})[0];
+    const double target = goertzel(y, 48000, 96000, 164.81);
+    CHECK(target > goertzel(y, 48000, 96000, 132.5) * 10 && target > goertzel(y, 48000, 96000, 182.5) * 10);
 }

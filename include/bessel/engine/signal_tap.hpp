@@ -1,5 +1,6 @@
 #pragma once
 #include <algorithm>
+#include <array>
 #include <atomic>
 #include <cstddef>
 #include <cstdint>
@@ -57,6 +58,14 @@ struct LooperStatus {
     std::atomic<bool> undoable{false};
 };
 
+// A tone match's captures for the processor: the energy per band (sums of squares) and frames
+// added up on each side, and whether each is capturing now. One audio writer, any reader.
+struct ToneMatchStatus {
+    std::array<std::atomic<double>, 31> reference{}, local{};
+    std::atomic<std::uint64_t> referenceFrames{0}, localFrames{0};
+    std::atomic<bool> capturingReference{false}, capturingLocal{false};
+};
+
 // The taps of one rig's modules by instance ID, shared by every plan that builds them, so a
 // module rebuilt by an edit keeps writing where the reader looks. Not for the audio thread.
 class TapBoard {
@@ -78,6 +87,17 @@ class TapBoard {
         const auto found = loopers_.find(std::string(instanceId));
         return found == loopers_.end() ? nullptr : found->second;
     }
+    std::shared_ptr<ToneMatchStatus> toneMatchFor(std::string_view instanceId) {
+        std::lock_guard lock(mutex_);
+        auto &status = toneMatches_[std::string(instanceId)];
+        if (!status) status = std::make_shared<ToneMatchStatus>();
+        return status;
+    }
+    std::shared_ptr<const ToneMatchStatus> findToneMatch(std::string_view instanceId) const {
+        std::lock_guard lock(mutex_);
+        const auto found = toneMatches_.find(std::string(instanceId));
+        return found == toneMatches_.end() ? nullptr : found->second;
+    }
     std::shared_ptr<const SignalTap> find(std::string_view instanceId) const {
         std::lock_guard lock(mutex_);
         const auto found = taps_.find(std::string(instanceId));
@@ -88,5 +108,6 @@ class TapBoard {
     mutable std::mutex mutex_;
     std::map<std::string, std::shared_ptr<SignalTap>> taps_;
     std::map<std::string, std::shared_ptr<LooperStatus>> loopers_;
+    std::map<std::string, std::shared_ptr<ToneMatchStatus>> toneMatches_;
 };
 } // namespace bessel

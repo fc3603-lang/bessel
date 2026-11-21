@@ -66,6 +66,8 @@ void RealtimePitchTracker::prepare(double sampleRate) {
     rate_ = sampleRate;
     factor_ = std::max<std::uint32_t>(1, static_cast<std::uint32_t>(std::floor(sampleRate / realtimePitchRate)));
     decimatedRate_ = sampleRate / factor_;
+    // Below 8 kHz (no window) the tracker hears nothing.
+    if (pitchWindowFrames(decimatedRate_) == 0) { ring_.clear(); full_.clear(); window_.clear(); fullWindow_.clear(); hz_ = 0; heard_ = false; return; }
     ring_.assign(pitchWindowFrames(decimatedRate_) + 1, 0.f);
     window_.assign(ring_.size(), 0.f);
     full_.assign(ring_.size() * factor_, 0.f);
@@ -87,6 +89,7 @@ void RealtimePitchTracker::clear() noexcept {
 }
 void RealtimePitchTracker::push(float sample) noexcept {
     if (ring_.empty()) return;
+    if (full_.empty()) return;
     full_[fullCursor_] = sample;
     fullCursor_ = (fullCursor_ + 1) % static_cast<std::uint32_t>(full_.size());
     // Transposed direct form II, two stages.
@@ -154,7 +157,7 @@ void RealtimePitchTracker::analyse() noexcept {
         for (std::uint32_t n = 0; n < fullSize; ++n) fullWindow_[n] = full_[(fullCursor_ + n) % fullSize];
         const auto low = static_cast<std::uint32_t>(std::max(2.0, std::floor(period) - factor_ - 1));
         const auto high = static_cast<std::uint32_t>(std::ceil(period) + factor_ + 1);
-        const auto length = span * factor_;
+        const auto length = std::min(span * factor_, realtimePitchRefineFrames); // Bounded at high rates.
         if (high + length < fullSize) {
             const auto at = [&](std::uint32_t lag) {
                 double sum = 0;

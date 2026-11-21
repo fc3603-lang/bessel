@@ -27,6 +27,7 @@ inline constexpr double pitchMinimumHz = 55.0, pitchMaximumHz = 1400.0;
 // The reading holds the last pitch found; clear() forgets it.
 inline constexpr double realtimePitchRate = 12000.0;
 inline constexpr std::uint32_t realtimePitchHop = 128;
+inline constexpr std::uint32_t realtimePitchRefineFrames = 2048; // The fine period's span at most.
 class RealtimePitchTracker {
   public:
     void prepare(double sampleRate);

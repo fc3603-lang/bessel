@@ -36,6 +36,8 @@ inline constexpr float mixerMuteDb = -80;
 // takes them and changes nothing. Without a tap (the core registry) it only passes audio.
 class SignalTap;
 struct LooperStatus;
+struct ToneMatchStatus;
+[[nodiscard]] ModuleDefinition makeToneMatchModule(const NodeSpec &, const ProcessSpec &, std::shared_ptr<ToneMatchStatus>);
 // tool.looper (17): its loop (at most looperMaximumFrames, with as much again for undo) and,
 // given one, the status it publishes for the editor. Fades of looperFadeMs on start and stop.
 inline constexpr std::uint32_t looperMaximumFrames = 1'440'000; // 30 s at 48 kHz.
@@ -52,6 +54,23 @@ inline constexpr double vocoderLowHz = 100, vocoderHighHz = 8000, vocoderAttackM
 inline constexpr std::size_t synthVoices = 3;
 inline constexpr float synthMuteDb = -80, synthGateLevel = 1e-3f;
 inline constexpr double synthGlideMs = 10, synthFollowMs = 50;
+inline constexpr std::uint32_t synthWaveFadeFrames = 480; // A waveform change crossfades.
+
+// eq.tonematch (37): 31 one-third-octave peaking bands (ISO centres) apply a stored curve
+// (parameters c_0 .. c_30, -18..+18 dB) within the correction limit, times the match amount.
+// toneMatchCurve makes the curve from the two captured band energies (reference and local,
+// mean squares): their dB difference less its mean (brightness, not loudness), smoothed
+// (0: one third of an octave, 1: one octave), then corrected for the overlap of the peaks
+// against their own response at the band centres. Bands with too little energy on either
+// side (toneMatchFloor) take no correction.
+inline constexpr std::size_t toneMatchBands = 31;
+inline constexpr std::array<double, toneMatchBands> toneMatchCentresHz{
+    20, 25, 31.5, 40, 50, 63, 80, 100, 125, 160, 200, 250, 315, 400, 500, 630,
+    800, 1000, 1250, 1600, 2000, 2500, 3150, 4000, 5000, 6300, 8000, 10000, 12500, 16000, 20000};
+inline constexpr double toneMatchQ = 4.32, toneMatchFloor = 1e-10;
+[[nodiscard]] std::array<float, toneMatchBands> toneMatchCurve(const std::array<double, toneMatchBands> &reference,
+                                                               const std::array<double, toneMatchBands> &local,
+                                                               int smoothing, double sampleRate);
 
 // Audio ports of a module type, in descriptor order: {"in"} / {"out"} for every single-path
 // effect; the routing modules (step 9) have several. The single source for descriptors, the

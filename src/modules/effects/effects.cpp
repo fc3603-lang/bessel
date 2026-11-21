@@ -4,6 +4,7 @@
 
 #include <algorithm>
 #include <array>
+#include <charconv>
 #include <cmath>
 #include <complex>
 #include <numbers>
@@ -2976,6 +2977,49 @@ class Return final : public Processor, public InternalBusUser {
     Ramp level_, through_, wet_;
 };
 
+// Two read heads, half a window apart, crossfaded (sin^2 windows summing to one), like
+// PitchShifter; the window follows the input's period, so the heads are a whole number of
+// periods apart and add in phase (a fixed window makes a periodic tone flutter, and a low note
+// comes out at the wrong pitch). Each head takes a new window only as it wraps (its weight 0).
+struct SyncShifter {
+    std::vector<float> data;
+    std::size_t at{};
+    double phase{}, window{};
+    std::array<double, 2> size{}, last{0, .5};
+    explicit SyncShifter(std::size_t capacity, double initial) : data(std::max<std::size_t>(capacity, 8)) {
+        window = std::min(initial, static_cast<double>(data.size() - 4));
+        size = {window, window};
+    }
+    // A window of a whole number of periods twice over, near the nominal length.
+    void follow(double period, double nominal) noexcept {
+        if (!(period > 1)) return;
+        const double half = std::max(1.0, std::round(nominal / (2 * period)));
+        window = std::clamp(2 * half * period + 3, 16.0, static_cast<double>(data.size() - 4));
+    }
+    float tick(float x, double ratio) noexcept {
+        data[at] = x;
+        phase += (1.0 - ratio) / window;
+        phase -= std::floor(phase);
+        float y = 0;
+        for (std::size_t h = 0; h < 2; ++h) {
+            double p = phase + .5 * static_cast<double>(h);
+            p -= std::floor(p);
+            if (std::abs(p - last[h]) > .5) size[h] = window; // Wrapped: weight zero, take the new window.
+            last[h] = p;
+            const double back = 1 + p * (size[h] - 3);
+            const auto whole = static_cast<std::size_t>(back);
+            const double frac = back - static_cast<double>(whole);
+            const auto index = [&](std::size_t b) { return (at + data.size() - b) % data.size(); };
+            const double s = data[index(whole)] + (data[index(whole + 1)] - data[index(whole)]) * frac;
+            const double w = std::sin(std::numbers::pi * p);
+            y += static_cast<float>(s * w * w);
+        }
+        if (++at == data.size()) at = 0;
+        return y;
+    }
+    void clear() noexcept { std::fill(data.begin(), data.end(), 0.f); at = 0; phase = 0; last = {0, .5}; size = {window, window}; }
+};
+
 // ---------------------------------------------------------------- pitch.shifter (26)
 // Fixed: the semitones and cents; Detune: the cents alone (thickening); Harmony: from the note
 // detected (the input summed to one channel) to the scale degree "interval" steps away in
@@ -2987,9 +3031,10 @@ class PitchShift final : public Effect {
   public:
     PitchShift(const NodeSpec &node, const ProcessSpec &spec)
         : Effect(node, spec), rate_(spec.sampleRate),
-          shifters_{PitchShifter(window(spec.sampleRate)), PitchShifter(window(spec.sampleRate))} {
+          shifters_{SyncShifter(2 * window(spec.sampleRate), static_cast<double>(window(spec.sampleRate))),
+                    SyncShifter(2 * window(spec.sampleRate), static_cast<double>(window(spec.sampleRate)))} {
         tracker_.prepare(spec.sampleRate);
-        shift_.snap(0); mix_.snap(.5f);
+        shift_.snap(0); mix_.snap(.5f); engaged_.snap(0);
     }
 
   private:
@@ -3020,27 +3065,46 @@ class PitchShift final : public Effect {
             float sum = 0;
             for (std::size_t c = 0; c < channels_; ++c) sum += in[c][f];
             heard_ = heard_ || sum != 0;
-            if (mode_ == 2) {
-                tracker_.push(sum / static_cast<float>(channels_));
-                if (tracker_.heard() && tracker_.hz() > 0) {
+            // The tracker always runs: its period sets the shifter's window in every mode.
+            tracker_.push(sum / static_cast<float>(channels_));
+            if (tracker_.heard() && tracker_.hz() > 0) {
+                if (++follow_ >= realtimePitchHop) { // At the tracker's pace.
+                    follow_ = 0;
+                    for (auto &s : shifters_) s.follow(rate_ / tracker_.hz(), static_cast<double>(window(rate_)));
+                }
+                if (mode_ == 2) {
+                    harmonyFresh_ = true;
                     const double now = harmonySemitones(tracker_.hz());
                     if (now != harmony_) { harmony_ = now; retarget(); }
                 }
             }
-            const double ratio = std::exp2(shift_.next() / 12.0);
+            const float semitones = shift_.next();
             const float mix = mix_.next();
+            // No shift: the input itself (a shifter at ratio one would still delay it, and the
+            // mix with the dry sound would comb); a shift fades the shifted sound in from it.
+            const float engaged = engaged_.next();
+            const double ratio = std::exp2(semitones / 12.0);
             for (std::size_t c = 0; c < channels_; ++c) {
                 const float wet = shifters_[c].tick(in[c][f], ratio);
-                out[c][f] = in[c][f] * (1 - mix) + wet * mix;
+                const float shifted = in[c][f] * (1 - mix) + wet * mix;
+                out[c][f] = engaged == 0 ? in[c][f] : in[c][f] + (shifted - in[c][f]) * engaged;
             }
         }
     }
     void retarget() noexcept {
-        shift_.set(static_cast<float>(targetSemitones()), heard_ ? static_cast<std::uint32_t>(pitchShiftGlideMs * 0.001 * rate_) : 0);
+        const auto frames = heard_ ? static_cast<std::uint32_t>(pitchShiftGlideMs * 0.001 * rate_) : 0u;
+        const auto target = static_cast<float>(targetSemitones());
+        shift_.set(target, frames);
+        engaged_.set(target != 0 ? 1.f : 0.f, frames);
     }
     bool set(std::string_view id, float value, std::uint32_t frames) noexcept override {
         const auto whole = [&](float low, float high) { return inside(value, low, high) && std::trunc(value) == value; };
-        if (id == "mode") { if (!whole(0, 2)) return false; mode_ = static_cast<int>(value); }
+        if (id == "mode") {
+            if (!whole(0, 2)) return false;
+            // Into Harmony: the interval waits for a note heard in this mode (unison until then).
+            if (value == 2 && mode_ != 2) { harmony_ = 0; harmonyFresh_ = false; }
+            mode_ = static_cast<int>(value);
+        }
         else if (id == "semitones") { if (!whole(-24, 24)) return false; semitones_ = static_cast<int>(value); }
         else if (id == "cents") { if (!inside(value, -100, 100)) return false; cents_ = value; }
         else if (id == "key") { if (!whole(0, 11)) return false; key_ = static_cast<int>(value); }
@@ -3048,24 +3112,25 @@ class PitchShift final : public Effect {
         else if (id == "interval") { if (!whole(-6, 6)) return false; interval_ = static_cast<int>(value); }
         else if (id == "mix") { if (!inside(value, 0, 100)) return false; mix_.set(value / 100, frames); return true; }
         else return false;
-        if (mode_ == 2 && tracker_.hz() > 0) harmony_ = harmonySemitones(tracker_.hz());
+        if (mode_ == 2 && harmonyFresh_ && tracker_.hz() > 0) harmony_ = harmonySemitones(tracker_.hz());
         retarget();
         return true;
     }
     void clear() noexcept override {
         for (auto &s : shifters_) s.clear();
         tracker_.clear();
-        shift_.snap(shift_.target); mix_.snap(mix_.target);
+        shift_.snap(shift_.target); mix_.snap(mix_.target); engaged_.snap(engaged_.target);
         heard_ = false;
     }
     double rate_;
-    std::array<PitchShifter, 2> shifters_;
+    std::array<SyncShifter, 2> shifters_;
     RealtimePitchTracker tracker_;
-    Ramp shift_, mix_;
+    Ramp shift_, mix_, engaged_;
     int mode_{}, semitones_{}, key_{}, scale_{}, interval_{2};
     float cents_{};
     double harmony_{};
-    bool heard_{};
+    std::uint32_t follow_{};
+    bool heard_{}, harmonyFresh_{};
 };
 
 // ---------------------------------------------------------------- pitch.synth (35)
@@ -3087,7 +3152,8 @@ class Synth final : public Effect {
 
   private:
     struct Voice {
-        int wave{2}, interval{};
+        int wave{2}, interval{}, previous{2};
+        std::uint32_t fade{}; // A new waveform crossfades from the previous one.
         Ramp level;
         double phase{};
     };
@@ -3115,10 +3181,11 @@ class Synth final : public Effect {
         release_ = static_cast<float>(1 - std::exp(-1.0 / (releaseMs_ * 0.001 * rate_)));
     }
     void render(const float *const *in, float *const *out, std::uint32_t frames) noexcept override {
-        const float follow = static_cast<float>(1 - std::exp(-1.0 / (synthFollowMs * 0.001 * rate_)));
+        // The input's level falls no slower than the release, so a short release is short.
+        const float follow = static_cast<float>(1 - std::exp(-1.0 / (std::min<double>(synthFollowMs, releaseMs_) * 0.001 * rate_)));
         for (std::uint32_t f = 0; f < frames; ++f) {
-            float sum = 0;
-            for (std::size_t c = 0; c < channels_; ++c) sum += in[c][f];
+            float sum = 0, magnitude = 0;
+            for (std::size_t c = 0; c < channels_; ++c) { sum += in[c][f]; magnitude = std::max(magnitude, std::abs(in[c][f])); }
             sum /= static_cast<float>(channels_);
             if (fixed_) pitch_.set(std::log2(fixedHz_), 0);
             else {
@@ -3127,7 +3194,6 @@ class Synth final : public Effect {
                     pitch_.set(static_cast<float>(std::log2(tracker_.hz())), static_cast<std::uint32_t>(synthGlideMs * 0.001 * rate_));
             }
             // The input's level (peak, falling over synthFollowMs).
-            const float magnitude = std::abs(sum);
             input_ = magnitude > input_ ? magnitude : input_ + (magnitude - input_) * follow;
             const bool sounding = input_ > synthGateLevel && (fixed_ || tracker_.heard());
             const float target = sounding ? input_ : 0.f;
@@ -3139,7 +3205,14 @@ class Synth final : public Effect {
                 const float level = voice.level.next();
                 const double hz = std::min(base * std::exp2(voice.interval / 12.0), rate_ * .45);
                 const double dt = hz / rate_;
-                if (level != 0) wet += oscillator(voice.wave, voice.phase, dt) * level;
+                if (level != 0) {
+                    float y = oscillator(voice.wave, voice.phase, dt);
+                    if (voice.fade) {
+                        const float t = 1 - static_cast<float>(voice.fade--) / synthWaveFadeFrames;
+                        y = oscillator(voice.previous, voice.phase, dt) * (1 - t) + y * t;
+                    }
+                    wet += y * level;
+                }
                 voice.phase += dt;
                 voice.phase -= std::floor(voice.phase);
             }
@@ -3150,7 +3223,12 @@ class Synth final : public Effect {
     }
     bool set(std::string_view id, float value, std::uint32_t frames) noexcept override {
         const auto whole = [&](float low, float high) { return inside(value, low, high) && std::trunc(value) == value; };
-        if (id == "source") { if (!whole(0, 1)) return false; fixed_ = value == 1; return true; }
+        if (id == "source") {
+            if (!whole(0, 1)) return false;
+            if (fixed_ && value == 0) tracker_.clear(); // Back to tracking: no stale pitch.
+            fixed_ = value == 1;
+            return true;
+        }
         if (id == "fixed_hz") { if (!inside(value, 30, 2000)) return false; fixedHz_ = value; return true; }
         if (id == "attack") { if (!inside(value, 1, 500)) return false; attackMs_ = value; setTimes(); return true; }
         if (id == "release") { if (!inside(value, 5, 2000)) return false; releaseMs_ = value; setTimes(); return true; }
@@ -3158,7 +3236,11 @@ class Synth final : public Effect {
         if (id.size() > 3 && id[0] == 'v' && id[1] >= '1' && id[1] < '1' + static_cast<int>(synthVoices) && id[2] == '_') {
             auto &voice = voices_[static_cast<std::size_t>(id[1] - '1')];
             const auto name = id.substr(3);
-            if (name == "wave") { if (!whole(0, 3)) return false; voice.wave = static_cast<int>(value); }
+            if (name == "wave") {
+                if (!whole(0, 3)) return false;
+                if (static_cast<int>(value) != voice.wave) { voice.previous = voice.wave; voice.fade = synthWaveFadeFrames; }
+                voice.wave = static_cast<int>(value);
+            }
             else if (name == "interval") { if (!whole(-24, 24)) return false; voice.interval = static_cast<int>(value); }
             else if (name == "level") { if (!inside(value, synthMuteDb, 0)) return false; voice.level.set(value <= synthMuteDb ? 0.f : dbToGain(value), frames); }
             else return false;
@@ -3297,6 +3379,136 @@ class Vocoder final : public Processor {
     Ramp carrierTrim_, modTrim_, mix_, wet_;
     float releaseMs_{80}, release_{};
     bool heard_{};
+};
+
+// ---------------------------------------------------------------- eq.tonematch (37)
+// Inputs "in" (local, the sound corrected: first, so bypassed or removed it is what passes)
+// and "ref" (the reference, drawn to it). Capture Ref / Capture Local (buttons) start or stop
+// adding up that side's energy per band (one-third-octave band passes on the side summed to
+// one channel), published for the processor, which makes the curve (toneMatchCurve) and
+// stores it in the curve parameters. The curve, within the limit and times the amount, is
+// applied to "in" by 31 peaking bands (a band at 0 dB is skipped, so a flat curve is exact).
+class ToneMatch final : public Processor {
+  public:
+    ToneMatch(const NodeSpec &node, const ProcessSpec &spec, std::shared_ptr<ToneMatchStatus> status)
+        : channels_(node.channels), rate_(spec.sampleRate), status_(std::move(status)) {
+        for (std::size_t k = 0; k < toneMatchBands; ++k) {
+            gain_[k].snap(0);
+            used_[k] = toneMatchCentresHz[k] < rate_ * 0.45;
+            if (used_[k]) for (auto *b : {&refA_[k], &refB_[k], &localA_[k], &localB_[k]}) b->bandpass(rate_, toneMatchCentresHz[k], toneMatchQ);
+        }
+        wet_.snap(1);
+    }
+    void process(std::span<const ConstAudioPort> inputs, std::span<const AudioPort> outputs, std::uint32_t frames) noexcept override {
+        if (outputs.empty()) return;
+        running_ = true;
+        for (std::uint32_t f = 0; f < frames; ++f) {
+            if (clock_++ % 16 == 0)
+                for (std::size_t k = 0; k < toneMatchBands; ++k)
+                    if (gain_[k].moving()) { gain_[k].advance(16); eq_[k].peaking(rate_, toneMatchCentresHz[k], toneMatchQ, gain_[k].current); }
+            const auto mono = [&](std::size_t port) {
+                if (port >= inputs.size() || inputs[port].channels.empty()) return 0.f;
+                float s = 0;
+                for (const auto *c : inputs[port].channels) s += c[f];
+                return s / static_cast<float>(inputs[port].channels.size());
+            };
+            if (capturing_[0] || capturing_[1]) {
+                const std::array<float, 2> x{mono(1), mono(0)}; // Reference, local.
+                for (std::size_t side = 0; side < 2; ++side) {
+                    if (!capturing_[side]) continue;
+                    auto &a = side == 0 ? refA_ : localA_;
+                    auto &b = side == 0 ? refB_ : localB_;
+                    for (std::size_t k = 0; k < toneMatchBands; ++k)
+                        if (used_[k]) { const float y = b[k].tick(a[k].tick(x[side], 0), 0); sums_[side][k] += static_cast<double>(y) * y; }
+                    ++frames_[side];
+                }
+            }
+            const float wet = wet_.next();
+            for (std::size_t c = 0; c < channels_; ++c) {
+                const float x = inputs.empty() || c >= inputs[0].channels.size() ? 0.f : inputs[0].channels[c][f];
+                float y = x;
+                for (std::size_t k = 0; k < toneMatchBands; ++k)
+                    if (used_[k] && (gain_[k].current != 0 || gain_[k].moving())) y = eq_[k].tick(y, c);
+                outputs[0].channels[c][f] = wet == 1 ? y : x + (y - x) * wet;
+            }
+        }
+        publish();
+    }
+    void reset() noexcept override {
+        for (std::size_t k = 0; k < toneMatchBands; ++k) {
+            gain_[k].snap(gain_[k].target);
+            eq_[k].peaking(rate_, toneMatchCentresHz[k], toneMatchQ, gain_[k].current);
+            for (auto *b : {&eq_[k], &refA_[k], &refB_[k], &localA_[k], &localB_[k]}) b->clear();
+        }
+        wet_.snap(wet_.target);
+        running_ = false;
+    }
+    bool setParameter(std::string_view id, float value) noexcept override { return setParameterSmooth(id, value, 0); }
+    bool setParameterSmooth(std::string_view id, float value, std::uint32_t frames) noexcept override {
+        if (!std::isfinite(value)) return false;
+        if (id == "bypass") { if (value != 0 && value != 1) return false; wet_.set(value != 0 ? 0.f : 1.f, bypassFrames); return true; }
+        if (id == "capture_ref" || id == "capture_local") {
+            if (value != 0 && value != 1) return false;
+            const std::size_t side = id == "capture_ref" ? 0 : 1;
+            const bool pressed = value == 1 && !down_[side] && running_;
+            down_[side] = value == 1;
+            if (pressed) {
+                capturing_[side] = !capturing_[side];
+                if (capturing_[side]) { sums_[side] = {}; frames_[side] = 0; } // A new capture of that side.
+            }
+            return true;
+        }
+        if (id == "smoothing") return value == 0 || value == 1; // Used when the curve is made.
+        if (id == "limit") { if (!inside(value, 0, 18)) return false; limit_ = value; retarget(frames); return true; }
+        if (id == "amount") { if (!inside(value, 0, 100)) return false; amount_ = value / 100; retarget(frames); return true; }
+        if (id.size() > 2 && id[0] == 'c' && id[1] == '_') {
+            int k = -1;
+            const auto digits = id.substr(2);
+            if (std::from_chars(digits.data(), digits.data() + digits.size(), k).ec != std::errc{} || k < 0 ||
+                k >= static_cast<int>(toneMatchBands) || !inside(value, -18, 18))
+                return false;
+            curve_[static_cast<std::size_t>(k)] = value;
+            retarget(frames);
+            return true;
+        }
+        return false;
+    }
+
+  private:
+    void retarget(std::uint32_t frames) noexcept {
+        for (std::size_t k = 0; k < toneMatchBands; ++k) {
+            const float g = std::clamp(curve_[k], -limit_, limit_) * amount_;
+            if (g == gain_[k].target) continue;
+            if (!running_ || frames == 0) { // Loading: at once.
+                gain_[k].snap(g);
+                eq_[k].peaking(rate_, toneMatchCentresHz[k], toneMatchQ, g);
+                if (g == 0) eq_[k].clear();
+            } else gain_[k].set(g, std::max<std::uint32_t>(frames, 64));
+        }
+    }
+    void publish() noexcept {
+        if (!status_) return;
+        for (std::size_t side = 0; side < 2; ++side) {
+            auto &sums = side == 0 ? status_->reference : status_->local;
+            for (std::size_t k = 0; k < toneMatchBands; ++k) sums[k].store(sums_[side][k], std::memory_order_relaxed);
+            (side == 0 ? status_->referenceFrames : status_->localFrames).store(frames_[side], std::memory_order_relaxed);
+            (side == 0 ? status_->capturingReference : status_->capturingLocal).store(capturing_[side], std::memory_order_relaxed);
+        }
+    }
+    std::size_t channels_;
+    double rate_;
+    std::shared_ptr<ToneMatchStatus> status_;
+    std::array<Biquad, toneMatchBands> eq_{}, refA_{}, refB_{}, localA_{}, localB_{};
+    std::array<Ramp, toneMatchBands> gain_{};
+    std::array<bool, toneMatchBands> used_{};
+    std::array<float, toneMatchBands> curve_{};
+    std::array<std::array<double, toneMatchBands>, 2> sums_{};
+    std::array<std::uint64_t, 2> frames_{};
+    std::array<bool, 2> capturing_{}, down_{};
+    float limit_{6}, amount_{1};
+    Ramp wet_;
+    std::uint32_t clock_{};
+    bool running_{};
 };
 
 // ---------------------------------------------------------------- head.* (02 Amp)
@@ -3493,7 +3705,7 @@ template <int style> class Head final : public Effect {
     bool heard_{};
 };
 
-constexpr std::array<EffectTypeInfo, 41> types{{{"head.clean", "Clean Head", "Amp", "HEAD"},
+constexpr std::array<EffectTypeInfo, 42> types{{{"head.clean", "Clean Head", "Amp", "HEAD"},
                                                {"head.edge", "Edge Head", "Amp", "HEAD"},
                                                {"head.high_gain", "High Gain Head", "Amp", "HEAD"},
                                                {"dynamics.gate", "Noise Gate", "Dynamics", "GATE"},
@@ -3533,7 +3745,8 @@ constexpr std::array<EffectTypeInfo, 41> types{{{"head.clean", "Clean Head", "Am
                                                {"routing.return", "Return", "Routing", "RETURN"},
                                                {"pitch.shifter", "Pitch", "Pitch", "PITCH"},
                                                {"pitch.synth", "Synth", "Pitch", "SYNTH"},
-                                               {"pitch.vocoder", "Vocoder", "Pitch", "VOCODE"}}};
+                                               {"pitch.vocoder", "Vocoder", "Pitch", "VOCODE"},
+                                               {"eq.tonematch", "Tone Match", "EQ", "MATCH"}}};
 
 template <class T> void add(ModuleRegistry &registry, const char *typeId, std::uint32_t tailSeconds,
                            ModuleStateEstimator estimator = {}) {
@@ -3880,11 +4093,73 @@ class CabControls final : public Processor {
 
 std::span<const EffectTypeInfo> effectTypes() { return types; }
 
+// ---------------------------------------------------------------- eq.tonematch (37): the curve
+namespace {
+// The magnitude (dB) at hz of the peaking biquad Biquad::peaking designs.
+double peakDb(double rate, double centre, double q, double gainDb, double hz) noexcept {
+    if (gainDb == 0 || centre >= rate * 0.45) return 0;
+    Biquad b;
+    b.peaking(rate, centre, q, gainDb);
+    const std::complex<double> z = std::polar(1.0, -2 * std::numbers::pi * hz / rate);
+    const auto h = (b.b0 + b.b1 * z + b.b2 * z * z) / (1.0 + b.a1 * z + b.a2 * z * z);
+    return 20 * std::log10(std::abs(h));
+}
+} // namespace
+std::array<float, toneMatchBands> toneMatchCurve(const std::array<double, toneMatchBands> &reference,
+                                                 const std::array<double, toneMatchBands> &local, int smoothing,
+                                                 double sampleRate) {
+    std::array<double, toneMatchBands> target{};
+    std::array<bool, toneMatchBands> used{};
+    double mean = 0;
+    int count = 0;
+    for (std::size_t k = 0; k < toneMatchBands; ++k) {
+        used[k] = reference[k] > toneMatchFloor && local[k] > toneMatchFloor && toneMatchCentresHz[k] < sampleRate * 0.45;
+        if (!used[k]) continue;
+        target[k] = 10 * std::log10(reference[k] / local[k]);
+        mean += target[k];
+        ++count;
+    }
+    if (count == 0) return {};
+    mean /= count; // Brightness, not loudness: the overall level difference is left out.
+    for (std::size_t k = 0; k < toneMatchBands; ++k) target[k] = used[k] ? target[k] - mean : 0;
+    if (smoothing == 1) { // One octave: each band with its neighbours.
+        auto smooth = target;
+        for (std::size_t k = 0; k < toneMatchBands; ++k) {
+            if (!used[k]) continue;
+            double sum = 0;
+            int n = 0;
+            for (std::size_t j = k == 0 ? 0 : k - 1; j <= std::min(k + 1, toneMatchBands - 1); ++j)
+                if (used[j]) { sum += target[j]; ++n; }
+            smooth[k] = sum / n;
+        }
+        target = smooth;
+    }
+    // Neighbouring peaks overlap: the gains are corrected a few times against the cascade's
+    // own response at the band centres.
+    std::array<double, toneMatchBands> gains = target;
+    for (int pass = 0; pass < 8; ++pass) {
+        for (std::size_t k = 0; k < toneMatchBands; ++k) {
+            if (!used[k]) continue;
+            double response = 0;
+            for (std::size_t j = 0; j < toneMatchBands; ++j)
+                response += peakDb(sampleRate, toneMatchCentresHz[j], toneMatchQ, gains[j], toneMatchCentresHz[k]);
+            gains[k] += .7 * (target[k] - response);
+        }
+        for (auto &g : gains) g = std::clamp(g, -18.0, 18.0);
+    }
+    std::array<float, toneMatchBands> curve{};
+    for (std::size_t k = 0; k < toneMatchBands; ++k) curve[k] = used[k] ? static_cast<float>(gains[k]) : 0.f;
+    return curve;
+}
+
+
 EffectPorts effectPorts(std::string_view typeId) {
     static constexpr std::array<std::string_view, 1> in{"in"}, out{"out"};
     static constexpr std::array<std::string_view, 2> bands{"low", "high"};
     static constexpr std::array<std::string_view, 4> four{"a", "b", "c", "d"};
     static constexpr std::array<std::string_view, 2> carrierAndMod{"in", "mod"};
+    static constexpr std::array<std::string_view, 2> localAndRef{"in", "ref"};
+    if (typeId == "eq.tonematch") return {localAndRef, out};
     if (typeId == "pitch.vocoder") return {carrierAndMod, out};
     if (typeId == "routing.crossover") return {in, bands};
     if (typeId == "routing.mixer" || typeId == "routing.multiplexer") return {four, out};
@@ -3936,6 +4211,16 @@ std::vector<ParameterDefinition> effectParameters(std::string_view typeId) {
     if (typeId == "routing.multiplexer") // Multiplexer (21): A-D, crossfaded.
         // fade first: a Scene recalling both sends them in this order, and the switch takes the new time.
         return {{"fade", "ms", 0, 100, 10, 1, 0, false}, {"select", "segment", 0, 3, 0, 1, 0, true}, bypass};
+    if (typeId == "eq.tonematch") { // Tone Match (37): captures, settings, then the stored curve.
+        std::vector<ParameterDefinition> d{{"capture_ref", "button", 0, 1, 0, 1, 0, true},
+                                           {"capture_local", "button", 0, 1, 0, 1, 0, true},
+                                           {"smoothing", "choice", 0, 1, 0, 1, 0, true},
+                                           {"limit", "dB", 0, 18, 6, 1, 0, false},
+                                           {"amount", "%", 0, 100, 100, 1, 64, false}};
+        for (std::size_t k = 0; k < toneMatchBands; ++k) d.push_back({"c_" + std::to_string(k), "curve", -18, 18, 0, 1, 64, false});
+        d.push_back(bypass);
+        return d;
+    }
     if (typeId == "pitch.vocoder") // Vocoder (39): carrier "in", modulator "mod".
         return {{"carrier_trim", "dB", -24, 24, 0, 1, 64, false}, {"mod_trim", "dB", -24, 24, 0, 1, 64, false},
                 {"bands", "choice", 0, 2, 1, 1, 0, true},         {"release", "ms", 10, 500, 80, 1, 0, false},
@@ -4218,6 +4503,8 @@ std::span<const std::string_view> effectParameterChoices(std::string_view typeId
     static constexpr std::array<std::string_view, 13> intervals{"7th below", "6th below", "5th below", "4th below", "3rd below",
                                                                 "2nd below", "Unison", "2nd above", "3rd above", "4th above",
                                                                 "5th above", "6th above", "7th above"};
+    static constexpr std::array<std::string_view, 2> toneSmoothing{"1/3 octave", "1 octave"};
+    if (typeId == "eq.tonematch" && parameterId == "smoothing") return toneSmoothing;
     static constexpr std::array<std::string_view, 3> vocoderBands{"8", "16", "24"};
     if (typeId == "pitch.vocoder" && parameterId == "bands") return vocoderBands;
     static constexpr std::array<std::string_view, 4> waves{"Sine", "Triangle", "Saw", "Square"};
@@ -4296,6 +4583,14 @@ ModuleDefinition makeAmpPanel(std::uint32_t channels, const ProcessSpec &spec, M
         if (definition.id != "bypass") descriptor.parameters.push_back(std::move(definition));
     return {std::move(descriptor), std::make_unique<AmpPanel>(channels, spec, std::move(inner.processor))};
 }
+ModuleDefinition makeToneMatchModule(const NodeSpec &node, const ProcessSpec &spec, std::shared_ptr<ToneMatchStatus> status) {
+    if (node.channels != 1 && node.channels != 2) throw std::invalid_argument("tone match takes one or two channels");
+    ModuleDescriptor descriptor;
+    for (const auto port : effectPorts("eq.tonematch").inputs) descriptor.inputs.push_back({std::string(port), node.channels, PortKind::audio});
+    descriptor.outputs = {{"out", node.channels, PortKind::audio}};
+    descriptor.parameters = effectParameters("eq.tonematch");
+    return {std::move(descriptor), std::make_unique<ToneMatch>(node, spec, std::move(status))};
+}
 ModuleDefinition makeLooperModule(const NodeSpec &node, const ProcessSpec &spec, std::shared_ptr<LooperStatus> status) {
     if (node.channels != 1 && node.channels != 2) throw std::invalid_argument("the looper takes one or two channels");
     ModuleDescriptor descriptor;
@@ -4362,14 +4657,15 @@ void registerEffects(ModuleRegistry &registry) {
     addRouting<Send>(registry, "routing.send");
     addRouting<Return>(registry, "routing.return");
     addRouting<Vocoder>(registry, "pitch.vocoder");
+    registry.add("eq.tonematch", [](const NodeSpec &node, const ProcessSpec &spec) { return makeToneMatchModule(node, spec, nullptr); });
     addRouting<Crossover>(registry, "routing.crossover");
     addRouting<Mixer>(registry, "routing.mixer");
     addRouting<Multiplexer>(registry, "routing.multiplexer");
     add<Head<0>>(registry, "head.clean", 0);
     add<Head<1>>(registry, "head.edge", 0);
     add<Head<2>>(registry, "head.high_gain", 0);
-    add<PitchShift>(registry, "pitch.shifter", 0);
-    add<Synth>(registry, "pitch.synth", 3);
+    add<PitchShift>(registry, "pitch.shifter", 1);
+    add<Synth>(registry, "pitch.synth", 15); // The longest release (2 s) is a time constant.
     add<NoiseGate>(registry, "dynamics.gate", 0);
     add<Compressor>(registry, "dynamics.compressor", 0);
     add<Overdrive>(registry, "drive.overdrive", 0);
