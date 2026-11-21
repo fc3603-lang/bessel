@@ -2682,6 +2682,8 @@ bool BesselProcessor::requestToneMatch(const std::string &instanceId) {
         reference[k] = status->reference[k].load() / static_cast<double>(referenceFrames);
         local[k] = status->local[k].load() / static_cast<double>(localFrames);
     }
+    if (*std::max_element(reference.begin(), reference.end()) <= toneMatchFloor || *std::max_element(local.begin(), local.end()) <= toneMatchFloor)
+        return setError("The reference or the local capture was silent: capture again with sound on both");
     int smoothing = 0;
     for (const auto &node : readEditorState().nodes)
         if (node.instanceId == instanceId)
@@ -2689,7 +2691,8 @@ bool BesselProcessor::requestToneMatch(const std::string &instanceId) {
     const auto curve = toneMatchCurve(reference, local, smoothing, rate);
     std::vector<std::pair<std::string, float>> values;
     for (std::size_t k = 0; k < toneMatchBands; ++k) values.push_back({"c_" + std::to_string(k), curve[k]});
-    return requestEditorParameters(instanceId, values);
+    if (!requestEditorParameters(instanceId, values)) return setError("The curve could not be applied now; try again");
+    return true;
 }
 bool BesselProcessor::requestEditorAutomation(const std::string &instanceId,
                                              const std::string &parameterId, bool assign) {

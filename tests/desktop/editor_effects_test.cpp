@@ -3865,3 +3865,47 @@ BESSEL_TEST(editor_tone_match_capture_generate_and_keep, "editor_effects") {
     CHECK(curveOf(reopened)["c_28"] == curve["c_28"]);
     p.releaseResources();
 }
+
+// Tone Match with nothing drawn to "ref": both sides captured for 2 s, the reference is
+// silent, so no curve is made, the curve stays flat and the reason is reported.
+BESSEL_TEST(editor_tone_match_refuses_a_silent_reference, "editor_effects") {
+    juce::ScopedJuceInitialiser_GUI gui;
+    BesselProcessor p;
+    p.prepareToPlay(48000, 128);
+    std::uint32_t seed = 5;
+    const auto run = [&](int blocks) {
+        juce::AudioBuffer<float> audio(2, 128);
+        juce::MidiBuffer midi;
+        for (int block = 0; block < blocks; ++block) {
+            for (int f = 0; f < 128; ++f) {
+                seed = 1664525 * seed + 1013904223;
+                const float x = (static_cast<float>(seed >> 8) / 8388608.f - 1) * .1f;
+                for (int c = 0; c < 2; ++c) audio.setSample(c, f, x);
+            }
+            p.processBlock(audio, midi);
+        }
+    };
+    BesselEditor editor(p);
+    const auto step = [&] {
+        for (int i = 0; i < 400 && p.readEditorState().editorBusy; ++i) run(1);
+        run(3);
+        editor.refreshFromProcessor();
+    };
+    CHECK(editor.requestGraphEdit({EditorGraphEdit::Kind::connect, "g", "out", -1, {}, {}})); step();
+    CHECK(editor.requestAddModule(gridSlot(1, 3), "eq.tonematch")); step();
+    CHECK(editor.requestGraphEdit({EditorGraphEdit::Kind::connect, "g", "match", -1, {}, {}})); step();
+    CHECK(editor.requestGraphEdit({EditorGraphEdit::Kind::connect, "match", "out", -1, {}, {}})); step();
+    for (const char *button : {"capture_ref", "capture_local"}) {
+        CHECK(p.requestEditorParameter("match", button, 1)); run(2);
+        CHECK(p.requestEditorParameter("match", button, 0)); run(2);
+    }
+    run(750);
+    CHECK(!p.requestToneMatch("match"));
+    CHECK(p.lastError().find("silent") != std::string::npos);
+    step();
+    for (const auto &node : p.readEditorState().nodes)
+        if (node.instanceId == "match")
+            for (const auto &parameter : node.parameters)
+                if (parameter.id.rfind("c_", 0) == 0) CHECK(parameter.value == 0);
+    p.releaseResources();
+}

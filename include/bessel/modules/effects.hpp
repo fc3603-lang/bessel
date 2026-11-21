@@ -47,14 +47,18 @@ inline constexpr double looperFadeMs = 5;
 
 // pitch.shifter (26): the shifter's window (two read heads) and the glide of a new shift.
 inline constexpr double pitchShiftWindowMs = 40, pitchShiftGlideMs = 30;
+inline constexpr std::uint32_t syncShiftGlideFrames = 4800; // A new window length glides in.
 // pitch.synth (35): voices (the spec does not say how many), the bottom of a voice level
 // (silent), the glide of a new pitch, the input level follower and the level it must pass.
 // pitch.vocoder (39): the band range, the envelopes' rise, the crossfade of a band-count change.
 inline constexpr double vocoderLowHz = 100, vocoderHighHz = 8000, vocoderAttackMs = 5, vocoderBandFadeMs = 30;
+// The wet gain at 8 bands and its growth with the count, so a broad carrier and modulator come
+// out about at the carrier's level at 8, 16 or 24 bands.
+inline constexpr double vocoderGain8 = 43, vocoderGainSlope = .8;
 inline constexpr std::size_t synthVoices = 3;
 inline constexpr float synthMuteDb = -80, synthGateLevel = 1e-3f;
 inline constexpr double synthGlideMs = 10, synthFollowMs = 50;
-inline constexpr std::uint32_t synthWaveFadeFrames = 480; // A waveform change crossfades.
+inline constexpr double synthWaveFadeMs = 10; // A waveform change crossfades.
 
 // eq.tonematch (37): 31 one-third-octave peaking bands (ISO centres) apply a stored curve
 // (parameters c_0 .. c_30, -18..+18 dB) within the correction limit, times the match amount.
@@ -68,6 +72,8 @@ inline constexpr std::array<double, toneMatchBands> toneMatchCentresHz{
     20, 25, 31.5, 40, 50, 63, 80, 100, 125, 160, 200, 250, 315, 400, 500, 630,
     800, 1000, 1250, 1600, 2000, 2500, 3150, 4000, 5000, 6300, 8000, 10000, 12500, 16000, 20000};
 inline constexpr double toneMatchQ = 4.32, toneMatchFloor = 1e-10, toneMatchMinimumSeconds = 1;
+// A band more than 60 dB below that side's loudest takes no correction; a gain change glides.
+inline constexpr double toneMatchRelativeFloor = 1e-6, toneMatchGlideMs = 30;
 [[nodiscard]] std::array<float, toneMatchBands> toneMatchCurve(const std::array<double, toneMatchBands> &reference,
                                                                const std::array<double, toneMatchBands> &local,
                                                                int smoothing, double sampleRate);

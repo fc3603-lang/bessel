@@ -2980,33 +2980,36 @@ class Return final : public Processor, public InternalBusUser {
 // Two read heads, half a window apart, crossfaded (sin^2 windows summing to one), like
 // PitchShifter; the window follows the input's period, so the heads are a whole number of
 // periods apart and add in phase (a fixed window makes a periodic tone flutter, and a low note
-// comes out at the wrong pitch). Each head takes a new window only as it wraps (its weight 0).
+// comes out at the wrong pitch). Both heads share the window, which glides to a new length over
+// syncShiftGlideFrames, so they stay aligned however slowly they turn (a small detune).
 struct SyncShifter {
     std::vector<float> data;
     std::size_t at{};
-    double phase{}, window{};
-    std::array<double, 2> size{}, last{0, .5};
+    double phase{}, window{}, target{}, step{};
+    std::uint32_t remaining{};
     explicit SyncShifter(std::size_t capacity, double initial) : data(std::max<std::size_t>(capacity, 8)) {
-        window = std::min(initial, static_cast<double>(data.size() - 4));
-        size = {window, window};
+        window = target = std::min(initial, static_cast<double>(data.size() - 4));
     }
     // A window of a whole number of periods twice over, near the nominal length.
     void follow(double period, double nominal) noexcept {
         if (!(period > 1)) return;
         const double half = std::max(1.0, std::round(nominal / (2 * period)));
-        window = std::clamp(2 * half * period + 3, 16.0, static_cast<double>(data.size() - 4));
+        const double next = std::clamp(2 * half * period + 3, 16.0, static_cast<double>(data.size() - 4));
+        if (std::abs(next - target) < .01) return;
+        target = next;
+        remaining = syncShiftGlideFrames;
+        step = (target - window) / remaining;
     }
     float tick(float x, double ratio) noexcept {
         data[at] = x;
+        if (remaining) { window += step; if (--remaining == 0) window = target; }
         phase += (1.0 - ratio) / window;
         phase -= std::floor(phase);
         float y = 0;
         for (std::size_t h = 0; h < 2; ++h) {
             double p = phase + .5 * static_cast<double>(h);
             p -= std::floor(p);
-            if (std::abs(p - last[h]) > .5) size[h] = window; // Wrapped: weight zero, take the new window.
-            last[h] = p;
-            const double back = 1 + p * (size[h] - 3);
+            const double back = 1 + p * (window - 3);
             const auto whole = static_cast<std::size_t>(back);
             const double frac = back - static_cast<double>(whole);
             const auto index = [&](std::size_t b) { return (at + data.size() - b) % data.size(); };
@@ -3017,9 +3020,8 @@ struct SyncShifter {
         if (++at == data.size()) at = 0;
         return y;
     }
-    void clear() noexcept { std::fill(data.begin(), data.end(), 0.f); at = 0; phase = 0; last = {0, .5}; size = {window, window}; }
+    void clear() noexcept { std::fill(data.begin(), data.end(), 0.f); at = 0; phase = 0; window = target; remaining = 0; }
 };
-
 // ---------------------------------------------------------------- pitch.shifter (26)
 // Fixed: the semitones and cents; Detune: the cents alone (thickening); Harmony: from the note
 // detected (the input summed to one channel) to the scale degree "interval" steps away in
@@ -3142,7 +3144,8 @@ class PitchShift final : public Effect {
 // synthGlideMs on a log scale, phase continuous. Dry (1 - mix) plus the voices (mix).
 class Synth final : public Effect {
   public:
-    Synth(const NodeSpec &node, const ProcessSpec &spec) : Effect(node, spec), rate_(spec.sampleRate) {
+    Synth(const NodeSpec &node, const ProcessSpec &spec)
+        : Effect(node, spec), rate_(spec.sampleRate), waveFade_(std::max<std::uint32_t>(1, static_cast<std::uint32_t>(synthWaveFadeMs * 0.001 * spec.sampleRate))) {
         tracker_.prepare(spec.sampleRate);
         pitch_.snap(std::log2(110.f));
         mix_.snap(.5f);
@@ -3208,7 +3211,7 @@ class Synth final : public Effect {
                 if (level != 0) {
                     float y = oscillator(voice.wave, voice.phase, dt);
                     if (voice.fade) {
-                        const float t = 1 - static_cast<float>(voice.fade--) / synthWaveFadeFrames;
+                        const float t = 1 - static_cast<float>(voice.fade--) / static_cast<float>(waveFade_);
                         y = oscillator(voice.previous, voice.phase, dt) * (1 - t) + y * t;
                     }
                     wet += y * level;
@@ -3238,7 +3241,7 @@ class Synth final : public Effect {
             const auto name = id.substr(3);
             if (name == "wave") {
                 if (!whole(0, 3)) return false;
-                if (static_cast<int>(value) != voice.wave) { voice.previous = voice.wave; voice.fade = synthWaveFadeFrames; }
+                if (static_cast<int>(value) != voice.wave) { voice.previous = voice.wave; voice.fade = waveFade_; }
                 voice.wave = static_cast<int>(value);
             }
             else if (name == "interval") { if (!whole(-24, 24)) return false; voice.interval = static_cast<int>(value); }
@@ -3255,6 +3258,7 @@ class Synth final : public Effect {
         input_ = envelope_ = 0;
     }
     double rate_;
+    std::uint32_t waveFade_;
     RealtimePitchTracker tracker_;
     Ramp pitch_, mix_; // pitch: log2 Hz.
     std::array<Voice, synthVoices> voices_;
@@ -3286,11 +3290,14 @@ class Vocoder final : public Processor {
             const auto sample = [&](std::size_t port, std::size_t c) {
                 return port < inputs.size() && c < inputs[port].channels.size() ? inputs[port].channels[c][f] : 0.f;
             };
-            float m = 0;
-            const std::size_t modChannels = inputs.size() > 1 ? inputs[1].channels.size() : 0;
-            for (std::size_t c = 0; c < modChannels; ++c) m += sample(1, c);
-            if (modChannels) m /= static_cast<float>(modChannels);
-            m *= modTrim_.next();
+            // A queued band count, once the fade before it is over.
+            if (pending_ && !bankWeight_[0].moving() && !bankWeight_[1].moving()) { const auto count = pending_; pending_ = 0; startBands(count); }
+            // The modulator's channels each give a level per band (the larger is used), so a
+            // stereo modulator out of phase does not cancel.
+            const std::size_t modChannels = std::min<std::size_t>(inputs.size() > 1 ? inputs[1].channels.size() : 0, 2);
+            const float modTrim = modTrim_.next();
+            std::array<float, 2> m{};
+            for (std::size_t c = 0; c < modChannels; ++c) m[c] = sample(1, c) * modTrim;
             const float carrierTrim = carrierTrim_.next(), mix = mix_.next(), wet = wet_.next();
             const std::array<float, 2> weight{bankWeight_[0].next(), bankWeight_[1].next()};
             std::array<float, 2> vocoded{};
@@ -3299,7 +3306,8 @@ class Vocoder final : public Processor {
                 auto &bank = banks_[b];
                 for (std::size_t k = 0; k < bank.count; ++k) {
                     auto &band = bank.bands[k];
-                    const float level = std::abs(band.mod2.tick(band.mod1.tick(m, 0), 0));
+                    float level = 0;
+                    for (std::size_t c = 0; c < modChannels; ++c) level = std::max(level, std::abs(band.mod2.tick(band.mod1.tick(m[c], c), c)));
                     band.envelope += (level - band.envelope) * (level > band.envelope ? attack : release_);
                     if (band.envelope < 1e-20f) band.envelope = 0;
                     for (std::size_t c = 0; c < channels_; ++c) {
@@ -3319,7 +3327,7 @@ class Vocoder final : public Processor {
         for (auto &bank : banks_)
             for (auto &band : bank.bands) { band.car1.clear(); band.car2.clear(); band.mod1.clear(); band.mod2.clear(); band.envelope = 0; }
         for (auto *r : {&carrierTrim_, &modTrim_, &mix_, &wet_, &bankWeight_[0], &bankWeight_[1]}) r->snap(r->target);
-        heard_ = false;
+        if (pending_) { const auto count = pending_; pending_ = 0; startBands(count); bankWeight_[0].snap(bankWeight_[0].target); bankWeight_[1].snap(bankWeight_[1].target); }
     }
     bool setParameter(std::string_view id, float value) noexcept override { return setParameterSmooth(id, value, 0); }
     bool setParameterSmooth(std::string_view id, float value, std::uint32_t frames) noexcept override {
@@ -3335,15 +3343,17 @@ class Vocoder final : public Processor {
         if (id == "bands") {
             if (value != 0 && value != 1 && value != 2) return false;
             const std::size_t count = std::array<std::size_t, 3>{8, 16, 24}[static_cast<std::size_t>(value)];
-            const std::size_t now = bankWeight_[0].target == 1 ? 0 : 1;
-            if (banks_[now].count == count) return true;
-            // The other bank takes the new count, from silence, and fades in as this one fades out.
-            const std::size_t next = 1 - now;
-            design(banks_[next], count);
-            for (auto &band : banks_[next].bands) { band.car1.clear(); band.car2.clear(); band.mod1.clear(); band.mod2.clear(); band.envelope = 0; }
-            const auto fade = static_cast<std::uint32_t>(vocoderBandFadeMs * 0.001 * rate_);
-            bankWeight_[next].set(1, fade);
-            bankWeight_[now].set(0, fade);
+            const std::size_t now = bankWeight_[0].target == 1 ? 0 : 1, other = 1 - now;
+            const bool fading = bankWeight_[0].moving() || bankWeight_[1].moving();
+            if (!fading) { pending_ = 0; if (banks_[now].count != count) startBands(count); return true; }
+            // During a fade: back to the bank fading out if it has that count (the fade turns
+            // round from where it is); otherwise the count waits for this fade to end.
+            if (banks_[other].count == count) {
+                pending_ = 0;
+                const auto fade = static_cast<std::uint32_t>(vocoderBandFadeMs * 0.001 * rate_);
+                bankWeight_[other].set(1, fade);
+                bankWeight_[now].set(0, fade);
+            } else pending_ = banks_[now].count == count ? 0 : count;
             return true;
         }
         return false;
@@ -3368,8 +3378,18 @@ class Vocoder final : public Processor {
             auto &band = bank.bands[k];
             for (auto *b : {&band.car1, &band.car2, &band.mod1, &band.mod2}) b->bandpass(rate_, hz, q);
         }
-        // A broad carrier and a broad modulator come out about at the carrier's level.
-        bank.gain = static_cast<float>(4.0 * std::sqrt(16.0 / static_cast<double>(count)));
+        // A broad carrier and a broad modulator (noise) come out about at the carrier's level
+        // whatever the count (measured: vocoder_wet_level_by_band_count).
+        bank.gain = static_cast<float>(vocoderGain8 * std::pow(static_cast<double>(count) / 8, vocoderGainSlope));
+    }
+    // The other bank takes the new count, from silence, and fades in as this one fades out.
+    void startBands(std::size_t count) noexcept {
+        const std::size_t now = bankWeight_[0].target == 1 ? 0 : 1, next = 1 - now;
+        design(banks_[next], count);
+        for (auto &band : banks_[next].bands) { band.car1.clear(); band.car2.clear(); band.mod1.clear(); band.mod2.clear(); band.envelope = 0; }
+        const auto fade = static_cast<std::uint32_t>(vocoderBandFadeMs * 0.001 * rate_);
+        bankWeight_[next].set(1, fade);
+        bankWeight_[now].set(0, fade);
     }
     void setRelease() noexcept { release_ = static_cast<float>(1 - std::exp(-1.0 / (releaseMs_ * 0.001 * rate_))); }
     std::size_t channels_;
@@ -3378,7 +3398,7 @@ class Vocoder final : public Processor {
     std::array<Ramp, 2> bankWeight_;
     Ramp carrierTrim_, modTrim_, mix_, wet_;
     float releaseMs_{80}, release_{};
-    bool heard_{};
+    std::size_t pending_{}; // A band count waiting for the fade in progress (0: none).
 };
 
 // ---------------------------------------------------------------- eq.tonematch (37)
@@ -3398,6 +3418,15 @@ class ToneMatch final : public Processor {
             if (used_[k]) for (auto *b : {&refA_[k], &refB_[k], &localA_[k], &localB_[k]}) b->bandpass(rate_, toneMatchCentresHz[k], toneMatchQ);
         }
         wet_.snap(1);
+        // A module rebuilt by an edit goes on from the captures its instance has made so far.
+        if (status_) {
+            for (std::size_t k = 0; k < toneMatchBands; ++k) {
+                sums_[0][k] = status_->reference[k].load(std::memory_order_relaxed);
+                sums_[1][k] = status_->local[k].load(std::memory_order_relaxed);
+            }
+            frames_ = {status_->referenceFrames.load(std::memory_order_relaxed), status_->localFrames.load(std::memory_order_relaxed)};
+            capturing_ = {status_->capturingReference.load(std::memory_order_relaxed), status_->capturingLocal.load(std::memory_order_relaxed)};
+        }
     }
     void process(std::span<const ConstAudioPort> inputs, std::span<const AudioPort> outputs, std::uint32_t frames) noexcept override {
         if (outputs.empty()) return;
@@ -3406,29 +3435,27 @@ class ToneMatch final : public Processor {
             if (clock_++ % 16 == 0)
                 for (std::size_t k = 0; k < toneMatchBands; ++k)
                     if (gain_[k].moving()) { gain_[k].advance(16); eq_[k].peaking(rate_, toneMatchCentresHz[k], toneMatchQ, gain_[k].current); }
-            const auto mono = [&](std::size_t port) {
-                if (port >= inputs.size() || inputs[port].channels.empty()) return 0.f;
-                float s = 0;
-                for (const auto *c : inputs[port].channels) s += c[f];
-                return s / static_cast<float>(inputs[port].channels.size());
-            };
-            if (capturing_[0] || capturing_[1]) {
-                const std::array<float, 2> x{mono(1), mono(0)}; // Reference, local.
-                for (std::size_t side = 0; side < 2; ++side) {
-                    if (!capturing_[side]) continue;
-                    auto &a = side == 0 ? refA_ : localA_;
-                    auto &b = side == 0 ? refB_ : localB_;
+            // Each side's energy per band is the mean over its channels (a stereo side out of
+            // phase does not cancel).
+            for (std::size_t side = 0; side < 2; ++side) {
+                if (!capturing_[side]) continue;
+                const std::size_t port = side == 0 ? 1 : 0; // Reference, local.
+                const std::size_t count = port < inputs.size() ? std::min<std::size_t>(inputs[port].channels.size(), 2) : 0;
+                auto &a = side == 0 ? refA_ : localA_;
+                auto &b = side == 0 ? refB_ : localB_;
+                for (std::size_t c = 0; c < count; ++c) {
+                    const float x = inputs[port].channels[c][f];
                     for (std::size_t k = 0; k < toneMatchBands; ++k)
-                        if (used_[k]) { const float y = b[k].tick(a[k].tick(x[side], 0), 0); sums_[side][k] += static_cast<double>(y) * y; }
-                    ++frames_[side];
+                        if (used_[k]) { const float y = b[k].tick(a[k].tick(x, c), c); sums_[side][k] += static_cast<double>(y) * y / static_cast<double>(count); }
                 }
+                ++frames_[side];
             }
             const float wet = wet_.next();
             for (std::size_t c = 0; c < channels_; ++c) {
                 const float x = inputs.empty() || c >= inputs[0].channels.size() ? 0.f : inputs[0].channels[c][f];
                 float y = x;
                 for (std::size_t k = 0; k < toneMatchBands; ++k)
-                    if (used_[k] && (gain_[k].current != 0 || gain_[k].moving())) y = eq_[k].tick(y, c);
+                    if (active_[k]) y = eq_[k].tick(y, c);
                 outputs[0].channels[c][f] = wet == 1 ? y : x + (y - x) * wet;
             }
         }
@@ -3439,6 +3466,7 @@ class ToneMatch final : public Processor {
             gain_[k].snap(gain_[k].target);
             eq_[k].peaking(rate_, toneMatchCentresHz[k], toneMatchQ, gain_[k].current);
             for (auto *b : {&eq_[k], &refA_[k], &refB_[k], &localA_[k], &localB_[k]}) b->clear();
+            active_[k] = used_[k] && gain_[k].target != 0;
         }
         wet_.snap(wet_.target);
         running_ = false;
@@ -3479,11 +3507,17 @@ class ToneMatch final : public Processor {
         for (std::size_t k = 0; k < toneMatchBands; ++k) {
             const float g = std::clamp(curve_[k], -limit_, limit_) * amount_;
             if (g == gain_[k].target) continue;
-            if (!running_ || frames == 0) { // Loading: at once.
+            if (!running_) { // Loading: at once.
                 gain_[k].snap(g);
                 eq_[k].peaking(rate_, toneMatchCentresHz[k], toneMatchQ, g);
                 if (g == 0) eq_[k].clear();
-            } else gain_[k].set(g, std::max<std::uint32_t>(frames, 64));
+                active_[k] = used_[k] && g != 0;
+            } else {
+                // Playing: a glide, and a band once used keeps running (back at 0 dB it is the
+                // input, its filter's ring is not cut off).
+                gain_[k].set(g, std::max(frames, static_cast<std::uint32_t>(toneMatchGlideMs * 0.001 * rate_)));
+                active_[k] = active_[k] || used_[k];
+            }
         }
     }
     void publish() noexcept {
@@ -3500,7 +3534,7 @@ class ToneMatch final : public Processor {
     std::shared_ptr<ToneMatchStatus> status_;
     std::array<Biquad, toneMatchBands> eq_{}, refA_{}, refB_{}, localA_{}, localB_{};
     std::array<Ramp, toneMatchBands> gain_{};
-    std::array<bool, toneMatchBands> used_{};
+    std::array<bool, toneMatchBands> used_{}, active_{};
     std::array<float, toneMatchBands> curve_{};
     std::array<std::array<double, toneMatchBands>, 2> sums_{};
     std::array<std::uint64_t, 2> frames_{};
@@ -4110,18 +4144,29 @@ std::array<float, toneMatchBands> toneMatchCurve(const std::array<double, toneMa
                                                  double sampleRate) {
     std::array<double, toneMatchBands> target{};
     std::array<bool, toneMatchBands> used{};
-    double mean = 0;
-    int count = 0;
+    // A band far below a side's loudest (toneMatchRelativeFloor) holds next to nothing there and
+    // takes no correction.
+    double loudestReference = 0, loudestLocal = 0;
+    for (std::size_t k = 0; k < toneMatchBands; ++k)
+        if (toneMatchCentresHz[k] < sampleRate * 0.45) {
+            loudestReference = std::max(loudestReference, reference[k]);
+            loudestLocal = std::max(loudestLocal, local[k]);
+        }
+    std::vector<double> differences;
     for (std::size_t k = 0; k < toneMatchBands; ++k) {
-        used[k] = reference[k] > toneMatchFloor && local[k] > toneMatchFloor && toneMatchCentresHz[k] < sampleRate * 0.45;
+        used[k] = toneMatchCentresHz[k] < sampleRate * 0.45 && reference[k] > std::max(toneMatchFloor, loudestReference * toneMatchRelativeFloor) &&
+                  local[k] > std::max(toneMatchFloor, loudestLocal * toneMatchRelativeFloor);
         if (!used[k]) continue;
         target[k] = 10 * std::log10(reference[k] / local[k]);
-        mean += target[k];
-        ++count;
+        differences.push_back(target[k]);
     }
-    if (count == 0) return {};
-    mean /= count; // Brightness, not loudness: the overall level difference is left out.
-    for (std::size_t k = 0; k < toneMatchBands; ++k) target[k] = used[k] ? target[k] - mean : 0;
+    if (differences.empty()) return {};
+    // Brightness, not loudness: the overall level difference (the median band's, so a few odd
+    // bands do not move it) is left out.
+    std::sort(differences.begin(), differences.end());
+    const auto half = differences.size() / 2;
+    const double offset = differences.size() % 2 ? differences[half] : (differences[half - 1] + differences[half]) / 2;
+    for (std::size_t k = 0; k < toneMatchBands; ++k) target[k] = used[k] ? target[k] - offset : 0;
     if (smoothing == 1) { // One octave: each band with its neighbours.
         auto smooth = target;
         for (std::size_t k = 0; k < toneMatchBands; ++k) {

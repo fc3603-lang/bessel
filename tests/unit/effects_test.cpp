@@ -3203,6 +3203,23 @@ BESSEL_TEST(pitch_changes_do_not_click, "effects") {
     CHECK(y == x);
 }
 
+// Detune +7 cents, all wet: after a note change the level stays steady (within 1 dB over 20 ms
+// windows from 200 ms on): the two heads stay a whole number of periods apart however slowly
+// they turn.
+BESSEL_TEST(pitch_detune_steady_after_a_note_change, "effects") {
+    Rendered r("pitch.shifter");
+    r.run({plucked(220, 48000)}, {set("mode", 1), set("cents", 7), set("mix", 100)});
+    const auto y = r.run({plucked(329.63, 144000)})[0];
+    double low = 1e9, high = -1e9;
+    for (std::size_t at = 9600; at + 960 <= y.size(); at += 960) {
+        const double level = db(rms(y, at, 960));
+        low = std::min(low, level);
+        high = std::max(high, level);
+    }
+    if (!(high - low < 1)) std::fprintf(stderr, "detune flutter: %g dB\n", high - low);
+    CHECK(high - low < 1);
+}
+
 // ---------------------------------------------------------------- pitch.synth (35)
 namespace {
 double tunerHz(const std::vector<float> &y, std::size_t from, std::size_t to) {
@@ -3268,6 +3285,26 @@ BESSEL_TEST(synth_changes_do_not_click, "effects") {
     for (std::size_t n = 1; n < x.size(); ++n) step = std::max(step, std::abs(waved[0][n] - waved[0][n - 1]));
     if (!(step < baseline * 2)) std::fprintf(stderr, "synth wave change: step %g baseline %g first %g\n", step, baseline, std::abs(waved[0][0] - jumped[0].back()));
     CHECK(step < baseline * 2);
+}
+// A waveform change crossfades over 10 ms at any rate: against the same synth already on the
+// new waveform, the difference ends about 10 ms after the change (48 and 96 kHz).
+BESSEL_TEST(synth_wave_fade_lasts_10_ms_at_any_rate, "effects") {
+    for (const double rate : {48000.0, 96000.0}) {
+        const auto frames = static_cast<std::size_t>(rate / 10);
+        const std::vector<float> x(frames, .2f);
+        const std::vector<ParameterEvent> setup{set("source", 1), set("fixed_hz", 220), set("v1_wave", 0), set("v1_level", 0), set("mix", 100)};
+        Rendered changed("pitch.synth", 1, rate), square("pitch.synth", 1, rate);
+        changed.run({x}, setup);
+        auto squareSetup = setup;
+        squareSetup.push_back(set("v1_wave", 3));
+        square.run({x}, squareSetup);
+        const auto a = changed.run({x}, {set("v1_wave", 3)})[0], b = square.run({x})[0];
+        std::size_t last = 0;
+        for (std::size_t n = 0; n < frames; ++n) if (std::abs(a[n] - b[n]) > 1e-4f) last = n;
+        const double ms = 1000.0 * static_cast<double>(last) / rate;
+        if (!(ms > 8 && ms < 11)) std::fprintf(stderr, "synth wave fade at %g: %g ms\n", rate, ms);
+        CHECK(ms > 8 && ms < 11);
+    }
 }
 // A short release is short in Fixed mode too (the input's level falls with it); stereo input
 // out of phase still plays; the tracker is off below 8 kHz (no crash).
@@ -3494,4 +3531,145 @@ BESSEL_TEST(tone_match_smoothing_limit_and_amount, "effects") {
     CHECK_NEAR(gainAt(18, 100), 12, .5);
     CHECK_NEAR(gainAt(6, 100), 6, .3);
     CHECK_NEAR(gainAt(6, 50), 3, .2);
+}
+// A curve change while playing glides, also back to 0 dB (the band's filter is not cut off
+// mid-ring) and a change sent at once (no smoothing frames); so does the limit. Measured on
+// the second difference, which a sine keeps small (its level times the step's angle squared)
+// and a snap of the gain or of the filter's state breaks.
+BESSEL_TEST(tone_match_changes_do_not_click, "effects") {
+    Matcher m;
+    const auto x = sine(1000, 48000, 9600, .1f); // Whole periods: the runs join seamlessly.
+    const auto settled = m.run(x, x);
+    float baseline = 0; // At the limit (6 dB), the largest level here: twice the input's.
+    for (std::size_t n = 2; n < x.size(); ++n) baseline = std::max(baseline, 2 * std::abs(settled[n] - 2 * settled[n - 1] + settled[n - 2]));
+    std::vector<float> last = settled;
+    for (const auto &[id, value] : std::vector<std::pair<const char *, float>>{{"c_17", 12}, {"c_17", 0}, {"c_17", 6}, {"limit", 0}}) {
+        CHECK(m.module.processor->setParameter(id, value));
+        auto y = m.run(x, x);
+        y.insert(y.begin(), last.end() - 2, last.end());
+        float bend = 0;
+        for (std::size_t n = 2; n < y.size(); ++n) bend = std::max(bend, std::abs(y[n] - 2 * y[n - 1] + y[n - 2]));
+        if (!(bend < baseline * 1.5f)) std::fprintf(stderr, "tone match %s -> %g: bend %g baseline %g\n", id, value, bend, baseline);
+        CHECK(bend < baseline * 1.5f);
+        last.assign(y.begin() + 2, y.end());
+    }
+    CHECK_NEAR(db(rms(last, 4800, 4800) / rms(x, 4800, 4800)), 0, .01); // Limit 0: flat again.
+}
+// A module rebuilt by an edit (a new instance on the same status) goes on with the captures;
+// a stereo side out of phase is captured (not cancelled).
+BESSEL_TEST(tone_match_rebuild_keeps_captures_and_stereo, "effects") {
+    Matcher m;
+    const auto noise = noiseOf(48000, 5);
+    m.run(std::vector<float>(64, 0.f), std::vector<float>(64, 0.f));
+    m.press("capture_ref");
+    m.run(noise, noise);
+    const auto frames = m.status->referenceFrames.load();
+    const double energy = m.status->reference[17].load();
+    CHECK(frames > 0 && energy > 0);
+    auto rebuilt = makeToneMatchModule(NodeSpec{"match", "eq.tonematch", 1}, {48000, 128, 1}, m.status);
+    m.module = std::move(rebuilt);
+    m.run(noise, noise);
+    CHECK(m.status->capturingReference.load());
+    CHECK(m.status->referenceFrames.load() == frames + 48000);
+    CHECK(m.status->reference[17].load() > energy * 1.5);
+    // Stereo, the reference's right channel the left inverted.
+    auto status = std::make_shared<ToneMatchStatus>();
+    Router r("eq.tonematch", 2);
+    r.module = makeToneMatchModule(NodeSpec{"match", "eq.tonematch", 2}, {48000, 128, 2}, status);
+    auto inverted = noise;
+    for (auto &v : inverted) v = -v;
+    r.run({{std::vector<float>(64, 0.f), std::vector<float>(64, 0.f)}, {std::vector<float>(64, 0.f), std::vector<float>(64, 0.f)}});
+    r.run({{std::vector<float>(64, 0.f), std::vector<float>(64, 0.f)}, {std::vector<float>(64, 0.f), std::vector<float>(64, 0.f)}}, {{"capture_ref", 1}});
+    r.run({{noise, noise}, {noise, inverted}});
+    CHECK(status->referenceFrames.load() == 48064);
+    CHECK_NEAR(status->reference[17].load() / energy, 1, .05); // As loud as the mono capture of the same noise.
+}
+// Bands with next to nothing on one side take no correction and do not move the others: a
+// flat reference, and a local sound 3 dB up from 1 to 4 kHz with almost nothing (-60 dB)
+// below 80 Hz and above 10 kHz: the curve is about -3 dB from 1 to 4 kHz and about 0 elsewhere.
+BESSEL_TEST(tone_match_curve_ignores_empty_bands, "effects") {
+    std::array<double, toneMatchBands> reference{}, local{};
+    for (std::size_t k = 0; k < toneMatchBands; ++k) {
+        const double hz = toneMatchCentresHz[k];
+        reference[k] = 1e-3;
+        local[k] = hz < 80 || hz > 10000 ? 1e-9 : hz >= 1000 && hz <= 4000 ? 2e-3 : 1e-3;
+    }
+    // The curve holds the peaks' gains (corrected for their overlap), so the lifted region is
+    // checked on its mean and the rest away from its edges.
+    const auto curve = toneMatchCurve(reference, local, 0, 48000);
+    double lifted = 0;
+    int n = 0;
+    for (std::size_t k = 0; k < toneMatchBands; ++k) {
+        const double hz = toneMatchCentresHz[k];
+        if (hz < 80 || hz > 10000) CHECK(curve[k] == 0);
+        else if (hz >= 1000 && hz <= 4000) { lifted += curve[k]; ++n; CHECK(curve[k] < -1); }
+        else if (hz <= 500 || hz >= 8000) {
+            if (!(std::abs(curve[k]) < 1)) std::fprintf(stderr, "tone match curve %g Hz: %g (want 0)\n", hz, curve[k]);
+            CHECK(std::abs(curve[k]) < 1);
+        }
+    }
+    CHECK_NEAR(lifted / n, -3, 1);
+}
+// A broad carrier and modulator (noise) come out within 3 dB of the carrier's level at 8, 16
+// and 24 bands, and a band-count change keeps the level (20 ms windows within 3 dB).
+BESSEL_TEST(vocoder_wet_level_by_band_count, "effects") {
+    const std::size_t n = 48000;
+    const auto carrier = noiseOf(n, 3), modulator = noiseOf(n, 11);
+    for (const float bands : {0.f, 1.f, 2.f}) {
+        const auto y = Router("pitch.vocoder").run({mono(carrier), mono(modulator)}, {{"bands", bands}})[0];
+        const double level = db(rms(y, 24000, 24000) / rms(carrier, 24000, 24000));
+        if (!(std::abs(level) < 3)) std::fprintf(stderr, "vocoder %g: %g dB\n", bands, level);
+        CHECK(std::abs(level) < 3);
+    }
+    Router r("pitch.vocoder");
+    r.run({mono(carrier), mono(modulator)}, {{"bands", 0}});
+    const auto settled = r.run({mono(carrier), mono(modulator)});
+    const auto changed = r.run({mono(carrier), mono(modulator)}, {{"bands", 2}});
+    const double before = db(rms(settled[0], 24000, 24000));
+    for (std::size_t at = 0; at + 960 <= 9600; at += 960) {
+        const double level = db(rms(changed[0], at, 960));
+        if (!(std::abs(level - before) < 3)) std::fprintf(stderr, "vocoder change at %zu: %g dB\n", at, level - before);
+        CHECK(std::abs(level - before) < 3); // The banks' outputs are not alike: the fade dips a little.
+    }
+}
+// A band change during a fade turns the fade round (back to the bank fading out) or waits
+// for it, with no step (a sine carrier, which shows one); out of phase stereo modulator
+// channels do not cancel.
+BESSEL_TEST(vocoder_change_during_a_fade_and_stereo_modulator, "effects") {
+    const auto carrier = sine(440, 48000, 4 * 4800, .3f), modulator = noiseOf(4 * 4800, 11);
+    for (const float second : {0.f, 2.f}) { // Back to 8, or on to 24 (queued).
+        Router r("pitch.vocoder");
+        std::size_t at = 0;
+        // The next length frames of the carrier and modulator, continuing.
+        const auto next = [&](std::size_t length, std::vector<std::pair<const char *, float>> set = {}) {
+            const auto slice = [&](const std::vector<float> &x) {
+                return std::vector<float>(x.begin() + static_cast<std::ptrdiff_t>(at), x.begin() + static_cast<std::ptrdiff_t>(at + length));
+            };
+            const auto y = r.run({mono(slice(carrier)), mono(slice(modulator))}, std::move(set))[0];
+            at += length;
+            return y;
+        };
+        next(4800, {{"bands", 0}});
+        const auto settled = next(4800);
+        float baseline = 0;
+        for (std::size_t i = 1; i < settled.size(); ++i) baseline = std::max(baseline, std::abs(settled[i] - settled[i - 1]));
+        auto last = settled;
+        float step = 0;
+        for (const auto &[bands, length] : std::vector<std::pair<float, std::size_t>>{{1, 480}, {second, 4800}}) {
+            const auto y = next(length, {{"bands", bands}});
+            step = std::max(step, std::abs(y[0] - last.back()));
+            for (std::size_t i = 1; i < y.size(); ++i) step = std::max(step, std::abs(y[i] - y[i - 1]));
+            last = y;
+        }
+        // The baseline: the larger of the settled sound's own steps before and after.
+        const auto after = next(4320);
+        for (std::size_t i = 1; i < after.size(); ++i) baseline = std::max(baseline, std::abs(after[i] - after[i - 1]));
+        if (!(step < baseline * 2)) std::fprintf(stderr, "vocoder fade change to %g: step %g baseline %g\n", second, step, baseline);
+        CHECK(step < baseline * 2);
+        CHECK(rms(after, 2400, 1920) > 1e-3);
+    }
+    auto inverted = noiseOf(48000, 11);
+    for (auto &v : inverted) v = -v;
+    const auto y = Router("pitch.vocoder", 2).run({{noiseOf(48000, 3), noiseOf(48000, 3)}, {noiseOf(48000, 11), inverted}});
+    CHECK(rms(y[0], 24000, 24000) > 1e-2);
 }
