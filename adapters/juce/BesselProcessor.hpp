@@ -42,6 +42,10 @@ struct EditorParameter {
     std::vector<std::string> choices;
     bool operator==(const EditorParameter &) const = default;
 };
+struct ToneMatchReading {
+    double referenceSeconds{}, localSeconds{};
+    bool capturingReference{}, capturingLocal{};
+};
 struct LooperReading {
     int state{}; // Empty, Recording, Playing, Overdub, Stopped.
     std::uint32_t length{}, position{};
@@ -244,6 +248,13 @@ class BesselProcessor final : public juce::AudioProcessor {
                       std::size_t frames) const;
     // How many audio blocks have been processed (a button's release waits for one).
     std::uint64_t processedBlocks() const noexcept;
+    // Several parameters of one module at once: all are taken, or none (a tone match's curve).
+    bool requestEditorParameters(const std::string &instanceId, const std::vector<std::pair<std::string, float>> &values);
+    // Non-RT: the tone match module instanceId's captures as it last published them.
+    std::optional<ToneMatchReading> readToneMatch(const std::string &instanceId) const;
+    // Makes the tone match's curve from both captures (at its smoothing) and stores it in its
+    // curve parameters. False, with lastError(), when a capture is missing or it is busy.
+    bool requestToneMatch(const std::string &instanceId);
     // Non-RT: the looper module instanceId's transport as it last published it.
     std::optional<LooperReading> readLooper(const std::string &instanceId) const;
     // Tuner settings, kept for this processor's lifetime (not in the project).

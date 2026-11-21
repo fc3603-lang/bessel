@@ -394,7 +394,7 @@ void completeScenes(RigPreset &preset) {
             for (const auto &definition : editableParameters(node)) {
                 // A button (the looper's) is a press, not a setting: no Scene holds one, so a
                 // Scene recall never presses it.
-                if (definition.unit == "button") continue;
+                if (definition.unit == "button" || definition.unit == "curve") continue; // Shared by every Scene.
                 const ParameterAddress address{node.instanceId, definition.id};
                 float value = definition.defaultValue;
                 if (node.typeId == "utility.gain" && definition.id == "gain") value = node.gain;
@@ -844,6 +844,9 @@ struct BesselProcessor::Impl {
         return [board = taps](ModuleRegistry &registry) {
             registry.add("analysis.rta", [board](const NodeSpec &node, const ProcessSpec &spec) {
                 return makeRtaModule(node, spec, board->tapFor(node.instanceId));
+            });
+            registry.add("eq.tonematch", [board](const NodeSpec &node, const ProcessSpec &spec) {
+                return makeToneMatchModule(node, spec, board->toneMatchFor(node.instanceId));
             });
             registry.add("tool.looper", [board](const NodeSpec &node, const ProcessSpec &spec) {
                 return makeLooperModule(node, spec, board->looperFor(node.instanceId));
@@ -2618,6 +2621,75 @@ bool BesselProcessor::requestEditorParameter(const std::string &instanceId,
     storeValue(std::get<RigPreset>(x.configured.core).controls, address, value);
     x.custom = true;
     return true;
+}
+bool BesselProcessor::requestEditorParameters(const std::string &instanceId,
+                                             const std::vector<std::pair<std::string, float>> &values) {
+    auto &x = *impl_;
+    std::unique_lock lock(x.mutex, std::try_to_lock);
+    if (!lock.owns_lock()) return false;
+    // Every value checked first: one that cannot be taken leaves all of them as they were.
+    for (const auto &[id, value] : values) {
+        const auto target = ParameterLookup::find(*this, instanceId, id);
+        if (!target || target->settling || target->hostSlot >= 0 || !acceptsValue(target->definition, value)) return false;
+    }
+    for (const auto &[id, value] : values) {
+        const ParameterAddress address{instanceId, id};
+        if (x.engine) {
+            auto queued = x.parameterBacklog.end();
+            for (auto it = x.parameterBacklog.begin(); it != x.parameterBacklog.end(); ++it)
+                if (it->kind != ControlCommandKind::manual) queued = x.parameterBacklog.end();
+                else if (it->address == address) queued = it;
+            if (queued != x.parameterBacklog.end()) queued->value = value;
+            else {
+                ControlCommand command;
+                command.kind = ControlCommandKind::manual;
+                command.address = address;
+                command.value = value;
+                x.parameterBacklog.push_back(std::move(command));
+            }
+        } else {
+            if (const auto *daw = std::get_if<DawState>(&x.configured.core))
+                x.configured.core = currentPreset(daw->committed, daw->applied);
+            storeValue(std::get<RigPreset>(x.configured.core).controls, address, value);
+            x.custom = true;
+        }
+    }
+    if (x.engine) x.flushParameters();
+    return true;
+}
+std::optional<ToneMatchReading> BesselProcessor::readToneMatch(const std::string &instanceId) const {
+    const auto status = impl_->taps->findToneMatch(instanceId);
+    if (!status) return std::nullopt;
+    const double rate = getSampleRate() > 0 ? getSampleRate() : 48000;
+    return ToneMatchReading{static_cast<double>(status->referenceFrames.load(std::memory_order_relaxed)) / rate,
+                            static_cast<double>(status->localFrames.load(std::memory_order_relaxed)) / rate,
+                            status->capturingReference.load(std::memory_order_relaxed),
+                            status->capturingLocal.load(std::memory_order_relaxed)};
+}
+bool BesselProcessor::requestToneMatch(const std::string &instanceId) {
+    const auto status = impl_->taps->findToneMatch(instanceId);
+    const auto setError = [&](std::string message) {
+        if (std::unique_lock lock(impl_->mutex, std::try_to_lock); lock.owns_lock()) impl_->error = std::move(message);
+        return false;
+    };
+    if (!status) return setError("This module has captured nothing yet");
+    const auto referenceFrames = status->referenceFrames.load(), localFrames = status->localFrames.load();
+    const double rate = getSampleRate() > 0 ? getSampleRate() : 48000;
+    if (static_cast<double>(referenceFrames) < toneMatchMinimumSeconds * rate || static_cast<double>(localFrames) < toneMatchMinimumSeconds * rate)
+        return setError("Capture both the reference and the local sound first (at least a second each)");
+    std::array<double, toneMatchBands> reference{}, local{};
+    for (std::size_t k = 0; k < toneMatchBands; ++k) {
+        reference[k] = status->reference[k].load() / static_cast<double>(referenceFrames);
+        local[k] = status->local[k].load() / static_cast<double>(localFrames);
+    }
+    int smoothing = 0;
+    for (const auto &node : readEditorState().nodes)
+        if (node.instanceId == instanceId)
+            for (const auto &p : node.parameters) if (p.id == "smoothing") smoothing = static_cast<int>(p.value);
+    const auto curve = toneMatchCurve(reference, local, smoothing, rate);
+    std::vector<std::pair<std::string, float>> values;
+    for (std::size_t k = 0; k < toneMatchBands; ++k) values.push_back({"c_" + std::to_string(k), curve[k]});
+    return requestEditorParameters(instanceId, values);
 }
 bool BesselProcessor::requestEditorAutomation(const std::string &instanceId,
                                              const std::string &parameterId, bool assign) {

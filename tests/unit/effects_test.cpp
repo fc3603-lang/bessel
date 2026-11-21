@@ -3266,6 +3266,7 @@ BESSEL_TEST(synth_changes_do_not_click, "effects") {
     const auto waved = r.run({x}, {set("v1_wave", 1)});
     step = std::abs(waved[0][0] - jumped[0].back());
     for (std::size_t n = 1; n < x.size(); ++n) step = std::max(step, std::abs(waved[0][n] - waved[0][n - 1]));
+    if (!(step < baseline * 2)) std::fprintf(stderr, "synth wave change: step %g baseline %g first %g\n", step, baseline, std::abs(waved[0][0] - jumped[0].back()));
     CHECK(step < baseline * 2);
 }
 // A short release is short in Fixed mode too (the input's level falls with it); stereo input
@@ -3388,4 +3389,109 @@ BESSEL_TEST(pitch_shifts_guitar_notes_in_tune, "effects") {
     const auto y = e2.run({plucked(82.41, 96000)}, {set("mix", 100), set("semitones", 12)})[0];
     const double target = goertzel(y, 48000, 96000, 164.81);
     CHECK(target > goertzel(y, 48000, 96000, 132.5) * 10 && target > goertzel(y, 48000, 96000, 182.5) * 10);
+}
+
+// ---------------------------------------------------------------- eq.tonematch (37)
+namespace {
+struct Matcher {
+    std::shared_ptr<ToneMatchStatus> status = std::make_shared<ToneMatchStatus>();
+    ModuleDefinition module = makeToneMatchModule(NodeSpec{"match", "eq.tonematch", 1}, {48000, 128, 1}, status);
+    std::vector<float> run(const std::vector<float> &local, const std::vector<float> &reference) {
+        std::vector<float> y(local.size());
+        for (std::size_t at = 0; at < local.size(); at += 128) {
+            const auto n = static_cast<std::uint32_t>(std::min<std::size_t>(128, local.size() - at));
+            const float *a[1]{local.data() + at}, *b[1]{reference.data() + at};
+            float *o[1]{y.data() + at};
+            const std::array<ConstAudioPort, 2> in{ConstAudioPort{std::span<const float *const>(a, 1)},
+                                                   ConstAudioPort{std::span<const float *const>(b, 1)}};
+            const AudioPort out{std::span<float *const>(o, 1)};
+            module.processor->process(in, {&out, 1}, n);
+        }
+        return y;
+    }
+    void press(const char *button) {
+        CHECK(module.processor->setParameter(button, 1));
+        CHECK(module.processor->setParameter(button, 0));
+    }
+    // Captures both sides from these signals, then returns the band energies (mean squares).
+    std::pair<std::array<double, toneMatchBands>, std::array<double, toneMatchBands>> capture(const std::vector<float> &local,
+                                                                                              const std::vector<float> &reference) {
+        run(std::vector<float>(64, 0.f), std::vector<float>(64, 0.f));
+        press("capture_ref");
+        press("capture_local");
+        run(local, reference);
+        press("capture_ref");
+        press("capture_local");
+        std::array<double, toneMatchBands> ref{}, loc{};
+        const auto rf = std::max<std::uint64_t>(1, status->referenceFrames.load()), lf = std::max<std::uint64_t>(1, status->localFrames.load());
+        for (std::size_t k = 0; k < toneMatchBands; ++k) { ref[k] = status->reference[k].load() / rf; loc[k] = status->local[k].load() / lf; }
+        return {ref, loc};
+    }
+    void apply(const std::array<float, toneMatchBands> &curve) {
+        for (std::size_t k = 0; k < toneMatchBands; ++k) CHECK(module.processor->setParameter("c_" + std::to_string(k), curve[k]));
+    }
+};
+std::vector<float> shelved(const std::vector<float> &x, double hz, double db) {
+    Rendered r("filter.basic");
+    return r.run({x}, {set("type", 4), set("freq", static_cast<float>(hz)), set("gain", static_cast<float>(db))})[0];
+}
+}
+// At a flat curve (its default) the module passes "in" exactly. The same signal on both sides
+// gives a flat curve (spec 37 self check). A reference that is the local sound through a +6 dB
+// high shelf: after the curve is made and applied (limit 18 dB), the corrected local sound's
+// bands match the reference's within 1 dB from 100 Hz to 10 kHz (level difference left out).
+BESSEL_TEST(tone_match_flat_self_check_and_shelf_match, "effects") {
+    const auto noise = noiseOf(96000, 9, .2f);
+    {
+        Matcher m;
+        CHECK(m.run(noise, noise) == noise);
+        const auto [ref, loc] = m.capture(noise, noise);
+        for (const float g : toneMatchCurve(ref, loc, 0, 48000)) CHECK(std::abs(g) < .1);
+    }
+    Matcher m;
+    const auto reference = shelved(noise, 2000, 6);
+    const auto [ref, loc] = m.capture(noise, reference);
+    const auto curve = toneMatchCurve(ref, loc, 0, 48000);
+    CHECK(m.module.processor->setParameter("limit", 18));
+    m.apply(curve);
+    const auto corrected = m.run(noise, reference); // The curve is applied to "in".
+    Matcher check;
+    const auto [target, got] = check.capture(corrected, reference);
+    double offset = 0;
+    int n = 0;
+    for (std::size_t k = 0; k < toneMatchBands; ++k)
+        if (toneMatchCentresHz[k] >= 100 && toneMatchCentresHz[k] <= 10000) { offset += 10 * std::log10(target[k] / got[k]); ++n; }
+    offset /= n;
+    double worst = 0;
+    for (std::size_t k = 0; k < toneMatchBands; ++k)
+        if (toneMatchCentresHz[k] >= 100 && toneMatchCentresHz[k] <= 10000)
+            worst = std::max(worst, std::abs(10 * std::log10(target[k] / got[k]) - offset));
+    CHECK(worst < 1); // Without correcting the peaks' overlap it is about 1.4 dB.
+    for (std::size_t k = 0; k < toneMatchBands; ++k) {
+        if (toneMatchCentresHz[k] < 100 || toneMatchCentresHz[k] > 10000) continue;
+        const double error = 10 * std::log10(target[k] / got[k]) - offset;
+        if (!(std::abs(error) < 1)) std::fprintf(stderr, "tone match %g Hz: %g dB off\n", toneMatchCentresHz[k], error);
+    }
+}
+// Smoothing: a reference with a narrow lift in one band gives different curves at one third
+// of an octave and at one octave (the wider spreads it to its neighbours). The limit caps the
+// applied gain and the amount scales it.
+BESSEL_TEST(tone_match_smoothing_limit_and_amount, "effects") {
+    std::array<double, toneMatchBands> local{}, reference{};
+    for (std::size_t k = 0; k < toneMatchBands; ++k) local[k] = reference[k] = 1e-3;
+    reference[17] *= 16; // 1 kHz, +12 dB.
+    const auto narrow = toneMatchCurve(reference, local, 0, 48000), wide = toneMatchCurve(reference, local, 1, 48000);
+    CHECK(narrow[17] > wide[17] + 3 && wide[16] > narrow[16] + 1);
+    const auto gainAt = [](float limit, float amount) {
+        Matcher m;
+        CHECK(m.module.processor->setParameter("limit", limit));
+        CHECK(m.module.processor->setParameter("amount", amount));
+        CHECK(m.module.processor->setParameter("c_17", 12));
+        const auto x = sine(1000, 48000, 48000, .1f);
+        const auto y = m.run(x, x);
+        return db(rms(y, 24000, 24000) / rms(x, 24000, 24000));
+    };
+    CHECK_NEAR(gainAt(18, 100), 12, .5);
+    CHECK_NEAR(gainAt(6, 100), 6, .3);
+    CHECK_NEAR(gainAt(6, 50), 3, .2);
 }

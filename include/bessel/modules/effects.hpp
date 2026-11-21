@@ -67,7 +67,7 @@ inline constexpr std::size_t toneMatchBands = 31;
 inline constexpr std::array<double, toneMatchBands> toneMatchCentresHz{
     20, 25, 31.5, 40, 50, 63, 80, 100, 125, 160, 200, 250, 315, 400, 500, 630,
     800, 1000, 1250, 1600, 2000, 2500, 3150, 4000, 5000, 6300, 8000, 10000, 12500, 16000, 20000};
-inline constexpr double toneMatchQ = 4.32, toneMatchFloor = 1e-10;
+inline constexpr double toneMatchQ = 4.32, toneMatchFloor = 1e-10, toneMatchMinimumSeconds = 1;
 [[nodiscard]] std::array<float, toneMatchBands> toneMatchCurve(const std::array<double, toneMatchBands> &reference,
                                                                const std::array<double, toneMatchBands> &local,
                                                                int smoothing, double sampleRate);

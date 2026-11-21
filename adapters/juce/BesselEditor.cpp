@@ -320,6 +320,19 @@ BesselEditor::BesselEditor(BesselProcessor &processor)
         addChildComponent(looper_[b]);
     }
     analyser_.setAlwaysOnTop(true); // Module buttons added later stay beneath it.
+    for (std::size_t b = 0; b < toneMatch_.size(); ++b) {
+        static constexpr std::array<const char *, 3> ids{"capture_ref", "capture_local", "generate"};
+        toneMatch_[b].setComponentID(juce::String("tonematch_") + ids[b]);
+        toneMatch_[b].onClick = [this, b] {
+            const std::string id = ids[b];
+            if (b == 2) {
+                assetNote_ = processor_.requestToneMatch(selected_) ? juce::String{} : juce::String(processor_.lastError());
+                refreshFromProcessor();
+            } else if (processor_.requestEditorParameter(selected_, id, 1))
+                releases_.push_back({selected_, id, processor_.processedBlocks()});
+        };
+        addChildComponent(toneMatch_[b]);
+    }
     spectrum_.setComponentID("spectrum");
     spectrum_.setTooltip("Show or hide this analyser's spectrum");
     spectrum_.onClick = [this] {
@@ -1073,8 +1086,10 @@ void BesselEditor::configureKnobs(const EditorNode *selected, bool show, int shi
         for (const auto &parameter : selected->parameters) {
             if (parameter.id == "bypass") bypass = &parameter;
             // A choice is a stepped knob that names its positions; a count (Chorus voices) is a
-            // stepped knob of numbers. On/off switches other than bypass get no knob.
-            else if (!parameter.discrete || !parameter.choices.empty() || parameter.maximum - parameter.minimum > 1)
+            // stepped knob of numbers. On/off switches other than bypass get no knob, nor does a
+            // stored curve (a tone match's: it is made, not turned).
+            else if (parameter.unit != "curve" &&
+                     (!parameter.discrete || !parameter.choices.empty() || parameter.maximum - parameter.minimum > 1))
                 all.push_back(&parameter);
         }
     // Pages of knobCount knobs (a Parametric EQ band each); a newly selected module starts at
@@ -1877,6 +1892,8 @@ void BesselEditor::refreshFromProcessor() {
     removeAmp_.setVisible(selectedAmp);
     removeCab_.setVisible(selectedCab);
     // An analyser module: its spectrum on demand; the view goes when its module does.
+    const bool matcher = showChain && selected && selected->typeId == "eq.tonematch";
+    for (auto &button : toneMatch_) button.setVisible(matcher);
     const bool looper = showChain && selected && selected->typeId == "tool.looper";
     for (auto &button : looper_) button.setVisible(looper);
     const bool analyser = showChain && selected && selected->typeId == "analysis.rta";
@@ -1915,6 +1932,13 @@ void BesselEditor::refreshFromProcessor() {
     swapNext_.setEnabled(canEdit && index >= 0 && index + 1 < gridModules);
     inspectorTitle_.setText(!showChain || !selected ? "Rig controls unavailable"
                                                     : moduleTitle(*selected), juce::dontSendNotification);
+    // A tone match: how much of each side it has captured, and which it is capturing.
+    if (showChain && selected && selected->typeId == "eq.tonematch")
+        if (const auto reading = processor_.readToneMatch(selected->instanceId))
+            inspectorTitle_.setText(inspectorTitle_.getText() + "  |  Ref " + juce::String(reading->referenceSeconds, 1) + " s" +
+                                        (reading->capturingReference ? " (capturing)" : "") + ", Local " +
+                                        juce::String(reading->localSeconds, 1) + " s" + (reading->capturingLocal ? " (capturing)" : ""),
+                                    juce::dontSendNotification);
     // A looper: its transport and loop length beside the title.
     if (showChain && selected && selected->typeId == "tool.looper")
         if (const auto reading = processor_.readLooper(selected->instanceId)) {
@@ -2056,6 +2080,7 @@ void BesselEditor::resized() {
     bounds(micB_, 870, 626, 106, 28);
     bounds(spectrum_, 870, 626, 106, 28);
     for (std::size_t b = 0; b < looper_.size(); ++b) bounds(looper_[b], 430 + static_cast<int>(b) * 64, 538, 60, 26);
+    for (std::size_t b = 0; b < toneMatch_.size(); ++b) bounds(toneMatch_[b], 430 + static_cast<int>(b) * 104, 538, 100, 26);
     bounds(analyser_, 24, 190, 952, 336); // Over the grid, below the top bar.
     for (std::size_t i = 0; i < knobCount; ++i) {
         const auto column = static_cast<int>(i) + knobShift_;

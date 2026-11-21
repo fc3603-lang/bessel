@@ -13,6 +13,7 @@
 #include <cstring>
 #include <filesystem>
 #include <fstream>
+#include <map>
 #include <thread>
 #include <unistd.h>
 using namespace bessel;
@@ -3785,5 +3786,82 @@ BESSEL_TEST(editor_vocoder_modulator_from_the_side_chain, "editor_effects") {
     double energy = 0;
     for (const float v : quiet) energy += double(v) * v;
     CHECK(std::sqrt(energy / static_cast<double>(quiet.size())) < 1e-5);
+    p.releaseResources();
+}
+
+// Tone Match end to end in a plug-in: the main input (noise) is the local sound, the side
+// chain (the same noise with more treble) the reference, drawn to "ref". Both captured, the
+// curve is made and stored: high bands lifted against low ones. It stays when another Scene
+// is chosen (no Scene holds it) and when the project is restored without an editor.
+BESSEL_TEST(editor_tone_match_capture_generate_and_keep, "editor_effects") {
+    juce::ScopedJuceInitialiser_GUI gui;
+    BesselProcessor p;
+    {
+        auto buses = p.getBusesLayout();
+        buses.inputBuses.set(1, juce::AudioChannelSet::stereo());
+        CHECK(p.setBusesLayout(buses));
+    }
+    p.prepareToPlay(48000, 128);
+    std::uint32_t seed = 3;
+    float previous = 0;
+    const auto run = [&](int blocks) {
+        juce::AudioBuffer<float> audio(4, 128);
+        juce::MidiBuffer midi;
+        for (int block = 0; block < blocks; ++block) {
+            for (int f = 0; f < 128; ++f) {
+                seed = 1664525 * seed + 1013904223;
+                const float x = (static_cast<float>(seed >> 8) / 8388608.f - 1) * .1f;
+                const float bright = x + 1.5f * (x - previous); // More treble (a rising first difference).
+                previous = x;
+                for (int c = 0; c < 4; ++c) audio.setSample(c, f, c < 2 ? x : bright);
+            }
+            p.processBlock(audio, midi);
+        }
+    };
+    BesselEditor editor(p);
+    const auto step = [&] {
+        for (int i = 0; i < 400 && p.readEditorState().editorBusy; ++i) run(1);
+        run(3);
+        editor.refreshFromProcessor();
+    };
+    CHECK(editor.requestGraphEdit({EditorGraphEdit::Kind::connect, "g", "out", -1, {}, {}})); step();
+    CHECK(editor.requestScene(1)); step();
+    CHECK(editor.requestScene(0)); step();
+    CHECK(editor.requestAddModule(gridSlot(1, 3), "eq.tonematch")); step();
+    CHECK(editor.requestGraphEdit({EditorGraphEdit::Kind::connect, "g", "match", -1, {}, {}})); step();
+    EditorGraphEdit ref{EditorGraphEdit::Kind::connect, "in2", "match", -1, {}, {}};
+    ref.secondPort = "ref";
+    CHECK(editor.requestGraphEdit(ref)); step();
+    CHECK(editor.requestGraphEdit({EditorGraphEdit::Kind::connect, "match", "out", -1, {}, {}})); step();
+    const auto press = [&](const char *button) {
+        CHECK(p.requestEditorParameter("match", button, 1)); run(2);
+        CHECK(p.requestEditorParameter("match", button, 0)); run(2);
+    };
+    press("capture_ref");
+    press("capture_local");
+    run(750); // 2 s.
+    press("capture_ref");
+    press("capture_local");
+    const auto reading = p.readToneMatch("match");
+    CHECK(reading && reading->referenceSeconds > 1.5 && reading->localSeconds > 1.5 && !reading->capturingReference);
+    CHECK(p.requestToneMatch("match")); step();
+    const auto curveOf = [](BesselProcessor &q) {
+        std::map<std::string, float> values;
+        for (const auto &node : q.readEditorState().nodes)
+            if (node.instanceId == "match")
+                for (const auto &parameter : node.parameters) values[parameter.id] = parameter.value;
+        return values;
+    };
+    auto curve = curveOf(p);
+    CHECK(curve["c_28"] > curve["c_8"] + 5); // 12.5 kHz against 125 Hz (the treble lift rises with frequency).
+    CHECK(curve["c_8"] < 0);                 // The overall level difference is left out.
+    CHECK(editor.requestScene(1)); step();
+    CHECK(curveOf(p)["c_28"] == curve["c_28"]);
+    juce::MemoryBlock saved;
+    p.getStateInformation(saved);
+    BesselProcessor reopened;
+    reopened.setStateInformation(saved.getData(), static_cast<int>(saved.getSize()));
+    CHECK(reopened.lastError().empty());
+    CHECK(curveOf(reopened)["c_28"] == curve["c_28"]);
     p.releaseResources();
 }
