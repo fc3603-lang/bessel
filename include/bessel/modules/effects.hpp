@@ -47,6 +47,8 @@ inline constexpr double looperFadeMs = 5;
 inline constexpr double pitchShiftWindowMs = 40, pitchShiftGlideMs = 30;
 // pitch.synth (35): voices (the spec does not say how many), the bottom of a voice level
 // (silent), the glide of a new pitch, the input level follower and the level it must pass.
+// pitch.vocoder (39): the band range, the envelopes' rise, the crossfade of a band-count change.
+inline constexpr double vocoderLowHz = 100, vocoderHighHz = 8000, vocoderAttackMs = 5, vocoderBandFadeMs = 30;
 inline constexpr std::size_t synthVoices = 3;
 inline constexpr float synthMuteDb = -80, synthGateLevel = 1e-3f;
 inline constexpr double synthGlideMs = 10, synthFollowMs = 50;

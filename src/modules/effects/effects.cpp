@@ -3180,6 +3180,125 @@ class Synth final : public Effect {
     float fixedHz_{110}, attackMs_{10}, releaseMs_{120}, attack_{}, release_{}, input_{}, envelope_{};
 };
 
+// ---------------------------------------------------------------- pitch.vocoder (39)
+// Two inputs: "in" the carrier (first: bypassed, it is passed on), "mod" the modulator (drawn
+// to it, e.g. from IN2; with no cable it is silent and so is the wet sound). 8, 16 or 24 bands
+// on a log scale from vocoderLowHz to vocoderHighHz, each a 4th-order band pass on both; the
+// modulator band's envelope (rising in vocoderAttackMs, falling at the release) sets the
+// carrier band's level. A change of band count crossfades between two banks. Carrier and
+// modulator have input trims; dry (the carrier, 1 - mix) plus the vocoded sound (mix).
+class Vocoder final : public Processor {
+  public:
+    Vocoder(const NodeSpec &node, const ProcessSpec &spec) : channels_(node.channels), rate_(spec.sampleRate) {
+        carrierTrim_.snap(1); modTrim_.snap(1); mix_.snap(1); wet_.snap(1);
+        for (auto &w : bankWeight_) w.snap(0);
+        bankWeight_[0].snap(1);
+        design(banks_[0], 16);
+        design(banks_[1], 16);
+        setRelease();
+    }
+    void process(std::span<const ConstAudioPort> inputs, std::span<const AudioPort> outputs, std::uint32_t frames) noexcept override {
+        if (outputs.empty()) return;
+        const float attack = static_cast<float>(1 - std::exp(-1.0 / (vocoderAttackMs * 0.001 * rate_)));
+        for (std::uint32_t f = 0; f < frames; ++f) {
+            const auto sample = [&](std::size_t port, std::size_t c) {
+                return port < inputs.size() && c < inputs[port].channels.size() ? inputs[port].channels[c][f] : 0.f;
+            };
+            float m = 0;
+            const std::size_t modChannels = inputs.size() > 1 ? inputs[1].channels.size() : 0;
+            for (std::size_t c = 0; c < modChannels; ++c) m += sample(1, c);
+            if (modChannels) m /= static_cast<float>(modChannels);
+            m *= modTrim_.next();
+            const float carrierTrim = carrierTrim_.next(), mix = mix_.next(), wet = wet_.next();
+            const std::array<float, 2> weight{bankWeight_[0].next(), bankWeight_[1].next()};
+            std::array<float, 2> vocoded{};
+            for (std::size_t b = 0; b < 2; ++b) {
+                if (weight[b] == 0) continue;
+                auto &bank = banks_[b];
+                for (std::size_t k = 0; k < bank.count; ++k) {
+                    auto &band = bank.bands[k];
+                    const float level = std::abs(band.mod2.tick(band.mod1.tick(m, 0), 0));
+                    band.envelope += (level - band.envelope) * (level > band.envelope ? attack : release_);
+                    if (band.envelope < 1e-20f) band.envelope = 0;
+                    for (std::size_t c = 0; c < channels_; ++c) {
+                        const float x = sample(0, c) * carrierTrim;
+                        vocoded[c] += band.car2.tick(band.car1.tick(x, c), c) * band.envelope * bank.gain * weight[b];
+                    }
+                }
+            }
+            for (std::size_t c = 0; c < channels_; ++c) {
+                const float carrier = sample(0, c);
+                const float y = carrier * carrierTrim * (1 - mix) + vocoded[c] * mix;
+                outputs[0].channels[c][f] = wet == 1 ? y : carrier + (y - carrier) * wet;
+            }
+        }
+    }
+    void reset() noexcept override {
+        for (auto &bank : banks_)
+            for (auto &band : bank.bands) { band.car1.clear(); band.car2.clear(); band.mod1.clear(); band.mod2.clear(); band.envelope = 0; }
+        for (auto *r : {&carrierTrim_, &modTrim_, &mix_, &wet_, &bankWeight_[0], &bankWeight_[1]}) r->snap(r->target);
+        heard_ = false;
+    }
+    bool setParameter(std::string_view id, float value) noexcept override { return setParameterSmooth(id, value, 0); }
+    bool setParameterSmooth(std::string_view id, float value, std::uint32_t frames) noexcept override {
+        if (!std::isfinite(value)) return false;
+        if (id == "bypass") { if (value != 0 && value != 1) return false; wet_.set(value != 0 ? 0.f : 1.f, bypassFrames); return true; }
+        if (id == "carrier_trim" || id == "mod_trim") {
+            if (!inside(value, -24, 24)) return false;
+            (id == "carrier_trim" ? carrierTrim_ : modTrim_).set(dbToGain(value), frames);
+            return true;
+        }
+        if (id == "release") { if (!inside(value, 10, 500)) return false; releaseMs_ = value; setRelease(); return true; }
+        if (id == "mix") { if (!inside(value, 0, 100)) return false; mix_.set(value / 100, frames); return true; }
+        if (id == "bands") {
+            if (value != 0 && value != 1 && value != 2) return false;
+            const std::size_t count = std::array<std::size_t, 3>{8, 16, 24}[static_cast<std::size_t>(value)];
+            const std::size_t now = bankWeight_[0].target == 1 ? 0 : 1;
+            if (banks_[now].count == count) return true;
+            // The other bank takes the new count, from silence, and fades in as this one fades out.
+            const std::size_t next = 1 - now;
+            design(banks_[next], count);
+            for (auto &band : banks_[next].bands) { band.car1.clear(); band.car2.clear(); band.mod1.clear(); band.mod2.clear(); band.envelope = 0; }
+            const auto fade = static_cast<std::uint32_t>(vocoderBandFadeMs * 0.001 * rate_);
+            bankWeight_[next].set(1, fade);
+            bankWeight_[now].set(0, fade);
+            return true;
+        }
+        return false;
+    }
+
+  private:
+    struct Band {
+        Biquad car1, car2, mod1, mod2;
+        float envelope{};
+    };
+    struct Bank {
+        std::size_t count{};
+        float gain{1};
+        std::array<Band, 24> bands{};
+    };
+    void design(Bank &bank, std::size_t count) noexcept {
+        bank.count = count;
+        const double ratio = std::pow(vocoderHighHz / vocoderLowHz, 1.0 / static_cast<double>(count - 1));
+        const double q = std::sqrt(ratio) / (ratio - 1); // Bands meeting at their edges.
+        for (std::size_t k = 0; k < count; ++k) {
+            const double hz = std::min(vocoderLowHz * std::pow(ratio, static_cast<double>(k)), rate_ * 0.45);
+            auto &band = bank.bands[k];
+            for (auto *b : {&band.car1, &band.car2, &band.mod1, &band.mod2}) b->bandpass(rate_, hz, q);
+        }
+        // A broad carrier and a broad modulator come out about at the carrier's level.
+        bank.gain = static_cast<float>(4.0 * std::sqrt(16.0 / static_cast<double>(count)));
+    }
+    void setRelease() noexcept { release_ = static_cast<float>(1 - std::exp(-1.0 / (releaseMs_ * 0.001 * rate_))); }
+    std::size_t channels_;
+    double rate_;
+    std::array<Bank, 2> banks_;
+    std::array<Ramp, 2> bankWeight_;
+    Ramp carrierTrim_, modTrim_, mix_, wet_;
+    float releaseMs_{80}, release_{};
+    bool heard_{};
+};
+
 // ---------------------------------------------------------------- head.* (02 Amp)
 // A tube-style amplifier head in three styles (clean, edge, high gain) of one structure:
 // input trim -> Bright shelf -> preamp stages (asymmetric tanh, coupling high-pass and a top
@@ -3374,7 +3493,7 @@ template <int style> class Head final : public Effect {
     bool heard_{};
 };
 
-constexpr std::array<EffectTypeInfo, 40> types{{{"head.clean", "Clean Head", "Amp", "HEAD"},
+constexpr std::array<EffectTypeInfo, 41> types{{{"head.clean", "Clean Head", "Amp", "HEAD"},
                                                {"head.edge", "Edge Head", "Amp", "HEAD"},
                                                {"head.high_gain", "High Gain Head", "Amp", "HEAD"},
                                                {"dynamics.gate", "Noise Gate", "Dynamics", "GATE"},
@@ -3413,7 +3532,8 @@ constexpr std::array<EffectTypeInfo, 40> types{{{"head.clean", "Clean Head", "Am
                                                {"routing.send", "Send", "Routing", "SEND"},
                                                {"routing.return", "Return", "Routing", "RETURN"},
                                                {"pitch.shifter", "Pitch", "Pitch", "PITCH"},
-                                               {"pitch.synth", "Synth", "Pitch", "SYNTH"}}};
+                                               {"pitch.synth", "Synth", "Pitch", "SYNTH"},
+                                               {"pitch.vocoder", "Vocoder", "Pitch", "VOCODE"}}};
 
 template <class T> void add(ModuleRegistry &registry, const char *typeId, std::uint32_t tailSeconds,
                            ModuleStateEstimator estimator = {}) {
@@ -3764,6 +3884,8 @@ EffectPorts effectPorts(std::string_view typeId) {
     static constexpr std::array<std::string_view, 1> in{"in"}, out{"out"};
     static constexpr std::array<std::string_view, 2> bands{"low", "high"};
     static constexpr std::array<std::string_view, 4> four{"a", "b", "c", "d"};
+    static constexpr std::array<std::string_view, 2> carrierAndMod{"in", "mod"};
+    if (typeId == "pitch.vocoder") return {carrierAndMod, out};
     if (typeId == "routing.crossover") return {in, bands};
     if (typeId == "routing.mixer" || typeId == "routing.multiplexer") return {four, out};
     return {in, out};
@@ -3814,6 +3936,10 @@ std::vector<ParameterDefinition> effectParameters(std::string_view typeId) {
     if (typeId == "routing.multiplexer") // Multiplexer (21): A-D, crossfaded.
         // fade first: a Scene recalling both sends them in this order, and the switch takes the new time.
         return {{"fade", "ms", 0, 100, 10, 1, 0, false}, {"select", "segment", 0, 3, 0, 1, 0, true}, bypass};
+    if (typeId == "pitch.vocoder") // Vocoder (39): carrier "in", modulator "mod".
+        return {{"carrier_trim", "dB", -24, 24, 0, 1, 64, false}, {"mod_trim", "dB", -24, 24, 0, 1, 64, false},
+                {"bands", "choice", 0, 2, 1, 1, 0, true},         {"release", "ms", 10, 500, 80, 1, 0, false},
+                {"mix", "%", 0, 100, 100, 1, 64, false},          bypass};
     if (typeId == "pitch.synth") { // Synth (35): voices (wave, interval, level), then the shared settings.
         std::vector<ParameterDefinition> d;
         for (std::size_t v = 0; v < synthVoices; ++v) {
@@ -4092,6 +4218,8 @@ std::span<const std::string_view> effectParameterChoices(std::string_view typeId
     static constexpr std::array<std::string_view, 13> intervals{"7th below", "6th below", "5th below", "4th below", "3rd below",
                                                                 "2nd below", "Unison", "2nd above", "3rd above", "4th above",
                                                                 "5th above", "6th above", "7th above"};
+    static constexpr std::array<std::string_view, 3> vocoderBands{"8", "16", "24"};
+    if (typeId == "pitch.vocoder" && parameterId == "bands") return vocoderBands;
     static constexpr std::array<std::string_view, 4> waves{"Sine", "Triangle", "Saw", "Square"};
     static constexpr std::array<std::string_view, 2> synthSource{"Track", "Fixed"};
     if (typeId == "pitch.synth") {
@@ -4233,6 +4361,7 @@ void registerEffects(ModuleRegistry &registry) {
     // Not wrapped (the engine hands them the plan's buses); their bypass passes the signal on.
     addRouting<Send>(registry, "routing.send");
     addRouting<Return>(registry, "routing.return");
+    addRouting<Vocoder>(registry, "pitch.vocoder");
     addRouting<Crossover>(registry, "routing.crossover");
     addRouting<Mixer>(registry, "routing.mixer");
     addRouting<Multiplexer>(registry, "routing.multiplexer");

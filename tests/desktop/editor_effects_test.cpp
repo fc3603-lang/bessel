@@ -5,6 +5,7 @@
 #include "AnalyserView.hpp"
 #include "bessel/application/graph_edit.hpp"
 #include "bessel/modules/effects.hpp"
+#include "bessel/engine/pitch.hpp"
 #include "support/test_harness.hpp"
 #include <bit>
 #include <chrono>
@@ -138,7 +139,7 @@ BESSEL_TEST(editor_effects_catalog_lists_addable_modules, "editor_effects") {
                                            "modulation.ring", "modulation.rotary", "filter.resonator",
                                            "modulation.chorus",
                                            "modulation.tremolo", "modulation.phaser", "modulation.flanger",
-                                           "delay.digital", "reverb.room", "routing.crossover", "routing.mixer", "routing.multiplexer", "analysis.rta", "tool.looper", "routing.send", "routing.return", "pitch.shifter", "pitch.synth", "utility.gain"}));
+                                           "delay.digital", "reverb.room", "routing.crossover", "routing.mixer", "routing.multiplexer", "analysis.rta", "tool.looper", "routing.send", "routing.return", "pitch.shifter", "pitch.synth", "pitch.vocoder", "utility.gain"}));
     CHECK(types[0].file == "nam" && types[1].file == "wav" && types[2].file == "wav" && types[6].file.empty());
     CHECK(types[2].title == "IR Player" && types[2].category == "Cab");
     CHECK(types[3].title == "Clean Head" && types[3].category == "Amp" && types[3].file.empty());
@@ -3724,5 +3725,65 @@ BESSEL_TEST(editor_looper_buttons_and_scenes, "editor_effects") {
     CHECK(reading && reading->state == 2);
     auto *view = editor.findChildWithID("analyserView");
     CHECK(view && view->isAlwaysOnTop());
+    p.releaseResources();
+}
+
+// In a plug-in, the vocoder's modulator comes from IN2 (the side chain), drawn to its "mod"
+// input: the main input (a saw) carries the carrier, the side chain (noise) the modulator.
+// The output has the carrier's pitch, and is silent once the side chain stops.
+BESSEL_TEST(editor_vocoder_modulator_from_the_side_chain, "editor_effects") {
+    juce::ScopedJuceInitialiser_GUI gui;
+    BesselProcessor p;
+    {
+        auto buses = p.getBusesLayout();
+        buses.inputBuses.set(1, juce::AudioChannelSet::stereo());
+        CHECK(p.setBusesLayout(buses));
+    }
+    p.prepareToPlay(48000, 128);
+    CHECK(p.lastError().empty());
+    std::uint32_t seed = 5;
+    std::uint64_t at = 0;
+    const auto run = [&](int blocks, bool side) {
+        juce::AudioBuffer<float> audio(4, 128);
+        juce::MidiBuffer midi;
+        std::vector<float> out;
+        for (int block = 0; block < blocks; ++block) {
+            for (int f = 0; f < 128; ++f, ++at) {
+                const float carrier = .2f * static_cast<float>(2 * std::fmod(110.0 * double(at) / 48000, 1.0) - 1);
+                seed = 1664525 * seed + 1013904223;
+                const float noise = side ? (static_cast<float>(seed >> 8) / 8388608.f - 1) * .2f : 0.f;
+                for (int c = 0; c < 4; ++c) audio.setSample(c, f, c < 2 ? carrier : noise);
+            }
+            p.processBlock(audio, midi);
+            for (int f = 0; f < 128; ++f) out.push_back(audio.getSample(0, f));
+        }
+        return out;
+    };
+    BesselEditor editor(p);
+    const auto step = [&] {
+        for (int i = 0; i < 400 && p.readEditorState().editorBusy; ++i) run(1, true);
+        run(3, true);
+        editor.refreshFromProcessor();
+    };
+    // The default chain is cut first (its row is the IN -> OUT cable's), then: IN -> vocoder
+    // (carrier), IN2 -> vocoder "mod", vocoder -> OUT.
+    CHECK(editor.requestGraphEdit({EditorGraphEdit::Kind::connect, "g", "out", -1, {}, {}})); step();
+    CHECK(editor.requestAddModule(gridSlot(1, 3), "pitch.vocoder")); step();
+    CHECK(editor.requestGraphEdit({EditorGraphEdit::Kind::connect, "g", "vocode", -1, {}, {}})); step();
+    EditorGraphEdit mod{EditorGraphEdit::Kind::connect, "in2", "vocode", -1, {}, {}};
+    mod.secondPort = "mod";
+    CHECK(editor.requestGraphEdit(mod)); step();
+    CHECK(editor.requestGraphEdit({EditorGraphEdit::Kind::connect, "vocode", "out", -1, {}, {}})); step();
+    bool modCable = false;
+    for (const auto &c : p.readEditorState().connections) modCable = modCable || (c.destinationId == "vocode" && c.destinationPort == "mod");
+    CHECK(modCable);
+    const auto y = run(400, true);
+    const auto reading = detectPitch(std::span<const float>(y.data(), y.size()), 48000);
+    CHECK(reading && std::abs(1200 * std::log2(reading->hz / 110)) < 10);
+    run(400, false); // The side chain stops: the release runs out.
+    const auto quiet = run(40, false);
+    double energy = 0;
+    for (const float v : quiet) energy += double(v) * v;
+    CHECK(std::sqrt(energy / static_cast<double>(quiet.size())) < 1e-5);
     p.releaseResources();
 }

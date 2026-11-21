@@ -63,7 +63,7 @@ double gainDb(Rendered &r, double hz, double rate, std::vector<ParameterEvent> e
 // The descriptor, the static definitions and the builtin catalog must agree,
 // or an editor would show ranges the audio module does not accept.
 BESSEL_TEST(effects_catalog_matches_compiled_descriptors, "effects") {
-    CHECK(effectTypes().size() == 40);
+    CHECK(effectTypes().size() == 41);
     CHECK(effectParameters("eq.three_band").empty()); // Became eq.parametric (schema 5).
     CHECK(effectParameters("utility.gain").empty() && effectParameters("unknown").empty());
     for (const auto &type : effectTypes()) {
@@ -3262,4 +3262,73 @@ BESSEL_TEST(synth_changes_do_not_click, "effects") {
         step = std::max(step, std::abs(jumped[0][n] - jumped[0][n - 1]));
     }
     CHECK(step < baseline * 2);
+}
+
+// ---------------------------------------------------------------- pitch.vocoder (39)
+namespace {
+std::vector<float> noiseOf(std::size_t frames, std::uint32_t seed = 7, float level = .2f) {
+    std::vector<float> x(frames);
+    for (auto &v : x) { seed = 1664525 * seed + 1013904223; v = (static_cast<float>(seed >> 8) / 8388608.f - 1) * level; }
+    return x;
+}
+std::vector<float> saw(double hz, std::size_t frames, float level = .2f) {
+    std::vector<float> x(frames);
+    for (std::size_t n = 0; n < frames; ++n) x[n] = level * static_cast<float>(2 * std::fmod(hz * double(n) / 48000, 1.0) - 1);
+    return x;
+}
+}
+// Spec 39 check 3: with both sides playing the wet sound is there; silence either side and,
+// once the release is over, the wet sound is gone; with no modulator cable it is silent.
+// Intent: a broad carrier (noise) shaped by a modulator in one band (1 kHz) comes out in that
+// band; the output's pitch is the carrier's (saw at 110 or 165 Hz, broad modulator).
+BESSEL_TEST(vocoder_bands_follow_the_modulator, "effects") {
+    const std::size_t n = 48000;
+    const auto carrier = saw(110, n), modulator = noiseOf(n);
+    const std::vector<float> silent(n, 0.f);
+    CHECK(rms(Router("pitch.vocoder").run({mono(carrier), mono(modulator)})[0], 24000, 24000) > 1e-3);
+    for (const auto &[c, m] : std::vector<std::pair<const std::vector<float> *, const std::vector<float> *>>{
+             {&silent, &modulator}, {&carrier, &silent}}) {
+        auto cut = *m;
+        auto car = *c;
+        const auto y = Router("pitch.vocoder").run({mono(car), mono(cut)})[0];
+        CHECK(rms(y, 24000, 24000) < 1e-6); // Mix 100 %: nothing but the vocoded sound.
+    }
+    CHECK(rms(Router("pitch.vocoder").run({mono(carrier)})[0], 24000, 24000) < 1e-6); // No modulator cable.
+    // As the spec checks it: playing, then the modulator stops; after the release the wet
+    // sound is gone (and not before: it fades over the release).
+    {
+        Router r("pitch.vocoder");
+        auto m = noiseOf(3 * n);
+        std::fill(m.begin() + static_cast<std::ptrdiff_t>(n), m.end(), 0.f);
+        const auto y = r.run({mono(saw(110, 3 * n)), mono(m)})[0];
+        CHECK(rms(y, n - 4800, 4800) > 1e-3);
+        CHECK(rms(y, n + 480, 960) > 1e-4);    // 10 ms on: still releasing.
+        CHECK(rms(y, 2 * n + 24000, 4800) < 1e-6); // 1.5 s on: gone.
+    }
+    // In one band: noise carrier, 1 kHz modulator.
+    const auto shaped = Router("pitch.vocoder").run({mono(noiseOf(n, 3)), mono(sine(1000, 48000, n, .2f))})[0];
+    const double at1k = goertzel(shaped, 24000, n, 1000), at200 = goertzel(shaped, 24000, n, 200), at5k = goertzel(shaped, 24000, n, 5000);
+    CHECK(at1k > at200 * 20 && at1k > at5k * 20);
+    for (const double hz : {110.0, 165.0}) {
+        const auto y = Router("pitch.vocoder").run({mono(saw(hz, n)), mono(noiseOf(n, 11))})[0];
+        const auto reading = detectPitch(std::span<const float>(y.data(), y.size()), 48000);
+        CHECK(reading && std::abs(1200 * std::log2(reading->hz / hz)) < 10);
+    }
+}
+// The band count changes with a crossfade (no step much larger than the output's own); mix
+// 0 is the carrier.
+BESSEL_TEST(vocoder_band_change_and_mix, "effects") {
+    Router r("pitch.vocoder");
+    const auto carrier = saw(110, 24000), modulator = sine(700, 48000, 24000, .3f);
+    r.run({mono(carrier), mono(modulator)});
+    const auto settled = r.run({mono(carrier), mono(modulator)});
+    const auto changed = r.run({mono(carrier), mono(modulator)}, {{"bands", 2}});
+    float baseline = 0, step = std::abs(changed[0][0] - settled[0].back());
+    for (std::size_t i = 1; i < carrier.size(); ++i) {
+        baseline = std::max(baseline, std::abs(settled[0][i] - settled[0][i - 1]));
+        step = std::max(step, std::abs(changed[0][i] - changed[0][i - 1]));
+    }
+    CHECK(step < baseline * 2);
+    const auto dry = Router("pitch.vocoder").run({mono(carrier), mono(modulator)}, {{"mix", 0}})[0];
+    CHECK(dry == carrier);
 }
