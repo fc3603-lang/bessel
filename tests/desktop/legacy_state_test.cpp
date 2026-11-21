@@ -615,3 +615,83 @@ BESSEL_TEST(legacy_schema6_states_open_and_sound_the_same, "legacy_state") {
             CHECK(daw.committed.graph.connections.size() == 5);
     }
 }
+
+// Schema-6 rigs with step 9's ports, written by the build of step 9 before step 10: a
+// crossover whose Low and High run into a mixer's A and B (B at -6 dB, panned) and on to OUT,
+// and a Send / Return loop around a multitap delay (return at -12 dB). Written with
+// BESSEL_WRITE_V1_FIXTURES=v6-routing.
+namespace {
+const std::filesystem::path routingDir = fixtureDir.parent_path() / "v6-routing";
+RigPreset routingRig(std::string_view kind) {
+    RigPreset p;
+    p.graph.rigId = "legacy-v6-" + std::string{kind};
+    p.controls.baseValues = {{{"g", "gain"}, 1}};
+    p.controls.hostSlots = {{0, {"g", "gain"}, .53125f}};
+    const auto add = [&](std::string id, std::string type, std::int32_t slot) {
+        NodeSpec n{std::move(id), std::move(type), 2};
+        n.layoutSlot = slot;
+        p.graph.nodes.push_back(n);
+    };
+    p.graph.nodes = {{"in", "utility.input", 2}, {"g", "utility.gain", 2}};
+    if (kind == "crossover_mixer") {
+        add("xover", "routing.crossover", 0);
+        add("mixer", "routing.mixer", 1);
+        p.graph.nodes.push_back({"out", "utility.output", 2});
+        p.graph.connections = {{"in", "out", "g", "in"},          {"g", "out", "xover", "in"},
+                               {"xover", "low", "mixer", "a"},    {"xover", "high", "mixer", "b"},
+                               {"mixer", "out", "out", "in"}};
+        p.controls.baseValues.push_back({{"xover", "freq", }, 400});
+        p.controls.baseValues.push_back({{"mixer", "b_level"}, -6});
+        p.controls.baseValues.push_back({{"mixer", "b_pan"}, 40});
+        p.controls.scenes = {{"A", {{{"xover", "slope"}, 2}}, {}}, {"B", {}, {}}};
+        p.controls.hostSlots.push_back({1, {"mixer", "a_level"}, (-3.f + 80) / 92});
+    } else {
+        add("ret", "routing.return", 0);
+        add("mt", "delay.multitap", 1);
+        add("snd", "routing.send", 2);
+        p.graph.nodes.push_back({"out", "utility.output", 2});
+        p.graph.connections = {{"in", "out", "g", "in"}, {"g", "out", "ret", "in"}, {"ret", "out", "mt", "in"},
+                               {"mt", "out", "snd", "in"}, {"snd", "out", "out", "in"}};
+        for (auto [id, v] : std::vector<std::pair<const char *, float>>{{"mix", 100}, {"t1_time", 120}, {"t1_level", 0}})
+            p.controls.baseValues.push_back({{"mt", id}, v});
+        p.controls.baseValues.push_back({{"ret", "level"}, -12});
+        p.controls.scenes = {{"A", {{{"ret", "through"}, -3}}, {}}, {"B", {}, {}}};
+        p.controls.hostSlots.push_back({1, {"snd", "level"}, (-2.f + 80) / 80});
+    }
+    p.controls.defaultScene = "A";
+    return p;
+}
+} // namespace
+
+BESSEL_TEST(legacy_routing_states_open_and_sound_the_same, "legacy_state") {
+    const char *writeSet = std::getenv("BESSEL_WRITE_V1_FIXTURES");
+    const bool write = writeSet && std::string_view{writeSet} == "v6-routing";
+    if (writeSet && !write) return;
+    if (write) std::filesystem::create_directories(routingDir);
+    for (const std::string_view kind : {"crossover_mixer", "send_return"}) {
+        const auto name = [&](const char *extension) { return routingDir / (std::string{kind} + extension); };
+        if (write) {
+            auto p = routingRig(kind);
+            auto control = compileControl(p, makeBuiltinCatalog(p));
+            CHECK(control);
+            control.control->activate(3, nullptr);
+            control.control->publish();
+            auto frame = control.control->snapshot();
+            CHECK(frame);
+            HostState state{makeDawState(p, *frame)};
+            for (const auto &s : p.controls.hostSlots) state.hostValues[s.slot] = s.normalizedValue;
+            auto bytes = encodeHostState(state);
+            CHECK(bytes);
+            writeFile(name(".hoststate"), *bytes.value);
+            const auto audio = render(*bytes.value, 160);
+            writeFile(name(".f32"), {reinterpret_cast<const char *>(audio.data()), audio.size() * sizeof(float)});
+            continue;
+        }
+        same(kind, render(readFile(name(".hoststate")), 160), floats(readFile(name(".f32"))));
+        auto decoded = decodeHostState(readFile(name(".hoststate")));
+        CHECK(decoded);
+        const auto &daw = std::get<DawState>(decoded.value->core);
+        CHECK(std::any_of(daw.committed.graph.connections.begin(), daw.committed.graph.connections.end(),
+                          [](const Connection &c) { return c.sourcePort == "high" || c.destinationId == "snd"; }));
+    }
+}
