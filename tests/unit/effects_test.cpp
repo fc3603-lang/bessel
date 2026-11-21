@@ -63,7 +63,7 @@ double gainDb(Rendered &r, double hz, double rate, std::vector<ParameterEvent> e
 // The descriptor, the static definitions and the builtin catalog must agree,
 // or an editor would show ranges the audio module does not accept.
 BESSEL_TEST(effects_catalog_matches_compiled_descriptors, "effects") {
-    CHECK(effectTypes().size() == 39);
+    CHECK(effectTypes().size() == 40);
     CHECK(effectParameters("eq.three_band").empty()); // Became eq.parametric (schema 5).
     CHECK(effectParameters("utility.gain").empty() && effectParameters("unknown").empty());
     for (const auto &type : effectTypes()) {
@@ -3201,4 +3201,65 @@ BESSEL_TEST(pitch_changes_do_not_click, "effects") {
     Rendered dry("pitch.shifter");
     const auto y = dry.run({x}, {set("mix", 0), set("semitones", 7)})[0];
     CHECK(y == x);
+}
+
+// ---------------------------------------------------------------- pitch.synth (35)
+namespace {
+double tunerHz(const std::vector<float> &y, std::size_t from, std::size_t to) {
+    std::vector<double> readings;
+    for (std::size_t end = from + 9600; end <= to; end += 2400)
+        if (const auto r = detectPitch(std::span<const float>(y.data() + from, end - from), 48000)) readings.push_back(r->hz);
+    if (readings.empty()) return 0;
+    std::sort(readings.begin(), readings.end());
+    return readings[readings.size() / 2];
+}
+}
+// Spec 35: Fixed mode at its base (110 Hz), voice 1 a sine: the wet note is the base, +12 st
+// an octave up; a second voice an octave down adds its note; a voice level in dB. Track mode,
+// spec check 1: a sine voice at +12 st, A2 in, the wet note is A3. When the input stops the
+// voices release and fall silent (holding their pitch).
+BESSEL_TEST(synth_fixed_track_voices_and_release, "effects") {
+    const auto input = plucked(110, 96000); // A2.
+    const auto wet = [&](std::vector<ParameterEvent> events, const std::vector<float> &x) {
+        Rendered r("pitch.synth");
+        events.push_back(set("mix", 100));
+        events.push_back(set("v1_wave", 0));
+        return r.run({x}, std::move(events))[0];
+    };
+    auto y = wet({set("source", 1), set("fixed_hz", 110)}, input);
+    CHECK(std::abs(1200 * std::log2(tunerHz(y, 48000, 96000) / 110)) < 3);
+    y = wet({set("source", 1), set("fixed_hz", 110), set("v1_interval", 12)}, input);
+    CHECK(std::abs(1200 * std::log2(tunerHz(y, 48000, 96000) / 220)) < 3);
+    y = wet({set("source", 1), set("fixed_hz", 220), set("v2_wave", 0), set("v2_interval", -12), set("v2_level", -6)}, input);
+    CHECK(goertzel(y, 48000, 96000, 110) > goertzel(y, 48000, 96000, 150) * 100); // The octave below is there.
+    const auto loud = wet({set("source", 1), set("v1_level", 0)}, input), quiet = wet({set("source", 1), set("v1_level", -12)}, input);
+    CHECK_NEAR(db(rms(quiet, 48000, 48000) / rms(loud, 48000, 48000)), -12, .05);
+    // Track: A2 in, a sine voice at +12, the wet note is A3 (220 Hz).
+    y = wet({set("v1_interval", 12)}, input);
+    CHECK(std::abs(1200 * std::log2(tunerHz(y, 48000, 96000) / 220)) < 5);
+    // The input stops: the voices fall at the release (a time constant, 120 ms) and are silent
+    // a second or so later.
+    auto x = input;
+    x.resize(144000, 0.f);
+    std::fill(x.begin() + 48000, x.end(), 0.f);
+    y = wet({set("source", 1)}, x);
+    CHECK(rms(y, 48000 - 4800, 2400) > 1e-3);
+    CHECK(rms(y, 48000 + 72000, 4800) < 1e-5); // 1.5 s on (the release is a time constant).
+    // A shorter release ends sooner.
+    const auto shortTail = wet({set("source", 1), set("release", 5)}, x), longTail = wet({set("source", 1), set("release", 2000)}, x);
+    CHECK(rms(longTail, 48000 + 19200, 2400) > rms(shortTail, 48000 + 19200, 2400) * 10);
+}
+// An interval jump glides (phase continuous: no step much larger than the tone's own).
+BESSEL_TEST(synth_changes_do_not_click, "effects") {
+    Rendered r("pitch.synth");
+    std::vector<float> x(48000, .2f);
+    r.run({x}, {set("source", 1), set("fixed_hz", 220), set("v1_wave", 0), set("v1_level", 0), set("mix", 100)});
+    const auto settled = r.run({x});
+    const auto jumped = r.run({x}, {set("v1_interval", 7)});
+    float baseline = 0, step = std::abs(jumped[0][0] - settled[0].back());
+    for (std::size_t n = 1; n < x.size(); ++n) {
+        baseline = std::max(baseline, std::abs(settled[0][n] - settled[0][n - 1]));
+        step = std::max(step, std::abs(jumped[0][n] - jumped[0][n - 1]));
+    }
+    CHECK(step < baseline * 2);
 }

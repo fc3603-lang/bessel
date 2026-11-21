@@ -45,6 +45,11 @@ inline constexpr double looperFadeMs = 5;
 
 // pitch.shifter (26): the shifter's window (two read heads) and the glide of a new shift.
 inline constexpr double pitchShiftWindowMs = 40, pitchShiftGlideMs = 30;
+// pitch.synth (35): voices (the spec does not say how many), the bottom of a voice level
+// (silent), the glide of a new pitch, the input level follower and the level it must pass.
+inline constexpr std::size_t synthVoices = 3;
+inline constexpr float synthMuteDb = -80, synthGateLevel = 1e-3f;
+inline constexpr double synthGlideMs = 10, synthFollowMs = 50;
 
 // Audio ports of a module type, in descriptor order: {"in"} / {"out"} for every single-path
 // effect; the routing modules (step 9) have several. The single source for descriptors, the

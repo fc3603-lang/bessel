@@ -3068,6 +3068,118 @@ class PitchShift final : public Effect {
     bool heard_{};
 };
 
+// ---------------------------------------------------------------- pitch.synth (35)
+// synthVoices oscillators (sine, triangle, saw, square; saw and square band-limited with
+// PolyBLEP) at the pitch the realtime tracker detects (Track) or at a fixed base (Fixed), each
+// at its interval and level. Their loudness follows the input's: it rises at the attack time
+// and falls at the release time, and falls (release) when the input is quiet, or in Track
+// mode when no note is detected (the last pitch is held). Pitch changes glide over
+// synthGlideMs on a log scale, phase continuous. Dry (1 - mix) plus the voices (mix).
+class Synth final : public Effect {
+  public:
+    Synth(const NodeSpec &node, const ProcessSpec &spec) : Effect(node, spec), rate_(spec.sampleRate) {
+        tracker_.prepare(spec.sampleRate);
+        pitch_.snap(std::log2(110.f));
+        mix_.snap(.5f);
+        for (std::size_t v = 0; v < synthVoices; ++v) { voices_[v].level.snap(v == 0 ? dbToGain(-6) : 0.f); voices_[v].wave = 2; }
+        setTimes();
+    }
+
+  private:
+    struct Voice {
+        int wave{2}, interval{};
+        Ramp level;
+        double phase{};
+    };
+    static double blep(double t, double dt) noexcept { // PolyBLEP residual at phase t (0..1).
+        if (t < dt) { t /= dt; return t + t - t * t - 1; }
+        if (t > 1 - dt) { t = (t - 1) / dt; return t * t + t + t + 1; }
+        return 0;
+    }
+    static float oscillator(int wave, double phase, double dt) noexcept {
+        switch (wave) {
+        case 0: return static_cast<float>(std::sin(2 * std::numbers::pi * phase));
+        case 1: return static_cast<float>(phase < .5 ? 4 * phase - 1 : 3 - 4 * phase);
+        case 2: return static_cast<float>(2 * phase - 1 - blep(phase, dt));
+        default: {
+            double y = phase < .5 ? 1 : -1;
+            y += blep(phase, dt);
+            double shifted = phase + .5; shifted -= std::floor(shifted);
+            y -= blep(shifted, dt);
+            return static_cast<float>(y);
+        }
+        }
+    }
+    void setTimes() noexcept {
+        attack_ = static_cast<float>(1 - std::exp(-1.0 / (attackMs_ * 0.001 * rate_)));
+        release_ = static_cast<float>(1 - std::exp(-1.0 / (releaseMs_ * 0.001 * rate_)));
+    }
+    void render(const float *const *in, float *const *out, std::uint32_t frames) noexcept override {
+        const float follow = static_cast<float>(1 - std::exp(-1.0 / (synthFollowMs * 0.001 * rate_)));
+        for (std::uint32_t f = 0; f < frames; ++f) {
+            float sum = 0;
+            for (std::size_t c = 0; c < channels_; ++c) sum += in[c][f];
+            sum /= static_cast<float>(channels_);
+            if (fixed_) pitch_.set(std::log2(fixedHz_), 0);
+            else {
+                tracker_.push(sum);
+                if (tracker_.heard() && tracker_.hz() > 0)
+                    pitch_.set(static_cast<float>(std::log2(tracker_.hz())), static_cast<std::uint32_t>(synthGlideMs * 0.001 * rate_));
+            }
+            // The input's level (peak, falling over synthFollowMs).
+            const float magnitude = std::abs(sum);
+            input_ = magnitude > input_ ? magnitude : input_ + (magnitude - input_) * follow;
+            const bool sounding = input_ > synthGateLevel && (fixed_ || tracker_.heard());
+            const float target = sounding ? input_ : 0.f;
+            envelope_ += (target - envelope_) * (target > envelope_ ? attack_ : release_);
+            if (envelope_ < 1e-12f) envelope_ = 0;
+            const double base = std::exp2(static_cast<double>(pitch_.next()));
+            float wet = 0;
+            for (auto &voice : voices_) {
+                const float level = voice.level.next();
+                const double hz = std::min(base * std::exp2(voice.interval / 12.0), rate_ * .45);
+                const double dt = hz / rate_;
+                if (level != 0) wet += oscillator(voice.wave, voice.phase, dt) * level;
+                voice.phase += dt;
+                voice.phase -= std::floor(voice.phase);
+            }
+            wet *= envelope_;
+            const float mix = mix_.next();
+            for (std::size_t c = 0; c < channels_; ++c) out[c][f] = in[c][f] * (1 - mix) + wet * mix;
+        }
+    }
+    bool set(std::string_view id, float value, std::uint32_t frames) noexcept override {
+        const auto whole = [&](float low, float high) { return inside(value, low, high) && std::trunc(value) == value; };
+        if (id == "source") { if (!whole(0, 1)) return false; fixed_ = value == 1; return true; }
+        if (id == "fixed_hz") { if (!inside(value, 30, 2000)) return false; fixedHz_ = value; return true; }
+        if (id == "attack") { if (!inside(value, 1, 500)) return false; attackMs_ = value; setTimes(); return true; }
+        if (id == "release") { if (!inside(value, 5, 2000)) return false; releaseMs_ = value; setTimes(); return true; }
+        if (id == "mix") { if (!inside(value, 0, 100)) return false; mix_.set(value / 100, frames); return true; }
+        if (id.size() > 3 && id[0] == 'v' && id[1] >= '1' && id[1] < '1' + static_cast<int>(synthVoices) && id[2] == '_') {
+            auto &voice = voices_[static_cast<std::size_t>(id[1] - '1')];
+            const auto name = id.substr(3);
+            if (name == "wave") { if (!whole(0, 3)) return false; voice.wave = static_cast<int>(value); }
+            else if (name == "interval") { if (!whole(-24, 24)) return false; voice.interval = static_cast<int>(value); }
+            else if (name == "level") { if (!inside(value, synthMuteDb, 0)) return false; voice.level.set(value <= synthMuteDb ? 0.f : dbToGain(value), frames); }
+            else return false;
+            return true;
+        }
+        return false;
+    }
+    void clear() noexcept override {
+        tracker_.clear();
+        pitch_.snap(pitch_.target); mix_.snap(mix_.target);
+        for (auto &v : voices_) { v.level.snap(v.level.target); v.phase = 0; }
+        input_ = envelope_ = 0;
+    }
+    double rate_;
+    RealtimePitchTracker tracker_;
+    Ramp pitch_, mix_; // pitch: log2 Hz.
+    std::array<Voice, synthVoices> voices_;
+    bool fixed_{};
+    float fixedHz_{110}, attackMs_{10}, releaseMs_{120}, attack_{}, release_{}, input_{}, envelope_{};
+};
+
 // ---------------------------------------------------------------- head.* (02 Amp)
 // A tube-style amplifier head in three styles (clean, edge, high gain) of one structure:
 // input trim -> Bright shelf -> preamp stages (asymmetric tanh, coupling high-pass and a top
@@ -3262,7 +3374,7 @@ template <int style> class Head final : public Effect {
     bool heard_{};
 };
 
-constexpr std::array<EffectTypeInfo, 39> types{{{"head.clean", "Clean Head", "Amp", "HEAD"},
+constexpr std::array<EffectTypeInfo, 40> types{{{"head.clean", "Clean Head", "Amp", "HEAD"},
                                                {"head.edge", "Edge Head", "Amp", "HEAD"},
                                                {"head.high_gain", "High Gain Head", "Amp", "HEAD"},
                                                {"dynamics.gate", "Noise Gate", "Dynamics", "GATE"},
@@ -3300,7 +3412,8 @@ constexpr std::array<EffectTypeInfo, 39> types{{{"head.clean", "Clean Head", "Am
                                                {"tool.looper", "Looper", "Utility", "LOOP"},
                                                {"routing.send", "Send", "Routing", "SEND"},
                                                {"routing.return", "Return", "Routing", "RETURN"},
-                                               {"pitch.shifter", "Pitch", "Pitch", "PITCH"}}};
+                                               {"pitch.shifter", "Pitch", "Pitch", "PITCH"},
+                                               {"pitch.synth", "Synth", "Pitch", "SYNTH"}}};
 
 template <class T> void add(ModuleRegistry &registry, const char *typeId, std::uint32_t tailSeconds,
                            ModuleStateEstimator estimator = {}) {
@@ -3701,6 +3814,22 @@ std::vector<ParameterDefinition> effectParameters(std::string_view typeId) {
     if (typeId == "routing.multiplexer") // Multiplexer (21): A-D, crossfaded.
         // fade first: a Scene recalling both sends them in this order, and the switch takes the new time.
         return {{"fade", "ms", 0, 100, 10, 1, 0, false}, {"select", "segment", 0, 3, 0, 1, 0, true}, bypass};
+    if (typeId == "pitch.synth") { // Synth (35): voices (wave, interval, level), then the shared settings.
+        std::vector<ParameterDefinition> d;
+        for (std::size_t v = 0; v < synthVoices; ++v) {
+            const auto p = "v" + std::to_string(v + 1) + "_";
+            d.push_back({p + "wave", "choice", 0, 3, 2, 1, 0, true});
+            d.push_back({p + "interval", "st", -24, 24, 0, 1, 0, true});
+            d.push_back({p + "level", "dB", synthMuteDb, 0, v == 0 ? -6.f : synthMuteDb, 1, 64, false});
+        }
+        for (auto &x : std::vector<ParameterDefinition>{{"source", "choice", 0, 1, 0, 1, 0, true},
+                                                        {"fixed_hz", "Hz", 30, 2000, 110, 1, 0, false, true},
+                                                        {"attack", "ms", 1, 500, 10, 1, 0, false},
+                                                        {"release", "ms", 5, 2000, 120, 1, 0, false},
+                                                        {"mix", "%", 0, 100, 50, 1, 64, false}, bypass})
+            d.push_back(std::move(x));
+        return d;
+    }
     if (typeId == "pitch.shifter") // Pitch (26): Fixed / Detune / Harmony.
         return {{"mode", "choice", 0, 2, 0, 1, 0, true},       {"semitones", "st", -24, 24, 0, 1, 0, true},
                 {"cents", "cent", -100, 100, 0, 1, 0, false},  {"key", "choice", 0, 11, 0, 1, 0, true},
@@ -3963,6 +4092,12 @@ std::span<const std::string_view> effectParameterChoices(std::string_view typeId
     static constexpr std::array<std::string_view, 13> intervals{"7th below", "6th below", "5th below", "4th below", "3rd below",
                                                                 "2nd below", "Unison", "2nd above", "3rd above", "4th above",
                                                                 "5th above", "6th above", "7th above"};
+    static constexpr std::array<std::string_view, 4> waves{"Sine", "Triangle", "Saw", "Square"};
+    static constexpr std::array<std::string_view, 2> synthSource{"Track", "Fixed"};
+    if (typeId == "pitch.synth") {
+        if (parameterId == "source") return synthSource;
+        if (parameterId.size() > 3 && parameterId.substr(2) == "_wave") return waves;
+    }
     if (typeId == "pitch.shifter") {
         if (parameterId == "mode") return pitchMode;
         if (parameterId == "key") return keys;
@@ -4105,6 +4240,7 @@ void registerEffects(ModuleRegistry &registry) {
     add<Head<1>>(registry, "head.edge", 0);
     add<Head<2>>(registry, "head.high_gain", 0);
     add<PitchShift>(registry, "pitch.shifter", 0);
+    add<Synth>(registry, "pitch.synth", 3);
     add<NoiseGate>(registry, "dynamics.gate", 0);
     add<Compressor>(registry, "dynamics.compressor", 0);
     add<Overdrive>(registry, "drive.overdrive", 0);
