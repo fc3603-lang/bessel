@@ -1,5 +1,6 @@
 #include "bessel/modules/effects.hpp"
 #include "bessel/engine/signal_tap.hpp"
+#include "bessel/engine/pitch.hpp"
 
 #include <algorithm>
 #include <array>
@@ -2975,6 +2976,98 @@ class Return final : public Processor, public InternalBusUser {
     Ramp level_, through_, wet_;
 };
 
+// ---------------------------------------------------------------- pitch.shifter (26)
+// Fixed: the semitones and cents; Detune: the cents alone (thickening); Harmony: from the note
+// detected (the input summed to one channel) to the scale degree "interval" steps away in
+// "key" major or natural minor, plus the cents. A note outside the scale keeps its offset from
+// the scale note below it. With no note detected, the last interval stays. The shift glides
+// over pitchShiftGlideMs on a log scale, so mode, semitone and interval changes do not click.
+// Dry (1 - mix) plus the shifted signal (mix).
+class PitchShift final : public Effect {
+  public:
+    PitchShift(const NodeSpec &node, const ProcessSpec &spec)
+        : Effect(node, spec), rate_(spec.sampleRate),
+          shifters_{PitchShifter(window(spec.sampleRate)), PitchShifter(window(spec.sampleRate))} {
+        tracker_.prepare(spec.sampleRate);
+        shift_.snap(0); mix_.snap(.5f);
+    }
+
+  private:
+    static std::size_t window(double rate) noexcept { return static_cast<std::size_t>(pitchShiftWindowMs * 0.001 * rate); }
+    // Semitones from the detected note to its harmony note.
+    double harmonySemitones(double hz) const noexcept {
+        static constexpr std::array<std::array<int, 7>, 2> scales{{{0, 2, 4, 5, 7, 9, 11}, {0, 2, 3, 5, 7, 8, 10}}};
+        const auto &scale = scales[static_cast<std::size_t>(scale_)];
+        const int note = static_cast<int>(std::lround(12 * std::log2(hz / 440.0) + 69)); // MIDI.
+        const int relative = ((note - key_) % 12 + 12) % 12;
+        int degree = 0;
+        for (int d = 0; d < 7; ++d) if (scale[static_cast<std::size_t>(d)] <= relative) degree = d;
+        // A note outside the scale (relative above its scale note) moves with it: same distance.
+        const int target = degree + interval_;
+        const int octave = static_cast<int>(std::floor(target / 7.0));
+        const int wrapped = target - 7 * octave;
+        const int from = scale[static_cast<std::size_t>(degree)];
+        const int to = scale[static_cast<std::size_t>(wrapped)] + 12 * octave;
+        return to - from;
+    }
+    double targetSemitones() const noexcept {
+        if (mode_ == 1) return cents_ / 100.0;
+        if (mode_ == 2) return harmony_ + cents_ / 100.0;
+        return semitones_ + cents_ / 100.0;
+    }
+    void render(const float *const *in, float *const *out, std::uint32_t frames) noexcept override {
+        for (std::uint32_t f = 0; f < frames; ++f) {
+            float sum = 0;
+            for (std::size_t c = 0; c < channels_; ++c) sum += in[c][f];
+            heard_ = heard_ || sum != 0;
+            if (mode_ == 2) {
+                tracker_.push(sum / static_cast<float>(channels_));
+                if (tracker_.heard() && tracker_.hz() > 0) {
+                    const double now = harmonySemitones(tracker_.hz());
+                    if (now != harmony_) { harmony_ = now; retarget(); }
+                }
+            }
+            const double ratio = std::exp2(shift_.next() / 12.0);
+            const float mix = mix_.next();
+            for (std::size_t c = 0; c < channels_; ++c) {
+                const float wet = shifters_[c].tick(in[c][f], ratio);
+                out[c][f] = in[c][f] * (1 - mix) + wet * mix;
+            }
+        }
+    }
+    void retarget() noexcept {
+        shift_.set(static_cast<float>(targetSemitones()), heard_ ? static_cast<std::uint32_t>(pitchShiftGlideMs * 0.001 * rate_) : 0);
+    }
+    bool set(std::string_view id, float value, std::uint32_t frames) noexcept override {
+        const auto whole = [&](float low, float high) { return inside(value, low, high) && std::trunc(value) == value; };
+        if (id == "mode") { if (!whole(0, 2)) return false; mode_ = static_cast<int>(value); }
+        else if (id == "semitones") { if (!whole(-24, 24)) return false; semitones_ = static_cast<int>(value); }
+        else if (id == "cents") { if (!inside(value, -100, 100)) return false; cents_ = value; }
+        else if (id == "key") { if (!whole(0, 11)) return false; key_ = static_cast<int>(value); }
+        else if (id == "scale") { if (!whole(0, 1)) return false; scale_ = static_cast<int>(value); }
+        else if (id == "interval") { if (!whole(-6, 6)) return false; interval_ = static_cast<int>(value); }
+        else if (id == "mix") { if (!inside(value, 0, 100)) return false; mix_.set(value / 100, frames); return true; }
+        else return false;
+        if (mode_ == 2 && tracker_.hz() > 0) harmony_ = harmonySemitones(tracker_.hz());
+        retarget();
+        return true;
+    }
+    void clear() noexcept override {
+        for (auto &s : shifters_) s.clear();
+        tracker_.clear();
+        shift_.snap(shift_.target); mix_.snap(mix_.target);
+        heard_ = false;
+    }
+    double rate_;
+    std::array<PitchShifter, 2> shifters_;
+    RealtimePitchTracker tracker_;
+    Ramp shift_, mix_;
+    int mode_{}, semitones_{}, key_{}, scale_{}, interval_{2};
+    float cents_{};
+    double harmony_{};
+    bool heard_{};
+};
+
 // ---------------------------------------------------------------- head.* (02 Amp)
 // A tube-style amplifier head in three styles (clean, edge, high gain) of one structure:
 // input trim -> Bright shelf -> preamp stages (asymmetric tanh, coupling high-pass and a top
@@ -3169,7 +3262,7 @@ template <int style> class Head final : public Effect {
     bool heard_{};
 };
 
-constexpr std::array<EffectTypeInfo, 38> types{{{"head.clean", "Clean Head", "Amp", "HEAD"},
+constexpr std::array<EffectTypeInfo, 39> types{{{"head.clean", "Clean Head", "Amp", "HEAD"},
                                                {"head.edge", "Edge Head", "Amp", "HEAD"},
                                                {"head.high_gain", "High Gain Head", "Amp", "HEAD"},
                                                {"dynamics.gate", "Noise Gate", "Dynamics", "GATE"},
@@ -3206,7 +3299,8 @@ constexpr std::array<EffectTypeInfo, 38> types{{{"head.clean", "Clean Head", "Am
                                                {"analysis.rta", "Spectrum Analyzer", "Utility", "RTA"},
                                                {"tool.looper", "Looper", "Utility", "LOOP"},
                                                {"routing.send", "Send", "Routing", "SEND"},
-                                               {"routing.return", "Return", "Routing", "RETURN"}}};
+                                               {"routing.return", "Return", "Routing", "RETURN"},
+                                               {"pitch.shifter", "Pitch", "Pitch", "PITCH"}}};
 
 template <class T> void add(ModuleRegistry &registry, const char *typeId, std::uint32_t tailSeconds,
                            ModuleStateEstimator estimator = {}) {
@@ -3607,6 +3701,11 @@ std::vector<ParameterDefinition> effectParameters(std::string_view typeId) {
     if (typeId == "routing.multiplexer") // Multiplexer (21): A-D, crossfaded.
         // fade first: a Scene recalling both sends them in this order, and the switch takes the new time.
         return {{"fade", "ms", 0, 100, 10, 1, 0, false}, {"select", "segment", 0, 3, 0, 1, 0, true}, bypass};
+    if (typeId == "pitch.shifter") // Pitch (26): Fixed / Detune / Harmony.
+        return {{"mode", "choice", 0, 2, 0, 1, 0, true},       {"semitones", "st", -24, 24, 0, 1, 0, true},
+                {"cents", "cent", -100, 100, 0, 1, 0, false},  {"key", "choice", 0, 11, 0, 1, 0, true},
+                {"scale", "choice", 0, 1, 0, 1, 0, true},      {"interval", "choice", -6, 6, 2, 1, 0, true},
+                {"mix", "%", 0, 100, 50, 1, 64, false},        bypass};
     if (typeId == "routing.send") // Send (34): pair A-D, send level (bottom: none sent).
         return {{"pair", "choice", 0, 3, 0, 1, 0, true}, {"level", "dB", sendMuteDb, 0, 0, 1, 64, false}, bypass};
     if (typeId == "routing.return") // Return (34): pair, return level (silent at first), through level.
@@ -3858,6 +3957,18 @@ std::span<const std::string_view> effectParameterChoices(std::string_view typeId
     static constexpr std::array<std::string_view, 4> multiplexerInput{"A", "B", "C", "D"};
     if (typeId == "routing.multiplexer" && parameterId == "select") return multiplexerInput;
     if ((typeId == "routing.send" || typeId == "routing.return") && parameterId == "pair") return multiplexerInput;
+    static constexpr std::array<std::string_view, 3> pitchMode{"Fixed", "Detune", "Harmony"};
+    static constexpr std::array<std::string_view, 12> keys{"C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B"};
+    static constexpr std::array<std::string_view, 2> scaleNames{"Major", "Natural minor"};
+    static constexpr std::array<std::string_view, 13> intervals{"7th below", "6th below", "5th below", "4th below", "3rd below",
+                                                                "2nd below", "Unison", "2nd above", "3rd above", "4th above",
+                                                                "5th above", "6th above", "7th above"};
+    if (typeId == "pitch.shifter") {
+        if (parameterId == "mode") return pitchMode;
+        if (parameterId == "key") return keys;
+        if (parameterId == "scale") return scaleNames;
+        if (parameterId == "interval") return intervals;
+    }
     static constexpr std::array<std::string_view, 3> rtaChannel{"Left", "Right", "Both"};
     static constexpr std::array<std::string_view, 2> rtaAxis{"Log", "Linear"};
     static constexpr std::array<std::string_view, 3> rtaHold{"Off", "1 s", "Hold"};
@@ -3993,6 +4104,7 @@ void registerEffects(ModuleRegistry &registry) {
     add<Head<0>>(registry, "head.clean", 0);
     add<Head<1>>(registry, "head.edge", 0);
     add<Head<2>>(registry, "head.high_gain", 0);
+    add<PitchShift>(registry, "pitch.shifter", 0);
     add<NoiseGate>(registry, "dynamics.gate", 0);
     add<Compressor>(registry, "dynamics.compressor", 0);
     add<Overdrive>(registry, "drive.overdrive", 0);

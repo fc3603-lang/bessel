@@ -43,6 +43,9 @@ inline constexpr double looperFadeMs = 5;
 [[nodiscard]] ModuleDefinition makeLooperModule(const NodeSpec &, const ProcessSpec &, std::shared_ptr<LooperStatus>);
 [[nodiscard]] ModuleDefinition makeRtaModule(const NodeSpec &, const ProcessSpec &, std::shared_ptr<SignalTap>);
 
+// pitch.shifter (26): the shifter's window (two read heads) and the glide of a new shift.
+inline constexpr double pitchShiftWindowMs = 40, pitchShiftGlideMs = 30;
+
 // Audio ports of a module type, in descriptor order: {"in"} / {"out"} for every single-path
 // effect; the routing modules (step 9) have several. The single source for descriptors, the
 // graph edits that draw cables to a port and the editor.

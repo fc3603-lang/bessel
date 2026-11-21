@@ -1,6 +1,7 @@
 #include "bessel/control/control_runtime.hpp"
 #include "bessel/modules/effects.hpp"
 #include "bessel/engine/signal_tap.hpp"
+#include "bessel/engine/pitch.hpp"
 #include "support/allocation_probe.hpp"
 #include "support/test_modules.hpp"
 
@@ -62,7 +63,7 @@ double gainDb(Rendered &r, double hz, double rate, std::vector<ParameterEvent> e
 // The descriptor, the static definitions and the builtin catalog must agree,
 // or an editor would show ranges the audio module does not accept.
 BESSEL_TEST(effects_catalog_matches_compiled_descriptors, "effects") {
-    CHECK(effectTypes().size() == 38);
+    CHECK(effectTypes().size() == 39);
     CHECK(effectParameters("eq.three_band").empty()); // Became eq.parametric (schema 5).
     CHECK(effectParameters("utility.gain").empty() && effectParameters("unknown").empty());
     for (const auto &type : effectTypes()) {
@@ -3136,4 +3137,68 @@ BESSEL_TEST(send_return_pairs_mono_reset_and_overdub_cancel, "effects") {
         const auto y = l.run(std::vector<float>(1000, 0.f));
         for (std::size_t i = 0; i < 1000; ++i) CHECK_NEAR(y[i], ramp(1000)[i], 1e-6);
     }
+}
+
+// ---------------------------------------------------------------- pitch.shifter (26)
+namespace {
+double midiHz(int note) { return 440 * std::exp2((note - 69) / 12.0); }
+std::vector<float> plucked(double hz, std::size_t frames) { // A saw-like note, as a guitar's harmonics.
+    std::vector<float> x(frames);
+    for (std::size_t n = 0; n < frames; ++n)
+        for (int k = 1; k <= 5; ++k) x[n] += static_cast<float>(.2 / k * std::sin(2 * std::numbers::pi * k * hz * double(n) / 48000));
+    return x;
+}
+}
+// Spec 26: Fixed +12 st, all wet, A3 in: the wet note is A4. Harmony, third above in C major:
+// C -> E and D -> F (from the scale, not a table); in A natural minor A -> C; a third below in C
+// major, E -> C. Detune +7 cent, all wet: the note 7 cents up.
+BESSEL_TEST(pitch_shifts_fixed_harmony_and_detune, "effects") {
+    // As the spec checks it: what the tuner reads on the wet sound (the median of its readings
+    // over the last second).
+    const auto wetNote = [](std::vector<ParameterEvent> events, double inHz, double, double) {
+        Rendered r("pitch.shifter");
+        events.push_back(set("mix", 100));
+        const auto y = r.run({plucked(inHz, 96000)}, std::move(events))[0];
+        std::vector<double> readings;
+        for (std::size_t end = 48000; end <= y.size(); end += 4800)
+            if (const auto reading = detectPitch(std::span<const float>(y.data(), end), 48000)) readings.push_back(reading->hz);
+        if (readings.empty()) return 0.0;
+        std::sort(readings.begin(), readings.end());
+        return readings[readings.size() / 2];
+    };
+    const double octave = wetNote({set("semitones", 12)}, 220, 300, 600);
+    if (!(std::abs(octave - 440) < 1)) std::fprintf(stderr, "fixed +12: %g Hz\n", octave);
+    CHECK(std::abs(octave - 440) < 1);
+    const auto harmony = [&](int key, int scale, int interval, int inNote, int outNote) {
+        const double got = wetNote({set("mode", 2), set("key", static_cast<float>(key)), set("scale", static_cast<float>(scale)),
+                                    set("interval", static_cast<float>(interval))},
+                                   midiHz(inNote), midiHz(outNote) * .94, midiHz(outNote) * 1.06);
+        if (!(std::abs(1200 * std::log2(got / midiHz(outNote))) < 10))
+            std::fprintf(stderr, "harmony %d -> %d: %g Hz (want %g)\n", inNote, outNote, got, midiHz(outNote));
+        CHECK(std::abs(1200 * std::log2(got / midiHz(outNote))) < 10);
+    };
+    harmony(0, 0, 2, 60, 64);  // C4 -> E4.
+    harmony(0, 0, 2, 62, 65);  // D4 -> F4.
+    harmony(9, 1, 2, 57, 60);  // A minor: A3 -> C4.
+    harmony(0, 0, -2, 64, 60); // A third below: E4 -> C4.
+    const double detuned = wetNote({set("mode", 1), set("cents", 7)}, 440, 438, 446);
+    CHECK(std::abs(1200 * std::log2(detuned / 440) - 7) < 1.5);
+}
+// A semitone jump glides (no step much larger than the signal's own); Mix 0 is the input.
+BESSEL_TEST(pitch_changes_do_not_click, "effects") {
+    Rendered r("pitch.shifter");
+    std::vector<float> x(9600);
+    for (std::size_t n = 0; n < x.size(); ++n) x[n] = .2f * static_cast<float>(std::cos(2 * std::numbers::pi * 220 * double(n) / 48000));
+    r.run({x}, {set("mix", 100)});
+    const auto settled = r.run({x});
+    const auto jumped = r.run({x}, {set("semitones", 12)});
+    float baseline = 0, step = std::abs(jumped[0][0] - settled[0].back());
+    for (std::size_t n = 1; n < x.size(); ++n) {
+        baseline = std::max(baseline, std::abs(settled[0][n] - settled[0][n - 1]));
+        step = std::max(step, std::abs(jumped[0][n] - jumped[0][n - 1]));
+    }
+    CHECK(step < baseline * 4);
+    Rendered dry("pitch.shifter");
+    const auto y = dry.run({x}, {set("mix", 0), set("semitones", 7)})[0];
+    CHECK(y == x);
 }
