@@ -60,10 +60,14 @@ struct LooperStatus {
 
 // A tone match's captures for the processor: the energy per band (sums of squares) and frames
 // added up on each side, and whether each is capturing now. One audio writer, any reader.
+// instances counts the modules alive on it (a module built while another is alive is that
+// module rebuilt by an edit, and goes on with its captures); rate is the captures' rate.
 struct ToneMatchStatus {
     std::array<std::atomic<double>, 31> reference{}, local{};
     std::atomic<std::uint64_t> referenceFrames{0}, localFrames{0};
     std::atomic<bool> capturingReference{false}, capturingLocal{false};
+    std::atomic<int> instances{0};
+    std::atomic<double> rate{0};
 };
 
 // The taps of one rig's modules by instance ID, shared by every plan that builds them, so a

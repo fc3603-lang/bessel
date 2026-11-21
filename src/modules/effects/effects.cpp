@@ -2981,7 +2981,8 @@ class Return final : public Processor, public InternalBusUser {
 // PitchShifter; the window follows the input's period, so the heads are a whole number of
 // periods apart and add in phase (a fixed window makes a periodic tone flutter, and a low note
 // comes out at the wrong pitch). Both heads share the window, which glides to a new length over
-// syncShiftGlideFrames, so they stay aligned however slowly they turn (a small detune).
+// syncShiftGlideFrames, so they stay aligned however slowly they turn (a small detune); while it
+// glides the heavier head's delay holds still.
 struct SyncShifter {
     std::vector<float> data;
     std::size_t at{};
@@ -3002,7 +3003,18 @@ struct SyncShifter {
     }
     float tick(float x, double ratio) noexcept {
         data[at] = x;
-        if (remaining) { window += step; if (--remaining == 0) window = target; }
+        if (remaining) {
+            // The heavier head's delay is kept as the window moves (a delay that drifts is a
+            // pitch error); the lighter head takes the change in their distance.
+            const double next = --remaining == 0 ? target : window + step;
+            const bool first = std::sin(std::numbers::pi * phase) >= std::abs(std::cos(std::numbers::pi * phase));
+            double heavy = first ? phase : phase + .5;
+            heavy -= std::floor(heavy);
+            heavy *= (window - 3) / (next - 3);
+            phase = first ? heavy : heavy - .5;
+            phase -= std::floor(phase);
+            window = next;
+        }
         phase += (1.0 - ratio) / window;
         phase -= std::floor(phase);
         float y = 0;
@@ -3418,18 +3430,28 @@ class ToneMatch final : public Processor {
             if (used_[k]) for (auto *b : {&refA_[k], &refB_[k], &localA_[k], &localB_[k]}) b->bandpass(rate_, toneMatchCentresHz[k], toneMatchQ);
         }
         wet_.snap(1);
-        // A module rebuilt by an edit goes on from the captures its instance has made so far.
-        if (status_) {
-            for (std::size_t k = 0; k < toneMatchBands; ++k) {
-                sums_[0][k] = status_->reference[k].load(std::memory_order_relaxed);
-                sums_[1][k] = status_->local[k].load(std::memory_order_relaxed);
-            }
-            frames_ = {status_->referenceFrames.load(std::memory_order_relaxed), status_->localFrames.load(std::memory_order_relaxed)};
-            capturing_ = {status_->capturingReference.load(std::memory_order_relaxed), status_->capturingLocal.load(std::memory_order_relaxed)};
-        }
+        // Built while another module on this status is alive: this is that module rebuilt by an
+        // edit, and it goes on from its captures (read when it first runs, once the other has
+        // stopped). Otherwise (a new module with a used instance ID, or a new rate) it starts empty.
+        if (status_) continues_ = status_->instances.fetch_add(1) > 0 && status_->rate.load() == rate_;
     }
+    ~ToneMatch() override { if (status_) status_->instances.fetch_sub(1); }
+    ToneMatch(const ToneMatch &) = delete;
+    ToneMatch &operator=(const ToneMatch &) = delete;
     void process(std::span<const ConstAudioPort> inputs, std::span<const AudioPort> outputs, std::uint32_t frames) noexcept override {
         if (outputs.empty()) return;
+        if (!started_) {
+            started_ = true;
+            if (continues_) {
+                for (std::size_t k = 0; k < toneMatchBands; ++k) {
+                    sums_[0][k] = status_->reference[k].load(std::memory_order_relaxed);
+                    sums_[1][k] = status_->local[k].load(std::memory_order_relaxed);
+                }
+                frames_ = {status_->referenceFrames.load(std::memory_order_relaxed), status_->localFrames.load(std::memory_order_relaxed)};
+                capturing_ = {status_->capturingReference.load(std::memory_order_relaxed), status_->capturingLocal.load(std::memory_order_relaxed)};
+            }
+            if (status_) status_->rate.store(rate_);
+        }
         running_ = true;
         for (std::uint32_t f = 0; f < frames; ++f) {
             if (clock_++ % 16 == 0)
@@ -3542,7 +3564,7 @@ class ToneMatch final : public Processor {
     float limit_{6}, amount_{1};
     Ramp wet_;
     std::uint32_t clock_{};
-    bool running_{};
+    bool running_{}, started_{}, continues_{};
 };
 
 // ---------------------------------------------------------------- head.* (02 Amp)

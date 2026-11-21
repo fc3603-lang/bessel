@@ -3220,6 +3220,30 @@ BESSEL_TEST(pitch_detune_steady_after_a_note_change, "effects") {
     CHECK(high - low < 1);
 }
 
+// While the window glides to a new note's period, the pitch stays put: detune +7 cents on a
+// sine, 220 Hz then 329.63 Hz; over 20 ms windows of the first 300 ms after the change (once
+// the zero crossings are the new note's), the wet frequency from its zero crossings stays
+// within 10 cents of the input's plus 7.
+BESSEL_TEST(pitch_detune_in_tune_while_the_window_glides, "effects") {
+    Rendered r("pitch.shifter");
+    r.run({sine(220, 48000, 48000, .2f)}, {set("mode", 1), set("cents", 7), set("mix", 100)});
+    std::vector<float> x(14400);
+    for (std::size_t n = 0; n < x.size(); ++n) x[n] = .2f * static_cast<float>(std::sin(2 * std::numbers::pi * 329.63 * double(n) / 48000));
+    const auto y = r.run({x})[0];
+    const double want = 329.63 * std::exp2(7 / 1200.0);
+    double worst = 0;
+    for (std::size_t at = 2400; at + 960 <= y.size(); at += 480) {
+        std::vector<double> crossings;
+        for (std::size_t n = at + 1; n < at + 960; ++n)
+            if (y[n - 1] < 0 && y[n] >= 0) crossings.push_back(static_cast<double>(n - 1) + y[n - 1] / (y[n - 1] - y[n]));
+        if (crossings.size() < 3) continue;
+        const double hz = 48000 * static_cast<double>(crossings.size() - 1) / (crossings.back() - crossings.front());
+        worst = std::max(worst, std::abs(1200 * std::log2(hz / want)));
+    }
+    if (!(worst < 10)) std::fprintf(stderr, "detune while gliding: %g cents off\n", worst);
+    CHECK(worst < 10);
+}
+
 // ---------------------------------------------------------------- pitch.synth (35)
 namespace {
 double tunerHz(const std::vector<float> &y, std::size_t from, std::size_t to) {
@@ -3566,12 +3590,50 @@ BESSEL_TEST(tone_match_rebuild_keeps_captures_and_stereo, "effects") {
     const auto frames = m.status->referenceFrames.load();
     const double energy = m.status->reference[17].load();
     CHECK(frames > 0 && energy > 0);
+    // The rebuilt module is built while the old one still plays (and captures more): it goes on
+    // from where the old one stopped, read when it first runs.
     auto rebuilt = makeToneMatchModule(NodeSpec{"match", "eq.tonematch", 1}, {48000, 128, 1}, m.status);
+    m.run(noise, noise);
     m.module = std::move(rebuilt);
     m.run(noise, noise);
     CHECK(m.status->capturingReference.load());
-    CHECK(m.status->referenceFrames.load() == frames + 48000);
-    CHECK(m.status->reference[17].load() > energy * 1.5);
+    CHECK(m.status->referenceFrames.load() == frames + 96000);
+    CHECK(m.status->reference[17].load() > energy * 2.5);
+    // Stopped in the old module just before the swap: the rebuilt one does not go on capturing.
+    {
+        auto next = makeToneMatchModule(NodeSpec{"match", "eq.tonematch", 1}, {48000, 128, 1}, m.status);
+        m.press("capture_ref");
+        m.run(std::vector<float>(128, 0.f), std::vector<float>(128, 0.f));
+        m.module = std::move(next);
+        m.run(noise, noise);
+        CHECK(!m.status->capturingReference.load());
+        CHECK(m.status->referenceFrames.load() == frames + 96000);
+    }
+    // A new module on a used instance ID (the old one removed first), or built for another rate,
+    // starts empty.
+    {
+        auto status = std::make_shared<ToneMatchStatus>();
+        Matcher old;
+        old.status = status;
+        old.module = makeToneMatchModule(NodeSpec{"match", "eq.tonematch", 1}, {48000, 128, 1}, status);
+        old.run(std::vector<float>(64, 0.f), std::vector<float>(64, 0.f));
+        old.press("capture_ref");
+        old.run(noise, noise);
+        CHECK(status->referenceFrames.load() == 48000);
+        old.module = {}; // Removed.
+        Matcher fresh;
+        fresh.status = status;
+        fresh.module = makeToneMatchModule(NodeSpec{"match", "eq.tonematch", 1}, {48000, 128, 1}, status);
+        fresh.run(noise, noise);
+        CHECK(status->referenceFrames.load() == 0 && !status->capturingReference.load());
+        // Rebuilt for 96 kHz while the 48 kHz one is alive: its captures' frames are not this rate's.
+        fresh.press("capture_ref");
+        fresh.run(noise, noise);
+        CHECK(status->referenceFrames.load() == 48000);
+        fresh.module = makeToneMatchModule(NodeSpec{"match", "eq.tonematch", 1}, {96000, 128, 1}, status);
+        fresh.run(noise, noise);
+        CHECK(status->referenceFrames.load() == 0 && !status->capturingReference.load());
+    }
     // Stereo, the reference's right channel the left inverted.
     auto status = std::make_shared<ToneMatchStatus>();
     Router r("eq.tonematch", 2);
@@ -3619,6 +3681,14 @@ BESSEL_TEST(vocoder_wet_level_by_band_count, "effects") {
         const auto y = Router("pitch.vocoder").run({mono(carrier), mono(modulator)}, {{"bands", bands}})[0];
         const double level = db(rms(y, 24000, 24000) / rms(carrier, 24000, 24000));
         if (!(std::abs(level) < 3)) std::fprintf(stderr, "vocoder %g: %g dB\n", bands, level);
+        CHECK(std::abs(level) < 3);
+    }
+    // A stereo modulator of unrelated noise on its two sides (the larger band level is used):
+    // still within 3 dB.
+    {
+        const auto y = Router("pitch.vocoder", 2).run({{carrier, carrier}, {modulator, noiseOf(n, 23)}});
+        const double level = db(rms(y[0], 24000, 24000) / rms(carrier, 24000, 24000));
+        if (!(std::abs(level) < 3)) std::fprintf(stderr, "vocoder stereo modulator: %g dB\n", level);
         CHECK(std::abs(level) < 3);
     }
     Router r("pitch.vocoder");

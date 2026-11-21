@@ -3766,15 +3766,33 @@ BESSEL_TEST(editor_vocoder_modulator_from_the_side_chain, "editor_effects") {
         run(3, true);
         editor.refreshFromProcessor();
     };
+    // An edit can be refused while the processor's locks are briefly held (the editor tries
+    // again): an edit expected to succeed is retried.
+    const auto edit = [&](const EditorGraphEdit &e) {
+        for (int i = 0; i < 200; ++i) {
+            if (editor.requestGraphEdit(e)) return true;
+            run(1, true);
+            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        }
+        return false;
+    };
+    const auto add = [&](std::int32_t slot, const char *type) {
+        for (int i = 0; i < 200; ++i) {
+            if (editor.requestAddModule(slot, type)) return true;
+            run(1, true);
+            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        }
+        return false;
+    };
     // The default chain is cut first (its row is the IN -> OUT cable's), then: IN -> vocoder
     // (carrier), IN2 -> vocoder "mod", vocoder -> OUT.
-    CHECK(editor.requestGraphEdit({EditorGraphEdit::Kind::connect, "g", "out", -1, {}, {}})); step();
-    CHECK(editor.requestAddModule(gridSlot(1, 3), "pitch.vocoder")); step();
-    CHECK(editor.requestGraphEdit({EditorGraphEdit::Kind::connect, "g", "vocode", -1, {}, {}})); step();
+    CHECK(edit({EditorGraphEdit::Kind::connect, "g", "out", -1, {}, {}})); step();
+    CHECK(add(gridSlot(1, 3), "pitch.vocoder")); step();
+    CHECK(edit({EditorGraphEdit::Kind::connect, "g", "vocode", -1, {}, {}})); step();
     EditorGraphEdit mod{EditorGraphEdit::Kind::connect, "in2", "vocode", -1, {}, {}};
     mod.secondPort = "mod";
-    CHECK(editor.requestGraphEdit(mod)); step();
-    CHECK(editor.requestGraphEdit({EditorGraphEdit::Kind::connect, "vocode", "out", -1, {}, {}})); step();
+    CHECK(edit(mod)); step();
+    CHECK(edit({EditorGraphEdit::Kind::connect, "vocode", "out", -1, {}, {}})); step();
     bool modCable = false;
     for (const auto &c : p.readEditorState().connections) modCable = modCable || (c.destinationId == "vocode" && c.destinationPort == "mod");
     CHECK(modCable);
@@ -3824,15 +3842,33 @@ BESSEL_TEST(editor_tone_match_capture_generate_and_keep, "editor_effects") {
         run(3);
         editor.refreshFromProcessor();
     };
-    CHECK(editor.requestGraphEdit({EditorGraphEdit::Kind::connect, "g", "out", -1, {}, {}})); step();
+    // An edit can be refused while the processor's locks are briefly held (the editor tries
+    // again): an edit expected to succeed is retried.
+    const auto edit = [&](const EditorGraphEdit &e) {
+        for (int i = 0; i < 200; ++i) {
+            if (editor.requestGraphEdit(e)) return true;
+            run(1);
+            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        }
+        return false;
+    };
+    const auto add = [&](std::int32_t slot, const char *type) {
+        for (int i = 0; i < 200; ++i) {
+            if (editor.requestAddModule(slot, type)) return true;
+            run(1);
+            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        }
+        return false;
+    };
+    CHECK(edit({EditorGraphEdit::Kind::connect, "g", "out", -1, {}, {}})); step();
     CHECK(editor.requestScene(1)); step();
     CHECK(editor.requestScene(0)); step();
-    CHECK(editor.requestAddModule(gridSlot(1, 3), "eq.tonematch")); step();
-    CHECK(editor.requestGraphEdit({EditorGraphEdit::Kind::connect, "g", "match", -1, {}, {}})); step();
+    CHECK(add(gridSlot(1, 3), "eq.tonematch")); step();
+    CHECK(edit({EditorGraphEdit::Kind::connect, "g", "match", -1, {}, {}})); step();
     EditorGraphEdit ref{EditorGraphEdit::Kind::connect, "in2", "match", -1, {}, {}};
     ref.secondPort = "ref";
-    CHECK(editor.requestGraphEdit(ref)); step();
-    CHECK(editor.requestGraphEdit({EditorGraphEdit::Kind::connect, "match", "out", -1, {}, {}})); step();
+    CHECK(edit(ref)); step();
+    CHECK(edit({EditorGraphEdit::Kind::connect, "match", "out", -1, {}, {}})); step();
     const auto press = [&](const char *button) {
         CHECK(p.requestEditorParameter("match", button, 1)); run(2);
         CHECK(p.requestEditorParameter("match", button, 0)); run(2);
@@ -3891,10 +3927,28 @@ BESSEL_TEST(editor_tone_match_refuses_a_silent_reference, "editor_effects") {
         run(3);
         editor.refreshFromProcessor();
     };
-    CHECK(editor.requestGraphEdit({EditorGraphEdit::Kind::connect, "g", "out", -1, {}, {}})); step();
-    CHECK(editor.requestAddModule(gridSlot(1, 3), "eq.tonematch")); step();
-    CHECK(editor.requestGraphEdit({EditorGraphEdit::Kind::connect, "g", "match", -1, {}, {}})); step();
-    CHECK(editor.requestGraphEdit({EditorGraphEdit::Kind::connect, "match", "out", -1, {}, {}})); step();
+    // An edit can be refused while the processor's locks are briefly held (the editor tries
+    // again): an edit expected to succeed is retried.
+    const auto edit = [&](const EditorGraphEdit &e) {
+        for (int i = 0; i < 200; ++i) {
+            if (editor.requestGraphEdit(e)) return true;
+            run(1);
+            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        }
+        return false;
+    };
+    const auto add = [&](std::int32_t slot, const char *type) {
+        for (int i = 0; i < 200; ++i) {
+            if (editor.requestAddModule(slot, type)) return true;
+            run(1);
+            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        }
+        return false;
+    };
+    CHECK(edit({EditorGraphEdit::Kind::connect, "g", "out", -1, {}, {}})); step();
+    CHECK(add(gridSlot(1, 3), "eq.tonematch")); step();
+    CHECK(edit({EditorGraphEdit::Kind::connect, "g", "match", -1, {}, {}})); step();
+    CHECK(edit({EditorGraphEdit::Kind::connect, "match", "out", -1, {}, {}})); step();
     for (const char *button : {"capture_ref", "capture_local"}) {
         CHECK(p.requestEditorParameter("match", button, 1)); run(2);
         CHECK(p.requestEditorParameter("match", button, 0)); run(2);
