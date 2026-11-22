@@ -3430,19 +3430,15 @@ class ToneMatch final : public Processor {
             if (used_[k]) for (auto *b : {&refA_[k], &refB_[k], &localA_[k], &localB_[k]}) b->bandpass(rate_, toneMatchCentresHz[k], toneMatchQ);
         }
         wet_.snap(1);
-        // Built while another module on this status is alive: this is that module rebuilt by an
-        // edit, and it goes on from its captures (read when it first runs, once the other has
-        // stopped). Otherwise (a new module with a used instance ID, or a new rate) it starts empty.
-        if (status_) continues_ = status_->instances.fetch_add(1) > 0 && status_->rate.load() == rate_;
+        // A module rebuilt by an edit goes on from the captures on its status, read when it first
+        // runs (the module it replaces has stopped by then). The processor gives a new module a
+        // new status when its captures should not go on (another document, a removed module).
     }
-    ~ToneMatch() override { if (status_) status_->instances.fetch_sub(1); }
-    ToneMatch(const ToneMatch &) = delete;
-    ToneMatch &operator=(const ToneMatch &) = delete;
     void process(std::span<const ConstAudioPort> inputs, std::span<const AudioPort> outputs, std::uint32_t frames) noexcept override {
         if (outputs.empty()) return;
         if (!started_) {
             started_ = true;
-            if (continues_) {
+            if (status_) {
                 for (std::size_t k = 0; k < toneMatchBands; ++k) {
                     sums_[0][k] = status_->reference[k].load(std::memory_order_relaxed);
                     sums_[1][k] = status_->local[k].load(std::memory_order_relaxed);
@@ -3450,7 +3446,6 @@ class ToneMatch final : public Processor {
                 frames_ = {status_->referenceFrames.load(std::memory_order_relaxed), status_->localFrames.load(std::memory_order_relaxed)};
                 capturing_ = {status_->capturingReference.load(std::memory_order_relaxed), status_->capturingLocal.load(std::memory_order_relaxed)};
             }
-            if (status_) status_->rate.store(rate_);
         }
         running_ = true;
         for (std::uint32_t f = 0; f < frames; ++f) {
@@ -3564,7 +3559,7 @@ class ToneMatch final : public Processor {
     float limit_{6}, amount_{1};
     Ramp wet_;
     std::uint32_t clock_{};
-    bool running_{}, started_{}, continues_{};
+    bool running_{}, started_{};
 };
 
 // ---------------------------------------------------------------- head.* (02 Amp)

@@ -3890,7 +3890,7 @@ BESSEL_TEST(editor_tone_match_capture_generate_and_keep, "editor_effects") {
     };
     auto curve = curveOf(p);
     CHECK(curve["c_28"] > curve["c_8"] + 5); // 12.5 kHz against 125 Hz (the treble lift rises with frequency).
-    CHECK(curve["c_8"] < 0);                 // The overall level difference is left out.
+    CHECK(std::abs(curve["c_8"]) < 1);       // The overall level difference is left out (the median band's).
     CHECK(editor.requestScene(1)); step();
     CHECK(curveOf(p)["c_28"] == curve["c_28"]);
     juce::MemoryBlock saved;
@@ -3961,5 +3961,86 @@ BESSEL_TEST(editor_tone_match_refuses_a_silent_reference, "editor_effects") {
         if (node.instanceId == "match")
             for (const auto &parameter : node.parameters)
                 if (parameter.id.rfind("c_", 0) == 0) CHECK(parameter.value == 0);
+    p.releaseResources();
+}
+
+// Who keeps a capture: an edit that keeps the Tone Match (here adding another module) keeps
+// its capture going; removing it and adding one again (on the same instance ID) starts empty;
+// restoring a project starts empty.
+BESSEL_TEST(editor_tone_match_captures_end_with_the_module_or_document, "editor_effects") {
+    juce::ScopedJuceInitialiser_GUI gui;
+    BesselProcessor p;
+    p.prepareToPlay(48000, 128);
+    std::uint32_t seed = 9;
+    const auto run = [&](int blocks) {
+        juce::AudioBuffer<float> audio(2, 128);
+        juce::MidiBuffer midi;
+        for (int block = 0; block < blocks; ++block) {
+            for (int f = 0; f < 128; ++f) {
+                seed = 1664525 * seed + 1013904223;
+                const float x = (static_cast<float>(seed >> 8) / 8388608.f - 1) * .1f;
+                for (int c = 0; c < 2; ++c) audio.setSample(c, f, x);
+            }
+            p.processBlock(audio, midi);
+        }
+    };
+    BesselEditor editor(p);
+    const auto step = [&] {
+        for (int i = 0; i < 400 && p.readEditorState().editorBusy; ++i) run(1);
+        run(3);
+        editor.refreshFromProcessor();
+    };
+    const auto edit = [&](const EditorGraphEdit &e) {
+        for (int i = 0; i < 200; ++i) {
+            if (editor.requestGraphEdit(e)) return true;
+            run(1);
+            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        }
+        return false;
+    };
+    const auto add = [&](std::int32_t slot, const char *type) {
+        for (int i = 0; i < 200; ++i) {
+            if (editor.requestAddModule(slot, type)) return true;
+            run(1);
+            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        }
+        return false;
+    };
+    const auto idOf = [&](const char *type) {
+        for (const auto &node : p.readEditorState().nodes) if (node.typeId == type) return node.instanceId;
+        return std::string{};
+    };
+    CHECK(edit({EditorGraphEdit::Kind::connect, "g", "out", -1, {}, {}})); step();
+    CHECK(add(gridSlot(1, 3), "eq.tonematch")); step();
+    const auto match = idOf("eq.tonematch");
+    CHECK(!match.empty());
+    CHECK(edit({EditorGraphEdit::Kind::connect, "g", match, -1, {}, {}})); step();
+    CHECK(edit({EditorGraphEdit::Kind::connect, match, "out", -1, {}, {}})); step();
+    CHECK(p.requestEditorParameter(match, "capture_local", 1)); run(2);
+    CHECK(p.requestEditorParameter(match, "capture_local", 0)); run(2);
+    run(400);
+    auto reading = p.readToneMatch(match);
+    CHECK(reading && reading->capturingLocal && reading->localSeconds > 1);
+    const double before = reading->localSeconds;
+    CHECK(add(gridSlot(3, 1), "utility.gain")); step(); // Another module: the rig is rebuilt.
+    reading = p.readToneMatch(match);
+    CHECK(reading && reading->capturingLocal && reading->localSeconds > before);
+    CHECK(edit({EditorGraphEdit::Kind::remove, match, {}, -1, {}, {}})); step();
+    CHECK(add(gridSlot(2, 3), "eq.tonematch")); step(); // (Its old wires are shunts now.)
+    CHECK(idOf("eq.tonematch") == match); // The same instance ID again.
+    CHECK(edit({EditorGraphEdit::Kind::connect, "g", match, -1, {}, {}})); step();
+    CHECK(edit({EditorGraphEdit::Kind::connect, match, "out", -1, {}, {}})); step();
+    reading = p.readToneMatch(match);
+    CHECK(!reading || (!reading->capturingLocal && reading->localSeconds == 0));
+    // Capturing again, then the project restored: empty.
+    CHECK(p.requestEditorParameter(match, "capture_local", 1)); run(2);
+    CHECK(p.requestEditorParameter(match, "capture_local", 0)); run(2);
+    run(400);
+    juce::MemoryBlock saved;
+    p.getStateInformation(saved);
+    p.setStateInformation(saved.getData(), static_cast<int>(saved.getSize()));
+    step();
+    reading = p.readToneMatch(match);
+    CHECK(!reading || (!reading->capturingLocal && reading->localSeconds == 0));
     p.releaseResources();
 }

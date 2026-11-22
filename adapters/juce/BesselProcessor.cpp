@@ -945,6 +945,13 @@ struct BesselProcessor::Impl {
         for (const auto &value : before.controls.baseValues)
             if (value.address.instanceId == outputLevelId) outputLevelValues.push_back(value);
         hideLevels(candidate.graph);
+        {
+            // An edit keeps the captures of the tone matches it keeps; a removed one's end (one
+            // added later on its ID starts empty).
+            std::vector<std::string> kept;
+            for (const auto &node : candidate.graph.nodes) kept.push_back(node.instanceId);
+            taps->forgetToneMatches(kept);
+        }
         const auto epoch = assetEpoch.fetch_add(1) + 1;
         assetLoading.store(loadsAssets);
         editorBusy.store(true); editorJob = EditorJob::assets;
@@ -1501,6 +1508,7 @@ void BesselProcessor::prepareToPlay(double rate, int block) {
         x.layout = layoutOf(getBusesLayout());
         if (!isSupported(x.layout))
             throw std::runtime_error("Unsupported host bus layout");
+        if (x.spec.sampleRate != rate) x.taps->forgetToneMatches(); // Frames counted at another rate.
         x.spec = {rate, static_cast<std::uint32_t>(block), 2 * interfacePairs};
         x.idleBuffer.setSize(std::max(getTotalNumInputChannels(), getTotalNumOutputChannels()), block);
         if (!x.custom) {
@@ -1812,6 +1820,7 @@ void BesselProcessor::setStateInformation(const void *bytes, int size) {
         if (!decoded)
             throw std::runtime_error(diagnostic(decoded.diagnostics));
         x.clearHistory(); // Another document: its past is not this session's.
+        x.taps->forgetToneMatches(); // Nor are its tone matches' captures.
         if (!x.engine)
             x.layout = layoutOf(getBusesLayout());
         auto mode = std::holds_alternative<DawState>(decoded.value->core) ? RigLoadMode::restoreDaw
@@ -3134,6 +3143,7 @@ bool BesselProcessor::requestEditorLoadPreset(std::uint32_t slot, PresetSlotToke
             if (x.assetEpoch.load() != epoch) return;
             Impl::BankBinding binding{root, loaded.value->name, slot, loaded.value->token, {}};
             if (x.engine) {
+                x.taps->forgetToneMatches(); // Another preset: the captures end.
                 auto result = x.publish(state, RigLoadMode::replaceRig, true, true, true, &baseline);
                 if (result.outcome != RequestOutcome::accepted) {
                     x.presetStatus = x.error; return;
@@ -3188,6 +3198,7 @@ bool BesselProcessor::requestEditorBlankRig(std::string *refusal) {
         x.preflight(state, RigLoadMode::replaceRig, true);
         if (x.assetEpoch.load() != epoch) return;
         if (x.engine) {
+            x.taps->forgetToneMatches(); // Another preset: the captures end.
             auto result = x.publish(state, RigLoadMode::replaceRig, true, true, true, nullptr);
             if (result.outcome != RequestOutcome::accepted) { x.presetStatus = x.error; return; }
             x.explicitRestore = {};
@@ -3212,6 +3223,7 @@ BeginResult BesselProcessor::loadPreset(RigPreset preset, RigLoadMode mode, bool
             throw std::runtime_error("Preset loading requires a prepared processor");
         HostState state{std::move(preset), x.values()};
         x.preflight(state, mode, adopt);
+        x.taps->forgetToneMatches(); // Another preset: the captures end.
         auto result = x.publish(state, mode, adopt, false);
         if (result.outcome == RequestOutcome::accepted) {
             ++x.editEpoch;

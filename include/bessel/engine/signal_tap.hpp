@@ -59,15 +59,13 @@ struct LooperStatus {
 };
 
 // A tone match's captures for the processor: the energy per band (sums of squares) and frames
-// added up on each side, and whether each is capturing now. One audio writer, any reader.
-// instances counts the modules alive on it (a module built while another is alive is that
-// module rebuilt by an edit, and goes on with its captures); rate is the captures' rate.
+// added up on each side, and whether each is capturing now. One audio writer, any reader. A
+// module goes on from the status it is given (a module rebuilt by an edit keeps its captures);
+// the processor decides when captures end by giving out a new status (forgetToneMatches).
 struct ToneMatchStatus {
     std::array<std::atomic<double>, 31> reference{}, local{};
     std::atomic<std::uint64_t> referenceFrames{0}, localFrames{0};
     std::atomic<bool> capturingReference{false}, capturingLocal{false};
-    std::atomic<int> instances{0};
-    std::atomic<double> rate{0};
 };
 
 // The taps of one rig's modules by instance ID, shared by every plan that builds them, so a
@@ -101,6 +99,13 @@ class TapBoard {
         std::lock_guard lock(mutex_);
         const auto found = toneMatches_.find(std::string(instanceId));
         return found == toneMatches_.end() ? nullptr : found->second;
+    }
+    // The tone matches' captures end except for these instance IDs (all of them end with an
+    // empty list): a module built later on another ID starts empty. Modules still playing keep
+    // the status they hold.
+    void forgetToneMatches(const std::vector<std::string> &keep = {}) {
+        std::lock_guard lock(mutex_);
+        std::erase_if(toneMatches_, [&](const auto &entry) { return std::find(keep.begin(), keep.end(), entry.first) == keep.end(); });
     }
     std::shared_ptr<const SignalTap> find(std::string_view instanceId) const {
         std::lock_guard lock(mutex_);

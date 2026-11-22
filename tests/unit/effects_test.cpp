@@ -3609,31 +3609,6 @@ BESSEL_TEST(tone_match_rebuild_keeps_captures_and_stereo, "effects") {
         CHECK(!m.status->capturingReference.load());
         CHECK(m.status->referenceFrames.load() == frames + 96000);
     }
-    // A new module on a used instance ID (the old one removed first), or built for another rate,
-    // starts empty.
-    {
-        auto status = std::make_shared<ToneMatchStatus>();
-        Matcher old;
-        old.status = status;
-        old.module = makeToneMatchModule(NodeSpec{"match", "eq.tonematch", 1}, {48000, 128, 1}, status);
-        old.run(std::vector<float>(64, 0.f), std::vector<float>(64, 0.f));
-        old.press("capture_ref");
-        old.run(noise, noise);
-        CHECK(status->referenceFrames.load() == 48000);
-        old.module = {}; // Removed.
-        Matcher fresh;
-        fresh.status = status;
-        fresh.module = makeToneMatchModule(NodeSpec{"match", "eq.tonematch", 1}, {48000, 128, 1}, status);
-        fresh.run(noise, noise);
-        CHECK(status->referenceFrames.load() == 0 && !status->capturingReference.load());
-        // Rebuilt for 96 kHz while the 48 kHz one is alive: its captures' frames are not this rate's.
-        fresh.press("capture_ref");
-        fresh.run(noise, noise);
-        CHECK(status->referenceFrames.load() == 48000);
-        fresh.module = makeToneMatchModule(NodeSpec{"match", "eq.tonematch", 1}, {96000, 128, 1}, status);
-        fresh.run(noise, noise);
-        CHECK(status->referenceFrames.load() == 0 && !status->capturingReference.load());
-    }
     // Stereo, the reference's right channel the left inverted.
     auto status = std::make_shared<ToneMatchStatus>();
     Router r("eq.tonematch", 2);
