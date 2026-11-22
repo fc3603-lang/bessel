@@ -83,6 +83,11 @@ struct State {
     std::vector<MacroPod> macros;
     std::vector<HostPod> hosts;
     std::vector<unsigned char> stomps;
+    // Channels (schema 7): each parameter's value in each Channel ([channel * parameters + p]),
+    // the Channel each module with Channels has now and with no Scene choice, and each Scene's
+    // choice ([scene * groups + group]; value: the Channel).
+    std::vector<SceneValuePod> channelValues, sceneChannels;
+    std::vector<unsigned char> channel, baseChannel;
     void copyFrom(const State &x) noexcept {
         generation = x.generation;
         revision = x.revision;
@@ -95,7 +100,17 @@ struct State {
         std::copy(x.macros.begin(), x.macros.end(), macros.begin());
         std::copy(x.hosts.begin(), x.hosts.end(), hosts.begin());
         std::copy(x.stomps.begin(), x.stomps.end(), stomps.begin());
+        std::copy(x.channelValues.begin(), x.channelValues.end(), channelValues.begin());
+        std::copy(x.sceneChannels.begin(), x.sceneChannels.end(), sceneChannels.begin());
+        std::copy(x.channel.begin(), x.channel.end(), channel.begin());
+        std::copy(x.baseChannel.begin(), x.baseChannel.end(), baseChannel.begin());
     }
+};
+// A module with Channels.
+struct ChannelGroup {
+    std::string instance;
+    std::size_t count{};
+    bool ignored{}; // Scene Ignore: Scenes do not change its Channel.
 };
 struct Leaf {
     std::size_t parameter{};
@@ -213,6 +228,11 @@ struct PreparedControl::Impl {
     std::size_t hidden{none};
     std::vector<Macro> macros;
     std::vector<Stomp> stomps;
+    std::vector<ChannelGroup> groups;
+    // Per parameter: its module's Channel group (none: no Channels, and a bypass, which Scenes
+    // keep); whether its module is Scene Ignore (its values are its base values in every Scene).
+    std::vector<std::size_t> group;
+    std::vector<unsigned char> ignored;
     State state;
     std::vector<unsigned char> dirty;
     std::vector<ParameterEvent> events;
@@ -227,7 +247,7 @@ struct PreparedControl::Impl {
     bool redirectReady{};
     std::vector<unsigned char> macroCompatible, sourceCompatible;
     std::vector<std::size_t> parameterMigration, sceneMigration, bindingMigration, sourceMigration,
-        stompMigration, macroMigration;
+        stompMigration, macroMigration, groupMigration;
     std::size_t parameter(std::string_view node, std::string_view id) const noexcept {
         for (std::size_t i = 0; i < catalog.size(); ++i)
             if (catalog[i].address.instanceId == node && catalog[i].address.parameterId == id)
@@ -266,13 +286,54 @@ struct PreparedControl::Impl {
     SceneValuePod *sceneValue(std::size_t p) noexcept {
         return state.scene == none ? nullptr : &state.sceneValues[state.scene * catalog.size() + p];
     }
-    float configured(std::size_t p) noexcept {
-        auto *s = sceneValue(p);
-        return s && s->present ? s->value : state.parameters[p].base;
+    // The Scene's own value of p is used unless p's module is Scene Ignore or takes p from its
+    // Channel (a Scene then keeps its stored value, unused).
+    bool usesScene(std::size_t p) const noexcept {
+        return state.scene != none && !ignored[p] && group[p] == none &&
+               state.sceneValues[state.scene * catalog.size() + p].present;
+    }
+    SceneValuePod *channelValue(std::size_t p) noexcept {
+        if (group[p] == none) return nullptr;
+        auto &v = state.channelValues[state.channel[group[p]] * catalog.size() + p];
+        return v.present ? &v : nullptr;
+    }
+    // The stored value p takes now: the Scene's, else its Channel's, else its base value.
+    float configured(std::size_t p) const noexcept {
+        if (usesScene(p)) return state.sceneValues[state.scene * catalog.size() + p].value;
+        if (group[p] != none) {
+            const auto &c = state.channelValues[state.channel[group[p]] * catalog.size() + p];
+            if (c.present) return c.value;
+        }
+        return state.parameters[p].base;
     }
     ControlSource configuredSource(std::size_t p) noexcept {
-        auto *s = sceneValue(p);
-        return s && s->present ? ControlSource::scene : ControlSource::base;
+        return usesScene(p) ? ControlSource::scene : ControlSource::base;
+    }
+    std::size_t groupOf(std::string_view instance) const noexcept {
+        for (std::size_t g = 0; g < groups.size(); ++g)
+            if (groups[g].instance == instance) return g;
+        return none;
+    }
+    // The Channel a Scene (none: Scenes off) gives module group g.
+    unsigned char channelIn(std::size_t scene, std::size_t g) const noexcept {
+        if (scene != none && !groups[g].ignored) {
+            const auto &choice = state.sceneChannels[scene * groups.size() + g];
+            if (choice.present) return static_cast<unsigned char>(choice.value);
+        }
+        return state.baseChannel[g];
+    }
+    void selectChannel(std::size_t g, unsigned char c) noexcept {
+        if (state.scene != none && state.scene != hidden && !groups[g].ignored)
+            state.sceneChannels[state.scene * groups.size() + g] = {static_cast<float>(c), true};
+        else
+            state.baseChannel[g] = c;
+        state.channel[g] = c;
+        for (std::size_t p = 0; p < catalog.size(); ++p) {
+            if (group[p] != g || host(p) != none) continue;
+            const auto b = activeBinding(p);
+            if (b != none && state.bindings[b].owns) continue; // A control holding it keeps it.
+            target(p, configured(p), configuredSource(p));
+        }
     }
     void refresh(std::size_t p) noexcept {
         auto &v = state.parameters[p];
@@ -324,6 +385,8 @@ struct PreparedControl::Impl {
         for (auto &b : state.bindings)
             b = {};
         state.scene = next;
+        for (std::size_t g = 0; g < groups.size(); ++g)
+            state.channel[g] = channelIn(next, g);
         for (std::size_t p = 0; p < catalog.size(); ++p) {
             auto h = host(p);
             auto b = activeBinding(p);
@@ -346,8 +409,7 @@ struct PreparedControl::Impl {
     bool canManual(std::size_t p, float value, bool release) const noexcept {
         if (p == none || !inRange(catalog[p].definition, value) || host(p) != none)
             return false;
-        const bool editsScene =
-            state.scene != none && state.sceneValues[state.scene * catalog.size() + p].present;
+        const bool editsScene = usesScene(p);
         for (const auto &candidate : bindings)
             if (candidate.leaf.parameter == p && candidate.policy == TakeoverPolicy::pickup) {
                 const bool affected =
@@ -371,9 +433,10 @@ struct PreparedControl::Impl {
         return true;
     }
     void manual(std::size_t p, float value, bool release) noexcept {
-        auto *s = sceneValue(p);
-        if (s && s->present)
-            s->value = value;
+        if (usesScene(p))
+            sceneValue(p)->value = value;
+        else if (group[p] != none)
+            state.channelValues[state.channel[group[p]] * catalog.size() + p] = {value, true};
         else
             state.parameters[p].base = value;
         target(p, value, configuredSource(p));
@@ -554,6 +617,10 @@ bool PreparedControl::validateCommand(const ControlCommand &c) const noexcept {
         return Impl::named(x.macros, c.id) != none && c.value >= 0 && c.value <= 1;
     case ControlCommandKind::stomp:
         return Impl::named(x.stomps, c.id) != none && (c.value == 0 || c.value == 1);
+    case ControlCommandKind::channel: {
+        const auto g = x.groupOf(c.id);
+        return g != none && c.value >= 0 && c.value < static_cast<float>(x.groups[g].count) && std::trunc(c.value) == c.value;
+    }
     }
     return false;
 }
@@ -653,6 +720,9 @@ ControlOutcome PreparedControl::apply(const ControlCommand &c) noexcept {
             x.refresh(a.first);
         break;
     }
+    case ControlCommandKind::channel:
+        x.selectChannel(x.groupOf(c.id), static_cast<unsigned char>(c.value));
+        break;
     }
     ++x.state.revision;
     x.state.sequence = std::max(x.state.sequence, c.sequence);
@@ -738,6 +808,28 @@ std::optional<ControlFrame> PreparedControl::snapshot() const {
                     values.push_back({x.catalog[p].address, v.value});
             }
         }
+        // Channels: the live values and selections of the modules that have them.
+        result.document.channels.clear();
+        for (std::size_t g = 0; g < x.groups.size(); ++g) {
+            ChannelSet set{x.groups[g].instance, s.baseChannel[g], std::vector<std::vector<ParameterValue>>(x.groups[g].count)};
+            for (std::size_t c = 0; c < x.groups[g].count; ++c)
+                for (std::size_t p = 0; p < x.catalog.size(); ++p)
+                    if (x.group[p] == g && s.channelValues[c * x.catalog.size() + p].present)
+                        set.values[c].push_back({x.catalog[p].address, s.channelValues[c * x.catalog.size() + p].value});
+            result.document.channels.push_back(std::move(set));
+        }
+        for (std::size_t scene = 0; scene < x.scenes.size(); ++scene) {
+            if (scene == x.hidden) continue;
+            auto &choices = result.document.scenes[scene].channels;
+            choices.clear();
+            for (std::size_t g = 0; g < x.groups.size(); ++g)
+                if (const auto &choice = s.sceneChannels[scene * x.groups.size() + g]; choice.present)
+                    choices.push_back({x.groups[g].instance, static_cast<std::uint32_t>(choice.value)});
+        }
+        std::erase_if(result.document.sceneIgnore, [&](const std::string &instance) {
+            for (const auto &spec : x.catalog) if (spec.address.instanceId == instance) return false;
+            return true;
+        });
         result.document.hostSlots.clear();
         for (std::size_t h = 0; h < s.hosts.size(); ++h)
             if (s.hosts[h].occupied)
@@ -805,6 +897,9 @@ std::vector<Diagnostic> PreparedControl::prepareTransition(const PreparedControl
     x.sceneMigration.assign(x.scenes.size(), none);
     for (std::size_t s = 0; s < x.scenes.size(); ++s)
         x.sceneMigration[s] = Impl::named(old.scenes, x.scenes[s].id);
+    x.groupMigration.assign(x.groups.size(), none);
+    for (std::size_t g = 0; g < x.groups.size(); ++g)
+        x.groupMigration[g] = old.groupOf(x.groups[g].instance);
     x.sourceMigration.assign(x.sourceIds.size(), none);
     for (std::size_t s = 0; s < x.sourceIds.size(); ++s)
         x.sourceMigration[s] = old.source(x.sourceIds[s]);
@@ -917,8 +1012,35 @@ void PreparedControl::activate(std::uint64_t generation, const PreparedControl *
                             x.state.sceneValues[scene * x.catalog.size() + p] =
                                 s.sceneValues[x.sceneMigration[scene] * old->catalog.size() +
                                               x.parameterMigration[p]];
+            // Channels: a module that had them keeps its live values and selections (each
+            // Channel both have); one given Channels by this edit takes the document's.
+            for (std::size_t g = 0; g < x.groups.size(); ++g) {
+                const auto og = x.groupMigration[g];
+                if (og == none) continue;
+                const auto count = std::min(x.groups[g].count, old->groups[og].count);
+                for (std::size_t p = 0; p < x.catalog.size(); ++p) {
+                    const auto o = x.parameterMigration[p];
+                    if (x.group[p] != g || o == none || old->group[o] != og) continue;
+                    for (std::size_t c = 0; c < count; ++c)
+                        x.state.channelValues[c * x.catalog.size() + p] = s.channelValues[c * old->catalog.size() + o];
+                }
+                if (s.baseChannel[og] < x.groups[g].count) x.state.baseChannel[g] = s.baseChannel[og];
+                for (std::size_t scene = 0; scene < x.scenes.size(); ++scene) {
+                    const auto os = x.sceneMigration[scene];
+                    if (os == none) continue;
+                    const auto &choice = s.sceneChannels[os * old->groups.size() + og];
+                    if (choice.present && choice.value < static_cast<float>(x.groups[g].count))
+                        x.state.sceneChannels[scene * x.groups.size() + g] = choice;
+                }
+            }
+            // A module made Scene Ignore by this edit keeps the value it has now as its base.
+            for (std::size_t p = 0; p < x.catalog.size(); ++p) {
+                const auto o = x.parameterMigration[p];
+                if (o != none && x.ignored[p] && !old->ignored[o]) x.state.parameters[p].base = old->configured(o);
+            }
             x.state.scene = s.scene == none ? none : Impl::named(x.scenes, old->scenes[s.scene].id);
             if (x.state.scene == none) x.state.scene = x.hidden;
+            for (std::size_t g = 0; g < x.groups.size(); ++g) x.state.channel[g] = x.channelIn(x.state.scene, g);
             for (std::size_t b = 0; b < x.bindings.size(); ++b)
                 if (x.bindingMigration[b] != none)
                     x.state.bindings[b] = s.bindings[x.bindingMigration[b]];
@@ -931,10 +1053,13 @@ void PreparedControl::activate(std::uint64_t generation, const PreparedControl *
             for (std::size_t i = 0; i < x.macros.size(); ++i)
                 if (x.macroMigration[i] != none)
                     x.state.macros[i] = s.macros[x.macroMigration[i]];
-            // New targets take the draft value for the now-current Scene.
-            for (std::size_t p = 0; p < x.catalog.size(); ++p)
-                if (x.parameterMigration[p] == none)
+            // New targets take the draft value for the now-current Scene, and so does a parameter
+            // whose module gained or lost Channels or Scene Ignore in this edit.
+            for (std::size_t p = 0; p < x.catalog.size(); ++p) {
+                const auto o = x.parameterMigration[p];
+                if (o == none || (x.group[p] == none) != (old->group[o] == none) || x.ignored[p] != old->ignored[o])
                     x.target(p, x.configured(p), x.configuredSource(p));
+            }
             // A parameter a removed Control Map binding owned goes back to its
             // stored value; a new Control Map binding of the Scene engages.
             for (std::size_t o = 0; o < old->bindings.size(); ++o) {
@@ -1040,6 +1165,8 @@ bool PreparedControl::acceptsPreviousGeneration(const ControlCommand &c,
     case ControlCommandKind::hostValue:
     case ControlCommandKind::releaseHost:
         return !x.adopt;
+    case ControlCommandKind::channel:
+        return x.groupMigration[x.groupOf(c.id)] != none;
     }
     return false;
 }
@@ -1350,6 +1477,55 @@ ControlCompileResult compileControl(const RigPreset &input,
     state.macros.resize(x->macros.size());
     state.hosts.resize(limits.maxHostSlots);
     state.stomps.resize(x->stomps.size());
+    // Channels and Scene Ignore. A set for a module the rig no longer has, and values of
+    // parameters it no longer has, are left out (and so dropped from the next snapshot).
+    x->group.assign(catalog.size(), none);
+    x->ignored.assign(catalog.size(), 0);
+    for (const auto &set : doc.channels) {
+        bool has = false;
+        for (std::size_t p = 0; p < catalog.size(); ++p) has |= catalog[p].address.instanceId == set.instanceId;
+        if (!has) continue;
+        const auto g = x->groups.size();
+        x->groups.push_back({set.instanceId, set.values.size(), false});
+        for (std::size_t p = 0; p < catalog.size(); ++p) {
+            const auto &spec = catalog[p];
+            const auto &unit = spec.definition.unit;
+            if (spec.address.instanceId == set.instanceId && spec.address.parameterId != "bypass" && unit != "button" &&
+                unit != "curve")
+                x->group[p] = g;
+        }
+    }
+    for (const auto &instance : doc.sceneIgnore) {
+        for (std::size_t p = 0; p < catalog.size(); ++p)
+            if (catalog[p].address.instanceId == instance) x->ignored[p] = 1;
+        if (const auto g = x->groupOf(instance); g != none) x->groups[g].ignored = true;
+    }
+    state.channelValues.resize(maxModuleChannels * catalog.size());
+    state.sceneChannels.resize(x->scenes.size() * x->groups.size());
+    state.channel.assign(x->groups.size(), 0);
+    state.baseChannel.assign(x->groups.size(), 0);
+    for (const auto &set : doc.channels) {
+        const auto g = x->groupOf(set.instanceId);
+        if (g == none) continue;
+        state.baseChannel[g] = static_cast<unsigned char>(set.channel);
+        for (std::size_t c = 0; c < set.values.size(); ++c)
+            for (const auto &v : set.values[c]) {
+                const auto p = x->parameter(v.address);
+                if (p == none || x->group[p] != g) continue;
+                if (!inRange(catalog[p].definition, v.value)) {
+                    fail("Channel value out of range");
+                    continue;
+                }
+                state.channelValues[c * catalog.size() + p] = {v.value, true};
+            }
+    }
+    for (std::size_t sc = 0; sc < doc.scenes.size(); ++sc)
+        for (const auto &choice : doc.scenes[sc].channels) {
+            const auto g = x->groupOf(choice.instanceId);
+            if (g == none) continue;
+            if (choice.channel >= x->groups[g].count) fail("Scene Channel choice past the module's Channels");
+            else state.sceneChannels[sc * x->groups.size() + g] = {static_cast<float>(choice.channel), true};
+        }
     x->dirty.resize(catalog.size());
     for (std::size_t p = 0; p < catalog.size(); ++p)
         state.parameters[p] = {catalog[p].initialValue, catalog[p].initialValue,

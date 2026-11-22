@@ -1,9 +1,15 @@
 // Step 11, performance controls: module Channels, Scene Ignore / Revert, Modifiers.
+#include "bessel/application/rig_service.hpp"
 #include "bessel/control/control_runtime.hpp"
+#include "bessel/engine/realtime_engine.hpp"
+#include "bessel/modules/effects.hpp"
 #include "bessel/persistence/state_codec.hpp"
+#include "support/allocation_probe.hpp"
 #include "support/test_harness.hpp"
+#include <array>
 
 using namespace bessel;
+using namespace bessel::test;
 
 namespace {
 RigPreset channelRig() {
@@ -70,4 +76,218 @@ BESSEL_TEST(schema_7_holds_channels_ignore_revert_and_modifiers, "control") {
     bad = p;
     bad.controls.modifiers[1].steps.clear();
     CHECK(refused(bad));
+}
+
+namespace {
+std::unique_ptr<PreparedControl> prep(const RigPreset &p, std::optional<ControlFrame> restore = {}) {
+    auto c = compileControl(p, makeBuiltinCatalog(p), {}, restore ? RigLoadMode::restoreDaw : RigLoadMode::replaceRig,
+                            std::move(restore));
+    for (const auto &d : c.diagnostics) std::fprintf(stderr, "%s\n", d.message.c_str());
+    CHECK(c);
+    c.control->activate(1, nullptr);
+    c.control->publish();
+    return std::move(c.control);
+}
+std::unique_ptr<PreparedControl> edit(const PreparedControl &from, const RigPreset &to, std::uint64_t generation) {
+    auto c = compileControl(to, makeBuiltinCatalog(to), {}, RigLoadMode::sameRigEdit);
+    for (const auto &d : c.diagnostics) std::fprintf(stderr, "%s\n", d.message.c_str());
+    CHECK(c);
+    CHECK(c.control->prepareTransition(from).empty());
+    c.control->activate(generation, &from);
+    c.control->publish();
+    return std::move(c.control);
+}
+ControlFrame frame(PreparedControl &c) {
+    c.publish();
+    auto f = c.snapshot();
+    CHECK(f);
+    return *f;
+}
+float value(PreparedControl &c, std::string_view instance, std::string_view parameter) {
+    for (const auto &p : frame(c).state.parameters)
+        if (p.address.instanceId == instance && p.address.parameterId == parameter) return p.effectiveValue;
+    CHECK(false);
+    return -1;
+}
+ControlCommand command(ControlCommandKind kind, std::string id = {}, float v = 0, ParameterAddress address = {}) {
+    ControlCommand c;
+    c.kind = kind;
+    c.id = std::move(id);
+    c.value = v;
+    c.address = std::move(address);
+    c.generation = 1;
+    return c;
+}
+// A drive with Channels A (drive 2) and B (drive 7) and a delay without; three Scenes: A, B,
+// A again, the drive bypassed in the second. As the editor makes Scenes, every parameter has
+// a value in every Scene (the drive's drive too: 5, unused while the drive has Channels).
+RigPreset scenesWithChannels() {
+    RigPreset p;
+    p.graph.rigId = "channels";
+    p.graph.nodes = {{"in", "utility.input", 1}, {"drive", "drive.overdrive", 1}, {"delay", "delay.digital", 1},
+                     {"out", "utility.output", 1}};
+    p.graph.connections = {{"in", "out", "drive", "in"}, {"drive", "out", "delay", "in"}, {"delay", "out", "out", "in"}};
+    p.controls.channels = {{"drive", 0, {{{{"drive", "drive"}, 2}, {{"drive", "tone"}, 40}}, {{{"drive", "drive"}, 7}}}}};
+    for (int s = 0; s < 3; ++s) {
+        SceneDefinition scene{"s" + std::to_string(s + 1), {}, {}, {{"drive", s == 1 ? 1u : 0u}}};
+        for (const auto &d : effectParameters("drive.overdrive"))
+            scene.values.push_back({{"drive", d.id}, d.id == "drive" ? 5.f : d.id == "bypass" ? (s == 1 ? 1.f : 0.f) : d.defaultValue});
+        scene.values.push_back({{"delay", "mix"}, 10.f * static_cast<float>(s + 1)});
+        p.controls.scenes.push_back(std::move(scene));
+    }
+    p.controls.defaultScene = "s1";
+    return p;
+}
+} // namespace
+
+// A Scene selects a Channel: the drive's values are the Channel's (its own Scene values unused);
+// a Channel holding no value of a parameter leaves it at its base value; bypass and the delay
+// (no Channels) stay per Scene. An edit in a Scene is heard in every Scene on that Channel and
+// in no other. Selecting a Channel in a Scene is that Scene's choice from then on.
+BESSEL_TEST(channels_selected_by_scenes_and_shared, "control") {
+    auto c = prep(scenesWithChannels());
+    CHECK(value(*c, "drive", "drive") == 2 && value(*c, "drive", "tone") == 40 && value(*c, "delay", "mix") == 10);
+    CHECK(c->apply(command(ControlCommandKind::scene, "s2")) == ControlOutcome::applied);
+    CHECK(value(*c, "drive", "drive") == 7 && value(*c, "drive", "bypass") == 1 && value(*c, "delay", "mix") == 20);
+    CHECK(value(*c, "drive", "tone") == 50); // B holds no tone: the base value (the default).
+    CHECK(c->apply(command(ControlCommandKind::scene, "s1")) == ControlOutcome::applied);
+    CHECK(c->apply(command(ControlCommandKind::manual, {}, 3.5f, {"drive", "drive"})) == ControlOutcome::applied);
+    CHECK(c->apply(command(ControlCommandKind::scene, "s3")) == ControlOutcome::applied);
+    CHECK(value(*c, "drive", "drive") == 3.5f && value(*c, "drive", "bypass") == 0 && value(*c, "delay", "mix") == 30);
+    CHECK(c->apply(command(ControlCommandKind::scene, "s2")) == ControlOutcome::applied);
+    CHECK(value(*c, "drive", "drive") == 7);
+    // Scene 3 takes Channel B; Scene 1 stays on A.
+    CHECK(c->apply(command(ControlCommandKind::scene, "s3")) == ControlOutcome::applied);
+    CHECK(c->apply(command(ControlCommandKind::channel, "drive", 1)) == ControlOutcome::applied);
+    CHECK(value(*c, "drive", "drive") == 7);
+    CHECK(c->apply(command(ControlCommandKind::scene, "s1")) == ControlOutcome::applied);
+    CHECK(value(*c, "drive", "drive") == 3.5f);
+    CHECK(c->apply(command(ControlCommandKind::scene, "s3")) == ControlOutcome::applied);
+    CHECK(value(*c, "drive", "drive") == 7);
+    // Refused: a Channel the module does not have, a module without Channels.
+    CHECK(c->apply(command(ControlCommandKind::channel, "drive", 2)) == ControlOutcome::rejected);
+    CHECK(c->apply(command(ControlCommandKind::channel, "delay", 0)) == ControlOutcome::rejected);
+    // The snapshot holds the edit, the choices and the stored (unused) Scene values.
+    const auto f = frame(*c);
+    CHECK(f.document.channels.size() == 1 && f.document.channels[0].values[0][0].value == 3.5f);
+    CHECK(f.document.scenes[2].channels[0].channel == 1 && f.document.scenes[0].channels[0].channel == 0);
+    CHECK(f.document.scenes[0].values[0].value == 5); // The drive's Scene value, kept but unused.
+}
+
+// The live Channels survive a save and restore, and a same-Rig edit; an edit that gives a
+// module Channels takes the document's (here A = the drive as it is, B = another value).
+BESSEL_TEST(channels_restore_and_same_rig_edit, "control") {
+    auto c = prep(scenesWithChannels());
+    CHECK(c->apply(command(ControlCommandKind::manual, {}, 4, {"drive", "drive"})) == ControlOutcome::applied);
+    CHECK(c->apply(command(ControlCommandKind::scene, "s2")) == ControlOutcome::applied);
+    auto saved = frame(*c);
+    auto committed = scenesWithChannels();
+    committed.controls = saved.document;
+    auto restored = prep(committed, saved);
+    CHECK(value(*restored, "drive", "drive") == 7);
+    CHECK(restored->apply(command(ControlCommandKind::scene, "s1")) == ControlOutcome::applied);
+    CHECK(value(*restored, "drive", "drive") == 4);
+    // A same-Rig edit (the delay's mix in the document changes; the live state wins, as for
+    // Scene values) keeps the live Channel values.
+    auto edited = committed;
+    edited.controls = frame(*restored).document;
+    auto after = edit(*restored, edited, 2);
+    CHECK(value(*after, "drive", "drive") == 4);
+    CHECK(after->apply(command(ControlCommandKind::channel, "drive", 1)) == ControlOutcome::applied);
+    CHECK(value(*after, "drive", "drive") == 7);
+    // Giving the delay Channels in an edit: the document's values.
+    auto more = edited;
+    more.controls = frame(*after).document;
+    more.controls.channels.push_back({"delay", 0, {{{{"delay", "mix"}, 33}}, {{{"delay", "mix"}, 66}}}});
+    auto withDelay = edit(*after, more, 3);
+    CHECK(value(*withDelay, "delay", "mix") == 33);
+    CHECK(withDelay->apply(command(ControlCommandKind::channel, "delay", 1)) == ControlOutcome::applied);
+    CHECK(value(*withDelay, "delay", "mix") == 66);
+}
+
+// Scene Ignore: the module's values are its base values in every Scene, so a Scene switch
+// leaves them as they are; an edit is heard in every Scene; making a module Ignore in an edit
+// keeps the value it has now; taking Ignore off brings each Scene's stored values back.
+BESSEL_TEST(scene_ignore_keeps_a_module_across_scenes, "control") {
+    auto plain = scenesWithChannels();
+    plain.controls.channels.clear();
+    for (auto &scene : plain.controls.scenes) scene.channels.clear();
+    auto c = prep(plain);
+    CHECK(c->apply(command(ControlCommandKind::scene, "s2")) == ControlOutcome::applied);
+    CHECK(value(*c, "delay", "mix") == 20);
+    auto ignoring = plain;
+    ignoring.controls = frame(*c).document;
+    ignoring.controls.sceneIgnore = {"delay"};
+    auto ignored = edit(*c, ignoring, 2);
+    CHECK(value(*ignored, "delay", "mix") == 20);
+    CHECK(ignored->apply(command(ControlCommandKind::scene, "s1")) == ControlOutcome::applied);
+    CHECK(value(*ignored, "delay", "mix") == 20 && value(*ignored, "drive", "bypass") == 0);
+    CHECK(ignored->apply(command(ControlCommandKind::manual, {}, 45, {"delay", "mix"})) == ControlOutcome::applied);
+    CHECK(ignored->apply(command(ControlCommandKind::scene, "s3")) == ControlOutcome::applied);
+    CHECK(value(*ignored, "delay", "mix") == 45);
+    auto back = plain;
+    back.controls = frame(*ignored).document;
+    back.controls.sceneIgnore.clear();
+    auto restoredScenes = edit(*ignored, back, 3);
+    CHECK(value(*restoredScenes, "delay", "mix") == 30);
+    CHECK(restoredScenes->apply(command(ControlCommandKind::scene, "s1")) == ControlOutcome::applied);
+    CHECK(value(*restoredScenes, "delay", "mix") == 10);
+}
+
+// Who owns a parameter (spec A09): a host slot over a Channel or Scene change, a Control Map
+// binding holding it over a Channel change; once released, the stored value (Channel) again.
+BESSEL_TEST(channel_changes_respect_host_and_held_controls, "control") {
+    auto p = scenesWithChannels();
+    p.controls.hostSlots = {{1, {"drive", "drive"}, .9f}};
+    auto c = prep(p);
+    CHECK_NEAR(value(*c, "drive", "drive"), 9, 1e-5);
+    CHECK(c->apply(command(ControlCommandKind::channel, "drive", 1)) == ControlOutcome::applied);
+    CHECK_NEAR(value(*c, "drive", "drive"), 9, 1e-5);
+    CHECK(c->apply(command(ControlCommandKind::scene, "s2")) == ControlOutcome::applied);
+    CHECK_NEAR(value(*c, "drive", "drive"), 9, 1e-5);
+    auto release = command(ControlCommandKind::releaseHost);
+    release.hostSlot = 1;
+    CHECK(c->apply(release) == ControlOutcome::applied);
+    CHECK(value(*c, "drive", "drive") == 7);
+    // A Hold Control Map binding moved by its control keeps the parameter through a Channel change.
+    auto mapped = scenesWithChannels();
+    mapped.controls.bindings = {{"m", midiCcSourceId(1, 11), {{"drive", "drive"}, 0, 10, 1}, "", TakeoverPolicy::immediate}};
+    auto m = prep(mapped);
+    CHECK(m->applyPhysical({midiCcKey(1, 11), .1f}));
+    CHECK_NEAR(value(*m, "drive", "drive"), 1, 1e-5);
+    CHECK(m->apply(command(ControlCommandKind::channel, "drive", 1)) == ControlOutcome::applied);
+    CHECK_NEAR(value(*m, "drive", "drive"), 1, 1e-5);
+}
+
+// On the audio thread: a Channel change posted to the engine applies at a block start, ramps
+// the parameter (Gain's 64 frames) and allocates nothing.
+BESSEL_TEST(channel_change_on_the_audio_thread_without_allocation, "control") {
+    RigPreset p;
+    p.graph.rigId = "channel-audio";
+    p.graph.nodes = {{"i", "utility.input"}, {"g", "utility.gain"}, {"o", "utility.output"}};
+    p.graph.connections = {{"i", "out", "g", "in"}, {"g", "out", "o", "in"}};
+    p.controls.channels = {{"g", 0, {{{{"g", "gain"}, 1}}, {{{"g", "gain"}, 2}}}}};
+    RealtimeEngine engine{{48000, 64, 4}};
+    RigService service{engine, [](auto task) { task(); }};
+    CHECK(service.beginPreset(p, {}, 1, RigLoadMode::replaceRig).outcome == RequestOutcome::accepted);
+    std::array<float, 64> in{}, out{};
+    in.fill(.5f);
+    const float *ins[] = {in.data()};
+    float *outs[] = {out.data()};
+    engine.process({ins, outs, 64});
+    CHECK(engine.readApplied().generation != 0);
+    CHECK_NEAR(out[63], .5f, 1e-6);
+    ControlCommand c;
+    c.generation = engine.readApplied().generation;
+    c.sequence = 1;
+    c.kind = ControlCommandKind::channel;
+    c.id = "g";
+    c.value = 1;
+    CHECK(engine.postControl(c).outcome == ControlOutcome::accepted);
+    {
+        AllocationProbe probe;
+        for (int block = 0; block < 3; ++block) engine.process({ins, outs, 64});
+    }
+    CHECK(allocationCount == 0 && deallocationCount == 0);
+    CHECK_NEAR(out[63], 1.f, 1e-6);
 }

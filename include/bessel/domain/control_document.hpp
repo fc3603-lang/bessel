@@ -208,7 +208,8 @@ enum class ControlCommandKind {
     bindHost,
     releaseHost,
     macro,
-    stomp
+    stomp,
+    channel // Select Channel value (0 = A) of module id, in the current Scene (or with Scenes off).
 };
 struct ControlCommand {
     std::uint64_t generation{}, sequence{};
