@@ -161,11 +161,16 @@ FIELDS(BindingTarget, x.address, x.minimum, x.maximum, x.curveExponent,
        x.linear) // Reader / Writer: linear only from schema 5.
 FIELDS(MacroDefinition, x.id, x.targets)
 FIELDS(ControlBinding, x.id, x.sourceId, x.target, x.macroId, x.takeover)
-FIELDS(SceneDefinition, x.id, x.values, x.bindings)
+FIELDS(ChannelChoice, x.instanceId, x.channel)
+FIELDS(SceneDefinition, x.id, x.values, x.bindings, x.channels) // Reader / Writer: channels only from schema 7.
+FIELDS(ChannelSet, x.instanceId, x.channel, x.values)
+FIELDS(ModifierDefinition, x.id, x.kind, x.shape, x.rateHz, x.division, x.phaseDegrees, x.attackMs, x.releaseMs,
+       x.sensitivityDb, x.steps, x.dampingMs, x.targets)
 FIELDS(HostSlot, x.slot, x.address, x.normalizedValue, x.occupied, x.targetValid)
 FIELDS(StompDefinition, x.id, x.onValues, x.momentary)
 FIELDS(ControlDocument, x.baseValues, x.scenes, x.defaultScene, x.macros, x.hostSlots, x.stomps,
-       x.bindings) // Reader: bindings only from schema 4 (Reader::get below).
+       x.bindings, x.channels, x.sceneIgnore, x.sceneRevert,
+       x.modifiers) // Reader: bindings only from schema 4, the rest from 7 (Reader::get below).
 FIELDS(ModuleIdentity, x.instanceId, x.typeId, x.algorithmVersion, x.parameterSchemaVersion,
        x.qualityProfile)
 FIELDS(AssetReference, x.nodeId, x.path, x.sha256, x.role) // Reader / Writer: role only from schema 6.
@@ -190,6 +195,8 @@ template <class T> constexpr unsigned enumMax() {
         return 2;
     if constexpr (std::is_same_v<T, ControlSource>)
         return 4;
+    if constexpr (std::is_same_v<T, ModifierKind>)
+        return 2;
     return 4;
 }
 struct Writer {
@@ -260,6 +267,11 @@ struct Writer {
     void put(const ControlDocument &v) {
         (*this)(v.baseValues, v.scenes, v.defaultScene, v.macros, v.hostSlots, v.stomps);
         if (schema >= 4) put(v.bindings);
+        if (schema >= 7) (*this)(v.channels, v.sceneIgnore, v.sceneRevert, v.modifiers);
+    }
+    void put(const SceneDefinition &v) {
+        (*this)(v.id, v.values, v.bindings);
+        if (schema >= 7) put(v.channels);
     }
     void put(const BindingTarget &v) {
         (*this)(v.address, v.minimum, v.maximum, v.curveExponent);
@@ -355,6 +367,11 @@ struct Reader {
     void get(ControlDocument &v) {
         (*this)(v.baseValues, v.scenes, v.defaultScene, v.macros, v.hostSlots, v.stomps);
         if (schema >= 4) get(v.bindings);
+        if (schema >= 7) (*this)(v.channels, v.sceneIgnore, v.sceneRevert, v.modifiers);
+    }
+    void get(SceneDefinition &v) {
+        (*this)(v.id, v.values, v.bindings);
+        if (schema >= 7) get(v.channels);
     }
     void get(BindingTarget &v) {
         (*this)(v.address, v.minimum, v.maximum, v.curveExponent);
@@ -440,6 +457,43 @@ void control(const ControlDocument &c) {
         binding(b);
         require(b.macroId.empty(), "a Control Map binding targets one parameter");
         target(b.target);
+    }
+    // Channels: one set per module, 2 to 4 Channels of values of that module; a Scene selects
+    // one of them for a module that has them.
+    std::map<std::string, std::size_t> channelCounts;
+    for (auto &set : c.channels) {
+        require(!set.instanceId.empty() && channelCounts.emplace(set.instanceId, set.values.size()).second,
+                "invalid or duplicate module Channels");
+        require(set.values.size() >= 2 && set.values.size() <= maxModuleChannels && set.channel < set.values.size(),
+                "invalid Channel count or selection");
+        for (auto &values_ : set.values) {
+            values(values_);
+            for (auto &v : values_) require(v.address.instanceId == set.instanceId, "a Channel holds its own module's values");
+        }
+    }
+    for (auto &scene : c.scenes) {
+        std::set<std::string> chosen;
+        for (auto &choice : scene.channels) {
+            const auto count = channelCounts.find(choice.instanceId);
+            require(count != channelCounts.end() && choice.channel < count->second && chosen.insert(choice.instanceId).second,
+                    "invalid Scene Channel choice");
+        }
+    }
+    std::set<std::string> ignored;
+    for (auto &instance : c.sceneIgnore)
+        require(!instance.empty() && ignored.insert(instance).second, "invalid or duplicate Scene Ignore");
+    std::set<std::string> modifiers;
+    for (auto &m : c.modifiers) {
+        id(modifiers, m.id);
+        const bool timed = std::isfinite(m.rateHz) && m.rateHz > 0 && m.rateHz <= 100 && m.division <= 64;
+        require(m.shape <= 4 && timed && std::isfinite(m.phaseDegrees) && m.phaseDegrees >= 0 && m.phaseDegrees < 360 &&
+                    std::isfinite(m.attackMs) && m.attackMs >= 0 && m.attackMs <= 5000 && std::isfinite(m.releaseMs) &&
+                    m.releaseMs >= 0 && m.releaseMs <= 5000 && std::isfinite(m.sensitivityDb) &&
+                    std::abs(m.sensitivityDb) <= 48 && std::isfinite(m.dampingMs) && m.dampingMs >= 0 && m.dampingMs <= 5000,
+                "invalid Modifier setting");
+        require(m.kind != ModifierKind::sequencer || (!m.steps.empty() && m.steps.size() <= 16), "invalid sequencer steps");
+        for (const float step : m.steps) require(std::isfinite(step) && step >= 0 && step <= 1, "invalid sequencer step");
+        for (auto &t : m.targets) target(t);
     }
 }
 void semantic(RigPreset &p) {
@@ -564,6 +618,20 @@ template <class T> CodecResult<std::string> encodeAs(T input, char kind, std::ui
             else {
                 mainOnly(input.committed);
                 if (input.recoveryDraft) mainOnly(*input.recoveryDraft);
+            }
+        }
+        if (schema < 7) { // Channels, Scene Ignore / Revert and Modifiers need schema 7.
+            const auto none = [](const ControlDocument &c) {
+                bool chosen = false;
+                for (const auto &scene : c.scenes) chosen |= !scene.channels.empty();
+                require(c.channels.empty() && !chosen && c.sceneIgnore.empty() && c.sceneRevert && c.modifiers.empty(),
+                        "Channels, Scene Ignore / Revert and Modifiers need schema 7");
+            };
+            if constexpr (std::is_same_v<T, RigPreset>) none(input.controls);
+            else {
+                none(input.committed.controls);
+                none(input.applied.document);
+                if (input.recoveryDraft) none(input.recoveryDraft->controls);
             }
         }
         T p = input;

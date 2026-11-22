@@ -37,11 +37,47 @@ struct ControlBinding {
     TakeoverPolicy takeover{TakeoverPolicy::pickup};
     friend bool operator==(const ControlBinding &, const ControlBinding &) = default;
 };
+// The Channel a Scene selects for a module that has Channels (schema 7; 0 = A).
+struct ChannelChoice {
+    std::string instanceId;
+    std::uint32_t channel{};
+    friend bool operator==(const ChannelChoice &, const ChannelChoice &) = default;
+};
 struct SceneDefinition {
     std::string id;
     std::vector<ParameterValue> values;
     std::vector<ControlBinding> bindings;
+    std::vector<ChannelChoice> channels; // Schema 7.
     friend bool operator==(const SceneDefinition &, const SceneDefinition &) = default;
+};
+// A module's Channels (schema 7): recallable sets of its parameter values, A to D. A
+// parameter of the module with no value in the current Scene takes the selected Channel's
+// value (then its base value). Scenes select a Channel; channel is the one selected with
+// Scenes off. Only parameter values: a Channel never changes the module's type or assets.
+inline constexpr std::uint32_t maxModuleChannels = 4;
+struct ChannelSet {
+    std::string instanceId;
+    std::uint32_t channel{};
+    std::vector<std::vector<ParameterValue>> values; // One list per Channel (2 to 4).
+    friend bool operator==(const ChannelSet &, const ChannelSet &) = default;
+};
+// A Modifier (schema 7): an internal control source that moves parameters. An LFO (shape,
+// rate or tempo division, start phase), an envelope follower of the rig's input (attack,
+// release, sensitivity) or a step sequencer (steps 0-1 at the rate or division). Its output
+// (0-1, smoothed by damping) is mapped onto each target as a binding's position is.
+enum class ModifierKind { lfo, envelope, sequencer };
+struct ModifierDefinition {
+    std::string id;
+    ModifierKind kind{ModifierKind::lfo};
+    std::uint32_t shape{};       // LFO: sine, triangle, square, saw up, sample and hold.
+    float rateHz{1};             // LFO cycles or sequencer steps per second (division 0).
+    std::uint32_t division{};    // 0: rateHz; else a tempo division (1-based, as delays).
+    float phaseDegrees{};        // LFO start phase.
+    float attackMs{10}, releaseMs{100}, sensitivityDb{}; // Envelope.
+    std::vector<float> steps;    // Sequencer step values (1-16).
+    float dampingMs{};           // Smoothing of the output.
+    std::vector<BindingTarget> targets;
+    friend bool operator==(const ModifierDefinition &, const ModifierDefinition &) = default;
 };
 struct HostSlot {
     std::uint32_t slot{};
@@ -68,6 +104,13 @@ struct ControlDocument {
     // off (schema 4). Each targets one parameter directly (no macro), and a
     // parameter a Scene's own binding owns cannot be in it too.
     std::vector<ControlBinding> bindings;
+    // Schema 7: module Channels; modules that Scenes leave alone (Scene Ignore: their values
+    // are the base values in every Scene); whether coming back to a Scene recalls its stored
+    // values (Revert, the default) or keeps what was changed there since; Modifiers.
+    std::vector<ChannelSet> channels;
+    std::vector<std::string> sceneIgnore;
+    bool sceneRevert{true};
+    std::vector<ModifierDefinition> modifiers;
     friend bool operator==(const ControlDocument &, const ControlDocument &) = default;
 };
 // Physical source IDs of MIDI Control Change messages in a Control Map:
@@ -99,7 +142,9 @@ struct AssetReference {
 // ControlDocument::bindings (the Control Map); older states have none. Schema 5 turns the
 // 3-band EQ (eq.three_band) into a Parametric EQ (eq.parametric) that sounds the same. Schema 6
 // adds AssetReference::role (a Cab's second microphone); older assets are the main ones.
-inline constexpr std::uint32_t currentPresetSchema = 6;
+// Schema 7 adds module Channels, Scene Ignore, Scene Revert and Modifiers; older states have
+// none (Revert on, as Scenes behaved).
+inline constexpr std::uint32_t currentPresetSchema = 7;
 inline constexpr std::string_view assetRoleMicB = "b";
 struct RigPreset {
     std::uint32_t schemaVersion{currentPresetSchema};
