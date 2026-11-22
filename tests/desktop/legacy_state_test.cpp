@@ -695,3 +695,101 @@ BESSEL_TEST(legacy_routing_states_open_and_sound_the_same, "legacy_state") {
                           [](const Connection &c) { return c.sourcePort == "high" || c.destinationId == "snd"; }));
     }
 }
+
+// Schema-6 rigs with Scenes as the editor makes them (every parameter explicit in every Scene),
+// written by the build of step 10 (a61bee6) before step 11 changes what a Scene holds: a drive
+// and a delay, four Scenes with different drive and delay settings (the drive bypassed in the
+// third), a Control Map binding with Hold takeover on the delay's feedback and a host slot on
+// the drive's tone. One file per active Scene. Written with BESSEL_WRITE_V1_FIXTURES=v6-scenes.
+namespace {
+const std::filesystem::path scenesDir = fixtureDir.parent_path() / "v6-scenes";
+RigPreset sceneRig(int active) {
+    RigPreset p;
+    p.graph.rigId = "legacy-v6-scenes";
+    p.graph.nodes = {{"in", "utility.input", 2}, {"g", "utility.gain", 2}, {"drive", "drive.overdrive", 2},
+                     {"delay", "delay.digital", 2}, {"out", "utility.output", 2}};
+    p.graph.nodes[2].layoutSlot = 0;
+    p.graph.nodes[3].layoutSlot = 1;
+    p.graph.connections = {{"in", "out", "g", "in"}, {"g", "out", "drive", "in"}, {"drive", "out", "delay", "in"},
+                           {"delay", "out", "out", "in"}};
+    p.controls.baseValues = {{{"g", "gain"}, 1}, {{"drive", "drive"}, 3}, {{"delay", "mix"}, 20}};
+    p.controls.hostSlots = {{0, {"g", "gain"}, .53125f}, {1, {"drive", "tone"}, .7f}};
+    const std::array<std::array<float, 4>, 4> sceneSettings{{// drive, level, delay time, mix
+                                                             {2, -3, 250, 15},
+                                                             {6, -6, 375, 25},
+                                                             {8, -9, 500, 35},
+                                                             {4, 0, 125, 50}}};
+    for (int s = 0; s < 4; ++s) {
+        SceneDefinition scene{"scene" + std::to_string(s + 1), {}, {}};
+        const auto &v = sceneSettings[static_cast<std::size_t>(s)];
+        for (const auto &definition : effectParameters("drive.overdrive")) {
+            float value = definition.defaultValue;
+            if (definition.id == "drive") value = v[0];
+            if (definition.id == "level") value = v[1];
+            if (definition.id == "bypass") value = s == 2 ? 1.f : 0.f;
+            scene.values.push_back({{"drive", definition.id}, value});
+        }
+        for (const auto &definition : effectParameters("delay.digital")) {
+            float value = definition.defaultValue;
+            if (definition.id == "mode") value = 0; // Time in ms.
+            if (definition.id == "time") value = v[2];
+            if (definition.id == "mix") value = v[3];
+            scene.values.push_back({{"delay", definition.id}, value});
+        }
+        scene.values.push_back({{"g", "gain"}, 1});
+        p.controls.scenes.push_back(std::move(scene));
+    }
+    p.controls.defaultScene = "scene" + std::to_string(active);
+    ControlBinding map;
+    map.id = "map1";
+    map.sourceId = midiCcSourceId(1, 11);
+    map.target = {{"delay", "feedback"}, 0, 98, 1};
+    map.takeover = TakeoverPolicy::hold;
+    p.controls.bindings = {map};
+    return p;
+}
+} // namespace
+
+BESSEL_TEST(legacy_scene_states_open_and_sound_the_same, "legacy_state") {
+    const char *writeSet = std::getenv("BESSEL_WRITE_V1_FIXTURES");
+    const bool write = writeSet && std::string_view{writeSet} == "v6-scenes";
+    if (writeSet && !write) return;
+    if (write) std::filesystem::create_directories(scenesDir);
+    std::vector<std::vector<float>> renders;
+    for (int active = 1; active <= 4; ++active) {
+        const auto name = [&](const char *extension) { return scenesDir / ("scene_" + std::to_string(active) + extension); };
+        if (write) {
+            auto p = sceneRig(active);
+            auto control = compileControl(p, makeBuiltinCatalog(p));
+            CHECK(control);
+            control.control->activate(3, nullptr);
+            control.control->publish();
+            auto frame = control.control->snapshot();
+            CHECK(frame);
+            HostState state{makeDawState(p, *frame)};
+            for (const auto &s : p.controls.hostSlots) state.hostValues[s.slot] = s.normalizedValue;
+            auto bytes = encodeHostState(state);
+            CHECK(bytes);
+            writeFile(name(".hoststate"), *bytes.value);
+            auto preset = encodePreset(p);
+            CHECK(preset);
+            writeFile(name(".preset"), *preset.value);
+            const auto audio = render(*bytes.value, 160);
+            writeFile(name(".f32"), {reinterpret_cast<const char *>(audio.data()), audio.size() * sizeof(float)});
+            renders.push_back(audio);
+            continue;
+        }
+        const auto audio = render(readFile(name(".hoststate")), 160);
+        same("scene_" + std::to_string(active), audio, floats(readFile(name(".f32"))));
+        renders.push_back(audio);
+        auto decoded = decodeHostState(readFile(name(".hoststate")));
+        CHECK(decoded);
+        const auto &daw = std::get<DawState>(decoded.value->core);
+        CHECK(daw.committed.controls.scenes.size() == 4 && daw.committed.controls.bindings.size() == 1);
+        CHECK(daw.committed.controls.bindings[0].takeover == TakeoverPolicy::hold);
+        const auto preset = decodePreset(readFile(name(".preset")));
+        CHECK(preset && preset.value->controls.defaultScene == "scene" + std::to_string(active));
+    }
+    for (std::size_t a = 0; a < renders.size(); ++a)
+        for (std::size_t b = a + 1; b < renders.size(); ++b) CHECK(renders[a] != renders[b]); // Each Scene sounds different.
+}
