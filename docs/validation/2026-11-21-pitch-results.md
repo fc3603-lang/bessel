@@ -171,7 +171,20 @@ checker 子代理审查了检测器、Pitch 和 Synth，确认的问题都已修
 
 ## 矩阵
 
-（填入本轮结果。）
+提交 `fdd55f5`（工作树无未提交的代码改动），macOS 26.2、Apple clang 17.0.0、CMake 4.3.3：
+
+| 配置 | 结果 |
+|---|---|
+| core-debug | 31／31 通过 |
+| core-asan | 31／31 通过 |
+| core-tsan | 31／31 通过 |
+| desktop-macos-debug | 44／44 通过 |
+| desktop-amp-debug | 48／48 通过 |
+| desktop-amp-asan | 48／48 通过 |
+| desktop-amp-tsan | 48／48 通过 |
+| desktop-amp-release | 45／45 通过 |
+
+core 单元测试 339 个用例，`editor_effects` 组 64 个用例。中间提交 `96bdea3` 的矩阵也全部通过；`256ef71` 的矩阵有一项 TSan 失败（第 27 条），`fa9157c` 有一项 Release 偶发失败（第 25 条），都已修正。
 
 ## 未做与待本人验证
 
