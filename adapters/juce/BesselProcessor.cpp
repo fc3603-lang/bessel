@@ -269,15 +269,8 @@ RigView inspectRig(const RigPreset &preset, const ControlDocument &controls, Bus
             if (node.typeId == "utility.gain" && definition.id == "gain") value = node.gain;
             if (node.typeId == "utility.merge")
                 value = node.mixGains[definition.id == "level_a" ? 0 : 1];
-            for (const auto &base : controls.baseValues)
-                if (base.address.instanceId == id && base.address.parameterId == definition.id)
-                    value = base.value;
-            // The current Scene's own value, where it has one, is what sounds.
-            for (const auto &candidate : controls.scenes)
-                if (candidate.id == sceneId)
-                    for (const auto &own : candidate.values)
-                        if (own.address.instanceId == id && own.address.parameterId == definition.id)
-                            value = own.value;
+            // The stored value that sounds: the Scene's own, its Channel's or the base value.
+            if (const auto stored = storedValue(controls, sceneId, {id, definition.id}, definition.unit)) value = *stored;
             std::int32_t hostSlot = -1;
             for (const auto &slot : controls.hostSlots)
                 if (slot.occupied && slot.targetValid && slot.slot != 0 && slot.slot < hostSlotCount &&
@@ -320,6 +313,10 @@ RigView inspectRig(const RigPreset &preset, const ControlDocument &controls, Bus
         const auto slot = layoutSlots.find(id);
         EditorNode shown{id, node->typeId, {}, slot == layoutSlots.end() ? -1 : slot->second, {}};
         shown.parameters = parametersOf(*node);
+        for (const auto &set : controls.channels)
+            if (set.instanceId == id) shown.channels = static_cast<std::uint32_t>(set.values.size());
+        if (const auto chosen = selectedChannel(controls, sceneId, id)) shown.channel = static_cast<std::int32_t>(*chosen);
+        shown.sceneIgnore = std::find(controls.sceneIgnore.begin(), controls.sceneIgnore.end(), id) != controls.sceneIgnore.end();
         result.nodes.push_back(std::move(shown));
     }
     // Every live mapping must be one the editor can show and release; a map
@@ -414,16 +411,18 @@ RigPreset currentPreset(const RigPreset &committed, const ControlFrame &frame) {
     if (!frame.state.sceneId.empty()) preset.controls.defaultScene = frame.state.sceneId;
     return preset;
 }
-// Unprepared edits: a value belongs to the current Scene when it has one there.
-void storeValue(ControlDocument &controls, const ParameterAddress &address, float value) {
-    for (auto &scene : controls.scenes)
-        if (scene.id == controls.defaultScene)
-            for (auto &own : scene.values)
-                if (own.address == address) { own.value = value; return; }
-    const auto existing = std::find_if(controls.baseValues.begin(), controls.baseValues.end(),
-        [&](const ParameterValue &v) { return v.address == address; });
-    if (existing != controls.baseValues.end()) existing->value = value;
-    else controls.baseValues.push_back({address, value});
+// A parameter's unit, from its module's definitions ("" if unknown).
+std::string unitOf(const RigPreset &preset, const ParameterAddress &address) {
+    for (const auto &node : preset.graph.nodes)
+        if (node.instanceId == address.instanceId)
+            for (const auto &definition : editableParameters(node))
+                if (definition.id == address.parameterId) return definition.unit;
+    return {};
+}
+// Unprepared edits: where the runtime's own edit would go (the current Scene's value, its
+// Channel's, or the base value; bessel::storeValue).
+void storeValue(RigPreset &preset, const ParameterAddress &address, float value) {
+    bessel::storeValue(preset.controls, preset.controls.defaultScene, address, unitOf(preset, address), value);
 }
 std::optional<BusLayout> nativeLayout(const RigPreset &preset) {
     BusLayout layout;
@@ -2631,7 +2630,7 @@ bool BesselProcessor::requestEditorParameter(const std::string &instanceId,
     // frame is first folded into a plain preset so the edit has one home.
     if (const auto *daw = std::get_if<DawState>(&x.configured.core))
         x.configured.core = currentPreset(daw->committed, daw->applied);
-    storeValue(std::get<RigPreset>(x.configured.core).controls, address, value);
+    storeValue(std::get<RigPreset>(x.configured.core), address, value);
     x.custom = true;
     return true;
 }
@@ -2663,7 +2662,7 @@ bool BesselProcessor::requestEditorParameters(const std::string &instanceId,
         } else {
             if (const auto *daw = std::get_if<DawState>(&x.configured.core))
                 x.configured.core = currentPreset(daw->committed, daw->applied);
-            storeValue(std::get<RigPreset>(x.configured.core).controls, address, value);
+            storeValue(std::get<RigPreset>(x.configured.core), address, value);
             x.custom = true;
         }
     }
@@ -2754,7 +2753,7 @@ bool BesselProcessor::requestEditorAutomation(const std::string &instanceId,
         x.consumed[slot] = static_cast<std::uint32_t>(before >> 32);
     } else {
         std::erase_if(controls.hostSlots, [&](const HostSlot &s) { return s.slot == slot; });
-        storeValue(controls, address, target->value);
+        storeValue(std::get<RigPreset>(x.configured.core), address, target->value);
     }
     x.custom = true;
     return true;
@@ -2822,6 +2821,141 @@ bool BesselProcessor::requestEditorScene(std::uint32_t index, NativeEditToken ex
     if (const auto *daw = std::get_if<DawState>(&x.configured.core))
         x.configured.core = currentPreset(daw->committed, daw->applied);
     std::get<RigPreset>(x.configured.core).controls.defaultScene = id;
+    x.custom = true;
+    return true;
+}
+namespace {
+// A module whose values Channels and Scene Ignore may hold: an effect on the grid (not the
+// input / output levels, Gain "g" or the junctions).
+bool performanceModule(const RigPreset &preset, const std::string &instanceId) {
+    for (const auto &node : preset.graph.nodes)
+        if (node.instanceId == instanceId)
+            return !isLevelNode(node) && !isInfrastructureNode(node) && !isJunctionNode(node) &&
+                   node.typeId.rfind("utility.", 0) != 0 && !effectParameters(node.typeId).empty();
+    return false;
+}
+} // namespace
+bool BesselProcessor::requestEditorChannels(const std::string &instanceId, bool on, NativeEditToken expected) {
+    const auto shown = readEditorState();
+    auto &x = *impl_;
+    std::unique_lock lifecycle(x.assetLifecycle, std::try_to_lock);
+    if (!lifecycle.owns_lock()) return false;
+    std::unique_lock lock(x.mutex, std::try_to_lock);
+    if (!lock.owns_lock() || x.editorBusy.load()) return false;
+    const auto buses = layoutOf(getBusesLayout());
+    auto candidate = x.historyPoint();
+    if (x.graphPending() || !inspectRig(candidate, candidate.controls, buses).supported || expected != x.editToken() ||
+        !performanceModule(candidate, instanceId))
+        return false;
+    auto &controls = candidate.controls;
+    const auto existing = std::find_if(controls.channels.begin(), controls.channels.end(),
+                                       [&](const ChannelSet &c) { return c.instanceId == instanceId; });
+    if ((existing != controls.channels.end()) == on) return true;
+    return x.startGraphJob(buses, shown, std::move(candidate), shown.ampPath, shown.cabPath, false,
+        [instanceId, on](RigPreset &p) {
+            auto &c = p.controls;
+            if (!on) {
+                // The control program gives each Scene its Channel's values on the way.
+                std::erase_if(c.channels, [&](const ChannelSet &set) { return set.instanceId == instanceId; });
+                for (auto &scene : c.scenes)
+                    std::erase_if(scene.channels, [&](const ChannelChoice &choice) { return choice.instanceId == instanceId; });
+                return;
+            }
+            // Channel k holds the values Scene k has now (k < the Scenes; with none, every
+            // Channel the values as they are), and Scene k selects it.
+            ChannelSet set{instanceId, 0, std::vector<std::vector<ParameterValue>>(maxModuleChannels)};
+            for (const auto &node : p.graph.nodes) {
+                if (node.instanceId != instanceId) continue;
+                for (std::uint32_t k = 0; k < maxModuleChannels; ++k) {
+                    const std::string scene = k < c.scenes.size() ? c.scenes[k].id : c.defaultScene;
+                    for (const auto &definition : editableParameters(node)) {
+                        if (!channelParameter(definition.id, definition.unit)) continue;
+                        const ParameterAddress address{instanceId, definition.id};
+                        set.values[k].push_back({address, storedValue(c, scene, address, definition.unit).value_or(definition.defaultValue)});
+                    }
+                }
+            }
+            for (std::size_t k = 0; k < c.scenes.size(); ++k) {
+                const auto channel = static_cast<std::uint32_t>(std::min<std::size_t>(k, maxModuleChannels - 1));
+                c.scenes[k].channels.push_back({instanceId, channel});
+                if (c.scenes[k].id == c.defaultScene) set.channel = channel;
+            }
+            c.channels.push_back(std::move(set));
+        });
+}
+bool BesselProcessor::requestEditorSceneIgnore(const std::string &instanceId, bool on, NativeEditToken expected) {
+    const auto shown = readEditorState();
+    auto &x = *impl_;
+    std::unique_lock lifecycle(x.assetLifecycle, std::try_to_lock);
+    if (!lifecycle.owns_lock()) return false;
+    std::unique_lock lock(x.mutex, std::try_to_lock);
+    if (!lock.owns_lock() || x.editorBusy.load()) return false;
+    const auto buses = layoutOf(getBusesLayout());
+    auto candidate = x.historyPoint();
+    if (x.graphPending() || !inspectRig(candidate, candidate.controls, buses).supported || expected != x.editToken() ||
+        !performanceModule(candidate, instanceId))
+        return false;
+    auto &ignore = candidate.controls.sceneIgnore;
+    if ((std::find(ignore.begin(), ignore.end(), instanceId) != ignore.end()) == on) return true;
+    return x.startGraphJob(buses, shown, std::move(candidate), shown.ampPath, shown.cabPath, false,
+        [instanceId, on](RigPreset &p) {
+            auto &ignore = p.controls.sceneIgnore;
+            if (on) {
+                ignore.push_back(instanceId);
+                // Unprepared, the document is the sound: the module keeps the values it has in the
+                // shown Scene as its base values (running, the control program does this).
+                for (const auto &node : p.graph.nodes)
+                    if (node.instanceId == instanceId)
+                        for (const auto &definition : editableParameters(node)) {
+                            const ParameterAddress address{instanceId, definition.id};
+                            auto without = p.controls;
+                            std::erase(without.sceneIgnore, instanceId);
+                            if (const auto v = storedValue(without, p.controls.defaultScene, address, definition.unit)) {
+                                auto &base = p.controls.baseValues;
+                                const auto it = std::find_if(base.begin(), base.end(), [&](const ParameterValue &b) { return b.address == address; });
+                                if (it != base.end()) it->value = *v;
+                                else base.push_back({address, *v});
+                            }
+                        }
+            } else
+                std::erase(ignore, instanceId);
+        });
+}
+bool BesselProcessor::requestEditorChannel(const std::string &instanceId, std::uint32_t channel, NativeEditToken expected) {
+    auto &x = *impl_;
+    std::unique_lock lifecycle(x.assetLifecycle, std::try_to_lock);
+    if (!lifecycle.owns_lock()) return false;
+    std::unique_lock lock(x.mutex, std::try_to_lock);
+    if (!lock.owns_lock() || x.editorBusy.load() || x.graphPending() || expected != x.editToken()) return false;
+    auto applied = x.engine ? x.engine->readDawState() : std::nullopt;
+    const auto &controls = applied ? applied->applied.document : controlsOf(x.configured);
+    const auto set = std::find_if(controls.channels.begin(), controls.channels.end(),
+                                  [&](const ChannelSet &c) { return c.instanceId == instanceId; });
+    if (set == controls.channels.end() || channel >= set->values.size()) return false;
+    if (x.engine) {
+        ControlCommand select;
+        select.kind = ControlCommandKind::channel;
+        select.id = instanceId;
+        select.value = static_cast<float>(channel);
+        x.parameterBacklog.push_back(std::move(select));
+        x.flushParameters();
+        return true;
+    }
+    if (const auto *daw = std::get_if<DawState>(&x.configured.core))
+        x.configured.core = currentPreset(daw->committed, daw->applied);
+    auto &c = std::get<RigPreset>(x.configured.core).controls;
+    const bool ignored = std::find(c.sceneIgnore.begin(), c.sceneIgnore.end(), instanceId) != c.sceneIgnore.end();
+    bool chosen = false;
+    if (!ignored)
+        for (auto &scene : c.scenes)
+            if (scene.id == c.defaultScene) {
+                for (auto &choice : scene.channels)
+                    if (choice.instanceId == instanceId) { choice.channel = channel; chosen = true; }
+                if (!chosen) { scene.channels.push_back({instanceId, channel}); chosen = true; }
+            }
+    if (!chosen)
+        for (auto &own : c.channels)
+            if (own.instanceId == instanceId) own.channel = channel;
     x.custom = true;
     return true;
 }

@@ -57,6 +57,11 @@ struct EditorNode {
     // Empty for the host-mapped Utility Gain "g"; file modules expose "bypass".
     std::vector<EditorParameter> parameters;
     std::string assetPathB; // A Cab's microphone B file, if it has one.
+    // Channels (0: none, else 2-4), the one selected in the shown Scene (-1: none), and whether
+    // Scenes leave the module alone (Scene Ignore).
+    std::uint32_t channels{};
+    std::int32_t channel{-1};
+    bool sceneIgnore{};
     bool operator==(const EditorNode &) const = default;
 };
 // A module type the editor can add. file is empty, or the file kind the
@@ -285,6 +290,17 @@ class BesselProcessor final : public juce::AudioProcessor {
     // first turns Scenes on: all start as copies of the current sound.
     // Selecting never rebuilds the rig. Same token rules as a graph edit.
     bool requestEditorScene(std::uint32_t index, NativeEditToken expected);
+    // Module Channels (A to D): on, a module's values come from the Channel each Scene selects
+    // (made from each Scene's values as they are, so nothing changes until a Scene selects
+    // another Channel); off, each Scene keeps the values of its Channel. A graph edit (undo
+    // history). Effect modules only. Same token rules as a graph edit.
+    bool requestEditorChannels(const std::string &instanceId, bool on, NativeEditToken expected);
+    // Selects Channel channel (0 = A) of a module that has Channels, in the shown Scene (or with
+    // Scenes off, or for a Scene Ignore module, for every Scene). Never rebuilds the rig.
+    bool requestEditorChannel(const std::string &instanceId, std::uint32_t channel, NativeEditToken expected);
+    // Scene Ignore: Scenes leave the module alone (it keeps the values it has now in every
+    // Scene); off, each Scene's stored values come back. A graph edit.
+    bool requestEditorSceneIgnore(const std::string &instanceId, bool on, NativeEditToken expected);
     // Module types offered by the add menu, in menu order.
     static std::vector<EditorModuleType> editorModuleTypes();
     // Non-RT: sets one module parameter in physical units. Prepared rigs post a

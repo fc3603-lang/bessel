@@ -113,6 +113,19 @@ struct ControlDocument {
     std::vector<ModifierDefinition> modifiers;
     friend bool operator==(const ControlDocument &, const ControlDocument &) = default;
 };
+// Where a parameter's stored value lives in a document, in a Scene (sceneId; empty: Scenes
+// off) and for a parameter of a module type that unit says: its module's base value if the
+// module is Scene Ignore; the selected Channel's if the module has Channels (bypass, buttons and
+// curves aside); else the Scene's own value if it has one; else the base value. The control
+// runtime resolves values the same way. storedValue gives the value (none: no value stored, the
+// default applies); storeValue writes there (a Channel or base value it adds if missing).
+std::optional<float> storedValue(const ControlDocument &, std::string_view sceneId, const ParameterAddress &,
+                                 std::string_view unit);
+void storeValue(ControlDocument &, std::string_view sceneId, const ParameterAddress &, std::string_view unit, float value);
+// Whether a module's parameter is taken from its Channel (not bypass, a button or a curve).
+bool channelParameter(std::string_view parameterId, std::string_view unit) noexcept;
+// The Channel a module has in a Scene (empty: Scenes off), or none without Channels.
+std::optional<std::uint32_t> selectedChannel(const ControlDocument &, std::string_view sceneId, std::string_view instanceId);
 // Physical source IDs of MIDI Control Change messages in a Control Map:
 // "midi:*:<channel 1-16>:cc:<controller 0-127>" ("*": any input port; a port
 // name may take its place later). midiCcKey gives the number the audio thread

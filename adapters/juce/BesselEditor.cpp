@@ -319,6 +319,16 @@ BesselEditor::BesselEditor(BesselProcessor &processor)
         };
         addChildComponent(looper_[b]);
     }
+    for (std::size_t b = 0; b < channels_.size(); ++b) {
+        channels_[b].setComponentID("channel_" + juce::String(static_cast<int>(b)));
+        channels_[b].setClickingTogglesState(false);
+        channels_[b].setTooltip("Select this Channel of the module for the shown Scene");
+        channels_[b].onClick = [this, b] {
+            if (state_.editToken && processor_.requestEditorChannel(selected_, static_cast<std::uint32_t>(b), *state_.editToken))
+                refreshFromProcessor();
+        };
+        addChildComponent(channels_[b]);
+    }
     analyser_.setAlwaysOnTop(true); // Module buttons added later stay beneath it.
     for (std::size_t b = 0; b < toneMatch_.size(); ++b) {
         static constexpr std::array<const char *, 3> ids{"capture_ref", "capture_local", "generate"};
@@ -1480,6 +1490,11 @@ void BesselEditor::showModuleMenu(const std::string &id) {
     // path can still be removed.
     if (!state_.junctions.empty()) menu.addItem(1003, "Remove parallel path");
     menu.addSeparator();
+    // Channels and Scene Ignore: effect modules (not Gain, the levels or the junctions).
+    const bool performance = id != "g" && !isLevel(id) && node->typeId.rfind("utility.", 0) != 0;
+    menu.addItem(1005, "Channels A-D", performance, node->channels != 0);
+    menu.addItem(1006, "Ignore Scenes", performance, node->sceneIgnore);
+    menu.addSeparator();
     menu.addItem(removeItem, "Remove", id != "g");
     auto &button = moduleButton(id);
     menu.showMenuAsync(juce::PopupMenu::Options().withTargetComponent(&button),
@@ -1487,6 +1502,16 @@ void BesselEditor::showModuleMenu(const std::string &id) {
             if (!safe || safe->closing_ || result < 1) return;
             if (result == 1000) { safe->toggleBypass(id); return; }
             if (result == 1004) { safe->showReplaceMenu(id); return; }
+            if (result == 1005 || result == 1006) {
+                const auto *shown = safe->shownNode(id);
+                if (!shown || !safe->state_.editToken) return;
+                const bool accepted = result == 1005
+                    ? safe->processor_.requestEditorChannels(id, shown->channels == 0, *safe->state_.editToken)
+                    : safe->processor_.requestEditorSceneIgnore(id, !shown->sceneIgnore, *safe->state_.editToken);
+                safe->assetNote_ = accepted ? juce::String{} : juce::String("Edit was not accepted. Current rig preserved.");
+                safe->refreshFromProcessor();
+                return;
+            }
             if (result == 1003) { safe->requestGraphEdit({EditorGraphEdit::Kind::unbranch, id, {}, -1, {}, {}}); return; }
             if (result == 1001) {
                 // "amp" / "cab" keep their file-picker contract.
@@ -1896,6 +1921,12 @@ void BesselEditor::refreshFromProcessor() {
     for (auto &button : toneMatch_) button.setVisible(matcher);
     const bool looper = showChain && selected && selected->typeId == "tool.looper";
     for (auto &button : looper_) button.setVisible(looper);
+    for (std::size_t b = 0; b < channels_.size(); ++b) {
+        const bool shown = showChain && selected && b < selected->channels;
+        channels_[b].setVisible(shown);
+        channels_[b].setToggleState(shown && selected->channel == static_cast<std::int32_t>(b), juce::dontSendNotification);
+        channels_[b].setEnabled(state_.editToken.has_value() && !chooserActive_ && !presetDialogOpen_);
+    }
     const bool analyser = showChain && selected && selected->typeId == "analysis.rta";
     spectrum_.setVisible(analyser);
     if (!analyser_.shown().empty() && !shownNode(analyser_.shown())) analyser_.show({});
@@ -1931,7 +1962,12 @@ void BesselEditor::refreshFromProcessor() {
     swapPrev_.setEnabled(canEdit && index > 0);
     swapNext_.setEnabled(canEdit && index >= 0 && index + 1 < gridModules);
     inspectorTitle_.setText(!showChain || !selected ? "Rig controls unavailable"
-                                                    : moduleTitle(*selected), juce::dontSendNotification);
+                                                    : moduleTitle(*selected) +
+                                                          (selected->channels && selected->channel >= 0
+                                                               ? juce::String("  |  Channel ") + juce::String::charToString(static_cast<juce::juce_wchar>('A' + selected->channel))
+                                                               : juce::String{}) +
+                                                          (selected->sceneIgnore ? "  |  Ignores Scenes" : ""),
+                            juce::dontSendNotification);
     // A tone match: how much of each side it has captured, and which it is capturing.
     if (showChain && selected && selected->typeId == "eq.tonematch")
         if (const auto reading = processor_.readToneMatch(selected->instanceId))
@@ -2112,7 +2148,8 @@ void BesselEditor::resized() {
         button->setBounds(juce::roundToInt(centre.x * sx) - side / 2,
                           juce::roundToInt(centre.y * sy) - side / 2, side, side);
     }
-    bounds(assetState_, 212, 693, 764, 36);
+    bounds(assetState_, 212, 693, 540, 36);
+    for (std::size_t b = 0; b < channels_.size(); ++b) bounds(channels_[b], 757 + static_cast<int>(b) * 55, 698, 51, 26);
     bounds(setupNote_, 500, 66, 478, 40);
     syncCableHandles();
 }

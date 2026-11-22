@@ -230,6 +230,9 @@ class BesselEditor final : public juce::AudioProcessorEditor, private juce::Time
     void sendReleases(bool now);
     std::array<juce::TextButton, 5> looper_{juce::TextButton{"Record"}, juce::TextButton{"Play"}, juce::TextButton{"Overdub"},
                                             juce::TextButton{"Undo"}, juce::TextButton{"Stop"}};
+    // The selected module's Channels (shown when it has them): a click selects one in the shown Scene.
+    std::array<juce::TextButton, 4> channels_{juce::TextButton{"A"}, juce::TextButton{"B"}, juce::TextButton{"C"},
+                                              juce::TextButton{"D"}};
     juce::TextButton selectAmp_{"NAM library..."}, selectCab_{"IR library..."},
         removeAmp_{"Remove"}, removeCab_{"Remove"}, micB_{"Mic B..."};
     juce::Label stateLabel_, meterIn_, meterOut_, setupNote_, ampFile_, cabFile_, assetState_, presetState_, inspectorTitle_;

@@ -4067,3 +4067,75 @@ BESSEL_TEST(editor_tone_match_captures_end_with_the_module_or_document, "editor_
     CHECK(!reading || (!reading->capturingLocal && reading->localSeconds == 0));
     p.releaseResources();
 }
+
+// Channels and Scene Ignore through the plug-in, read off the delay's echo (= mix). Turning
+// Channels on changes nothing (Channel k is Scene k as it was); a Scene then selects a Channel
+// and shares its values with every Scene on it; turning them off keeps each Scene's sound.
+// Scene Ignore keeps a module the same in every Scene. Selecting a Channel never rebuilds the
+// rig. A project restored without audio shows and edits Channels.
+BESSEL_TEST(editor_channels_and_scene_ignore, "editor_effects") {
+    BesselProcessor p;
+    p.prepareToPlay(48000, 128); CHECK(p.lastError().empty());
+    CHECK(insert(p, "delay.digital", "g")); impulse(p);
+    setDelay(p, 2, 0, .25f); impulse(p, 40);
+    CHECK(scene(p, 1));
+    CHECK(p.requestEditorParameter("delay", "mix", 50)); settle(p);
+    CHECK(scene(p, 2));
+    CHECK(p.requestEditorParameter("delay", "mix", 75)); settle(p);
+    CHECK(scene(p, 0));
+    const auto node = [&](BesselProcessor &q) {
+        for (const auto &n : q.readEditorState().nodes) if (n.instanceId == "delay") return n;
+        CHECK(false);
+        return EditorNode{};
+    };
+    CHECK(node(p).channels == 0 && node(p).channel == -1);
+    CHECK(!p.requestEditorChannels("g", true, *p.readEditorState().editToken)); // Not Gain.
+    CHECK(p.requestEditorChannels("delay", true, *p.readEditorState().editToken)); waitEffects(p); settle(p);
+    CHECK(node(p).channels == 4 && node(p).channel == 0);
+    CHECK_NEAR(echo(p), .25f, 1e-5);
+    CHECK(scene(p, 1)); CHECK(node(p).channel == 1); CHECK_NEAR(echo(p), .5f, 1e-5);
+    CHECK(scene(p, 2)); CHECK(node(p).channel == 2); CHECK_NEAR(echo(p), .75f, 1e-5);
+    // Scene 3 (index 2) takes Channel A; an edit there is heard in Scene 1 (also A).
+    const auto generation = p.readAppliedState()->applied.generation;
+    CHECK(p.requestEditorChannel("delay", 0, *p.readEditorState().editToken)); settle(p);
+    CHECK(node(p).channel == 0);
+    CHECK_NEAR(echo(p), .25f, 1e-5);
+    CHECK(p.requestEditorParameter("delay", "mix", 40)); settle(p);
+    CHECK(scene(p, 0)); CHECK_NEAR(echo(p), .4f, 1e-5);
+    CHECK(scene(p, 1)); CHECK_NEAR(echo(p), .5f, 1e-5);
+    CHECK(p.readAppliedState()->applied.generation == generation);
+    CHECK(!p.requestEditorChannel("delay", 4, *p.readEditorState().editToken));
+    // Saved and reopened without audio: shown, selected and edited there.
+    juce::MemoryBlock project; p.getStateInformation(project);
+    {
+        BesselProcessor cold;
+        cold.setStateInformation(project.getData(), static_cast<int>(project.getSize()));
+        CHECK(cold.lastError().empty());
+        CHECK(node(cold).channels == 4 && node(cold).channel == 1 && shownValue(cold, "delay", "mix") == 50);
+        CHECK(cold.requestEditorChannel("delay", 0, *cold.readEditorState().editToken));
+        CHECK(node(cold).channel == 0 && shownValue(cold, "delay", "mix") == 40);
+        CHECK(cold.requestEditorParameter("delay", "mix", 30));
+        CHECK(cold.requestEditorScene(0, *cold.readEditorState().editToken));
+        CHECK(shownValue(cold, "delay", "mix") == 30); // Scene 1 is on Channel A too.
+        cold.prepareToPlay(48000, 128); CHECK(cold.lastError().empty());
+        CHECK_NEAR(echo(cold), .3f, 1e-5);
+        cold.releaseResources();
+    }
+    // Off: each Scene keeps its Channel's values (1 and 3 on A: .4, 2 on B: .5).
+    CHECK(p.requestEditorChannels("delay", false, *p.readEditorState().editToken)); waitEffects(p); settle(p);
+    CHECK(node(p).channels == 0);
+    CHECK_NEAR(echo(p), .5f, 1e-5);
+    CHECK(scene(p, 2)); CHECK_NEAR(echo(p), .4f, 1e-5);
+    CHECK(scene(p, 0)); CHECK_NEAR(echo(p), .4f, 1e-5);
+    // Scene Ignore: the delay keeps .4 in every Scene and an edit is heard in all.
+    CHECK(p.requestEditorSceneIgnore("delay", true, *p.readEditorState().editToken)); waitEffects(p); settle(p);
+    CHECK(node(p).sceneIgnore);
+    CHECK(scene(p, 1)); CHECK_NEAR(echo(p), .4f, 1e-5);
+    CHECK(p.requestEditorParameter("delay", "mix", 60)); settle(p);
+    CHECK(scene(p, 3)); CHECK_NEAR(echo(p), .6f, 1e-5);
+    // Off: Scene 4 has its own stored value back (as it was: .25).
+    CHECK(p.requestEditorSceneIgnore("delay", false, *p.readEditorState().editToken)); waitEffects(p); settle(p);
+    CHECK(!node(p).sceneIgnore);
+    CHECK_NEAR(echo(p), .25f, 1e-5);
+    p.releaseResources();
+}

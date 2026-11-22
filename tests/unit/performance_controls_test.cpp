@@ -291,3 +291,50 @@ BESSEL_TEST(channel_change_on_the_audio_thread_without_allocation, "control") {
     CHECK(allocationCount == 0 && deallocationCount == 0);
     CHECK_NEAR(out[63], 1.f, 1e-6);
 }
+
+// storedValue (the editor's view of a document) agrees with the runtime for every parameter in
+// every Scene, with Channels, Scene Ignore and plain Scene values; storeValue writes where the
+// runtime's own edit would (the Channel, the base, the Scene).
+BESSEL_TEST(stored_value_agrees_with_the_runtime, "control") {
+    auto p = scenesWithChannels();
+    p.controls.sceneIgnore = {"delay"};
+    p.controls.baseValues = {{{"delay", "mix"}, 25}};
+    const auto catalog = makeBuiltinCatalog(p);
+    auto c = prep(p);
+    for (const auto &scene : p.controls.scenes) {
+        CHECK(c->apply(command(ControlCommandKind::scene, scene.id)) == ControlOutcome::applied);
+        for (const auto &spec : catalog) {
+            const auto stored = storedValue(p.controls, scene.id, spec.address, spec.definition.unit).value_or(spec.initialValue);
+            if (stored != value(*c, spec.address.instanceId, spec.address.parameterId))
+                std::fprintf(stderr, "%s %s.%s: stored %g\n", scene.id.c_str(), spec.address.instanceId.c_str(),
+                             spec.address.parameterId.c_str(), stored);
+            CHECK(stored == value(*c, spec.address.instanceId, spec.address.parameterId));
+        }
+    }
+    auto doc = p.controls;
+    storeValue(doc, "s2", {"drive", "tone"}, "%", 61); // Channel B had no tone: B gets one.
+    CHECK(doc.channels[0].values[1].size() == 2 && doc.channels[0].values[1][1].value == 61);
+    storeValue(doc, "s2", {"delay", "mix"}, "%", 70); // Ignore: the base value.
+    CHECK(doc.baseValues[0].value == 70);
+    storeValue(doc, "s2", {"drive", "bypass"}, "boolean", 0); // Bypass: the Scene's.
+    CHECK(*storedValue(doc, "s2", {"drive", "bypass"}, "boolean") == 0 && *storedValue(doc, "s1", {"drive", "drive"}, "ratio") == 2);
+}
+
+// Taking a module's Channels away in an edit keeps each Scene's sound: a Scene takes the values
+// of the Channel it selected (here the drive of Scenes 1 and 3 is Channel A's 2, Scene 2's B's 7).
+BESSEL_TEST(removing_channels_keeps_each_scene, "control") {
+    auto c = prep(scenesWithChannels());
+    auto without = scenesWithChannels();
+    without.controls = frame(*c).document;
+    without.controls.channels.clear();
+    for (auto &scene : without.controls.scenes) scene.channels.clear();
+    auto after = edit(*c, without, 2);
+    CHECK(value(*after, "drive", "drive") == 2);
+    for (const auto &[scene, drive] : std::vector<std::pair<const char *, float>>{{"s2", 7}, {"s3", 2}, {"s1", 2}}) {
+        CHECK(after->apply(command(ControlCommandKind::scene, scene)) == ControlOutcome::applied);
+        CHECK(value(*after, "drive", "drive") == drive);
+    }
+    CHECK(value(*after, "drive", "tone") == 40); // Channel A's tone; Scene 2 (B, no tone) keeps its own.
+    CHECK(after->apply(command(ControlCommandKind::scene, "s2")) == ControlOutcome::applied);
+    CHECK(value(*after, "drive", "tone") == 50);
+}

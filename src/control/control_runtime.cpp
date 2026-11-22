@@ -560,6 +560,62 @@ bool PreparedControl::applyPhysical(PhysicalEvent event) noexcept {
         ++x.state.revision;
     return used;
 }
+bool channelParameter(std::string_view parameterId, std::string_view unit) noexcept {
+    return parameterId != "bypass" && unit != "button" && unit != "curve";
+}
+std::optional<std::uint32_t> selectedChannel(const ControlDocument &c, std::string_view sceneId,
+                                             std::string_view instanceId) {
+    const auto set = std::find_if(c.channels.begin(), c.channels.end(),
+                                  [&](const ChannelSet &s) { return s.instanceId == instanceId; });
+    if (set == c.channels.end()) return std::nullopt;
+    const bool ignored = std::find(c.sceneIgnore.begin(), c.sceneIgnore.end(), instanceId) != c.sceneIgnore.end();
+    if (!ignored)
+        for (const auto &scene : c.scenes)
+            if (scene.id == sceneId)
+                for (const auto &choice : scene.channels)
+                    if (choice.instanceId == instanceId && choice.channel < set->values.size()) return choice.channel;
+    return set->channel;
+}
+namespace {
+// The stored value's place (null: none stored), as storedValue / storeValue describe.
+template <class Document, class Value = std::conditional_t<std::is_const_v<Document>, const ParameterValue, ParameterValue>>
+Value *storedSlot(Document &c, std::string_view sceneId, const ParameterAddress &a, std::string_view unit,
+                  std::vector<ParameterValue> **list = nullptr) {
+    const auto find = [&](auto &values) -> Value * {
+        for (auto &v : values)
+            if (v.address == a) return &v;
+        return nullptr;
+    };
+    const bool ignored = std::find(c.sceneIgnore.begin(), c.sceneIgnore.end(), a.instanceId) != c.sceneIgnore.end();
+    if (channelParameter(a.parameterId, unit))
+        if (const auto chosen = selectedChannel(c, sceneId, a.instanceId))
+            for (auto &set : c.channels)
+                if (set.instanceId == a.instanceId) {
+                    auto &values = set.values[*chosen];
+                    if constexpr (!std::is_const_v<Document>) if (list) *list = &values;
+                    if (auto *v = find(values)) return v;
+                    goto base; // No value in that Channel: the base value.
+                }
+    if (!ignored)
+        for (auto &scene : c.scenes)
+            if (scene.id == sceneId)
+                if (auto *v = find(scene.values)) return v;
+base:
+    if constexpr (!std::is_const_v<Document>) if (list && !*list) *list = &c.baseValues;
+    return find(c.baseValues);
+}
+} // namespace
+std::optional<float> storedValue(const ControlDocument &c, std::string_view sceneId, const ParameterAddress &a,
+                                 std::string_view unit) {
+    if (const auto *v = storedSlot(c, sceneId, a, unit)) return v->value;
+    return std::nullopt;
+}
+void storeValue(ControlDocument &c, std::string_view sceneId, const ParameterAddress &a, std::string_view unit,
+                float value) {
+    std::vector<ParameterValue> *list = nullptr;
+    if (auto *v = storedSlot(c, sceneId, a, unit, &list)) v->value = value;
+    else list->push_back({a, value});
+}
 std::string midiCcSourceId(std::uint32_t channel, std::uint32_t controller) {
     return "midi:*:" + std::to_string(channel) + ":cc:" + std::to_string(controller);
 }
@@ -1031,6 +1087,22 @@ void PreparedControl::activate(std::uint64_t generation, const PreparedControl *
                     const auto &choice = s.sceneChannels[os * old->groups.size() + og];
                     if (choice.present && choice.value < static_cast<float>(x.groups[g].count))
                         x.state.sceneChannels[scene * x.groups.size() + g] = choice;
+                }
+            }
+            // A module whose Channels this edit removes keeps its sound: each Scene takes the
+            // values of the Channel it selected, and with no Scene the base takes the base Channel's.
+            for (std::size_t p = 0; p < x.catalog.size(); ++p) {
+                const auto o = x.parameterMigration[p];
+                if (o == none || x.group[p] != none || old->group[o] == none) continue;
+                const auto og = old->group[o];
+                const auto channelValue = [&](std::size_t c) { return s.channelValues[c * old->catalog.size() + o]; };
+                if (const auto v = channelValue(s.baseChannel[og]); v.present) x.state.parameters[p].base = v.value;
+                for (std::size_t scene = 0; scene < x.scenes.size(); ++scene) {
+                    const auto os = x.sceneMigration[scene];
+                    if (os == none || os == old->hidden) continue;
+                    const auto &choice = s.sceneChannels[os * old->groups.size() + og];
+                    const auto v = channelValue(choice.present ? static_cast<std::size_t>(choice.value) : s.baseChannel[og]);
+                    if (v.present) x.state.sceneValues[scene * x.catalog.size() + p] = {v.value, true};
                 }
             }
             // A module made Scene Ignore by this edit keeps the value it has now as its base.
