@@ -3970,7 +3970,7 @@ BESSEL_TEST(editor_tone_match_refuses_a_silent_reference, "editor_effects") {
 BESSEL_TEST(editor_tone_match_captures_end_with_the_module_or_document, "editor_effects") {
     juce::ScopedJuceInitialiser_GUI gui;
     BesselProcessor p;
-    p.prepareToPlay(48000, 128);
+    p.prepareToPlay(44100, 128);
     std::uint32_t seed = 9;
     const auto run = [&](int blocks) {
         juce::AudioBuffer<float> audio(2, 128);
@@ -4040,6 +4040,29 @@ BESSEL_TEST(editor_tone_match_captures_end_with_the_module_or_document, "editor_
     p.getStateInformation(saved);
     p.setStateInformation(saved.getData(), static_cast<int>(saved.getSize()));
     step();
+    reading = p.readToneMatch(match);
+    CHECK(!reading || (!reading->capturingLocal && reading->localSeconds == 0));
+    // Capturing again; re-prepared at the same rate, the capture goes on.
+    CHECK(p.requestEditorParameter(match, "capture_local", 1)); run(2);
+    CHECK(p.requestEditorParameter(match, "capture_local", 0)); run(2);
+    run(400);
+    p.releaseResources();
+    p.prepareToPlay(44100, 128);
+    run(4);
+    reading = p.readToneMatch(match);
+    CHECK(reading && reading->capturingLocal && reading->localSeconds > 1);
+    // Released, an edit (no audio), prepared at the same rate again: still there.
+    p.releaseResources();
+    CHECK(editor.requestAddModule(gridSlot(3, 4), "utility.gain"));
+    for (int i = 0; i < 2000 && p.readEditorState().editorBusy; ++i) std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    p.prepareToPlay(44100, 128);
+    run(4);
+    reading = p.readToneMatch(match);
+    CHECK(reading && reading->capturingLocal && reading->localSeconds > 1);
+    // Another rate: the captures end.
+    p.releaseResources();
+    p.prepareToPlay(48000, 128);
+    run(4);
     reading = p.readToneMatch(match);
     CHECK(!reading || (!reading->capturingLocal && reading->localSeconds == 0));
     p.releaseResources();

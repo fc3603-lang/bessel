@@ -839,6 +839,7 @@ struct BesselProcessor::Impl {
     // The analyser modules' signals by instance ID, kept across edits (each plan's modules write
     // to the tap of their ID).
     std::shared_ptr<TapBoard> taps{std::make_shared<TapBoard>()};
+    double captureRate{}; // The rate the tone matches' captures are counted at (the last prepare's).
     std::atomic<std::uint64_t> blocks{0}; // processBlock calls so far.
     RegistryExtension analysers() const {
         return [board = taps](ModuleRegistry &registry) {
@@ -1508,7 +1509,8 @@ void BesselProcessor::prepareToPlay(double rate, int block) {
         x.layout = layoutOf(getBusesLayout());
         if (!isSupported(x.layout))
             throw std::runtime_error("Unsupported host bus layout");
-        if (x.spec.sampleRate != rate) x.taps->forgetToneMatches(); // Frames counted at another rate.
+        if (x.captureRate != rate) x.taps->forgetToneMatches(); // Frames counted at another rate.
+        x.captureRate = rate;
         x.spec = {rate, static_cast<std::uint32_t>(block), 2 * interfacePairs};
         x.idleBuffer.setSize(std::max(getTotalNumInputChannels(), getTotalNumOutputChannels()), block);
         if (!x.custom) {
@@ -1820,16 +1822,18 @@ void BesselProcessor::setStateInformation(const void *bytes, int size) {
         if (!decoded)
             throw std::runtime_error(diagnostic(decoded.diagnostics));
         x.clearHistory(); // Another document: its past is not this session's.
-        x.taps->forgetToneMatches(); // Nor are its tone matches' captures.
         if (!x.engine)
             x.layout = layoutOf(getBusesLayout());
         auto mode = std::holds_alternative<DawState>(decoded.value->core) ? RigLoadMode::restoreDaw
                                                                           : RigLoadMode::replaceRig;
         x.preflight(*decoded.value, mode, true);
+        const auto forgotten = x.taps->forgetToneMatches(); // Nor are its tone matches' captures.
         if (x.engine) {
             const auto result = x.publish(*decoded.value, mode, true, true);
-            if (result.outcome != RequestOutcome::accepted)
+            if (result.outcome != RequestOutcome::accepted) {
+                x.taps->keepToneMatches(forgotten);
                 return;
+            }
             x.explicitRestore = result.ticket;
         } else
             for (std::size_t i = 0; i < hostSlotCount; ++i) {
@@ -3142,10 +3146,11 @@ bool BesselProcessor::requestEditorLoadPreset(std::uint32_t slot, PresetSlotToke
             x.preflight(state, RigLoadMode::replaceRig, true);
             if (x.assetEpoch.load() != epoch) return;
             Impl::BankBinding binding{root, loaded.value->name, slot, loaded.value->token, {}};
+            const auto forgotten = x.taps->forgetToneMatches(); // Another preset: the captures end.
             if (x.engine) {
-                x.taps->forgetToneMatches(); // Another preset: the captures end.
                 auto result = x.publish(state, RigLoadMode::replaceRig, true, true, true, &baseline);
                 if (result.outcome != RequestOutcome::accepted) {
+                    x.taps->keepToneMatches(forgotten);
                     x.presetStatus = x.error; return;
                 }
                 binding.ticket = result.ticket;
@@ -3197,10 +3202,10 @@ bool BesselProcessor::requestEditorBlankRig(std::string *refusal) {
         HostState state{std::move(preset), values};
         x.preflight(state, RigLoadMode::replaceRig, true);
         if (x.assetEpoch.load() != epoch) return;
+        const auto forgotten = x.taps->forgetToneMatches(); // Another preset: the captures end.
         if (x.engine) {
-            x.taps->forgetToneMatches(); // Another preset: the captures end.
             auto result = x.publish(state, RigLoadMode::replaceRig, true, true, true, nullptr);
-            if (result.outcome != RequestOutcome::accepted) { x.presetStatus = x.error; return; }
+            if (result.outcome != RequestOutcome::accepted) { x.taps->keepToneMatches(forgotten); x.presetStatus = x.error; return; }
             x.explicitRestore = {};
             x.presetStatus = "Blank preset ready; waiting for audio to apply";
         } else {
@@ -3223,8 +3228,9 @@ BeginResult BesselProcessor::loadPreset(RigPreset preset, RigLoadMode mode, bool
             throw std::runtime_error("Preset loading requires a prepared processor");
         HostState state{std::move(preset), x.values()};
         x.preflight(state, mode, adopt);
-        x.taps->forgetToneMatches(); // Another preset: the captures end.
+        const auto forgotten = x.taps->forgetToneMatches(); // Another preset: the captures end.
         auto result = x.publish(state, mode, adopt, false);
+        if (result.outcome != RequestOutcome::accepted) x.taps->keepToneMatches(forgotten);
         if (result.outcome == RequestOutcome::accepted) {
             ++x.editEpoch;
             x.custom = true;

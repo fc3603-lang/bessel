@@ -100,12 +100,23 @@ class TapBoard {
         const auto found = toneMatches_.find(std::string(instanceId));
         return found == toneMatches_.end() ? nullptr : found->second;
     }
+    using ToneMatches = std::map<std::string, std::shared_ptr<ToneMatchStatus>>;
     // The tone matches' captures end except for these instance IDs (all of them end with an
     // empty list): a module built later on another ID starts empty. Modules still playing keep
-    // the status they hold.
-    void forgetToneMatches(const std::vector<std::string> &keep = {}) {
+    // the status they hold. Returns what was forgotten, for keepToneMatches when the change
+    // they were forgotten for does not happen.
+    ToneMatches forgetToneMatches(const std::vector<std::string> &keep = {}) {
         std::lock_guard lock(mutex_);
-        std::erase_if(toneMatches_, [&](const auto &entry) { return std::find(keep.begin(), keep.end(), entry.first) == keep.end(); });
+        ToneMatches forgotten;
+        for (auto it = toneMatches_.begin(); it != toneMatches_.end();)
+            if (std::find(keep.begin(), keep.end(), it->first) == keep.end()) { forgotten.insert(*it); it = toneMatches_.erase(it); }
+            else ++it;
+        return forgotten;
+    }
+    // Puts forgotten captures back (an ID given a new status since keeps the new one).
+    void keepToneMatches(const ToneMatches &forgotten) {
+        std::lock_guard lock(mutex_);
+        for (const auto &entry : forgotten) toneMatches_.insert(entry);
     }
     std::shared_ptr<const SignalTap> find(std::string_view instanceId) const {
         std::lock_guard lock(mutex_);
@@ -117,6 +128,6 @@ class TapBoard {
     mutable std::mutex mutex_;
     std::map<std::string, std::shared_ptr<SignalTap>> taps_;
     std::map<std::string, std::shared_ptr<LooperStatus>> loopers_;
-    std::map<std::string, std::shared_ptr<ToneMatchStatus>> toneMatches_;
+    ToneMatches toneMatches_;
 };
 } // namespace bessel
