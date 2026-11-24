@@ -330,8 +330,8 @@ class BesselProcessor final : public juce::AudioProcessor {
     // any. Learn waits for the count to change. Lock-free; any thread.
     std::uint64_t lastMidiCc() const noexcept;
     // The range of a parameter's Control Map entry: its value at the control's heel and toe
-    // (inside the parameter's range; heel above toe reverses it) and the curve (0.1-10; 1 is
-    // straight). Mapping again with requestEditorMidiMap keeps the range. A graph edit.
+    // (inside the parameter's range, whole numbers when it is discrete; heel above toe
+    // reverses it) and the curve (above 0 up to 64; 1 is straight). Mapping again with requestEditorMidiMap keeps the range. A graph edit.
     bool requestEditorMidiRange(const std::string &instanceId, const std::string &parameterId, float minimum,
                                 float maximum, float curve, NativeEditToken expected);
     // MIDI Program Change n (0-127, any channel) that reaches processBlock

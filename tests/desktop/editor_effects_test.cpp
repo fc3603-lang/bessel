@@ -3218,6 +3218,61 @@ BESSEL_TEST(editor_midi_learn_and_control_map, "editor_effects") {
     CHECK(shownParameter(p.readEditorState(), "delay", "mix").midiController == 7);
     sendCc(p, 3, 7, 127); step(); // Immediate: the knob jumps to the control.
     CHECK_NEAR(shownValue(p, "delay", "mix"), 100, 1e-3);
+    // Min, Max and Curve: the whole range and straight at first; typed values go in on Return
+    // (Min above Max reverses the control); refused text gives way to the applied range.
+    auto *low = dynamic_cast<juce::TextEditor *>(find("mapMin:delay:mix"));
+    auto *high = dynamic_cast<juce::TextEditor *>(find("mapMax:delay:mix"));
+    auto *curve = dynamic_cast<juce::TextEditor *>(find("mapCurve:delay:mix"));
+    CHECK(low && high && curve && low->isEnabled());
+    CHECK(low->getText() == "0" && high->getText() == "100" && curve->getText() == "1");
+    const auto type = [&](juce::TextEditor *field, const juce::String &text) {
+        field->setText(text, false);
+        field->onReturnKey();
+        step();
+    };
+    type(low, "80");
+    type(high, "20");
+    type(curve, "2");
+    auto ranged = shownParameter(p.readEditorState(), "delay", "mix");
+    CHECK(ranged.midiMinimum == 80 && ranged.midiMaximum == 20 && ranged.midiCurve == 2);
+    CHECK(ranged.midiController == 7 && ranged.midiTakeover == TakeoverPolicy::immediate);
+    CHECK(low->getText() == "80" && high->getText() == "20" && curve->getText() == "2");
+    sendCc(p, 3, 7, 127); step();
+    CHECK_NEAR(shownValue(p, "delay", "mix"), 20, 1e-3);
+    sendCc(p, 3, 7, 0); step();
+    CHECK_NEAR(shownValue(p, "delay", "mix"), 80, 1e-3);
+    type(curve, "abc"); // Not a number.
+    type(high, "80");   // Min = Max.
+    type(low, "150");   // Outside the parameter.
+    type(curve, "100"); // Curve above 64.
+    type(low, "--3");   // Not one number.
+    type(low, ".");
+    type(high, "1.2.3");
+    ranged = shownParameter(p.readEditorState(), "delay", "mix");
+    CHECK(ranged.midiMinimum == 80 && ranged.midiMaximum == 20 && ranged.midiCurve == 2);
+    CHECK(low->getText() == "80" && high->getText() == "20" && curve->getText() == "2");
+    // Both ends typed, then Return: reversed through what would be Min = Max one at a time.
+    low->setText("20", false);
+    high->setText("80", false);
+    high->onReturnKey(); step();
+    ranged = shownParameter(p.readEditorState(), "delay", "mix");
+    CHECK(ranged.midiMinimum == 20 && ranged.midiMaximum == 80 && ranged.midiCurve == 2);
+    // Undo takes the last range edit back.
+    CHECK(p.requestEditorUndo(false, *p.readEditorState().editToken)); step();
+    ranged = shownParameter(p.readEditorState(), "delay", "mix");
+    CHECK(ranged.midiMinimum == 80 && ranged.midiMaximum == 20);
+    CHECK(low->getText() == "80" && high->getText() == "20");
+    // A discrete parameter's ends are whole numbers.
+    CHECK(p.requestEditorMidiMap("delay", "mode", 1, 20, *p.readEditorState().editToken)); step();
+    CHECK(!p.requestEditorMidiRange("delay", "mode", .5f, 1, 1, *p.readEditorState().editToken));
+    CHECK(p.requestEditorMidiRange("delay", "mode", 1, 0, 1, *p.readEditorState().editToken)); step();
+    CHECK(shownParameter(p.readEditorState(), "delay", "mode").midiMinimum == 1);
+    CHECK(p.requestEditorMidiMap("delay", "mode", 0, 0, *p.readEditorState().editToken)); step();
+    // Rows are kept (and typed text with them) when only "(moving it)" changes.
+    low = dynamic_cast<juce::TextEditor *>(find("mapMin:delay:mix"));
+    low->setText("33", false);
+    sendCc(p, 3, 7, 64); step();
+    CHECK(find("mapMin:delay:mix") == low);
     auto *remove = dynamic_cast<juce::Button *>(find("unmap:delay:mix"));
     CHECK(remove && remove->isEnabled());
     remove->onClick(); step();

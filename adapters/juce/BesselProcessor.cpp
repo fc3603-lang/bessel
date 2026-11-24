@@ -3104,9 +3104,14 @@ bool BesselProcessor::requestEditorMidiRange(const std::string &instanceId, cons
         if (node.instanceId == instanceId)
             for (auto &d : editableParameters(node))
                 if (d.id == parameterId) definition = d;
-    const auto inside = [&](float v) { return std::isfinite(v) && v >= definition->minimum && v <= definition->maximum; };
-    if (!definition || !inside(minimum) || !inside(maximum) || minimum == maximum || !std::isfinite(curve) || curve < .1f ||
-        curve > 10)
+    // As the control runtime checks a binding: whole numbers for a discrete parameter, a curve
+    // above 0 up to 64.
+    const auto inside = [&](float v) {
+        return std::isfinite(v) && v >= definition->minimum && v <= definition->maximum &&
+               (!definition->discrete || std::trunc(v) == v);
+    };
+    if (!definition || !inside(minimum) || !inside(maximum) || minimum == maximum || !std::isfinite(curve) ||
+        curve <= 0 || curve > 64)
         return false;
     if (map->target.minimum == minimum && map->target.maximum == maximum && map->target.curveExponent == curve) return true;
     return x.startGraphJob(buses, shown, std::move(candidate), shown.ampPath, shown.cabPath, false,

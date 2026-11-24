@@ -254,10 +254,18 @@ class BesselEditor final : public juce::AudioProcessorEditor, private juce::Time
       private:
         struct Row {
             std::string instance, parameter;
+            juce::String key; // The label without "(moving it)": a change of it rebuilds the rows.
             std::unique_ptr<juce::Label> text;
             std::unique_ptr<juce::ComboBox> takeover; // Immediate, Pickup, Hold.
             std::unique_ptr<juce::TextButton> remove;
+            // Min, Max (the values at the control's two ends) and Curve. Typed text (unlike
+            // `shown`, the text last put there) stays until Return or leaving the field sends
+            // it; then the applied range shows.
+            std::array<std::unique_ptr<juce::TextEditor>, 3> range;
+            std::array<juce::String, 3> shown;
+            std::array<float, 3> applied{};
         };
+        void commitRange(std::size_t row);
         BesselEditor &owner_;
         std::vector<Row> rows_;
         juce::Label note_;

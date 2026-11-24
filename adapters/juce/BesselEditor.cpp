@@ -3,6 +3,8 @@
 #include "bessel/application/graph_edit.hpp"
 #include "bessel/modules/effects.hpp"
 #include <cctype>
+#include <cerrno>
+#include <cstdlib>
 #include <map>
 #include <cmath>
 #include <vector>
@@ -793,23 +795,24 @@ BesselEditor::MapPanel::MapPanel(BesselEditor &owner) : owner_(owner) {
 void BesselEditor::MapPanel::sync() {
     struct Entry {
         std::string instance, parameter;
-        juce::String text;
+        juce::String key, text;
         int channel, controller;
         TakeoverPolicy takeover;
+        std::array<float, 3> range;
     };
     std::vector<Entry> entries;
     const auto &state = owner_.state_;
     const auto add = [&](const std::string &instance, const std::string &typeId,
                          const std::vector<EditorParameter> &parameters) {
         for (const auto &parameter : parameters)
-            if (parameter.midiChannel >= 0)
-                entries.push_back({instance, parameter.id,
-                                   "CC " + juce::String(parameter.midiController) + "  ch " +
-                                       juce::String(parameter.midiChannel) + "   " +
-                                       editorModuleTitle(instance, typeId) + "  " +
-                                       editorParameterCaption(parameter.id) +
-                                       (parameter.midiOwns ? "  (moving it)" : ""),
-                                   parameter.midiChannel, parameter.midiController, parameter.midiTakeover});
+            if (parameter.midiChannel >= 0) {
+                const auto key = "CC " + juce::String(parameter.midiController) + "  ch " +
+                                 juce::String(parameter.midiChannel) + "   " + editorModuleTitle(instance, typeId) +
+                                 "  " + editorParameterCaption(parameter.id);
+                entries.push_back({instance, parameter.id, key, key + (parameter.midiOwns ? "  (moving it)" : ""),
+                                   parameter.midiChannel, parameter.midiController, parameter.midiTakeover,
+                                   {parameter.midiMinimum, parameter.midiMaximum, parameter.midiCurve}});
+            }
     };
     for (const auto &node : state.nodes) add(node.instanceId, node.typeId, node.parameters);
     for (const auto &junction : state.junctions)
@@ -818,11 +821,11 @@ void BesselEditor::MapPanel::sync() {
     bool same = entries.size() == rows_.size();
     for (std::size_t i = 0; same && i < entries.size(); ++i)
         same = rows_[i].instance == entries[i].instance && rows_[i].parameter == entries[i].parameter &&
-               rows_[i].text->getText() == entries[i].text;
+               rows_[i].key == entries[i].key;
     if (!same) {
         rows_.clear();
         for (auto &entry : entries) {
-            Row row{entry.instance, entry.parameter, std::make_unique<juce::Label>(),
+            Row row{entry.instance, entry.parameter, entry.key, std::make_unique<juce::Label>(),
                     std::make_unique<juce::ComboBox>(), std::make_unique<juce::TextButton>("Remove")};
             row.text->setText(entry.text, juce::dontSendNotification);
             // Item IDs are TakeoverPolicy + 1 (immediate, pickup, hold).
@@ -844,6 +847,35 @@ void BesselEditor::MapPanel::sync() {
                 owner_.refreshFromProcessor();
             };
             addAndMakeVisible(*row.takeover);
+            static constexpr const char *rangeIds[]{"mapMin:", "mapMax:", "mapCurve:"};
+            static constexpr const char *rangeTips[]{
+                "The value at the control's heel (above Max reverses the control)",
+                "The value at the control's toe", "Curve: 1 is straight; above 1 moves slowly at first"};
+            for (std::size_t k = 0; k < row.range.size(); ++k) {
+                auto field = std::make_unique<juce::TextEditor>();
+                field->setComponentID(juce::String(rangeIds[k]) + juce::String(entry.instance) + ":" +
+                                      juce::String(entry.parameter));
+                field->setTooltip(rangeTips[k]);
+                field->setJustification(juce::Justification::centredRight);
+                field->setSelectAllWhenFocused(true);
+                const auto index = rows_.size();
+                field->onReturnKey = [this, index] { commitRange(index); };
+                // Moving to another field of the row sends nothing yet (Min = Max can be on the
+                // way to a reversed range); leaving the row or Return sends all three.
+                field->onFocusLost = [this, index] {
+                    if (index >= rows_.size()) return;
+                    for (auto &f : rows_[index].range)
+                        if (f->hasKeyboardFocus(false)) return;
+                    commitRange(index);
+                };
+                field->onEscapeKey = [this, index] {
+                    for (auto &f : rows_[index].range) f->setText({}, juce::dontSendNotification);
+                    rows_[index].shown = {};
+                    sync();
+                };
+                addAndMakeVisible(*field);
+                row.range[k] = std::move(field);
+            }
             row.remove->setComponentID("unmap:" + juce::String(entry.instance) + ":" + juce::String(entry.parameter));
             row.remove->onClick = [this, instance = entry.instance, parameter = entry.parameter] {
                 const auto current = owner_.processor_.readEditorState();
@@ -859,23 +891,70 @@ void BesselEditor::MapPanel::sync() {
     }
     for (std::size_t i = 0; i < rows_.size(); ++i) {
         auto &row = rows_[i];
+        if (row.text->getText() != entries[i].text) row.text->setText(entries[i].text, juce::dontSendNotification);
         row.remove->setEnabled(state.editToken.has_value() && !state.editorBusy);
         row.takeover->setEnabled(row.remove->isEnabled());
         // Kept in place (never rebuilt from inside its own change); shows the applied choice
         // once the edit is in.
         if (row.remove->isEnabled())
             row.takeover->setSelectedId(static_cast<int>(entries[i].takeover) + 1, juce::dontSendNotification);
+        for (std::size_t k = 0; k < row.range.size(); ++k) {
+            auto &field = *row.range[k];
+            // Being typed: kept, and enabled (disabling takes the focus and the typed text).
+            if (field.hasKeyboardFocus(false) && field.getText() != row.shown[k]) continue;
+            field.setEnabled(row.remove->isEnabled());
+            // Three decimals at most, without trailing zeros; an unchanged field sends the applied
+            // value itself, not this rounding.
+            auto text = juce::String(entries[i].range[k], 3);
+            if (text.containsChar('.')) text = text.trimCharactersAtEnd("0").trimCharactersAtEnd(".");
+            if (text == "-0") text = "0";
+            if (field.getText() != text) field.setText(text, juce::dontSendNotification);
+            row.shown[k] = text;
+            row.applied[k] = entries[i].range[k];
+        }
     }
     note_.setText(!owner_.processor_.acceptsMidi()
         ? "This plug-in receives no MIDI. MIDI control works in the VST3, the Standalone and the "
           "MIDI-controlled AU (BESSEL Development MIDI)."
         : entries.empty() ? "No MIDI maps yet. Click M beside a knob, then move a control on your controller."
                           : "A map takes over once the control reaches the knob's value (pickup); it is in "
-                            "force in every Scene and saved with the preset.",
+                            "force in every Scene and saved with the preset. Min and Max are its values at "
+                            "the control's two ends; Curve 1 is straight.",
                   juce::dontSendNotification);
 }
+void BesselEditor::MapPanel::commitRange(std::size_t index) {
+    if (index >= rows_.size()) return;
+    auto &row = rows_[index];
+    bool typed = false;
+    for (std::size_t k = 0; k < row.range.size(); ++k) typed = typed || row.range[k]->getText() != row.shown[k];
+    if (!typed) return;
+    std::array<float, 3> values{};
+    bool numbers = true;
+    for (std::size_t k = 0; k < row.range.size(); ++k) {
+        const auto typedText = row.range[k]->getText();
+        if (typedText == row.shown[k]) {
+            values[k] = row.applied[k];
+            continue;
+        }
+        row.shown[k] = typedText; // Sent: the applied range replaces it from now on.
+        // The whole text must be one number ("--3", "." or "1.2.3" are not).
+        const auto text = typedText.trim().toStdString();
+        char *end = nullptr;
+        errno = 0;
+        values[k] = std::strtof(text.c_str(), &end);
+        numbers = numbers && !text.empty() && errno == 0 && end == text.c_str() + text.size() &&
+                  !std::isspace(static_cast<unsigned char>(text.front()));
+    }
+    // Refused (not a number, outside the parameter, Min = Max, Curve outside 0-64, or
+    // another edit in hand): the applied range shows again.
+    const auto current = owner_.processor_.readEditorState();
+    if (numbers && current.editToken)
+        owner_.processor_.requestEditorMidiRange(row.instance, row.parameter, values[0], values[1], values[2],
+                                                 *current.editToken);
+    owner_.refreshFromProcessor();
+}
 juce::Rectangle<int> BesselEditor::MapPanel::panel() const {
-    return getLocalBounds().withSizeKeepingCentre(620, 420);
+    return getLocalBounds().withSizeKeepingCentre(juce::jmin(getWidth() - 20, 780), 420);
 }
 void BesselEditor::MapPanel::paint(juce::Graphics &g) {
     g.fillAll(juce::Colours::black.withAlpha(.45f));
@@ -895,6 +974,7 @@ void BesselEditor::MapPanel::resized() {
         auto line = area.removeFromTop(28);
         row.remove->setBounds(line.removeFromRight(90).reduced(0, 2));
         row.takeover->setBounds(line.removeFromRight(110).reduced(4, 2));
+        for (auto k = row.range.size(); k-- > 0;) row.range[k]->setBounds(line.removeFromRight(64).reduced(3, 2));
         row.text->setBounds(line);
     }
 }
