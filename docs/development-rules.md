@@ -204,7 +204,7 @@ M7正式面板已有模型／IR选择与移除，见 `docs/validation/2026-11-10
   - 包络跟随只听主输入（通道 0–1）。
 - **宏**：可以放进 Control Map（schema 7）。宏手动移动时，若任一目标被宿主占用，整笔拒绝。模块删除后没有目标的宏连同它的映射一起删除。
 - **场景 MIDI**：只在 Scene 命令进入一个 Scene 时发送（加载不发；重选同一 Scene 只在“重发”打开时发）。音频线程经 `RealtimeEngine::takeSceneMidi` 取一次，写在 `processBlock` 输出 MIDI 的第 0 帧。空闲应用、prepare 预滚和离线恢复都丢弃，不会晚发。收到的 MIDI 永远不转发（空块、抢不到回调和宿主旁通时都清空输出）。
-- **Scene Revert**：默认关闭（编辑留在 Scene 里，与以前相同）；打开后，离开或重选一个 Scene 会丢掉进入以来的编辑（Scene 值和 Channel 选择，不含 Channel 自身的值）。
+- **Scene Revert**：默认关闭（编辑留在 Scene 里，与以前相同）；打开后，离开或重选一个 Scene 会丢掉进入以来的编辑（Scene 值和 Channel 选择，不含 Channel 自身的值）。“保存值”指进入该 Scene 时的样子，不是最近保存的预设（11-25 本人决定）。
 
 ## 宿主不送音频与空闲应用
 
