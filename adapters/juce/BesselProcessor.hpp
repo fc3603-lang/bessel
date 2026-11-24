@@ -43,6 +43,7 @@ struct EditorParameter {
     // The map's range: the values at the control's two ends (reversed when minimum > maximum)
     // and its curve (the position raised to it before mapping; 1 is straight).
     float midiMinimum{}, midiMaximum{1}, midiCurve{1};
+    bool smoothed{}; // Its module ramps it: a Modifier can move it.
     bool operator==(const EditorParameter &) const = default;
 };
 // A macro: one control (its knob, a MIDI CC) moving several parameters at once, each
@@ -180,6 +181,8 @@ struct EditorState {
     // Present only while the shown rig is editable and nothing is pending.
     std::optional<NativeEditToken> editToken;
     std::vector<EditorMacro> macros;
+    // Modifiers (LFO, envelope follower, sequencer), each with its targets.
+    std::vector<ModifierDefinition> modifiers;
     // The processor was busy at the moment of reading: the last full reading
     // with editing withheld (no tokens, pending), not a change of the rig.
     bool contended{};
@@ -360,6 +363,14 @@ class BesselProcessor final : public juce::AudioProcessor {
     // Non-RT: moves macro `id` to `position` (0-1): every target at once, or none when one is
     // automated by the host (or the edit cannot be taken now).
     bool requestEditorMacroPosition(const std::string &id, float position);
+    // Non-RT, undoable: gives Modifier `modifier.id` these settings and targets, creating it, or
+    // with no targets removes it. Settings as a preset holds them (rate 0-100 Hz or a division
+    // 1-6 as the delays', phase 0-360, attack / release / damping 0-5000 ms, sensitivity
+    // +-48 dB, 1-16 sequencer steps 0-1). Each target a number its module ramps (no choice,
+    // switch, button, curve or unramped parameter) with ends inside its range and a curve above
+    // 0 up to 64, moved by nothing else (no MIDI map, macro, host slot or other Modifier); 16
+    // targets in all.
+    bool requestEditorModifier(ModifierDefinition modifier, NativeEditToken expected);
     // MIDI Program Change n (0-127, any channel) that reaches processBlock
     // recalls library position n + 1 (PC 0 = 001); one past 120 or an empty
     // position is ignored, never wrapped. (A VST3 host has no Program Change

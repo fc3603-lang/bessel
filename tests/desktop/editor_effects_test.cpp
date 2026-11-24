@@ -7,6 +7,7 @@
 #include "bessel/modules/effects.hpp"
 #include "bessel/engine/pitch.hpp"
 #include "support/test_harness.hpp"
+#include <set>
 #include <bit>
 #include <chrono>
 #include <cmath>
@@ -3469,6 +3470,174 @@ BESSEL_TEST(editor_control_map_macros, "editor_effects") {
     CHECK(macro().targets.size() == 1 && macro().targets[0].address.parameterId == "feedback");
     dynamic_cast<juce::Button *>(find("macroRemove:macro1"))->onClick(); step();
     CHECK(p.readEditorState().macros.empty() && !find("macroKnob:macro1"));
+    p.releaseResources();
+}
+// Modifiers from the processor's side: an LFO on the delay's mix moves what is heard, not what
+// is stored (a saved project reopened with no audio still holds the stored mix); refused
+// settings and targets; one owner per parameter (no MIDI map, macro or host slot on a
+// modulated parameter); removing the delay takes the Modifier.
+BESSEL_TEST(processor_modifiers_move_what_is_heard, "editor_effects") {
+    BesselProcessor p(BesselProcessor::Interfaces::plugin, true);
+    CHECK(insert(p, "delay.digital", "g"));
+    p.prepareToPlay(48000, 128); CHECK(p.lastError().empty());
+    settle(p);
+    const auto token = [&] { return *p.readEditorState().editToken; };
+    const auto step = [&] { waitEffects(p); settle(p); settle(p); };
+    setDelay(p, 2, 0, .3f); impulse(p, 40); settle(p);
+    ModifierDefinition lfo;
+    lfo.id = "lfo1";
+    lfo.rateHz = 2;
+    lfo.targets = {{{"delay", "mix"}, 0, 100, 1}};
+    const auto refused = [&](auto change) {
+        auto bad = lfo;
+        change(bad);
+        return !p.requestEditorModifier(bad, token());
+    };
+    CHECK(refused([](auto &m) { m.rateHz = 0; }));
+    CHECK(refused([](auto &m) { m.division = 7; }));
+    CHECK(refused([](auto &m) { m.kind = ModifierKind::sequencer; }));                   // No steps.
+    CHECK(refused([](auto &m) { m.targets = {{{"delay", "mode"}, 0, 1, 1}}; }));          // A choice.
+    CHECK(refused([](auto &m) { m.targets = {{{"g", "gain"}, 0, 2, 1}}; }));              // Host Slot 001's.
+    CHECK(refused([](auto &m) { m.targets.push_back(m.targets[0]); }));                   // Twice.
+    CHECK(refused([](auto &m) { m.targets[0].maximum = 150; }));
+    CHECK(p.requestEditorModifier(lfo, token())); step();
+    CHECK(p.readEditorState().modifiers.size() == 1 && p.readEditorState().modifiers[0] == lfo);
+    // Heard moving (the echo at frame 96 of a 2 ms delay is the mix); stored 30 throughout.
+    std::set<float> values;
+    for (int i = 0; i < 20; ++i) values.insert(std::round(impulse(p, 4)[96] * 1000));
+    CHECK(values.size() > 10);
+    CHECK_NEAR(shownValue(p, "delay", "mix"), 30, 1e-3);
+    // One owner: no MIDI map, macro or host slot on it.
+    CHECK(!p.requestEditorMidiMap("delay", "mix", 1, 11, token()));
+    CHECK(!p.requestEditorMacro("macro1", {{{"delay", "mix"}, 0, 100, 1}}, token()));
+    CHECK(!p.requestEditorAutomation("delay", "mix", true));
+    // A second Modifier cannot take it; feedback it can.
+    auto other = lfo;
+    other.id = "lfo2";
+    CHECK(!p.requestEditorModifier(other, token()));
+    other.targets = {{{"delay", "feedback"}, 0, 50, 1}};
+    CHECK(p.requestEditorModifier(other, token())); step();
+    CHECK(p.readEditorState().modifiers.size() == 2);
+    // Saved and reopened with no audio: the stored mix, both Modifiers.
+    juce::MemoryBlock project; p.getStateInformation(project);
+    {
+        BesselProcessor cold(BesselProcessor::Interfaces::plugin, true);
+        cold.setStateInformation(project.getData(), static_cast<int>(project.getSize()));
+        CHECK(cold.lastError().empty());
+        CHECK(cold.readEditorState().modifiers.size() == 2);
+        CHECK_NEAR(shownValue(cold, "delay", "mix"), 30, 1e-3);
+        juce::MemoryBlock again; cold.getStateInformation(again);
+        BesselProcessor reopened;
+        reopened.setStateInformation(again.getData(), static_cast<int>(again.getSize()));
+        CHECK(reopened.readEditorState().modifiers.size() == 2);
+        CHECK_NEAR(shownValue(reopened, "delay", "mix"), 30, 1e-3);
+    }
+    // A native preset carries them.
+    {
+        EffectsBank bank;
+        CHECK(p.requestEditorBank((bank.root / "library").string())); waitEffects(p);
+        CHECK(p.requestEditorSavePreset(4, "Modulated", {}, false)); waitEffects(p);
+        CHECK(p.lastError().empty());
+        const auto saved = PresetBank(bank.root / "library").readSlot(4); CHECK(saved);
+        CHECK(saved.value->preset.controls.modifiers.size() == 2);
+        BesselProcessor recalled;
+        recalled.prepareToPlay(48000, 128);
+        CHECK(recalled.requestEditorBank((bank.root / "library").string())); waitEffects(recalled);
+        CHECK(recalled.requestEditorLoadPreset(4, saved.value->token)); waitEffects(recalled);
+        settle(recalled); settle(recalled);
+        CHECK(recalled.lastError().empty() && recalled.readEditorState().modifiers.size() == 2);
+        recalled.releaseResources();
+    }
+    // Removed by giving it no targets; removing the delay takes the other.
+    auto none = lfo;
+    none.targets.clear();
+    CHECK(p.requestEditorModifier(none, token())); step();
+    CHECK(p.readEditorState().modifiers.size() == 1);
+    CHECK(p.requestEditorGraphEdit({Kind::remove, "delay", {}, -1, {}, {}}, token())); step();
+    CHECK(p.lastError().empty() && p.readEditorState().modifiers.empty());
+    CHECK(p.requestEditorUndo(false, token())); step();
+    CHECK(p.readEditorState().modifiers.size() == 1);
+    p.releaseResources();
+}
+// Modifiers in the Control Map window: a new LFO from its first parameter; its shape, rate and
+// division; turned into a sequencer with typed steps; a second target with its range; then
+// removed. A modulated parameter is offered to no macro.
+BESSEL_TEST(editor_control_map_modifiers, "editor_effects") {
+    juce::ScopedJuceInitialiser_GUI gui;
+    BesselProcessor p(BesselProcessor::Interfaces::plugin, true);
+    CHECK(insert(p, "delay.digital", "g"));
+    p.prepareToPlay(48000, 128); CHECK(p.lastError().empty());
+    settle(p);
+    BesselEditor editor(p);
+    const auto find = [&](const juce::String &id) -> juce::Component * {
+        std::function<juce::Component *(juce::Component &)> search = [&](juce::Component &root) -> juce::Component * {
+            if (root.getComponentID() == id) return &root;
+            for (auto *child : root.getChildren()) if (auto *found = search(*child)) return found;
+            return nullptr;
+        };
+        return search(editor);
+    };
+    const auto step = [&] { waitEffects(p); settle(p); settle(p); editor.refreshFromProcessor(); };
+    const auto pick = [&](const juce::String &box, const juce::String &item) {
+        auto *combo = dynamic_cast<juce::ComboBox *>(find(box));
+        CHECK(combo && combo->isEnabled());
+        for (int i = 0; i < combo->getNumItems(); ++i)
+            if (combo->getItemText(i).endsWith(item)) {
+                combo->setSelectedItemIndex(i, juce::sendNotificationSync);
+                return;
+            }
+        CHECK(false);
+    };
+    const auto type = [&](const juce::String &id, const juce::String &text) {
+        auto *field = dynamic_cast<juce::TextEditor *>(find(id));
+        CHECK(field && field->isEnabled());
+        field->setText(text, false);
+        field->onReturnKey();
+        step();
+    };
+    const auto modifier = [&] { return p.readEditorState().modifiers.at(0); };
+    editor.refreshFromProcessor();
+    dynamic_cast<juce::Button *>(find("midi"))->onClick();
+    // Only ramped numbers are offered: Mix, not Mode or Bypass.
+    auto *fresh = dynamic_cast<juce::ComboBox *>(find("modifierNew"));
+    CHECK(fresh);
+    bool mode = false;
+    for (int i = 0; i < fresh->getNumItems(); ++i) mode |= fresh->getItemText(i).endsWith("Mode");
+    CHECK(!mode);
+    pick("modifierNew", "Mix"); step();
+    CHECK(p.readEditorState().modifiers.size() == 1 && modifier().id == "modifier1" && modifier().kind == ModifierKind::lfo);
+    pick("modifierShape:modifier1", "Triangle"); step();
+    CHECK(modifier().shape == 1);
+    type("modifierSetting0:modifier1", "3");
+    CHECK(modifier().rateHz == 3);
+    type("modifierSetting0:modifier1", "500"); // Refused: the applied 3 shows again.
+    CHECK(modifier().rateHz == 3);
+    CHECK(dynamic_cast<juce::TextEditor *>(find("modifierSetting0:modifier1"))->getText() == "3");
+    auto *division = dynamic_cast<juce::ComboBox *>(find("modifierDivision:modifier1"));
+    division->setSelectedId(3, juce::sendNotificationSync); step(); // The second division.
+    CHECK(modifier().division == 2);
+    // A sequencer with its steps typed.
+    dynamic_cast<juce::ComboBox *>(find("modifierKind:modifier1"))->setSelectedId(3, juce::sendNotificationSync); step();
+    CHECK(modifier().kind == ModifierKind::sequencer && !modifier().steps.empty());
+    type("modifierSetting6:modifier1", "0, 1, 0.25");
+    CHECK(modifier().steps == std::vector<float>({0, 1, .25f}));
+    // A second target, reversed through its range fields.
+    pick("modifierAdd:modifier1", "Feedback"); step();
+    CHECK(modifier().targets.size() == 2);
+    auto *low = dynamic_cast<juce::TextEditor *>(find("mapMin:modifier1:delay:feedback"));
+    auto *high = dynamic_cast<juce::TextEditor *>(find("mapMax:modifier1:delay:feedback"));
+    CHECK(low && high);
+    low->setText("50", false);
+    high->setText("0", false);
+    high->onReturnKey(); step();
+    CHECK(modifier().targets[1].minimum == 50 && modifier().targets[1].maximum == 0);
+    // A modulated parameter is offered to no macro.
+    auto *macro = dynamic_cast<juce::ComboBox *>(find("macroNew"));
+    for (int i = 0; i < macro->getNumItems(); ++i) CHECK(!macro->getItemText(i).endsWith("Mix"));
+    dynamic_cast<juce::Button *>(find("modifierTargetRemove:modifier1:delay:mix"))->onClick(); step();
+    CHECK(modifier().targets.size() == 1);
+    dynamic_cast<juce::Button *>(find("modifierRemove:modifier1"))->onClick(); step();
+    CHECK(p.readEditorState().modifiers.empty() && !find("modifierKind:modifier1"));
     p.releaseResources();
 }
 BESSEL_TEST(editor_without_midi_input_has_no_learn, "editor_effects") {

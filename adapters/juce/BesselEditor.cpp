@@ -804,6 +804,11 @@ BesselEditor::MapPanel::MapPanel(BesselEditor &owner) : owner_(owner) {
                          juce::dontSendNotification);
     macrosTitle_.setFont(juce::FontOptions(14.0f, juce::Font::bold));
     content_.addAndMakeVisible(macrosTitle_);
+    modifiersTitle_.setText("Modifiers: an LFO, envelope follower or step sequencer moving parameters (not stored; "
+                            "a knob edit is heard once the Modifier goes)",
+                            juce::dontSendNotification);
+    modifiersTitle_.setFont(juce::FontOptions(14.0f, juce::Font::bold));
+    content_.addAndMakeVisible(modifiersTitle_);
     viewport_.setViewedComponent(&content_, false);
     viewport_.setScrollBarsShown(true, false);
     addAndMakeVisible(viewport_);
@@ -970,6 +975,7 @@ void BesselEditor::MapPanel::sync() {
         showRange(*row.range, entries[i].range, editable);
     }
     syncMacros();
+    syncModifiers();
     note_.setText(!owner_.processor_.acceptsMidi()
         ? "This plug-in receives no MIDI. MIDI control works in the VST3, the Standalone and the "
           "MIDI-controlled AU (BESSEL Development MIDI). Macro knobs work here too."
@@ -1004,6 +1010,8 @@ void BesselEditor::MapPanel::syncMacros() {
                          parameter.hostSlot >= 0; // The host's: a macro could never move it.
             for (const auto &macro : state.macros)
                 for (const auto &t : macro.targets) taken |= t.address == address;
+            for (const auto &m : state.modifiers) // A Modifier's.
+                for (const auto &t : m.targets) taken |= t.address == address;
             if (!taken)
                 candidates.emplace_back(address, editorModuleTitle(node.instanceId, node.typeId) + "  " +
                                                      editorParameterCaption(parameter.id));
@@ -1171,6 +1179,291 @@ void BesselEditor::MapPanel::syncMacros() {
     }
     newMacro_->setEnabled(editable && !candidates_.empty());
 }
+namespace {
+// The Modifier settings typed as numbers, by Setting::which.
+constexpr const char *modifierSettingNames[]{"Rate Hz", "Phase", "Attack ms", "Release ms", "Sens dB", "Damp ms", "Steps"};
+constexpr const char *modifierSettingTips[]{
+    "Cycles (LFO) or steps (sequencer) per second, 0-100; used when Division is Free",
+    "The LFO's start phase in degrees, 0-359",
+    "How fast the envelope rises, 0-5000 ms",
+    "How fast the envelope falls, 0-5000 ms",
+    "Raises (or lowers) the input level the envelope hears, -48 to +48 dB",
+    "Smooths the Modifier's jumps, 0-5000 ms",
+    "The sequencer's steps, 1-16 values 0-1 separated by commas"};
+juce::String settingText(const ModifierDefinition &m, int which) {
+    const auto number = [](float v) {
+        auto text = juce::String(v, 3);
+        if (text.containsChar('.')) text = text.trimCharactersAtEnd("0").trimCharactersAtEnd(".");
+        return text == "-0" ? juce::String("0") : text;
+    };
+    switch (which) {
+    case 0: return number(m.rateHz);
+    case 1: return number(m.phaseDegrees);
+    case 2: return number(m.attackMs);
+    case 3: return number(m.releaseMs);
+    case 4: return number(m.sensitivityDb);
+    case 5: return number(m.dampingMs);
+    default: {
+        juce::StringArray steps;
+        for (const float step : m.steps) steps.add(number(step));
+        return steps.joinIntoString(", ");
+    }
+    }
+}
+bool settingShown(ModifierKind kind, int which) {
+    switch (kind) {
+    case ModifierKind::lfo: return which == 0 || which == 1 || which == 5;
+    case ModifierKind::envelope: return which >= 2 && which <= 5;
+    case ModifierKind::sequencer: return which == 0 || which == 5 || which == 6;
+    }
+    return false;
+}
+} // namespace
+void BesselEditor::MapPanel::sendModifier(const std::string &id, const std::function<void(ModifierDefinition &)> &change) {
+    const auto current = owner_.processor_.readEditorState();
+    if (!current.editToken) return;
+    for (auto m : current.modifiers)
+        if (m.id == id) {
+            change(m);
+            owner_.processor_.requestEditorModifier(std::move(m), *current.editToken);
+        }
+}
+void BesselEditor::MapPanel::commitSetting(ModifierRow &row, Setting &setting) {
+    const auto typed = setting.field->getText();
+    if (typed == setting.shown) return;
+    setting.shown = typed; // Sent: the applied value replaces it from now on.
+    static const std::regex number{R"([-+]?(\d+\.?\d*|\.\d+)([eE][-+]?\d+)?)"};
+    std::vector<float> values;
+    bool numbers = true;
+    for (const auto &part : juce::StringArray::fromTokens(typed, ",", "")) {
+        const auto text = part.trim();
+        numbers = numbers && std::regex_match(text.toStdString(), number);
+        values.push_back(text.getFloatValue());
+    }
+    if (numbers && !values.empty() && (setting.which == 6 || values.size() == 1))
+        sendModifier(row.id, [&](ModifierDefinition &m) {
+            switch (setting.which) {
+            case 0: m.rateHz = values[0]; break;
+            case 1: m.phaseDegrees = values[0]; break;
+            case 2: m.attackMs = values[0]; break;
+            case 3: m.releaseMs = values[0]; break;
+            case 4: m.sensitivityDb = values[0]; break;
+            case 5: m.dampingMs = values[0]; break;
+            default: m.steps = values;
+            }
+        });
+    // Refused (not a number, out of range, or another edit in hand): the applied value again.
+    owner_.refreshFromProcessor();
+}
+void BesselEditor::MapPanel::syncModifiers() {
+    const auto &state = owner_.state_;
+    const bool editable = state.editToken.has_value() && !state.editorBusy;
+    std::vector<std::pair<ParameterAddress, juce::String>> candidates;
+    for (const auto &node : state.nodes)
+        for (const auto &parameter : node.parameters) {
+            const ParameterAddress address{node.instanceId, parameter.id};
+            bool taken = !parameter.smoothed || parameter.unit == "button" || parameter.unit == "curve" ||
+                         parameter.midiChannel >= 0 || parameter.hostSlot >= 0;
+            for (const auto &macro : state.macros)
+                for (const auto &t : macro.targets) taken |= t.address == address;
+            for (const auto &m : state.modifiers)
+                for (const auto &t : m.targets) taken |= t.address == address;
+            if (!taken)
+                candidates.emplace_back(address, editorModuleTitle(node.instanceId, node.typeId) + "  " +
+                                                     editorParameterCaption(parameter.id));
+        }
+    const auto title = [&](const ParameterAddress &a) {
+        for (const auto &node : state.nodes)
+            if (node.instanceId == a.instanceId)
+                return editorModuleTitle(node.instanceId, node.typeId) + "  " + editorParameterCaption(a.parameterId);
+        return juce::String(a.instanceId + " " + a.parameterId);
+    };
+    juce::String key;
+    for (const auto &m : state.modifiers) {
+        key << m.id << "|" << static_cast<int>(m.kind) << "|";
+        for (const auto &t : m.targets) key << t.address.instanceId << "." << t.address.parameterId << ",";
+        key << ";";
+    }
+    for (const auto &[address, text] : candidates) key << address.instanceId << "." << address.parameterId << ",";
+    if (key != modifierKey_ || !newModifier_) {
+        modifierKey_ = key;
+        modifierCandidates_ = std::move(candidates);
+        modifiers_.clear();
+        const auto divisions = effectParameterChoices("delay.digital", "division");
+        for (const auto &m : state.modifiers) {
+            const juce::String id(m.id);
+            ModifierRow row{m.id, std::make_unique<juce::Label>(), std::make_unique<juce::ComboBox>(),
+                            std::make_unique<juce::ComboBox>(), std::make_unique<juce::ComboBox>(), {},
+                            std::make_unique<juce::TextButton>("Remove"), {}, std::make_unique<juce::ComboBox>()};
+            const auto digits = id.retainCharacters("0123456789");
+            row.name->setText((m.kind == ModifierKind::lfo ? "LFO " : m.kind == ModifierKind::envelope ? "Envelope "
+                                                                                                         : "Sequencer ") +
+                                  digits,
+                              juce::dontSendNotification);
+            row.kind->setComponentID("modifierKind:" + id);
+            row.kind->addItemList({"LFO", "Envelope", "Sequencer"}, 1);
+            row.kind->setSelectedId(static_cast<int>(m.kind) + 1, juce::dontSendNotification);
+            row.kind->onChange = [this, id = m.id, box = row.kind.get()] {
+                const auto kind = static_cast<ModifierKind>(box->getSelectedId() - 1);
+                sendModifier(id, [kind](ModifierDefinition &d) {
+                    d.kind = kind;
+                    if (kind == ModifierKind::sequencer && d.steps.empty()) d.steps = {0, .5f, 1, .5f};
+                });
+                owner_.refreshFromProcessor();
+            };
+            row.shape->setComponentID("modifierShape:" + id);
+            row.shape->addItemList({"Sine", "Triangle", "Square", "Saw up", "Sample and hold"}, 1);
+            row.shape->onChange = [this, id = m.id, box = row.shape.get()] {
+                const auto shape = static_cast<std::uint32_t>(box->getSelectedId() - 1);
+                sendModifier(id, [shape](ModifierDefinition &d) { d.shape = shape; });
+                owner_.refreshFromProcessor();
+            };
+            row.division->setComponentID("modifierDivision:" + id);
+            row.division->setTooltip("Free: the rate in Hz; else one cycle or step lasts this note at the host's tempo");
+            row.division->addItem("Free", 1);
+            for (std::size_t i = 0; i < divisions.size(); ++i)
+                row.division->addItem(juce::String(std::string(divisions[i])), static_cast<int>(i) + 2);
+            row.division->onChange = [this, id = m.id, box = row.division.get()] {
+                const auto division = static_cast<std::uint32_t>(box->getSelectedId() - 1);
+                sendModifier(id, [division](ModifierDefinition &d) { d.division = division; });
+                owner_.refreshFromProcessor();
+            };
+            for (int which = 0; which < 7; ++which) {
+                if (!settingShown(m.kind, which)) continue;
+                Setting setting{std::make_unique<juce::TextEditor>(), {}, which};
+                setting.field->setComponentID(juce::String("modifierSetting") + juce::String(which) + ":" + id);
+                setting.field->setTooltip(juce::String(modifierSettingNames[which]) + ": " + modifierSettingTips[which]);
+                setting.field->setTextToShowWhenEmpty(modifierSettingNames[which], juce::Colours::grey);
+                setting.field->setJustification(juce::Justification::centredRight);
+                setting.field->setSelectAllWhenFocused(true);
+                content_.addAndMakeVisible(*setting.field);
+                row.settings.push_back(std::move(setting));
+            }
+            row.remove->setComponentID("modifierRemove:" + id);
+            row.remove->onClick = [this, id = m.id] {
+                sendModifier(id, [](ModifierDefinition &d) { d.targets.clear(); });
+                owner_.refreshFromProcessor();
+            };
+            for (const auto &t : m.targets) {
+                const auto suffix = id + ":" + juce::String(t.address.instanceId) + ":" + juce::String(t.address.parameterId);
+                MacroTarget target{t.address, std::make_unique<juce::Label>(), nullptr,
+                                   std::make_unique<juce::TextButton>("Remove")};
+                target.text->setText("      " + title(t.address), juce::dontSendNotification);
+                target.range = makeRange(suffix, [this, id = m.id, address = t.address](auto v) {
+                    sendModifier(id, [&](ModifierDefinition &d) {
+                        for (auto &x : d.targets)
+                            if (x.address == address) {
+                                x.minimum = v[0];
+                                x.maximum = v[1];
+                                x.curveExponent = v[2];
+                            }
+                    });
+                });
+                target.remove->setComponentID("modifierTargetRemove:" + suffix);
+                target.remove->onClick = [this, id = m.id, address = t.address] {
+                    sendModifier(id, [&](ModifierDefinition &d) {
+                        std::erase_if(d.targets, [&](const BindingTarget &x) { return x.address == address; });
+                    });
+                    owner_.refreshFromProcessor();
+                };
+                content_.addAndMakeVisible(*target.text);
+                content_.addAndMakeVisible(*target.remove);
+                row.targets.push_back(std::move(target));
+            }
+            row.add->setComponentID("modifierAdd:" + id);
+            row.add->setTextWhenNothingSelected("Add a parameter...");
+            for (std::size_t i = 0; i < modifierCandidates_.size(); ++i)
+                row.add->addItem(modifierCandidates_[i].second, static_cast<int>(i) + 1);
+            row.add->onChange = [this, id = m.id, box = row.add.get()] {
+                const auto i = box->getSelectedId() - 1;
+                if (i >= 0 && static_cast<std::size_t>(i) < modifierCandidates_.size()) {
+                    const auto address = modifierCandidates_[static_cast<std::size_t>(i)].first;
+                    for (const auto &node : owner_.state_.nodes)
+                        for (const auto &parameter : node.parameters)
+                            if (ParameterAddress{node.instanceId, parameter.id} == address)
+                                sendModifier(id, [&](ModifierDefinition &d) {
+                                    d.targets.push_back({address, parameter.minimum, parameter.maximum, 1});
+                                });
+                }
+                owner_.refreshFromProcessor();
+            };
+            for (auto *c : std::initializer_list<juce::Component *>{row.name.get(), row.kind.get(), row.shape.get(),
+                                                                  row.division.get(), row.remove.get(), row.add.get()})
+                content_.addAndMakeVisible(*c);
+            row.shape->setVisible(m.kind == ModifierKind::lfo);
+            row.division->setVisible(m.kind != ModifierKind::envelope);
+            modifiers_.push_back(std::move(row));
+        }
+        // Each setting field sends on Return or on leaving it (rows are rebuilt only on a key change).
+        for (auto &row : modifiers_)
+            for (auto &setting : row.settings) {
+                auto *r = &row;
+                auto *s = &setting;
+                setting.field->onReturnKey = [this, r, s] { commitSetting(*r, *s); };
+                setting.field->onFocusLost = [this, r, s] { commitSetting(*r, *s); };
+                setting.field->onEscapeKey = [this, s] {
+                    s->shown = {};
+                    s->field->setText({}, juce::dontSendNotification);
+                    sync();
+                };
+            }
+        newModifier_ = std::make_unique<juce::ComboBox>();
+        newModifier_->setComponentID("modifierNew");
+        newModifier_->setTextWhenNothingSelected("New Modifier (LFO): pick its first parameter...");
+        for (std::size_t i = 0; i < modifierCandidates_.size(); ++i)
+            newModifier_->addItem(modifierCandidates_[i].second, static_cast<int>(i) + 1);
+        newModifier_->onChange = [this] {
+            const auto i = newModifier_->getSelectedId() - 1;
+            if (i < 0 || static_cast<std::size_t>(i) >= modifierCandidates_.size()) return;
+            const auto address = modifierCandidates_[static_cast<std::size_t>(i)].first;
+            const auto current = owner_.processor_.readEditorState();
+            if (!current.editToken) return;
+            ModifierDefinition m;
+            for (int n = 1; m.id.empty(); ++n) {
+                const auto candidate = "modifier" + std::to_string(n);
+                if (std::none_of(current.modifiers.begin(), current.modifiers.end(),
+                                 [&](const ModifierDefinition &d) { return d.id == candidate; }))
+                    m.id = candidate;
+            }
+            for (const auto &node : current.nodes)
+                for (const auto &parameter : node.parameters)
+                    if (ParameterAddress{node.instanceId, parameter.id} == address)
+                        m.targets.push_back({address, parameter.minimum, parameter.maximum, 1});
+            owner_.processor_.requestEditorModifier(std::move(m), *current.editToken);
+            owner_.refreshFromProcessor();
+        };
+        content_.addAndMakeVisible(*newModifier_);
+        resized();
+    }
+    // Settings, shape and division shown as applied (a field being typed in is kept).
+    for (std::size_t i = 0; i < modifiers_.size() && i < state.modifiers.size(); ++i) {
+        auto &row = modifiers_[i];
+        const auto &m = state.modifiers[i];
+        row.kind->setEnabled(editable);
+        row.shape->setEnabled(editable);
+        row.division->setEnabled(editable);
+        row.remove->setEnabled(editable);
+        row.add->setEnabled(editable && !modifierCandidates_.empty());
+        if (editable) {
+            row.shape->setSelectedId(static_cast<int>(m.shape) + 1, juce::dontSendNotification);
+            row.division->setSelectedId(static_cast<int>(m.division) + 1, juce::dontSendNotification);
+        }
+        for (auto &setting : row.settings) {
+            auto &field = *setting.field;
+            if (field.hasKeyboardFocus(false) && field.getText() != setting.shown) continue;
+            field.setEnabled(editable);
+            const auto text = settingText(m, setting.which);
+            if (field.getText() != text) field.setText(text, juce::dontSendNotification);
+            setting.shown = text;
+        }
+        for (std::size_t t = 0; t < row.targets.size() && t < m.targets.size(); ++t) {
+            row.targets[t].remove->setEnabled(editable);
+            showRange(*row.targets[t].range, {m.targets[t].minimum, m.targets[t].maximum, m.targets[t].curveExponent},
+                      editable);
+        }
+    }
+    newModifier_->setEnabled(editable && !modifierCandidates_.empty());
+}
 juce::Rectangle<int> BesselEditor::MapPanel::panel() const {
     return getLocalBounds().withSizeKeepingCentre(juce::jmin(getWidth() - 20, 780), juce::jmin(getHeight() - 20, 560));
 }
@@ -1220,6 +1513,29 @@ void BesselEditor::MapPanel::resized() {
         lines.removeFromTop(6);
     }
     if (newMacro_) newMacro_->setBounds(lines.removeFromTop(30).withWidth(juce::jmin(width, 360)).reduced(0, 3));
+    lines.removeFromTop(10);
+    modifiersTitle_.setBounds(lines.removeFromTop(24));
+    for (auto &row : modifiers_) {
+        auto line = lines.removeFromTop(30);
+        row.remove->setBounds(line.removeFromRight(90).reduced(0, 3));
+        row.name->setBounds(line.removeFromLeft(110));
+        row.kind->setBounds(line.removeFromLeft(110).reduced(2, 3));
+        if (row.shape->isVisible()) row.shape->setBounds(line.removeFromLeft(130).reduced(2, 3));
+        if (row.division->isVisible()) row.division->setBounds(line.removeFromLeft(110).reduced(2, 3));
+        auto settings = lines.removeFromTop(28).withTrimmedLeft(30);
+        for (auto &setting : row.settings)
+            setting.field->setBounds(settings.removeFromLeft(setting.which == 6 ? 200 : 90).reduced(2, 2));
+        for (auto &target : row.targets) {
+            auto t = lines.removeFromTop(28);
+            target.remove->setBounds(t.removeFromRight(90).reduced(0, 2));
+            t.removeFromRight(110);
+            ranged(t, *target.range);
+            target.text->setBounds(t);
+        }
+        row.add->setBounds(lines.removeFromTop(28).withTrimmedLeft(30).withWidth(juce::jmin(width - 30, 320)).reduced(0, 2));
+        lines.removeFromTop(6);
+    }
+    if (newModifier_) newModifier_->setBounds(lines.removeFromTop(30).withWidth(juce::jmin(width, 380)).reduced(0, 3));
     content_.setSize(width, lines.getY() + 4);
 }
 bool BesselEditor::MapPanel::keyPressed(const juce::KeyPress &key) {

@@ -286,6 +286,7 @@ RigView inspectRig(const RigPreset &preset, const ControlDocument &controls, Bus
                                   definition.defaultValue, value, definition.discrete,
                                   definition.logarithmic, hostSlot, -1, -1, TakeoverPolicy::pickup, false,
                                   std::move(choices)};
+            shown.smoothed = definition.smoothingFrames > 0 && !definition.discrete;
             for (const auto &map : controls.bindings)
                 if (map.target.address == ParameterAddress{id, definition.id})
                     if (const auto key = midiCcKey(map.sourceId)) {
@@ -390,6 +391,13 @@ std::optional<ParameterDefinition> rigParameter(const RigPreset &preset, const P
                 if (definition.id == address.parameterId) return definition;
     return std::nullopt;
 }
+// Whether a Modifier moves the parameter.
+bool modulated(const ControlDocument &c, const ParameterAddress &address) {
+    for (const auto &m : c.modifiers)
+        for (const auto &t : m.targets)
+            if (t.address == address) return true;
+    return false;
+}
 // Whether a binding target can be taken as the control runtime takes it: ends inside the
 // parameter's range (whole numbers when discrete) and a curve above 0 up to 64.
 bool bindableRange(const ParameterDefinition &d, float minimum, float maximum, float curve) {
@@ -405,6 +413,13 @@ void dropStaleMaps(RigPreset &preset) {
     auto &c = preset.controls;
     for (auto &macro : c.macros)
         std::erase_if(macro.targets, [&](const BindingTarget &t) { return !rigParameter(preset, t.address); });
+    // So do a Modifier's, and a Modifier left with none.
+    for (auto &m : c.modifiers)
+        std::erase_if(m.targets, [&](const BindingTarget &t) {
+            const auto d = rigParameter(preset, t.address);
+            return !d || d->discrete || d->smoothingFrames == 0; // Gone, or replaced by another type.
+        });
+    std::erase_if(c.modifiers, [](const ModifierDefinition &m) { return m.targets.empty(); });
     // A macro left without targets (its modules went) goes too, unless a Scene's own binding
     // (not an editor document) still names it.
     std::erase_if(c.macros, [&](const MacroDefinition &m) {
@@ -2061,6 +2076,7 @@ EditorState BesselProcessor::readEditorState() const {
                 }
         state.macros.push_back(std::move(shown));
     }
+    state.modifiers = controls.modifiers;
     // A parameter its MIDI CC is moving shows the value it sounds at.
     const auto heard = [&](const std::string &instance, std::vector<EditorParameter> &parameters) {
         if (!applied || awaiting) return;
@@ -2800,6 +2816,10 @@ bool BesselProcessor::requestEditorAutomation(const std::string &instanceId,
     if (!target) return false;
     if (assign == (target->hostSlot >= 0)) return true;
     const ParameterAddress address{instanceId, parameterId};
+    if (assign) { // A Modifier moves it: the host could only silence the Modifier.
+        const auto applied = x.engine ? x.engine->readDawState() : std::nullopt;
+        if (modulated(applied ? applied->applied.document : controlsOf(x.configured), address)) return false;
+    }
     std::uint32_t slot = 0;
     float normalized = 0;
     if (assign) {
@@ -3189,10 +3209,12 @@ bool BesselProcessor::requestEditorMidiMap(const std::string &instanceId, const 
     for (const auto &scene : controls.scenes)
         for (const auto &binding : scene.bindings)
             if (binding.target.address == address) return false;
-    if (channel)
+    if (channel) {
         for (const auto &macro : controls.macros)
             for (const auto &t : macro.targets)
                 if (t.address == address) return false;
+        if (modulated(controls, address)) return false;
+    }
     const auto mapped = [&](const ControlBinding &b) { return b.macroId.empty() && b.target.address == address; };
     const bool had = std::any_of(controls.bindings.begin(), controls.bindings.end(), mapped);
     if (!channel && !had) return true;
@@ -3251,9 +3273,11 @@ bool BesselProcessor::requestEditorMacro(const std::string &id, std::vector<Bind
         for (const auto &scene : c.scenes)
             for (const auto &b : scene.bindings)
                 if (b.target.address == t.address) return false;
-        // A host slot owns it (slot 001 the Gain): the macro could never move it.
+        // A host slot owns it (slot 001 the Gain): the macro could never move it; nor while a
+        // Modifier moves it.
         for (const auto &slot : c.hostSlots)
             if (slot.occupied && slot.address == t.address) return false;
+        if (modulated(c, t.address)) return false;
         targets[i].linear = false;
     }
     // A Scene's own binding (not an editor document) names the macro: left alone.
@@ -3275,6 +3299,74 @@ bool BesselProcessor::requestEditorMacro(const std::string &id, std::vector<Bind
     change(probe);
     if (!withinBindingBudget(probe.controls)) return false;
     return x.startGraphJob(buses, shown, std::move(candidate), shown.ampPath, shown.cabPath, false, std::move(change));
+}
+bool BesselProcessor::requestEditorModifier(ModifierDefinition modifier, NativeEditToken expected) {
+    const auto &m = modifier;
+    if (m.id.empty()) return false;
+    // Settings as a preset holds them (the codec's checks).
+    const bool timed = std::isfinite(m.rateHz) && m.rateHz > 0 && m.rateHz <= 100 && m.division <= delayDivisionBeats.size();
+    const auto ms = [](float v) { return std::isfinite(v) && v >= 0 && v <= 5000; };
+    if (static_cast<unsigned>(m.kind) > static_cast<unsigned>(ModifierKind::sequencer) || m.shape > 4 || !timed ||
+        !std::isfinite(m.phaseDegrees) || m.phaseDegrees < 0 || m.phaseDegrees >= 360 || !ms(m.attackMs) ||
+        !ms(m.releaseMs) || !ms(m.dampingMs) || !std::isfinite(m.sensitivityDb) || std::abs(m.sensitivityDb) > 48)
+        return false;
+    if (m.kind == ModifierKind::sequencer && (m.steps.empty() || m.steps.size() > 16)) return false;
+    for (const float step : m.steps)
+        if (!std::isfinite(step) || step < 0 || step > 1) return false;
+    const auto shown = readEditorState();
+    auto &x = *impl_;
+    std::unique_lock lifecycle(x.assetLifecycle, std::try_to_lock);
+    if (!lifecycle.owns_lock()) return false;
+    std::unique_lock lock(x.mutex, std::try_to_lock);
+    if (!lock.owns_lock() || x.editorBusy.load()) return false;
+    const auto buses = layoutOf(getBusesLayout());
+    auto candidate = x.historyPoint();
+    if (x.graphPending() || !inspectRig(candidate, candidate.controls, buses).supported || expected != x.editToken())
+        return false;
+    const auto &c = candidate.controls;
+    std::size_t others = 0;
+    for (const auto &other : c.modifiers)
+        if (other.id != m.id) others += other.targets.size();
+    if (others + m.targets.size() > ControlLimits{}.maxModifierTargets) return false;
+    for (std::size_t i = 0; i < modifier.targets.size(); ++i) {
+        auto &t = modifier.targets[i];
+        const auto d = rigParameter(candidate, t.address);
+        if (!d || d->discrete || d->unit == "button" || d->unit == "curve" || d->smoothingFrames == 0 ||
+            !bindableRange(*d, t.minimum, t.maximum, t.curveExponent))
+            return false;
+        for (std::size_t j = 0; j < i; ++j)
+            if (modifier.targets[j].address == t.address) return false;
+        for (const auto &other : c.modifiers)
+            if (other.id != m.id)
+                for (const auto &o : other.targets)
+                    if (o.address == t.address) return false;
+        for (const auto &b : c.bindings)
+            if (b.macroId.empty() && b.target.address == t.address) return false;
+        for (const auto &macro : c.macros)
+            for (const auto &o : macro.targets)
+                if (o.address == t.address) return false;
+        for (const auto &scene : c.scenes)
+            for (const auto &b : scene.bindings)
+                if (b.target.address == t.address) return false;
+        for (const auto &stomp : c.stomps)
+            for (const auto &v : stomp.onValues)
+                if (v.address == t.address) return false;
+        for (const auto &slot : c.hostSlots)
+            if (slot.occupied && slot.address == t.address) return false;
+        t.linear = false;
+    }
+    const auto existing = std::find_if(c.modifiers.begin(), c.modifiers.end(),
+                                       [&](const ModifierDefinition &o) { return o.id == m.id; });
+    if (existing == c.modifiers.end() ? modifier.targets.empty() : *existing == modifier) return true;
+    return x.startGraphJob(buses, shown, std::move(candidate), shown.ampPath, shown.cabPath, false,
+        [modifier = std::move(modifier)](RigPreset &p) {
+            auto &list = p.controls.modifiers;
+            const auto at = std::find_if(list.begin(), list.end(), [&](const ModifierDefinition &o) { return o.id == modifier.id; });
+            if (modifier.targets.empty()) {
+                if (at != list.end()) list.erase(at);
+            } else if (at != list.end()) *at = modifier;
+            else list.push_back(modifier);
+        });
 }
 bool BesselProcessor::requestEditorMacroMidi(const std::string &id, std::uint32_t channel, std::uint32_t controller,
                                              NativeEditToken expected, TakeoverPolicy takeover) {

@@ -294,6 +294,29 @@ class BesselEditor final : public juce::AudioProcessorEditor, private juce::Time
         juce::String macroKey_;                    // What the macro rows were built from.
         void syncMacros();
         void addTarget(const std::string &macro, const ParameterAddress &);
+        // Modifiers: kind, LFO shape, tempo division, settings typed as numbers, targets.
+        struct Setting {
+            std::unique_ptr<juce::TextEditor> field;
+            juce::String shown;
+            int which{}; // ModifierSetting.
+        };
+        struct ModifierRow {
+            std::string id;
+            std::unique_ptr<juce::Label> name;
+            std::unique_ptr<juce::ComboBox> kind, shape, division;
+            std::vector<Setting> settings;
+            std::unique_ptr<juce::TextButton> remove;
+            std::vector<MacroTarget> targets;
+            std::unique_ptr<juce::ComboBox> add;
+        };
+        std::vector<std::pair<ParameterAddress, juce::String>> modifierCandidates_;
+        std::unique_ptr<juce::ComboBox> newModifier_;
+        juce::String modifierKey_;
+        std::vector<ModifierRow> modifiers_;
+        juce::Label modifiersTitle_;
+        void syncModifiers();
+        void sendModifier(const std::string &id, const std::function<void(ModifierDefinition &)> &change);
+        void commitSetting(ModifierRow &, Setting &);
         BesselEditor &owner_;
         std::vector<Row> rows_;
         std::vector<MacroRow> macros_;
