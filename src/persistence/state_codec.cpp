@@ -167,11 +167,13 @@ FIELDS(SceneDefinition, x.id, x.values, x.bindings, x.channels, x.midi) // Reade
 FIELDS(ChannelSet, x.instanceId, x.channel, x.values)
 FIELDS(ModifierDefinition, x.id, x.kind, x.shape, x.rateHz, x.division, x.phaseDegrees, x.attackMs, x.releaseMs,
        x.sensitivityDb, x.steps, x.dampingMs, x.targets)
+FIELDS(PerformanceControl, x.address, x.label, x.minimum, x.maximum)
 FIELDS(HostSlot, x.slot, x.address, x.normalizedValue, x.occupied, x.targetValid)
 FIELDS(StompDefinition, x.id, x.onValues, x.momentary)
 FIELDS(ControlDocument, x.baseValues, x.scenes, x.defaultScene, x.macros, x.hostSlots, x.stomps,
        x.bindings, x.channels, x.sceneIgnore, x.sceneRevert,
-       x.modifiers, x.sceneMidiResend) // Reader: bindings only from schema 4, the rest from 7 (Reader::get below).
+       x.modifiers, x.sceneMidiResend, x.performance) // Reader: bindings only from schema 4, the rest from 7,
+                                                   // performance from 8 (Reader::get below).
 FIELDS(ModuleIdentity, x.instanceId, x.typeId, x.algorithmVersion, x.parameterSchemaVersion,
        x.qualityProfile)
 FIELDS(AssetReference, x.nodeId, x.path, x.sha256, x.role) // Reader / Writer: role only from schema 6.
@@ -271,6 +273,7 @@ struct Writer {
         (*this)(v.baseValues, v.scenes, v.defaultScene, v.macros, v.hostSlots, v.stomps);
         if (schema >= 4) put(v.bindings);
         if (schema >= 7) (*this)(v.channels, v.sceneIgnore, v.sceneRevert, v.modifiers, v.sceneMidiResend);
+        if (schema >= 8) put(v.performance);
     }
     void put(const SceneDefinition &v) {
         (*this)(v.id, v.values, v.bindings);
@@ -371,6 +374,7 @@ struct Reader {
         (*this)(v.baseValues, v.scenes, v.defaultScene, v.macros, v.hostSlots, v.stomps);
         if (schema >= 4) get(v.bindings);
         if (schema >= 7) (*this)(v.channels, v.sceneIgnore, v.sceneRevert, v.modifiers, v.sceneMidiResend);
+        if (schema >= 8) get(v.performance);
     }
     void get(SceneDefinition &v) {
         (*this)(v.id, v.values, v.bindings);
@@ -509,6 +513,19 @@ void control(const ControlDocument &c) {
         for (const float step : m.steps) require(std::isfinite(step) && step >= 0 && step <= 1, "invalid sequencer step");
         for (auto &t : m.targets) target(t);
     }
+    require(c.performance.size() <= maxPerformanceControls, "too many Performance page controls");
+    std::set<std::pair<std::string, std::string>> shown;
+    for (auto &control : c.performance) {
+        require(!control.address.instanceId.empty() && !control.address.parameterId.empty() &&
+                    shown.insert({control.address.instanceId, control.address.parameterId}).second,
+                "invalid or duplicate Performance page control");
+        require(control.label.size() <= maxPerformanceLabel &&
+                    std::none_of(control.label.begin(), control.label.end(),
+                                 [](char ch) { return static_cast<unsigned char>(ch) < 0x20; }),
+                "invalid Performance page label");
+        require(std::isfinite(control.minimum) && std::isfinite(control.maximum) && control.minimum <= control.maximum,
+                "invalid Performance page range");
+    }
 }
 void semantic(RigPreset &p) {
     require(p.schemaVersion == currentPresetSchema,
@@ -644,6 +661,17 @@ template <class T> CodecResult<std::string> encodeAs(T input, char kind, std::ui
                 require(c.channels.empty() && !chosen && c.sceneIgnore.empty() && !c.sceneRevert && c.modifiers.empty() &&
                             !macroMap,
                         "Channels, Scene Ignore / Revert, Modifiers, macro Control Map entries and Scene MIDI need schema 7");
+            };
+            if constexpr (std::is_same_v<T, RigPreset>) none(input.controls);
+            else {
+                none(input.committed.controls);
+                none(input.applied.document);
+                if (input.recoveryDraft) none(input.recoveryDraft->controls);
+            }
+        }
+        if (schema < 8) { // The Performance page needs schema 8.
+            const auto none = [](const ControlDocument &c) {
+                require(c.performance.empty(), "the Performance page needs schema 8");
             };
             if constexpr (std::is_same_v<T, RigPreset>) none(input.controls);
             else {

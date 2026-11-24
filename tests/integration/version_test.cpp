@@ -226,3 +226,28 @@ BESSEL_TEST(version_schema_four_eq_bindings_keep_their_sweep, "version") {
     CHECK(migratePreset(q));
     CHECK(q.controls.bindings[0].target.address.parameterId == "b2_freq" && q.controls.bindings[0].target.linear);
 }
+
+// Schema 8 adds the Performance page: written and read back; a schema-7 writer refuses it and a
+// schema-7 file reads with none. Duplicates, inverted ranges and long labels are refused.
+BESSEL_TEST(version_schema_eight_performance_page, "version") {
+    RigPreset p;
+    p.graph.rigId = "r";
+    p.graph.nodes = {{"g", "utility.gain"}};
+    p.controls.performance = {{{"g", "gain"}, "Lead level", 0.5f, 1.5f}};
+    auto bytes = encodePreset(p);
+    CHECK(bytes);
+    auto back = decodePreset(*bytes.value);
+    CHECK(back && !back.migrated && back.value->controls.performance == p.controls.performance);
+    CHECK(!encodePresetAsSchema(p, 7));
+    auto seven = p;
+    seven.controls.performance.clear();
+    auto old = decodePreset(*encodePresetAsSchema(seven, 7).value);
+    CHECK(old && old.migrated && old.value->controls.performance.empty());
+    for (auto bad : {std::vector<PerformanceControl>{{{"g", "gain"}, "a", 0, 1}, {{"g", "gain"}, "b", 0, 1}},
+                     std::vector<PerformanceControl>{{{"g", "gain"}, "a", 1, 0}},
+                     std::vector<PerformanceControl>{{{"g", "gain"}, std::string(40, 'x'), 0, 1}}}) {
+        auto q = p;
+        q.controls.performance = bad;
+        CHECK(!encodePreset(q));
+    }
+}

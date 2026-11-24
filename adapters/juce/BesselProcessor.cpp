@@ -2143,6 +2143,7 @@ EditorState BesselProcessor::readEditorState() const {
     for (const auto &scene : controls.scenes) state.sceneMidi.push_back(scene.midi);
     state.sceneMidiResend = controls.sceneMidiResend;
     state.sceneRevert = controls.sceneRevert;
+    state.performanceControls = controls.performance;
     // A parameter its MIDI CC is moving shows the value it sounds at.
     const auto heard = [&](const std::string &instance, std::vector<EditorParameter> &parameters) {
         if (!applied || awaiting) return;
@@ -3359,6 +3360,44 @@ bool BesselProcessor::requestEditorMidiMap(const std::string &instanceId, const 
     change(probe);
     if (!withinBindingBudget(probe.controls)) return false;
     return x.startGraphJob(buses, shown, std::move(start), shown.ampPath, shown.cabPath, false, std::move(change));
+}
+bool BesselProcessor::requestEditorPerformanceControls(std::vector<PerformanceControl> controls,
+                                                       NativeEditToken expected) {
+    const auto shown = readEditorState();
+    auto &x = *impl_;
+    std::unique_lock lifecycle(x.assetLifecycle, std::try_to_lock);
+    if (!lifecycle.owns_lock()) return false;
+    std::unique_lock lock(x.mutex, std::try_to_lock);
+    if (!lock.owns_lock() || x.editorBusy.load()) return false;
+    const auto buses = layoutOf(getBusesLayout());
+    auto candidate = x.historyPoint();
+    if (x.graphPending() || !inspectRig(candidate, candidate.controls, buses).supported || expected != x.editToken())
+        return false;
+    if (controls.size() > maxPerformanceControls) return false;
+    // A view of parameters (no owner): any editable number, switch or choice of the rig, with
+    // limits inside its range; checked as the codec would, so the job never fails.
+    for (std::size_t i = 0; i < controls.size(); ++i) {
+        const auto &c = controls[i];
+        const auto definition = rigParameter(candidate, c.address);
+        if (!definition || definition->unit == "button" || definition->unit == "curve") return false;
+        if (!std::isfinite(c.minimum) || !std::isfinite(c.maximum) || c.minimum > c.maximum ||
+            c.minimum < definition->minimum || c.maximum > definition->maximum)
+            return false;
+        if (c.label.size() > maxPerformanceLabel ||
+            std::any_of(c.label.begin(), c.label.end(), [](char ch) { return static_cast<unsigned char>(ch) < 0x20; }))
+            return false;
+        for (std::size_t j = 0; j < i; ++j)
+            if (controls[j].address == c.address) return false;
+    }
+    if (candidate.controls.performance == controls) return true;
+    auto change = [controls = std::move(controls)](RigPreset &p) { p.controls.performance = controls; };
+    return x.startGraphJob(buses, shown, std::move(candidate), shown.ampPath, shown.cabPath, false, std::move(change));
+}
+bool BesselProcessor::requestEditorPerformanceValue(std::size_t index, float value) {
+    const auto shown = readEditorState();
+    if (index >= shown.performanceControls.size() || !std::isfinite(value)) return false;
+    const auto &c = shown.performanceControls[index];
+    return requestEditorParameter(c.address.instanceId, c.address.parameterId, std::clamp(value, c.minimum, c.maximum));
 }
 bool BesselProcessor::requestEditorMacro(const std::string &id, std::vector<BindingTarget> targets,
                                          NativeEditToken expected) {

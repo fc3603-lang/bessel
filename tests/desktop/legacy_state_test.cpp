@@ -876,11 +876,12 @@ BESSEL_TEST(legacy_v7_control_states_open_and_sound_the_same, "legacy_state") {
         CHECK(decoded);
         const auto &c = std::get<DawState>(decoded.value->core).committed.controls;
         const auto expected = v7Rig(active).controls;
+        CHECK(decoded.migrated && c.performance.empty()); // Schema 7: no Performance page.
         CHECK(c.channels == expected.channels && c.sceneIgnore == expected.sceneIgnore && c.sceneRevert);
         CHECK(c.modifiers == expected.modifiers && c.macros == expected.macros && c.bindings == expected.bindings);
         CHECK(c.scenes == expected.scenes);
         const auto preset = decodePreset(readFile(name(".preset")));
-        CHECK(preset && preset.value->controls == expected);
+        CHECK(preset && preset.migrated && preset.value->controls == expected);
     }
     CHECK(renders.size() == 2 && renders[0] != renders[1]);
 }

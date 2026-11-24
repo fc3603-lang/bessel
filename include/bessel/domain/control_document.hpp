@@ -104,6 +104,16 @@ struct StompDefinition {
     bool momentary{};
     friend bool operator==(const StompDefinition &, const StompDefinition &) = default;
 };
+// A control of the Performance page (schema 8): a parameter under a name a player knows, moved
+// only between minimum and maximum (inside the parameter's range) there. A view, not an owner:
+// the parameter keeps its stored values and whatever else controls it.
+inline constexpr std::size_t maxPerformanceControls = 12, maxPerformanceLabel = 32;
+struct PerformanceControl {
+    ParameterAddress address;
+    std::string label;
+    float minimum{}, maximum{1};
+    friend bool operator==(const PerformanceControl &, const PerformanceControl &) = default;
+};
 struct ControlDocument {
     std::vector<ParameterValue> baseValues;
     std::vector<SceneDefinition> scenes;
@@ -125,6 +135,7 @@ struct ControlDocument {
     std::vector<ModifierDefinition> modifiers;
     // Scene MIDI: whether selecting the Scene already in force sends its messages again.
     bool sceneMidiResend{};
+    std::vector<PerformanceControl> performance; // Schema 8.
     friend bool operator==(const ControlDocument &, const ControlDocument &) = default;
 };
 // Where a parameter's stored value lives in a document, in a Scene (sceneId; empty: Scenes
@@ -175,7 +186,7 @@ struct AssetReference {
 // Schema 7 adds module Channels, Scene Ignore, Scene Revert and Modifiers; older states have
 // none (Revert off: edits stay, as Scenes behaved). Schema 7 also adds macro Control Map entries
 // and Scene MIDI.
-inline constexpr std::uint32_t currentPresetSchema = 7;
+inline constexpr std::uint32_t currentPresetSchema = 8;
 inline constexpr std::string_view assetRoleMicB = "b";
 struct RigPreset {
     std::uint32_t schemaVersion{currentPresetSchema};

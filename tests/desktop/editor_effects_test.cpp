@@ -4823,3 +4823,37 @@ BESSEL_TEST(editor_undo_before_channels_keeps_the_scenes, "editor_effects") {
     CHECK(delay);
     p.releaseResources();
 }
+
+// The Performance page: named controls of the rig's parameters, moved only within their limits;
+// an undoable edit; a removed module takes its controls with it.
+BESSEL_TEST(processor_performance_page_controls_stay_within_limits, "editor_effects") {
+    BesselProcessor p;
+    CHECK(insert(p, "delay.digital", "g"));
+    p.prepareToPlay(48000, 128); CHECK(p.lastError().empty());
+    settle(p);
+    const auto token = [&] { return *p.readEditorState().editToken; };
+    const auto step = [&] { waitEffects(p); settle(p); settle(p); };
+    const std::vector<PerformanceControl> page{{{"delay", "mix"}, "Echo", 10, 40}, {{"delay", "feedback"}, "Repeats", 0, 60}};
+    // Refused: unknown, outside the range, inverted, twice, too long a label.
+    CHECK(!p.requestEditorPerformanceControls({{{"delay", "nope"}, "x", 0, 1}}, token()));
+    CHECK(!p.requestEditorPerformanceControls({{{"delay", "mix"}, "x", 0, 150}}, token()));
+    CHECK(!p.requestEditorPerformanceControls({{{"delay", "mix"}, "x", 40, 10}}, token()));
+    CHECK(!p.requestEditorPerformanceControls({page[0], page[0]}, token()));
+    CHECK(!p.requestEditorPerformanceControls({{{"delay", "mix"}, std::string(40, 'x'), 0, 1}}, token()));
+    CHECK(p.requestEditorPerformanceControls(page, token())); step();
+    CHECK(p.readEditorState().performanceControls == page);
+    CHECK(p.requestEditorPerformanceValue(0, 90)); settle(p); settle(p);
+    CHECK_NEAR(shownValue(p, "delay", "mix"), 40, 1e-3); // Held to its top.
+    CHECK(p.requestEditorPerformanceValue(0, 25)); settle(p); settle(p);
+    CHECK_NEAR(shownValue(p, "delay", "mix"), 25, 1e-3);
+    CHECK(!p.requestEditorPerformanceValue(5, 1));
+    // Undo takes the page back.
+    CHECK(p.requestEditorUndo(false, token())); step();
+    CHECK(p.readEditorState().performanceControls.empty());
+    CHECK(p.requestEditorUndo(true, token())); step();
+    CHECK(p.readEditorState().performanceControls == page);
+    // Removing the module removes its controls.
+    CHECK(p.requestEditorGraphEdit({Kind::remove, "delay", {}, -1, {}, {}}, token())); step();
+    CHECK(p.readEditorState().performanceControls.empty());
+    p.releaseResources();
+}

@@ -189,6 +189,7 @@ struct EditorState {
     std::vector<std::vector<SceneMidiMessage>> sceneMidi;
     bool sceneMidiResend{};
     bool sceneRevert{}; // Leaving a Scene drops the edits made in it.
+    std::vector<PerformanceControl> performanceControls; // The Performance page, in order.
     // The processor was busy at the moment of reading: the last full reading
     // with editing withheld (no tokens, pending), not a change of the rig.
     bool contended{};
@@ -383,6 +384,14 @@ class BesselProcessor final : public juce::AudioProcessor {
     // every Scene; channel 0 removes it. As requestEditorMidiMap.
     bool requestEditorMacroMidi(const std::string &id, std::uint32_t channel, std::uint32_t controller,
                                 NativeEditToken expected, TakeoverPolicy takeover = TakeoverPolicy::pickup);
+    // Non-RT, undoable (a graph edit): the Performance page's controls, in order: editable
+    // numbers, switches or choices of the rig (not buttons or curves), each once, limits inside
+    // the parameter's range, labels up to maxPerformanceLabel bytes; at most
+    // maxPerformanceControls. They are saved with the preset.
+    bool requestEditorPerformanceControls(std::vector<PerformanceControl> controls, NativeEditToken expected);
+    // Moves Performance page control `index` to value, kept inside its limits (as
+    // requestEditorParameter: its other owners, a host slot say, still apply).
+    bool requestEditorPerformanceValue(std::size_t index, float value);
     // Non-RT: moves macro `id` to `position` (0-1): every target at once, or none when one is
     // automated by the host (or the edit cannot be taken now).
     bool requestEditorMacroPosition(const std::string &id, float position);

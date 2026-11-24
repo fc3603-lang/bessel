@@ -346,6 +346,7 @@ void forgetControls(RigPreset &out, std::string_view id) {
     for (auto &scene : c.scenes)
         std::erase_if(scene.channels, [&](const ChannelChoice &choice) { return choice.instanceId == id; });
     std::erase(c.sceneIgnore, id);
+    std::erase_if(c.performance, [&](const PerformanceControl &p) { return p.address.instanceId == id; });
 }
 }
 
