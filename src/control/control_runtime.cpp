@@ -1289,6 +1289,11 @@ void PreparedControl::activate(std::uint64_t generation, const PreparedControl *
                         x.engage(b, false);
             for (std::size_t m = 0; m < x.modifiers.size(); ++m)
                 if (x.modifierMigration[m] != none) x.state.modifiers[m] = s.modifiers[x.modifierMigration[m]];
+            // A Scene entered in this block before the edit landed still sends its MIDI.
+            if (old->pendingMidi != none)
+                for (std::size_t scene = 0; scene < x.scenes.size(); ++scene)
+                    if (x.sceneMigration[scene] == old->pendingMidi && !x.scenes[scene].midi.empty())
+                        x.pendingMidi = scene;
             for (std::size_t p = 0; p < x.catalog.size(); ++p)
                 if (x.modulated[p].first != none) x.refresh(p);
             x.state.revision = s.revision == std::numeric_limits<std::uint64_t>::max()

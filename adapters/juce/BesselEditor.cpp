@@ -1487,13 +1487,13 @@ void BesselEditor::MapPanel::syncModifiers() {
     newModifier_->setEnabled(editable && !modifierCandidates_.empty());
 }
 void BesselEditor::MapPanel::sendSceneMidi(const std::function<void(std::vector<SceneMidiMessage> &)> &change) {
+    // The Scene the rows belong to, even if another one is in force by now.
     const auto current = owner_.processor_.readEditorState();
-    if (!current.editToken || current.scene < 0 || static_cast<std::size_t>(current.scene) >= current.sceneMidi.size())
-        return;
-    auto messages = current.sceneMidi[static_cast<std::size_t>(current.scene)];
+    const auto scene = sceneMidiScene_;
+    if (!current.editToken || scene < 0 || static_cast<std::size_t>(scene) >= current.sceneMidi.size()) return;
+    auto messages = current.sceneMidi[static_cast<std::size_t>(scene)];
     change(messages);
-    owner_.processor_.requestEditorSceneMidi(static_cast<std::uint32_t>(current.scene), std::move(messages),
-                                             *current.editToken);
+    owner_.processor_.requestEditorSceneMidi(static_cast<std::uint32_t>(scene), std::move(messages), *current.editToken);
 }
 void BesselEditor::MapPanel::syncSceneMidi() {
     const auto &state = owner_.state_;
@@ -1511,6 +1511,7 @@ void BesselEditor::MapPanel::syncSceneMidi() {
     for (const auto &m : messages) key << static_cast<int>(m.kind) << ",";
     if (key != sceneMidiKey_) {
         sceneMidiKey_ = key;
+        sceneMidiScene_ = scenes ? state.scene : -1;
         sceneMidi_.clear();
         for (std::size_t i = 0; i < messages.size(); ++i) {
             MidiRow row{std::make_unique<juce::ComboBox>(), {}, {}, std::make_unique<juce::TextButton>("Remove")};

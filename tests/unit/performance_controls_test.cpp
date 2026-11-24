@@ -960,7 +960,19 @@ BESSEL_TEST(scene_midi_goes_out_when_a_scene_is_entered, "control") {
     auto plain = again;
     plain.controls.channels.clear();
     for (auto &scene : plain.controls.scenes) scene.channels.clear();
-    CHECK(!encodePresetAsSchema(plain, 6));
+    plain.controls.sceneMidiResend = false;
+    CHECK(!encodePresetAsSchema(plain, 6)); // Messages alone.
+    for (auto &scene : plain.controls.scenes) scene.midi.clear();
+    CHECK(encodePresetAsSchema(plain, 6));
+    plain.controls.sceneMidiResend = true;
+    CHECK(!encodePresetAsSchema(plain, 6)); // Resend alone.
+    // A Scene entered in the block where a same-rig edit lands still sends its MIDI.
+    auto pending = prep(p);
+    CHECK(pending->apply(command(ControlCommandKind::scene, "s2")) == ControlOutcome::applied);
+    auto edited = p;
+    edited.controls = frame(*pending).document;
+    auto after = edit(*pending, edited, 2);
+    CHECK(after->takeSceneMidi().size() == 2);
     auto bad = p;
     bad.controls.scenes[1].midi[0].channel = 0;
     CHECK(!encodePreset(bad));

@@ -1689,8 +1689,11 @@ double BesselProcessor::getTailLengthSeconds() const {
 void BesselProcessor::processBlock(juce::AudioBuffer<float> &buffer, juce::MidiBuffer &midi) {
     impl_->blocks.fetch_add(1, std::memory_order_relaxed); // Read by the editor (a button's release).
     auto &x = *impl_;
-    if (!buffer.getNumSamples())
+    // MIDI out is only ever Scene MIDI: what came in is never passed on.
+    if (!buffer.getNumSamples()) {
+        if (producesMidi()) midi.clear();
         return;
+    }
     // One consumer at a time. The only other one is the idle apply in
     // readEditorState(), which runs solely after the host has sent no audio
     // for a while; should the host resume in that instant, this block is
@@ -1698,6 +1701,7 @@ void BesselProcessor::processBlock(juce::AudioBuffer<float> &buffer, juce::MidiB
     int free = Impl::consumerFree;
     if (!x.consumer.compare_exchange_strong(free, Impl::consumerAudio, std::memory_order_seq_cst)) {
         buffer.clear();
+        if (producesMidi()) midi.clear();
         return;
     }
     x.audioBlocks.fetch_add(1, std::memory_order_relaxed);

@@ -226,6 +226,12 @@ class BesselProcessor final : public juce::AudioProcessor {
     void prepareToPlay(double, int) override;
     void releaseResources() override;
     void processBlock(juce::AudioBuffer<float> &, juce::MidiBuffer &) override;
+    // Bypassed by the host: the audio passes as JUCE passes it; no MIDI goes out (incoming MIDI
+    // is not echoed).
+    void processBlockBypassed(juce::AudioBuffer<float> &buffer, juce::MidiBuffer &midi) override {
+        juce::AudioProcessor::processBlockBypassed(buffer, midi);
+        midi.clear();
+    }
     // Milliseconds without host audio after which readEditorState() applies
     // what is waiting for an audio block by running silent blocks itself.
     // Negative: never. Process-wide; tests of the waiting state turn it off.

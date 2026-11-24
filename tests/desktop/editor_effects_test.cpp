@@ -3696,6 +3696,18 @@ BESSEL_TEST(processor_scene_midi_goes_out_on_entering_a_scene, "editor_effects")
         CHECK(p.readEditorState().scene == 2);
     }
     CHECK(blocks(3).empty());
+    // Incoming MIDI is never passed on: an empty block, a bypassed one.
+    {
+        juce::AudioBuffer<float> none(2, 0);
+        juce::MidiBuffer midi;
+        midi.addEvent(juce::MidiMessage::controllerEvent(1, 7, 64), 0);
+        p.processBlock(none, midi);
+        CHECK(midi.isEmpty());
+        juce::AudioBuffer<float> audio(2, 128);
+        midi.addEvent(juce::MidiMessage::controllerEvent(1, 7, 64), 0);
+        p.processBlockBypassed(audio, midi);
+        CHECK(midi.isEmpty());
+    }
     // Saved with the project.
     juce::MemoryBlock project; p.getStateInformation(project);
     BesselProcessor reopened(BesselProcessor::Interfaces::plugin, true);

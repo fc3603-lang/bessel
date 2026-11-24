@@ -325,6 +325,7 @@ class BesselEditor final : public juce::AudioProcessorEditor, private juce::Time
             std::unique_ptr<juce::TextButton> remove;
         };
         std::vector<MidiRow> sceneMidi_;
+        std::int32_t sceneMidiScene_{-1}; // The Scene the rows were built for (and edit).
         juce::String sceneMidiKey_;
         juce::Label sceneMidiTitle_;
         juce::TextButton addProgram_{"Add PC"}, addControl_{"Add CC"};
