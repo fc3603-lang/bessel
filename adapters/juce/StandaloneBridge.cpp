@@ -57,6 +57,9 @@ bool StandaloneBridge::prepare(double rate, int frames, const ChannelRouting &ro
         midiFifo_.reset();
         frames_ = frames;
         routing_ = routing;
+        rate_ = rate;
+        eqSeen_ = 0; // Coefficients for this rate, and no state from before.
+        eqOn_ = false;
         for (auto *peaks : {&inputPeaks_, &outputPeaks_})
             for (auto &peak : *peaks) peak.store(0, std::memory_order_relaxed);
         processor_.prepareToPlay(rate, frames);
@@ -119,6 +122,8 @@ void StandaloneBridge::audioDeviceIOCallbackWithContext(
                 if (source < 0 || target < 0 || source >= inputCount || !in || !in[source]) continue;
                 auto *dest = scratch_.getWritePointer(target);
                 std::copy_n(in[source] + offset, count, dest);
+                if (const auto trim = trims_[pair].load(std::memory_order_relaxed); trim != 1.f)
+                    for (int f = 0; f < count; ++f) dest[f] *= trim;
                 float peak = 0;
                 for (int f = 0; f < count; ++f) peak = std::max(peak, std::abs(dest[f]));
                 raise(inputPeaks_[pair], peak);
@@ -137,6 +142,23 @@ void StandaloneBridge::audioDeviceIOCallbackWithContext(
             take(scope.startIndex2, scope.blockSize2);
         }
         processor_.processBlock(view, midi_);
+        takeMonitorEq();
+        if (eqOn_)
+            for (int c = 0; c < 2; ++c) {
+                const auto source = outputChannels_[0][c];
+                if (source < 0) continue;
+                auto *data = view.getWritePointer(source);
+                for (std::size_t b = 0; b < monitorBands; ++b) {
+                    const auto &q = eq_[b];
+                    auto &z = eqState_[static_cast<std::size_t>(c)][b];
+                    for (int f = 0; f < count; ++f) { // Transposed direct form II.
+                        const double x = data[f], y = q.b0 * x + z[0];
+                        z[0] = q.b1 * x - q.a1 * y + z[1];
+                        z[1] = q.b2 * x - q.a2 * y;
+                        data[f] = static_cast<float>(y);
+                    }
+                }
+            }
         for (int c = 0; c < channels; ++c)
             std::fill_n(out[c] + offset, count, 0.0f);
         // Outputs sharing a device channel are summed.
@@ -177,6 +199,39 @@ void StandaloneBridge::handleIncomingMidiMessage(juce::MidiInput *, const juce::
     const auto index = static_cast<std::size_t>(scope.blockSize1 ? scope.startIndex1 : scope.startIndex2);
     std::copy_n(message.getRawData(), size, midiQueue_[index].data());
     midiSizes_[index] = static_cast<std::uint8_t>(size);
+}
+void StandaloneBridge::setInputTrims(const std::array<float, devicePairs> &db) noexcept {
+    for (std::size_t p = 0; p < devicePairs; ++p) {
+        const auto v = std::isfinite(db[p]) ? std::clamp(db[p], -inputTrimLimitDb, inputTrimLimitDb) : 0.f;
+        trims_[p].store(std::pow(10.f, v / 20.f), std::memory_order_relaxed);
+    }
+}
+void StandaloneBridge::setMonitorEq(bool on, const std::array<MonitorBand, monitorBands> &bands) noexcept {
+    std::lock_guard lock(eqMutex_);
+    eqOnPending_ = on;
+    eqPending_ = bands;
+    eqVersion_.fetch_add(1, std::memory_order_release);
+}
+// Audio thread: new settings, if there are any and the lock is free (else next block).
+void StandaloneBridge::takeMonitorEq() noexcept {
+    const auto version = eqVersion_.load(std::memory_order_acquire);
+    if (version == eqSeen_) return;
+    std::unique_lock lock(eqMutex_, std::try_to_lock);
+    if (!lock.owns_lock()) return;
+    const bool wasOn = eqOn_;
+    eqOn_ = eqOnPending_;
+    const auto bands = eqPending_;
+    lock.unlock();
+    eqSeen_ = version;
+    for (std::size_t b = 0; b < monitorBands; ++b) { // RBJ peaking filters.
+        const double f = std::clamp(static_cast<double>(bands[b].frequencyHz), 20.0, .45 * rate_);
+        const double gain = std::clamp(static_cast<double>(bands[b].gainDb), -12.0, 12.0);
+        const double q = std::clamp(static_cast<double>(bands[b].q), .1, 10.0);
+        const double a = std::pow(10.0, gain / 40), w = 2 * 3.14159265358979323846 * f / rate_;
+        const double alpha = std::sin(w) / (2 * q), c = std::cos(w), a0 = 1 + alpha / a;
+        eq_[b] = {(1 + alpha * a) / a0, -2 * c / a0, (1 - alpha * a) / a0, -2 * c / a0, (1 - alpha / a) / a0};
+    }
+    if (!wasOn) eqState_ = {};
 }
 std::uint64_t StandaloneBridge::droppedMidi() const noexcept {
     return droppedMidi_.load(std::memory_order_relaxed);

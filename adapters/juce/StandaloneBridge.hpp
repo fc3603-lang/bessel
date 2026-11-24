@@ -1,10 +1,12 @@
 #pragma once
 
 #include "BesselProcessor.hpp"
+#include "GlobalSetup.hpp"
 #include "bessel/desktop/device_session.hpp"
 #include <juce_audio_devices/juce_audio_devices.h>
 #include <array>
 #include <atomic>
+#include <mutex>
 #include <string>
 
 namespace bessel::desktop {
@@ -37,6 +39,11 @@ class StandaloneBridge final : public juce::AudioIODeviceCallback, public juce::
     void handleIncomingMidiMessage(juce::MidiInput *, const juce::MidiMessage &) override;
     // Short messages the queue dropped because it was full (non-RT read).
     std::uint64_t droppedMidi() const noexcept;
+    // Global Setup (any thread but audio): a trim per input pair (dB, before the processor and
+    // its meters) and the monitor EQ on OUT1 (after the processor, before the device and the
+    // output meter). The audio thread takes new settings when it can without waiting.
+    void setInputTrims(const std::array<float, devicePairs> &db) noexcept;
+    void setMonitorEq(bool on, const std::array<MonitorBand, monitorBands> &bands) noexcept;
 
   private:
     BesselProcessor &processor_;
@@ -52,6 +59,22 @@ class StandaloneBridge final : public juce::AudioIODeviceCallback, public juce::
     std::array<std::array<std::uint8_t, 3>, midiCapacity> midiQueue_{};
     std::array<std::uint8_t, midiCapacity> midiSizes_{};
     std::atomic<std::uint64_t> droppedMidi_{};
+    std::array<std::atomic<float>, devicePairs> trims_{1.f, 1.f, 1.f, 1.f}; // Linear.
+    // Monitor EQ: settings handed over under eqMutex_ (the audio thread only try-locks it),
+    // coefficients and per-channel state owned by the audio thread.
+    std::mutex eqMutex_;
+    bool eqOnPending_{};
+    std::array<MonitorBand, monitorBands> eqPending_{};
+    std::atomic<std::uint64_t> eqVersion_{1};
+    std::uint64_t eqSeen_{};
+    bool eqOn_{};
+    struct Biquad {
+        double b0{1}, b1{}, b2{}, a1{}, a2{};
+    };
+    std::array<Biquad, monitorBands> eq_{};
+    std::array<std::array<std::array<double, 2>, monitorBands>, 2> eqState_{};
+    double rate_{48000};
+    void takeMonitorEq() noexcept;
     std::atomic<bool> ready_{};
     std::string error_;
 };

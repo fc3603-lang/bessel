@@ -5,7 +5,9 @@
 #include "support/allocation_probe.hpp"
 #include "support/test_harness.hpp"
 #include <array>
+#include <cmath>
 #include <limits>
+#include <vector>
 
 using namespace bessel::desktop;
 using namespace bessel::test;
@@ -303,4 +305,46 @@ BESSEL_TEST(standalone_midi_input_reaches_the_control_map_without_allocation, "s
     CHECK(routed.droppedMidi() > 0);
     CHECK_NEAR(run(), 2 * 64.f / 127 * .5f, 1e-5);
     routed.stop();
+}
+
+// Global Setup in the Standalone: a trim per input pair before the processor, and the monitor
+// EQ on OUT1 after it; both without allocation, the EQ only once it is turned on.
+BESSEL_TEST(standalone_input_trim_and_monitor_eq, "standalone") {
+    BesselProcessor processor(BesselProcessor::Interfaces::standalone);
+    StandaloneBridge bridge(processor);
+    CHECK(bridge.prepare(48000, 64, 2, 2));
+    constexpr int frames = 4800;
+    std::vector<float> left(frames), right(frames), outLeft(frames), outRight(frames);
+    const auto play = [&](double hz) {
+        for (int i = 0; i < frames; ++i)
+            left[static_cast<std::size_t>(i)] = right[static_cast<std::size_t>(i)] =
+                static_cast<float>(.1 * std::sin(2 * 3.14159265358979323846 * hz * i / 48000));
+        const float *in[] = {left.data(), right.data()};
+        float *out[] = {outLeft.data(), outRight.data()};
+        for (int at = 0; at < frames; at += 480) {
+            const float *i2[] = {in[0] + at, in[1] + at};
+            float *o2[] = {out[0] + at, out[1] + at};
+            AllocationProbe probe;
+            bridge.audioDeviceIOCallbackWithContext(i2, 2, o2, 2, 480, {});
+        }
+        CHECK(allocationCount == 0);
+        float peak = 0;
+        for (int i = frames / 2; i < frames; ++i) peak = std::max(peak, std::abs(outLeft[static_cast<std::size_t>(i)]));
+        return peak;
+    };
+    const float plain = play(1000);
+    CHECK(plain > .05f);
+    bridge.setInputTrims({6, 0, 0, 0});
+    CHECK_NEAR(play(1000) / plain, std::pow(10.f, 6.f / 20), .01);
+    bridge.setInputTrims({});
+    // +12 dB at 1 kHz: 1 kHz four times as loud, 100 Hz about as it was.
+    std::array<MonitorBand, monitorBands> bands{MonitorBand{100, 0, .7f}, MonitorBand{1000, 12, 2}, MonitorBand{6000, 0, .7f}};
+    bridge.setMonitorEq(false, bands);
+    CHECK_NEAR(play(1000) / plain, 1, .01); // Off: no change.
+    bridge.setMonitorEq(true, bands);
+    CHECK_NEAR(play(1000) / plain, std::pow(10.f, 12.f / 20), .1);
+    const float low = play(100);
+    bridge.setMonitorEq(false, bands);
+    CHECK_NEAR(low / play(100), 1, .05);
+    bridge.stop();
 }
