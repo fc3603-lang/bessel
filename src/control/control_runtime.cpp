@@ -8,6 +8,7 @@
 #include <cmath>
 #include <cstring>
 #include <limits>
+#include <numbers>
 #include <stdexcept>
 
 namespace bessel {
@@ -67,6 +68,13 @@ struct MacroPod {
     float position{};
     bool hasValue{};
 };
+// A Modifier's clock and output: cycles (LFO) or steps (sequencer) since it started, and its
+// output (0-1, after damping); hasOutput once it has ticked.
+struct ModifierPod {
+    double phase{};
+    float output{};
+    bool hasOutput{};
+};
 struct HostPod {
     FixedAddress address;
     float normalized{};
@@ -88,7 +96,11 @@ struct State {
     // choice ([scene * groups + group]; value: the Channel).
     std::vector<SceneValuePod> channelValues, sceneChannels;
     std::vector<unsigned char> channel, baseChannel;
+    std::uint64_t frame{}; // Frames since the stream started (the Modifier grid).
+    std::vector<ModifierPod> modifiers;
     void copyFrom(const State &x) noexcept {
+        frame = x.frame;
+        std::copy(x.modifiers.begin(), x.modifiers.end(), modifiers.begin());
         generation = x.generation;
         revision = x.revision;
         sequence = x.sequence;
@@ -228,6 +240,13 @@ struct PreparedControl::Impl {
     std::size_t hidden{none};
     std::vector<Macro> macros;
     std::vector<Stomp> stomps;
+    struct Modifier {
+        ModifierDefinition definition;
+        std::vector<Leaf> leaves;
+    };
+    std::vector<Modifier> modifiers;
+    // Per parameter: the Modifier moving it and which of its targets, or none.
+    std::vector<std::pair<std::size_t, std::size_t>> modulated;
     std::vector<ChannelGroup> groups;
     // Per parameter: its module's Channel group (none: no Channels, and a bypass, which Scenes
     // keep); whether its module is Scene Ignore (its values are its base values in every Scene).
@@ -247,7 +266,7 @@ struct PreparedControl::Impl {
     bool redirectReady{};
     std::vector<unsigned char> macroCompatible, sourceCompatible;
     std::vector<std::size_t> parameterMigration, sceneMigration, bindingMigration, sourceMigration,
-        stompMigration, macroMigration, groupMigration;
+        stompMigration, macroMigration, groupMigration, modifierMigration;
     std::size_t parameter(std::string_view node, std::string_view id) const noexcept {
         for (std::size_t i = 0; i < catalog.size(); ++i)
             if (catalog[i].address.instanceId == node && catalog[i].address.parameterId == id)
@@ -342,12 +361,17 @@ struct PreparedControl::Impl {
     void refresh(std::size_t p) noexcept {
         auto &v = state.parameters[p];
         float effective = v.target;
-        if (host(p) == none)
+        if (host(p) == none) {
             for (std::size_t i = 0; i < stomps.size(); ++i)
                 if (state.stomps[i])
                     for (const auto &action : stomps[i].values)
                         if (action.first == p)
                             effective = action.second;
+            // A Modifier moves it over whatever is stored (never written there); a host slot
+            // owns it over the Modifier.
+            if (const auto [m, l] = modulated[p]; m != none && state.modifiers[m].hasOutput)
+                effective = mapped(modifiers[m].leaves[l], state.modifiers[m].output, catalog[p].definition);
+        }
         if (v.effective != effective)
             dirty[p] = 1;
         v.effective = effective;
@@ -507,6 +531,47 @@ struct PreparedControl::Impl {
                 target(p, newValue, ControlSource::physical);
             }
             v.lastPosition = position;
+        }
+    }
+    // A Modifier's output (before damping) at `phase`: cycles of an LFO, steps of a sequencer.
+    static float modifierValue(const ModifierDefinition &d, double phase) noexcept {
+        if (d.kind == ModifierKind::sequencer) {
+            const auto step = static_cast<std::uint64_t>(std::floor(phase)) % d.steps.size();
+            return d.steps[static_cast<std::size_t>(step)];
+        }
+        if (d.kind != ModifierKind::lfo) return 0; // The envelope follows the input (not wired yet).
+        const double x = phase + d.phaseDegrees / 360.0, cycle = std::floor(x), frac = x - cycle;
+        switch (d.shape) {
+        case 0: return static_cast<float>(.5 + .5 * std::sin(2 * std::numbers::pi * frac)); // Sine.
+        case 1: return static_cast<float>(frac < .5 ? 2 * frac : 2 - 2 * frac);              // Triangle.
+        case 2: return frac < .5 ? 1.f : 0.f;                                                // Square.
+        case 3: return static_cast<float>(frac);                                             // Saw up.
+        default: {                                                     // Sample and hold: per cycle.
+            auto z = static_cast<std::uint64_t>(static_cast<std::int64_t>(cycle)) + 0x9e3779b97f4a7c15ull;
+            z = (z ^ (z >> 30)) * 0xbf58476d1ce4e5b9ull;
+            z = (z ^ (z >> 27)) * 0x94d049bb133111ebull;
+            z ^= z >> 31;
+            return static_cast<float>(z >> 40) / static_cast<float>(1u << 24);
+        }
+        }
+    }
+    void tickModifiers(double sampleRate, double tempo) noexcept {
+        if (!(tempo > 0) || !std::isfinite(tempo)) tempo = 120;
+        for (std::size_t m = 0; m < modifiers.size(); ++m) {
+            const auto &d = modifiers[m].definition;
+            auto &pod = state.modifiers[m];
+            const float raw = modifierValue(d, pod.phase);
+            if (!pod.hasOutput || d.dampingMs <= 0) pod.output = raw;
+            else {
+                const double a = std::exp(-modifierInterval / (d.dampingMs / 1000.0 * sampleRate));
+                pod.output = static_cast<float>(a * pod.output + (1 - a) * raw);
+            }
+            pod.hasOutput = true;
+            // Cycles (steps) per second; with a division one lasts that many beats.
+            const double rate = d.division ? tempo / 60.0 / delayDivisionBeats[d.division - 1] : d.rateHz;
+            pod.phase += rate * modifierInterval / sampleRate;
+            for (const auto &leaf : modifiers[m].leaves)
+                if (leaf.parameter != none) refresh(leaf.parameter);
         }
     }
     void initializeBuffers() {
@@ -819,6 +884,14 @@ std::span<const ParameterEvent> PreparedControl::takeEvents(std::uint32_t offset
         }
     return {x.events.data(), count};
 }
+bool PreparedControl::hasModifiers() const noexcept { return !impl_->modifiers.empty(); }
+std::uint32_t PreparedControl::framesToModifierTick() const noexcept {
+    return static_cast<std::uint32_t>((modifierInterval - impl_->state.frame % modifierInterval) % modifierInterval);
+}
+void PreparedControl::tickModifiers(double sampleRate, double tempo) noexcept {
+    if (sampleRate > 0 && std::isfinite(sampleRate)) impl_->tickModifiers(sampleRate, tempo);
+}
+void PreparedControl::advanceFrames(std::uint32_t frames) noexcept { impl_->state.frame += frames; }
 void PreparedControl::publish() noexcept {
     auto &x = *impl_;
     const auto current = x.published.load(std::memory_order_acquire);
@@ -1054,12 +1127,24 @@ std::vector<Diagnostic> PreparedControl::prepareTransition(const PreparedControl
         if (compatible)
             x.macroMigration[m] = i;
     }
+    // A Modifier that keeps its timing keeps its clock (an edit does not restart its LFO).
+    x.modifierMigration.assign(x.modifiers.size(), none);
+    for (std::size_t m = 0; m < x.modifiers.size(); ++m)
+        for (std::size_t o = 0; o < old.modifiers.size(); ++o) {
+            const auto &a = x.modifiers[m].definition, &b = old.modifiers[o].definition;
+            if (a.id == b.id && a.kind == b.kind && a.shape == b.shape && a.rateHz == b.rateHz &&
+                a.division == b.division && a.phaseDegrees == b.phaseDegrees && a.steps == b.steps)
+                x.modifierMigration[m] = o;
+        }
     x.transitionFrom = errors.empty() ? &old : nullptr;
     return errors;
 }
 void PreparedControl::activate(std::uint64_t generation, const PreparedControl *previous) noexcept {
     auto &x = *impl_;
     const auto *old = previous ? previous->impl_.get() : nullptr;
+    // The Modifier grid is the stream's, whatever rig is loaded (a load lands on a block
+    // boundary, which depends on the host's blocks).
+    if (old) x.state.frame = old->state.frame;
     if (old && x.transitionFrom == old) {
         x.previousGeneration = old->state.generation;
         x.redirectReady = true;
@@ -1173,6 +1258,10 @@ void PreparedControl::activate(std::uint64_t generation, const PreparedControl *
                 for (auto b : x.scenes[x.state.scene].bindings)
                     if (x.bindingMigration[b] == none && x.bindings[b].map)
                         x.engage(b, false);
+            for (std::size_t m = 0; m < x.modifiers.size(); ++m)
+                if (x.modifierMigration[m] != none) x.state.modifiers[m] = s.modifiers[x.modifierMigration[m]];
+            for (std::size_t p = 0; p < x.catalog.size(); ++p)
+                if (x.modulated[p].first != none) x.refresh(p);
             x.state.revision = s.revision == std::numeric_limits<std::uint64_t>::max()
                                    ? s.revision
                                    : s.revision + 1;
@@ -1561,6 +1650,43 @@ ControlCompileResult compileControl(const RigPreset &input,
         }
         x->stomps.push_back(std::move(compiled));
     }
+    // Modifiers (schema 7): each target a smoothed number (no choice, switch, button or curve,
+    // and one its module ramps, so moving it every interval is click-free), moved by nothing
+    // else: no other Modifier, binding, macro or Stomp.
+    x->modulated.assign(catalog.size(), {none, none});
+    std::size_t modifierLeaves = 0;
+    for (const auto &m : doc.modifiers) {
+        string(m.id);
+        for (const auto &other : x->modifiers)
+            if (other.definition.id == m.id) fail("duplicate Modifier ID");
+        if (m.division > delayDivisionBeats.size()) fail("unknown Modifier tempo division");
+        if (m.kind == ModifierKind::sequencer && m.steps.empty()) fail("a sequencer needs steps");
+        PreparedControl::Impl::Modifier compiled{m, {}};
+        compiled.definition.targets.clear();
+        for (const auto &t : m.targets) {
+            const auto l = leaf(t);
+            if (l.parameter == none) continue;
+            const auto &d = catalog[l.parameter].definition;
+            if (d.discrete || d.unit == "button" || d.unit == "curve" || d.smoothingFrames == 0)
+                fail("a Modifier target must be a number its module moves smoothly");
+            if (x->modulated[l.parameter].first != none) fail("a parameter moved by two Modifiers");
+            for (const auto &b : x->bindings)
+                if (b.leaf.parameter == l.parameter) fail("a Modifier target is also bound to a control");
+            for (const auto &macro : x->macros)
+                for (const auto &other : macro.leaves)
+                    if (other.parameter == l.parameter) fail("a Modifier target is also a macro target");
+            for (const auto &stomp : x->stomps)
+                for (const auto &a : stomp.values)
+                    if (a.first == l.parameter) fail("a Modifier target is also a Stomp target");
+            if (++modifierLeaves > limits.maxModifierTargets) {
+                fail("too many Modifier targets");
+                return result;
+            }
+            x->modulated[l.parameter] = {x->modifiers.size(), compiled.leaves.size()};
+            compiled.leaves.push_back(l);
+        }
+        x->modifiers.push_back(std::move(compiled));
+    }
     for (std::size_t i = 0; i < doc.hostSlots.size(); ++i) {
         const auto &h = doc.hostSlots[i];
         address(h.address);
@@ -1593,6 +1719,7 @@ ControlCompileResult compileControl(const RigPreset &input,
     state.macros.resize(x->macros.size());
     state.hosts.resize(limits.maxHostSlots);
     state.stomps.resize(x->stomps.size());
+    state.modifiers.resize(x->modifiers.size());
     // Channels and Scene Ignore. A set for a module the rig no longer has, and values of
     // parameters it no longer has, are left out (and so dropped from the next snapshot).
     x->group.assign(catalog.size(), none);

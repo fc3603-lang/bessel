@@ -98,8 +98,17 @@ struct RealtimeEngine::Impl {
     std::uint64_t audioGeneration{};
     std::atomic<std::uint64_t> processed{}, sanitized{}, nonfinite{}, invalidEvents{},
         invalidBlocks{};
+    // A block's events: the control program's and mailboxes' (a parameter each), the host's,
+    // and Modifier ticks (one per grid point for each target; blocks past 4096 frames have
+    // room for the first 4096 frames' ticks, later ones count as invalid events).
+    static std::size_t eventCapacityFor(const ProcessSpec &s, const RealtimeOptions &o) noexcept {
+        const std::size_t ticks = std::min<std::uint32_t>(s.maxBlockFrames, 4096) / modifierInterval + 1;
+        return 2 * o.parameterCapacity + o.maxAudioEvents + ticks * ControlLimits{}.maxModifierTargets;
+    }
+    std::size_t eventCapacity{};
     Impl(ProcessSpec s, RealtimeOptions o)
         : spec(s), options(o), commits(o.commitQueueCapacity), controlQueue(o.controlCapacity) {
+        eventCapacity = eventCapacityFor(s, o);
         if (!std::isfinite(s.sampleRate) || s.sampleRate < 8000 || s.sampleRate > 384000 ||
             !s.maxBlockFrames || s.maxBlockFrames > 1048576 || !s.maxChannels ||
             s.maxChannels > 8 || !o.repositoryCapacity || o.repositoryCapacity > 65536 ||
@@ -112,7 +121,7 @@ struct RealtimeEngine::Impl {
         constexpr std::uint64_t metadataBudget = 64 * 1024 * 1024;
         const std::uint64_t perSlot =
             sizeof(Slot) + std::uint64_t(o.parameterCapacity) * (sizeof(Mailbox) + 2 * 256) +
-            std::uint64_t(2 * o.parameterCapacity + o.maxAudioEvents) * sizeof(ParameterEvent);
+            std::uint64_t(eventCapacityFor(s, o)) * sizeof(ParameterEvent);
         if (sizeof(Impl) + std::uint64_t(o.repositoryCapacity) * perSlot +
                 std::uint64_t(o.commitQueueCapacity + 1) * sizeof(PlanTicket) +
                 std::uint64_t(o.controlCapacity) *
@@ -123,8 +132,7 @@ struct RealtimeEngine::Impl {
         controlEntries = std::make_unique<ControlEntry[]>(o.controlCapacity);
         for (std::size_t i = 0; i < o.repositoryCapacity; ++i) {
             slots[i].mailboxes = std::make_unique<Mailbox[]>(o.parameterCapacity);
-            slots[i].events =
-                std::make_unique<ParameterEvent[]>(2 * o.parameterCapacity + o.maxAudioEvents);
+            slots[i].events = std::make_unique<ParameterEvent[]>(eventCapacityFor(s, o));
         }
     }
     Slot *find(PlanTicket t) noexcept {
@@ -788,6 +796,18 @@ void RealtimeEngine::process(AudioBlockView block, std::span<const ParameterEven
         }
         const auto audioEvents = std::min(events.size(), p.options.maxAudioEvents);
         delta.invalidEvents += events.size() - audioEvents;
+        // Modifier ticks at their grid points, merged with the host's events by offset (the
+        // plan takes events in offset order).
+        std::uint32_t tick = s.controls && s.controls->hasModifiers() ? s.controls->framesToModifierTick() : block.frames;
+        const auto ticksUntil = [&](std::uint32_t until) noexcept {
+            for (; tick < until && tick < block.frames; tick += modifierInterval) {
+                s.controls->tickModifiers(p.spec.sampleRate, context.tempo);
+                for (const auto &event : s.controls->takeEvents(tick)) {
+                    if (count < p.eventCapacity) s.events[count++] = event;
+                    else ++delta.invalidEvents;
+                }
+            }
+        };
         std::uint32_t previousOffset = 0;
         for (std::size_t i = 0; i < audioEvents; ++i) {
             if (!s.controls) {
@@ -795,6 +815,7 @@ void RealtimeEngine::process(AudioBlockView block, std::span<const ParameterEven
                 continue;
             }
             const auto &event = events[i];
+            if (event.sampleOffset >= previousOffset) ticksUntil(event.sampleOffset + 1);
             const bool ordered = event.sampleOffset >= previousOffset;
             previousOffset = std::max(previousOffset, event.sampleOffset);
             ParameterEvent effective;
@@ -804,10 +825,13 @@ void RealtimeEngine::process(AudioBlockView block, std::span<const ParameterEven
             else
                 ++delta.invalidEvents;
         }
+        if (s.controls) ticksUntil(block.frames);
         s.plan->setTempo(context.tempo);
         s.plan->process(block, {s.events.get(), count}, delta);
-        if (s.controls)
+        if (s.controls) {
+            s.controls->advanceFrames(block.frames);
             s.controls->publish();
+        }
     }
     p.processed.fetch_add(delta.processedFrames, relaxed);
     p.sanitized.fetch_add(delta.sanitizedInputSamples, relaxed);

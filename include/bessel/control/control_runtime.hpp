@@ -7,6 +7,7 @@ namespace bessel {
 struct ControlLimits {
     std::uint32_t maxParameters{64}, maxScenes{8}, maxHostSlots{128}, maxBindings{128};
     std::uint32_t maxSources{128}, maxMacros{128}, maxStomps{64};
+    std::uint32_t maxModifierTargets{16}; // All Modifiers' targets together.
     std::size_t maxMetadataBytes{4 * 1024 * 1024};
 };
 
@@ -17,6 +18,10 @@ struct ControlLimits {
 [[nodiscard]] std::vector<ParameterSpec> makeBuiltinCatalog(const RigPreset &);
 
 enum class HostValueOutcome { applied, unbound, rejected };
+
+// Modifiers advance on a grid of this many frames counted from the stream start, so the sound
+// does not depend on the host's block size (the engine splits blocks at the grid points).
+inline constexpr std::uint32_t modifierInterval = 32;
 
 class PreparedControl {
   public:
@@ -43,6 +48,13 @@ class PreparedControl {
     [[nodiscard]] bool acceptsPreviousGeneration(const ControlCommand &,
                                                  std::uint64_t oldGeneration) const noexcept;
     [[nodiscard]] std::span<const ParameterEvent> takeEvents(std::uint32_t offset = 0) noexcept;
+    // Audio owner. Whether the rig has Modifiers; frames from now to the next grid point (0: one
+    // is now); at a grid point, each Modifier's output for the interval that starts there (its
+    // targets follow; takeEvents gives them); and the block's frames once it is rendered.
+    [[nodiscard]] bool hasModifiers() const noexcept;
+    [[nodiscard]] std::uint32_t framesToModifierTick() const noexcept;
+    void tickModifiers(double sampleRate, double tempo) noexcept;
+    void advanceFrames(std::uint32_t frames) noexcept;
     [[nodiscard]] bool applyParameter(const ParameterEvent &, ParameterEvent &effective) noexcept;
     void publish() noexcept;
     [[nodiscard]] std::optional<ControlFrame> snapshot() const;

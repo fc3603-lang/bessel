@@ -599,3 +599,192 @@ BESSEL_TEST(macro_on_a_module_with_channels_edits_the_channel, "control") {
     CHECK(c->apply(command(ControlCommandKind::scene, "s2")) == ControlOutcome::applied); // B.
     CHECK(value(*c, "drive", "drive") == 7);
 }
+
+namespace {
+// A Gain moved 0-2 by a Modifier (5 Hz triangle LFO unless given), fed a constant .5.
+RigPreset modifierRig(ModifierDefinition m = {}) {
+    RigPreset p;
+    p.graph.rigId = "modifier";
+    p.graph.nodes = {{"i", "utility.input"}, {"g", "utility.gain"}, {"o", "utility.output"}};
+    p.graph.connections = {{"i", "out", "g", "in"}, {"g", "out", "o", "in"}};
+    if (m.id.empty()) {
+        m.id = "lfo";
+        m.shape = 1;
+        m.rateHz = 5;
+    }
+    if (m.targets.empty()) m.targets = {{{"g", "gain"}, 0, 2, 1}};
+    p.controls.modifiers = {m};
+    return p;
+}
+// The output of `frames` frames rendered in blocks of `block` frames.
+std::vector<float> renderModifier(const RigPreset &p, std::uint32_t block, std::uint32_t frames = 4800,
+                                  std::uint64_t *invalid = nullptr) {
+    RealtimeEngine engine{{48000, 512, 4}};
+    RigService service{engine, [](auto task) { task(); }};
+    CHECK(service.beginPreset(p, {}, 1, RigLoadMode::replaceRig).outcome == RequestOutcome::accepted);
+    std::vector<float> in(512, .5f), out(512), all;
+    const float *ins[] = {in.data()};
+    float *outs[] = {out.data()};
+    for (std::uint32_t done = 0; done < frames;) {
+        const auto n = std::min(block, frames - done);
+        engine.process({ins, outs, n});
+        all.insert(all.end(), out.begin(), out.begin() + n);
+        done += n;
+    }
+    if (invalid) *invalid = engine.stats().invalidEvents;
+    return all;
+}
+} // namespace
+
+// A Modifier sounds the same whatever the host's blocks (32, 512 or 100 frames): it advances on
+// a grid of 32 frames from the stream start, and the engine splits blocks there. Its output
+// follows its shape: a triangle LFO at 5 Hz moves the Gain 0 -> 2 -> 0 every 9600 frames.
+BESSEL_TEST(modifier_sounds_the_same_whatever_the_blocks, "control") {
+    const auto p = modifierRig();
+    std::uint64_t invalid = 1;
+    const auto reference = renderModifier(p, 32, 9600, &invalid);
+    CHECK(invalid == 0);
+    for (const std::uint32_t block : {512u, 100u}) {
+        const auto other = renderModifier(p, block, 9600, &invalid);
+        CHECK(invalid == 0);
+        CHECK(other.size() == reference.size());
+        float worst = 0;
+        for (std::size_t i = 0; i < other.size(); ++i) worst = std::max(worst, std::abs(other[i] - reference[i]));
+        CHECK(worst < 1e-6f);
+    }
+    // .5 in: the triangle's gain is 1 a quarter cycle in (frame 2400), 2 at half (4800), 1 at
+    // three quarters (7200); the Gain's 64-frame ramp lags it a little.
+    CHECK_NEAR(reference[2400], .5f, .03f);
+    CHECK_NEAR(reference[4800], 1, .03f);
+    CHECK_NEAR(reference[7200], .5f, .03f);
+}
+
+// A Modifier never writes what is stored: the document keeps the Gain's base value while it
+// moves, a knob edit is stored (heard once the Modifier goes), and a host slot owns it over the
+// Modifier.
+BESSEL_TEST(modifier_leaves_stored_values_and_gives_way_to_the_host, "control") {
+    auto p = modifierRig();
+    p.controls.baseValues = {{{"g", "gain"}, 1.5f}};
+    auto c = prep(p);
+    c->tickModifiers(48000, 120);
+    c->advanceFrames(modifierInterval);
+    for (int i = 0; i < 100; ++i) {
+        c->tickModifiers(48000, 120);
+        c->advanceFrames(modifierInterval);
+    }
+    const auto moved = value(*c, "g", "gain");
+    CHECK(moved != 1.5f && moved > 0 && moved < 2);
+    const auto f = frame(*c);
+    const auto stored = [&](PreparedControl &x) {
+        for (const auto &b : frame(x).document.baseValues)
+            if (b.address == ParameterAddress{"g", "gain"}) return b.value;
+        return -100.f;
+    };
+    CHECK(stored(*c) == 1.5f);
+    CHECK(c->apply(command(ControlCommandKind::manual, {}, .7f, {"g", "gain"})) == ControlOutcome::applied);
+    CHECK(value(*c, "g", "gain") == moved);
+    CHECK(stored(*c) == .7f);
+    // A host slot owns it.
+    auto hosted = p;
+    hosted.controls.hostSlots = {{1, {"g", "gain"}, .75f}};
+    auto h = prep(hosted);
+    for (int i = 0; i < 20; ++i) h->tickModifiers(48000, 120);
+    CHECK_NEAR(value(*h, "g", "gain"), 8, 1e-4); // .75 of -16..16.
+    // Without the Modifier the stored value is heard.
+    auto plain = p;
+    plain.controls = frame(*c).document;
+    plain.controls.modifiers.clear();
+    auto after = edit(*c, plain, 2);
+    CHECK(value(*after, "g", "gain") == .7f);
+}
+
+// Sequencer steps at a tempo division (1/8 at 120 BPM: a step every 12000 frames), and a
+// same-rig edit that keeps the timing keeps the clock (no restart).
+BESSEL_TEST(modifier_sequencer_steps_and_keeps_its_clock_over_an_edit, "control") {
+    ModifierDefinition seq;
+    seq.id = "seq";
+    seq.kind = ModifierKind::sequencer;
+    seq.division = 2; // An eighth: half a beat.
+    seq.steps = {0, .5f, 1};
+    auto p = modifierRig(seq);
+    auto c = prep(p);
+    const auto run = [](PreparedControl &x, int ticks) {
+        for (int i = 0; i < ticks; ++i) {
+            x.tickModifiers(48000, 120);
+            x.advanceFrames(modifierInterval);
+        }
+    };
+    run(*c, 1);
+    CHECK(value(*c, "g", "gain") == 0);
+    run(*c, 12000 / 32 + 1); // The second step (past its first grid point).
+    CHECK_NEAR(value(*c, "g", "gain"), 1, 1e-5);
+    auto edited = p;
+    edited.controls = frame(*c).document;
+    edited.controls.modifiers[0].targets[0].maximum = 4; // Range only: the clock goes on.
+    auto after = edit(*c, edited, 2);
+    CHECK_NEAR(value(*after, "g", "gain"), 2, 1e-5);
+    run(*after, 12000 / 32);
+    CHECK_NEAR(value(*after, "g", "gain"), 4, 1e-5); // Third step: the clock went on.
+}
+
+// Refused: a choice or switch, a parameter its module does not ramp, one also moved by a
+// binding, two Modifiers on one parameter, more than 16 targets, an unknown division.
+BESSEL_TEST(modifier_targets_are_checked, "control") {
+    const auto refused = [](const RigPreset &p) { return !compileControl(p, makeBuiltinCatalog(p)); };
+    auto p = modifierRig();
+    CHECK(!refused(p));
+    auto choice = p;
+    choice.controls.modifiers[0].targets = {{{"g", "bypass"}, 0, 1, 1}};
+    CHECK(refused(choice));
+    auto bound = p;
+    bound.controls.bindings = {{"m", midiCcSourceId(1, 11), {{"g", "gain"}, 0, 2, 1}, "", TakeoverPolicy::pickup}};
+    CHECK(refused(bound));
+    auto twice = p;
+    twice.controls.modifiers.push_back(p.controls.modifiers[0]);
+    twice.controls.modifiers[1].id = "other";
+    CHECK(refused(twice));
+    auto division = p;
+    division.controls.modifiers[0].division = 7;
+    CHECK(refused(division));
+    RigPreset many;
+    many.graph.rigId = "many";
+    many.graph.nodes = {{"i", "utility.input"}, {"e1", "eq.parametric"}, {"e2", "eq.parametric"}, {"o", "utility.output"}};
+    many.graph.connections = {{"i", "out", "e1", "in"}, {"e1", "out", "e2", "in"}, {"e2", "out", "o", "in"}};
+    ModifierDefinition wide;
+    wide.id = "wide";
+    for (const char *eq : {"e1", "e2"})
+        for (const auto &d : effectParameters("eq.parametric"))
+            if (!d.discrete && d.smoothingFrames && d.unit != "button" && d.unit != "curve")
+                wide.targets.push_back({{eq, d.id}, d.minimum, d.maximum, 1});
+    CHECK(wide.targets.size() > 16);
+    many.controls.modifiers = {wide};
+    CHECK(refused(many));
+    wide.targets.resize(16);
+    many.controls.modifiers = {wide};
+    CHECK(!refused(many));
+    auto delayTime = scenesWithChannels();
+    ModifierDefinition t;
+    t.id = "t";
+    for (const auto &d : effectParameters("delay.digital"))
+        if (d.smoothingFrames == 0 && !d.discrete) t.targets = {{{"delay", d.id}, d.minimum, d.maximum, 1}};
+    delayTime.controls.modifiers = {t};
+    CHECK(!t.targets.empty());
+    CHECK(refused(delayTime)); // Not ramped by its module.
+}
+
+// Modulated blocks on the audio thread allocate nothing.
+BESSEL_TEST(modifier_blocks_allocate_nothing, "control") {
+    RealtimeEngine engine{{48000, 512, 4}};
+    RigService service{engine, [](auto task) { task(); }};
+    CHECK(service.beginPreset(modifierRig(), {}, 1, RigLoadMode::replaceRig).outcome == RequestOutcome::accepted);
+    std::vector<float> in(512, .5f), out(512);
+    const float *ins[] = {in.data()};
+    float *outs[] = {out.data()};
+    engine.process({ins, outs, 512});
+    {
+        AllocationProbe probe;
+        for (int block = 0; block < 4; ++block) engine.process({ins, outs, 512});
+    }
+    CHECK(allocationCount == 0 && deallocationCount == 0);
+    CHECK(engine.stats().invalidEvents == 0);
+}
