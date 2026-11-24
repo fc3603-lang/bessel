@@ -1516,7 +1516,7 @@ void BesselEditor::MapPanel::syncSceneMidi() {
                                           " is entered (Program Changes counted from 0)",
                             juce::dontSendNotification);
     juce::String key;
-    key << state.scene << ":";
+    key << (scenes ? state.scene : -1) << ":";
     for (const auto &m : messages) key << static_cast<int>(m.kind) << ",";
     if (key != sceneMidiKey_) {
         sceneMidiKey_ = key;

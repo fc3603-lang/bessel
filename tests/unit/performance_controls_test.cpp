@@ -1020,4 +1020,17 @@ BESSEL_TEST(scene_revert_drops_a_scenes_edits_on_leaving_it, "control") {
     CHECK(after->apply(command(ControlCommandKind::scene, "s3")) == ControlOutcome::applied);
     CHECK(after->apply(command(ControlCommandKind::scene, "s1")) == ControlOutcome::applied);
     CHECK(mixIn(*after) == 10);
+    // Channels removed while in a Scene: it was entered playing Channel A (drive 2), and comes
+    // back so, not with its unused Scene value (5).
+    auto channels = prep(p);
+    CHECK(value(*channels, "drive", "drive") == 2);
+    auto off = p;
+    off.controls = frame(*channels).document;
+    off.controls.channels.clear();
+    for (auto &scene : off.controls.scenes) scene.channels.clear();
+    auto without = edit(*channels, off, 2);
+    CHECK(value(*without, "drive", "drive") == 2);
+    CHECK(without->apply(command(ControlCommandKind::scene, "s2")) == ControlOutcome::applied);
+    CHECK(without->apply(command(ControlCommandKind::scene, "s1")) == ControlOutcome::applied);
+    CHECK(value(*without, "drive", "drive") == 2);
 }

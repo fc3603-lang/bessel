@@ -1388,9 +1388,14 @@ void PreparedControl::activate(std::uint64_t generation, const PreparedControl *
                              old->revertable(old->state.scene) && x.sceneMigration[x.state.scene] == old->state.scene;
         if (carried) {
             const auto scene = x.state.scene;
-            for (std::size_t p = 0; p < x.catalog.size(); ++p)
-                x.entryValues[p] = x.parameterMigration[p] != none ? old->entryValues[x.parameterMigration[p]]
-                                                                   : x.state.sceneValues[scene * x.catalog.size() + p];
+            // A parameter whose module lost its Channels in this edit was given its Channel's value
+            // as its Scene value (the one it played): that is how the Scene was entered.
+            for (std::size_t p = 0; p < x.catalog.size(); ++p) {
+                const auto o = x.parameterMigration[p];
+                x.entryValues[p] = o != none && !(x.group[p] == none && old->group[o] != none)
+                                       ? old->entryValues[o]
+                                       : x.state.sceneValues[scene * x.catalog.size() + p];
+            }
             for (std::size_t g = 0; g < x.groups.size(); ++g)
                 x.entryChannels[g] = x.groupMigration[g] != none ? old->entryChannels[x.groupMigration[g]]
                                                                  : x.state.sceneChannels[scene * x.groups.size() + g];

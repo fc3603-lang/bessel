@@ -107,8 +107,9 @@ M7正式面板已有模型／IR选择与移除，见 `docs/validation/2026-11-10
 - **编辑**：一律用 `requestEditorMidiMap`，走 `startGraphJob`，可撤销。图编辑后，失去目标的映射由 `dropStaleMaps` 删除。
 - **插件目标**：
   - AU 必须保持 `aufx Bssl Hnkl`、不收 MIDI（`bessel_plugin`）；
-  - VST3 用同一组代码并接收 MIDI（`bessel_vst`）；
-  - 并存的 `aumf` 试验版（`bessel_midi_au`，Bsmc）只暂存，不安装；
+  - VST3 用同一组代码并接收 MIDI（`bessel_vst`），第 11 步起也发送 MIDI（场景 MIDI）；
+  - 并存的 `aumf` 试验版（`bessel_midi_au`，Bsmc）只暂存，不安装，同样收发 MIDI；
+  - `NEEDS_MIDI_OUTPUT` 跟随各目标的 MIDI 输入设置；MIDI 输出不改变 AU 类型（只有 MIDI 输入会把它变成 aumf）；
   - `desktop_plugin_identity` 守住这三个身份；
   - 不要给 `bessel_plugin` 打开 `NEEDS_MIDI_INPUT`，否则 JUCE 会把它变成 aumf。
 - **Program Change**：由处理器拥有的线程处理，只在 prepare 之后运行，prepare／release／销毁之前先 join；只有收到 PC 时才调用 `readEditorState`。
@@ -187,6 +188,23 @@ M7正式面板已有模型／IR选择与移除，见 `docs/validation/2026-11-10
 - **移调为 0 时直接输出原信号**：移调器在比例为 1 时仍有延迟，与干声混合会产生梳状滤波。
 - **按实例保存的采集状态**（如音色匹配的采集）：图编辑会重建模块，所以模块总是从 `TapBoard` 给它的状态接着来，在第一次运行时读取，不能在构造时清零。采集什么时候结束由处理器决定（`forgetToneMatches`）：图编辑只保留候选 rig 里还在的实例，新文档全部结束，采样率变化全部结束。新增发布新文档的入口时也要调用它。
 - **演奏中的参数改动**：即使改动没有平滑帧数，模块在运行中也要平滑过渡；不要在增益回到 0 时跳过或清空滤波器。
+
+## 演奏控制（第 11 步）
+
+第 11 步结果见 `docs/validation/2026-11-25-performance-controls-results.md`。
+
+- **一个参数只有一个主人**：MIDI 映射、宏目标、Modifier 目标、宿主槽、Stomp、Scene 自己的绑定互不重叠。每个编辑入口（`requestEditorMidiMap`／`requestEditorMacro`／`requestEditorModifier`／`requestEditorAutomation`）都要检查其余几类；新增占用参数的入口时同样检查双向。
+- **先检查再接受**：凡运行时编译会拒绝的情况（离散参数要整数、曲线 0–64、绑定预算、Modifier 目标上限 16），请求函数在接受前就要拒绝，不能让后台任务失败。绑定预算用 `withinBindingBudget`：Control Map 的条目在每个 Scene 里各算一次，宏条目按目标数算。
+- **Channel**：Scene 值 > 所选 Channel 的值 > 基础值。删除模块时，`forgetControls` 连同它的 Channel、Scene 的 Channel 选择、Scene Ignore、Control Map 条目和 Modifier 目标一起删掉（新模块可能拿到同一个 ID）。设为 Scene Ignore 时，模块当前所用的 Channel 成为基础 Channel。
+- **Modifier**：
+  - 按从流开始计数的 32 帧网格推进（`modifierInterval`），引擎在块内的网格点上与宿主事件按偏移合并，所以与宿主分块无关；
+  - 输出叠加在 `refresh()` 里，不写入基础值、Scene 值或 Channel 值；宿主槽优先；
+  - 目标必须是模块会平滑的数值参数（`smoothingFrames > 0`，不是选项、开关、按钮或曲线）；
+  - 事件缓冲为网格点预留空间，但永远给宿主事件留位置；
+  - 包络跟随只听主输入（通道 0–1）。
+- **宏**：可以放进 Control Map（schema 7）。宏手动移动时，若任一目标被宿主占用，整笔拒绝。模块删除后没有目标的宏连同它的映射一起删除。
+- **场景 MIDI**：只在 Scene 命令进入一个 Scene 时发送（加载不发；重选同一 Scene 只在“重发”打开时发）。音频线程经 `RealtimeEngine::takeSceneMidi` 取一次，写在 `processBlock` 输出 MIDI 的第 0 帧。空闲应用、prepare 预滚和离线恢复都丢弃，不会晚发。收到的 MIDI 永远不转发（空块、抢不到回调和宿主旁通时都清空输出）。
+- **Scene Revert**：默认关闭（编辑留在 Scene 里，与以前相同）；打开后，离开或重选一个 Scene 会丢掉进入以来的编辑（Scene 值和 Channel 选择，不含 Channel 自身的值）。
 
 ## 宿主不送音频与空闲应用
 

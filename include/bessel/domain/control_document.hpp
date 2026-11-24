@@ -173,7 +173,8 @@ struct AssetReference {
 // 3-band EQ (eq.three_band) into a Parametric EQ (eq.parametric) that sounds the same. Schema 6
 // adds AssetReference::role (a Cab's second microphone); older assets are the main ones.
 // Schema 7 adds module Channels, Scene Ignore, Scene Revert and Modifiers; older states have
-// none (Revert on, as Scenes behaved).
+// none (Revert off: edits stay, as Scenes behaved). Schema 7 also adds macro Control Map entries
+// and Scene MIDI.
 inline constexpr std::uint32_t currentPresetSchema = 7;
 inline constexpr std::string_view assetRoleMicB = "b";
 struct RigPreset {
