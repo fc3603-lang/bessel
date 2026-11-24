@@ -359,8 +359,6 @@ RigView inspectRig(const RigPreset &preset, const ControlDocument &controls, Bus
     result.supported = true;
     return result;
 }
-// The editor's Scenes: none at all, or exactly editorSceneCount of them named
-// sceneId(0..), each holding a value for every editable parameter but buttons (presses).
 // Runs publish; if it throws, the tone matches' captures forgotten for it are put back.
 template <class Publish> auto keepOnThrow(TapBoard &taps, const TapBoard::ToneMatches &forgotten, Publish &&publish) {
     try {
@@ -370,6 +368,8 @@ template <class Publish> auto keepOnThrow(TapBoard &taps, const TapBoard::ToneMa
         throw;
     }
 }
+// The editor's Scenes: none at all, or exactly editorSceneCount of them named
+// sceneId(0..), each holding a value for every editable parameter but buttons (presses).
 std::string sceneId(std::size_t index) { return "scene" + std::to_string(index + 1); }
 bool nativeControls(const ControlDocument &controls) {
     if (!controls.macros.empty() || !controls.stomps.empty()) return false;
@@ -2903,7 +2903,12 @@ bool BesselProcessor::requestEditorChannels(const std::string &instanceId, bool 
                             const ParameterAddress address{instanceId, definition.id};
                             if (const auto v = valueIn(set->channel, address)) put(c.baseValues, {address, *v});
                             for (auto &scene : c.scenes) {
-                                const auto chosen = selectedChannel(c, scene.id, instanceId).value_or(set->channel);
+                                // The Scene's own choice even while the module is Scene Ignore (its
+                                // value there is then unused, and heard once Ignore is off).
+                                auto chosen = set->channel;
+                                for (const auto &choice : scene.channels)
+                                    if (choice.instanceId == instanceId && choice.channel < set->values.size())
+                                        chosen = choice.channel;
                                 if (const auto v = valueIn(chosen, address)) put(scene.values, {address, *v});
                                 else std::erase_if(scene.values, [&](const ParameterValue &x) { return x.address == address; });
                             }
@@ -2961,10 +2966,12 @@ bool BesselProcessor::requestEditorSceneIgnore(const std::string &instanceId, bo
                 if (const auto chosen = selectedChannel(without, p.controls.defaultScene, instanceId))
                     for (auto &set : p.controls.channels)
                         if (set.instanceId == instanceId) set.channel = *chosen;
+                const bool channels = selectedChannel(without, p.controls.defaultScene, instanceId).has_value();
                 for (const auto &node : p.graph.nodes)
                     if (node.instanceId == instanceId)
                         for (const auto &definition : editableParameters(node)) {
                             const ParameterAddress address{instanceId, definition.id};
+                            if (channels && channelParameter(definition.id, definition.unit)) continue; // Kept in its Channels.
                             if (const auto v = storedValue(without, p.controls.defaultScene, address, definition.unit)) {
                                 auto &base = p.controls.baseValues;
                                 const auto it = std::find_if(base.begin(), base.end(), [&](const ParameterValue &b) { return b.address == address; });

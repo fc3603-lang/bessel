@@ -278,6 +278,16 @@ BESSEL_TEST(scene_ignore_with_channels_keeps_the_sound, "control") {
     CHECK(after->apply(command(ControlCommandKind::scene, "s1")) == ControlOutcome::applied);
     CHECK(value(*after, "drive", "drive") == 7); // Ignore: the same in every Scene.
     CHECK(frame(*after).document.channels[0].channel == 1);
+    // Made Ignore in Scene 1 (A, tone 40): Channel B, which has no tone, still plays the base 50.
+    auto first = prep(scenesWithChannels());
+    CHECK(value(*first, "drive", "tone") == 40);
+    auto fromFirst = scenesWithChannels();
+    fromFirst.controls = frame(*first).document;
+    fromFirst.controls.sceneIgnore = {"drive"};
+    auto ignoredFirst = edit(*first, fromFirst, 2);
+    CHECK(value(*ignoredFirst, "drive", "tone") == 40);
+    CHECK(ignoredFirst->apply(command(ControlCommandKind::channel, "drive", 1)) == ControlOutcome::applied);
+    CHECK(value(*ignoredFirst, "drive", "tone") == 50);
 }
 
 // An edit that makes a module Scene Ignore, or gives it Channels, leaves a parameter a held

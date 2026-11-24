@@ -1114,7 +1114,10 @@ void PreparedControl::activate(std::uint64_t generation, const PreparedControl *
             // with Channels the Channel it plays now as its base Channel.
             for (std::size_t p = 0; p < x.catalog.size(); ++p) {
                 const auto o = x.parameterMigration[p];
-                if (o != none && x.ignored[p] && !old->ignored[o]) x.state.parameters[p].base = old->configured(o);
+                // (A parameter taken from a Channel keeps its Channels; its base value is what a
+                // Channel without a value plays, so it stays.)
+                if (o != none && x.ignored[p] && !old->ignored[o] && x.group[p] == none)
+                    x.state.parameters[p].base = old->configured(o);
             }
             for (std::size_t g = 0; g < x.groups.size(); ++g) {
                 const auto og = x.groupMigration[g];

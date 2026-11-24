@@ -4217,7 +4217,7 @@ BESSEL_TEST(editor_channels_and_scene_ignore, "editor_effects") {
 }
 // Undo past turning Scenes on keeps the Scenes, but not their choice of Channels the undo
 // point has not got: Channels on (no Scenes), an edit, Scenes on, a Channel chosen, then Undo
-// twice goes back to before the Channels without an error.
+// goes back to before the Channels without an error.
 BESSEL_TEST(editor_undo_before_channels_keeps_the_scenes, "editor_effects") {
     BesselProcessor p;
     p.prepareToPlay(48000, 128); CHECK(p.lastError().empty());
@@ -4229,10 +4229,13 @@ BESSEL_TEST(editor_undo_before_channels_keeps_the_scenes, "editor_effects") {
     CHECK(p.requestEditorChannel("delay", 2, token())); settle(p);
     CHECK(p.requestEditorUndo(false, token())); waitEffects(p); settle(p);
     CHECK(p.lastError().empty());
-    CHECK(p.requestEditorUndo(false, token())); waitEffects(p); settle(p);
-    CHECK(p.lastError().empty());
     CHECK(p.readEditorState().scenesEnabled);
+    bool delay = false;
     for (const auto &n : p.readEditorState().nodes)
-        if (n.instanceId == "delay") CHECK(n.channels == 0);
+        if (n.instanceId == "delay") {
+            delay = true;
+            CHECK(n.channels == 0);
+        }
+    CHECK(delay);
     p.releaseResources();
 }
