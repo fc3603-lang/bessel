@@ -1,6 +1,7 @@
 #pragma once
 
 #include "BesselProcessor.hpp"
+#include "LibraryBackup.hpp"
 #include <juce_gui_basics/juce_gui_basics.h>
 #include <functional>
 #include <memory>
@@ -79,6 +80,30 @@ class LivePanel final : public juce::Component {
     juce::ComboBox addControl_;
     std::vector<std::pair<ParameterAddress, juce::String>> candidates_;
     std::vector<std::unique_ptr<ControlRow>> controls_;
+    // Backup and import of the library (and Global Setup).
+    juce::Label backupTitle_;
+    juce::TextEditor backupFirst_, backupLast_;
+    juce::ToggleButton backupSongs_{"Songs and layouts"}, backupGlobal_{"Global Setup"};
+    juce::TextButton backup_{"Back up..."}, import_{"Import..."}, importApply_{"Import the ticked items"},
+        importCancel_{"Cancel"};
+    std::unique_ptr<juce::FileChooser> chooser_;
+    juce::File importing_;
+    ImportPreview preview_;
+    std::vector<std::unique_ptr<juce::ToggleButton>> importRows_;
+    juce::Label report_;
+    void startBackup();
+    void startImport();
+    void showPreview();
+    void showReport(const BackupReport &, const juce::String &what);
+  public:
+    // Tests: back up to / preview and import from this folder, as the buttons do after their choosers.
+    void backUpTo(const juce::File &folder);
+    void previewFrom(const juce::File &folder);
+    void tickImport(std::size_t item, bool take);
+    void applyImport();
+    const ImportPreview &shownPreview() const { return preview_; }
+    juce::String shownReport() const { return report_.getText(); }
+  private:
     juce::Label statusLabel_;
     juce::Viewport viewport_;
     juce::Component content_;

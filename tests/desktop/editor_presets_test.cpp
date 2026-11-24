@@ -1,5 +1,7 @@
 #include "BesselProcessor.hpp"
 #include "BesselEditor.hpp"
+#include "GlobalSetup.hpp"
+#include "LibraryBackup.hpp"
 #include "HostState.hpp"
 #include "bessel/application/preset_bank.hpp"
 #include "support/test_modules.hpp"
@@ -815,4 +817,109 @@ BESSEL_TEST(editor_presets_live_window_builds_songs_setlists_and_switches, "edit
     CHECK(p.readEditorState().performance->setlists[0].songs.empty());
     editor.reset();
     p.releaseResources();
+}
+
+// Backup and import: a backup holds the chosen presets, the Songs and layouts and Global Setup;
+// importing always previews first: free positions are taken, occupied ones are kept unless the
+// user chooses to replace them, a position changed after the preview is not replaced, and a
+// backup of another format changes nothing.
+BESSEL_TEST(editor_presets_backup_and_import_preview_conflicts, "editor_presets") {
+    PresetDirectory a, b;
+    store(a.bank(), 4, scenedRig(2, "first"), "First");
+    store(a.bank(), 9, scenedRig(4, "second"), "Second");
+    store(a.bank(), 30, scenedRig(5, "outside"), "Outside");
+    CHECK(PresetBank(a.bank()).writeExtra(performanceSetFile, encodePerformanceSet(songsFor(4, 9))).empty());
+    const juce::File globalA(juce::String((a.path / "Global Setup.json").string()));
+    GlobalSettings settings;
+    settings.tunerReference = 438;
+    CHECK(GlobalSetup(globalA).write(settings));
+    const juce::File folder(juce::String((a.path / "Friday.besselbackup").string()));
+    auto written = writeBackup(a.bank(), globalA, folder, {0, 19, true, true, true});
+    CHECK(written.failed.empty());
+    CHECK(written.done.size() == 4); // Two presets (30 is outside 1-20), the set, Global Setup.
+    CHECK(!writeBackup(a.bank(), globalA, folder, {}).failed.empty()); // Never over an existing folder.
+    // Another library: position 5 holds something else, 10 is free; its own Global Setup.
+    const auto otherToken = store(b.bank(), 4, scenedRig(7, "other"), "Other");
+    const juce::File globalB(juce::String((b.path / "Global Setup.json").string()));
+    CHECK(GlobalSetup(globalB).write(GlobalSettings{}));
+    auto preview = previewImport(folder, b.bank(), globalB);
+    CHECK(preview.error.empty() && preview.items.size() == 4);
+    const auto item = [&](ImportItem::Kind kind, std::uint32_t slot = 0) -> ImportItem & {
+        for (auto &i : preview.items) if (i.kind == kind && (kind != ImportItem::Kind::preset || i.slot == slot)) return i;
+        throw std::runtime_error("no item");
+    };
+    CHECK(item(ImportItem::Kind::preset, 4).conflict && !item(ImportItem::Kind::preset, 4).take);
+    CHECK(!item(ImportItem::Kind::preset, 9).conflict && item(ImportItem::Kind::preset, 9).take);
+    CHECK(item(ImportItem::Kind::performance).take);
+    CHECK(item(ImportItem::Kind::global).conflict && !item(ImportItem::Kind::global).take);
+    auto report = applyImport(folder, b.bank(), globalB, preview);
+    CHECK(report.failed.empty() && report.done.size() == 2 && report.skipped.size() == 2);
+    const auto library = PresetBank(b.bank()).refresh();
+    CHECK(library && library.value->slots[9] && library.value->slots[9]->name == "Second");
+    CHECK(library.value->slots[4]->name == "Other" && library.value->slots[4]->token == otherToken);
+    CHECK(decodePerformanceSet(*PresetBank(b.bank()).readExtra(performanceSetFile).value) == songsFor(4, 9));
+    CHECK(GlobalSetup(globalB).read().tunerReference == 440.0);
+    // Chosen to replace: position 5 and Global Setup. The preview is stale for position 5 once
+    // it changes, so that one fails.
+    preview = previewImport(folder, b.bank(), globalB);
+    CHECK(item(ImportItem::Kind::preset, 9).same && !item(ImportItem::Kind::preset, 9).take);
+    item(ImportItem::Kind::preset, 4).take = true;
+    item(ImportItem::Kind::global).take = true;
+    {
+        auto replace = PresetBank(b.bank()).saveSlot({4, "Meanwhile 2", scenedRig(9, "meanwhile2"),
+                                                       PresetBank(b.bank()).refresh().value->slots[4]->token, true});
+        CHECK(replace);
+    }
+    report = applyImport(folder, b.bank(), globalB, preview);
+    CHECK(report.failed.size() == 1 && report.done.size() == 1); // Global Setup done, position 5 refused.
+    CHECK(GlobalSetup(globalB).read().tunerReference == 438.0);
+    preview = previewImport(folder, b.bank(), globalB);
+    item(ImportItem::Kind::preset, 4).take = true;
+    report = applyImport(folder, b.bank(), globalB, preview);
+    CHECK(report.failed.empty());
+    CHECK(PresetBank(b.bank()).refresh().value->slots[4]->name == "First");
+    // Another format: an error, and nothing to import.
+    CHECK(folder.getChildFile("backup.json").replaceWithText(R"({"format": 2, "presets": []})"));
+    preview = previewImport(folder, b.bank(), globalB);
+    CHECK(!preview.error.empty() && preview.items.empty());
+    CHECK(!applyImport(folder, b.bank(), globalB, preview).failed.empty());
+}
+
+// The Live window's backup and import: a backup of the library, then imported into another
+// library after ticking a replacement in the preview; the window shows what was done.
+BESSEL_TEST(editor_presets_live_window_backs_up_and_imports, "editor_presets") {
+    juce::ScopedJuceInitialiser_GUI gui;
+    PresetDirectory a, b;
+    store(a.bank(), 4, scenedRig(2, "first"), "First");
+    store(a.bank(), 40, scenedRig(4, "far"), "Far");
+    store(b.bank(), 4, scenedRig(7, "other"), "Other");
+    BesselProcessor p;
+    chooseBank(p, a.bank());
+    auto editor = std::make_unique<BesselEditor>(p);
+    editor->refreshFromProcessor();
+    LivePanel *panel = nullptr;
+    for (auto *child : editor->getChildren()) if (auto *l = dynamic_cast<LivePanel *>(child)) panel = l;
+    CHECK(panel);
+    panel->sync(p.readEditorState());
+    const juce::File folder(juce::String((a.path / "Set.besselbackup").string()));
+    panel->backUpTo(folder); // Every position (the window's 001-120).
+    CHECK(panel->shownReport().contains("Backup Set.besselbackup"));
+    CHECK(folder.getChildFile("presets").getChildFile("005.preset").existsAsFile());
+    CHECK(folder.getChildFile("presets").getChildFile("041.preset").existsAsFile());
+    chooseBank(p, b.bank());
+    panel->sync(p.readEditorState());
+    panel->previewFrom(folder);
+    const auto &preview = panel->shownPreview();
+    CHECK(preview.error.empty());
+    std::size_t five = preview.items.size();
+    for (std::size_t i = 0; i < preview.items.size(); ++i)
+        if (preview.items[i].kind == ImportItem::Kind::preset && preview.items[i].slot == 4) five = i;
+    CHECK(five < preview.items.size() && preview.items[five].conflict && !preview.items[five].take);
+    panel->tickImport(five, true);
+    panel->applyImport();
+    waitEditor(p);
+    CHECK(panel->shownReport().contains("0 failed"));
+    const auto library = PresetBank(b.bank()).refresh();
+    CHECK(library.value->slots[4]->name == "First" && library.value->slots[40]->name == "Far");
+    editor.reset();
 }

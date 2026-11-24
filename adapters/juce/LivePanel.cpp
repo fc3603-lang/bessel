@@ -1,4 +1,5 @@
 #include "LivePanel.hpp"
+#include "GlobalSetup.hpp"
 #include <algorithm>
 #include <cmath>
 #include <regex>
@@ -294,8 +295,138 @@ LivePanel::LivePanel(BesselProcessor &processor, std::function<void()> refresh)
         refreshSoon();
     };
     content_.addAndMakeVisible(addControl_);
+    // Backup and import.
+    backupTitle_.setText("Backup: presets (positions from - to), the library's Songs and layouts, Global Setup",
+                         juce::dontSendNotification);
+    backupTitle_.setFont(juce::FontOptions(14.0f, juce::Font::bold));
+    backupFirst_.setText("001", juce::dontSendNotification);
+    backupLast_.setText("120", juce::dontSendNotification);
+    backupFirst_.setInputRestrictions(3, "0123456789");
+    backupLast_.setInputRestrictions(3, "0123456789");
+    backupSongs_.setToggleState(true, juce::dontSendNotification);
+    backupGlobal_.setToggleState(true, juce::dontSendNotification);
+    backup_.setComponentID("liveBackup");
+    import_.setComponentID("liveImport");
+    importApply_.setComponentID("liveImportApply");
+    backup_.onClick = [this] { startBackup(); };
+    import_.onClick = [this] { startImport(); };
+    importApply_.onClick = [this] { applyImport(); };
+    importCancel_.onClick = [this] {
+        preview_ = {};
+        importing_ = juce::File();
+        showPreview();
+        say("Import cancelled; nothing was changed");
+    };
+    report_.setJustificationType(juce::Justification::topLeft);
+    report_.setComponentID("liveReport");
+    for (auto *c : std::initializer_list<juce::Component *>{&backupTitle_, &backupFirst_, &backupLast_, &backupSongs_,
+                                                            &backupGlobal_, &backup_, &import_, &report_})
+        content_.addAndMakeVisible(c);
+    content_.addChildComponent(importApply_);
+    content_.addChildComponent(importCancel_);
 }
 LivePanel::~LivePanel() = default;
+
+void LivePanel::startBackup() {
+    if (state_.bankRoot.empty()) { say("Choose a preset library first"); return; }
+    const auto library = juce::File(juce::String(state_.bankRoot));
+    chooser_ = std::make_unique<juce::FileChooser>(
+        "Back up the library to", library.getParentDirectory().getChildFile(library.getFileName() + ".besselbackup"),
+        "*.besselbackup");
+    chooser_->launchAsync(juce::FileBrowserComponent::saveMode | juce::FileBrowserComponent::canSelectFiles,
+                          [safe = juce::Component::SafePointer<LivePanel>(this)](const juce::FileChooser &chooser) {
+                              if (!safe || chooser.getResult() == juce::File{}) return;
+                              auto folder = chooser.getResult();
+                              if (!folder.hasFileExtension("besselbackup")) folder = folder.withFileExtension("besselbackup");
+                              safe->backUpTo(folder);
+                          });
+}
+void LivePanel::backUpTo(const juce::File &folder) {
+    if (state_.bankRoot.empty()) { say("Choose a preset library first"); return; }
+    const auto first = typedInteger(backupFirst_.getText(), 1, 120, 1), last = typedInteger(backupLast_.getText(), 1, 120, 120);
+    if (!first || !last || *first > *last) { say("Positions are 001 to 120, the first not after the last"); return; }
+    BackupChoice choice{static_cast<std::uint32_t>(*first - 1), static_cast<std::uint32_t>(*last - 1), true,
+                        backupSongs_.getToggleState(), backupGlobal_.getToggleState()};
+    showReport(writeBackup(std::filesystem::path(state_.bankRoot), GlobalSetup().file(), folder, choice),
+               "Backup " + folder.getFileName());
+}
+void LivePanel::startImport() {
+    if (state_.bankRoot.empty()) { say("Choose a preset library first"); return; }
+    chooser_ = std::make_unique<juce::FileChooser>("Import a backup (a .besselbackup folder)",
+                                                   juce::File(juce::String(state_.bankRoot)).getParentDirectory());
+    chooser_->launchAsync(juce::FileBrowserComponent::openMode | juce::FileBrowserComponent::canSelectDirectories,
+                          [safe = juce::Component::SafePointer<LivePanel>(this)](const juce::FileChooser &chooser) {
+                              if (safe && chooser.getResult() != juce::File{}) safe->previewFrom(chooser.getResult());
+                          });
+}
+void LivePanel::previewFrom(const juce::File &folder) {
+    importing_ = folder;
+    preview_ = previewImport(folder, std::filesystem::path(state_.bankRoot), GlobalSetup().file());
+    report_.setText({}, juce::dontSendNotification);
+    if (!preview_.error.empty()) {
+        say(juce::String(preview_.error));
+        importing_ = juce::File();
+    } else say("Tick what to import; occupied positions and settings are kept unless ticked");
+    showPreview();
+}
+void LivePanel::tickImport(std::size_t item, bool take) {
+    if (item < preview_.items.size() && preview_.items[item].problem.empty()) preview_.items[item].take = take;
+    if (item < importRows_.size()) importRows_[item]->setToggleState(take, juce::dontSendNotification);
+}
+void LivePanel::showPreview() {
+    importRows_.clear();
+    for (std::size_t i = 0; i < preview_.items.size(); ++i) {
+        const auto &item = preview_.items[i];
+        juce::String text = item.kind == ImportItem::Kind::preset ? "Preset " + slotName({}, item.slot).substring(0, 3) + " " +
+                                                                        juce::String(item.name)
+                                                                  : juce::String(item.name);
+        if (item.kind == ImportItem::Kind::preset && item.conflict)
+            text << "  (replaces " << slotName(state_, item.slot).substring(4) << ")";
+        else if (item.conflict) text << "  (replaces the one here)";
+        if (item.same) text << "  (already here)";
+        if (!item.problem.empty()) text << "  (" << juce::String(item.problem) << ")";
+        if (!item.missingAssets.empty())
+            text << "  missing: " << juce::String(item.missingAssets.front())
+                 << (item.missingAssets.size() > 1 ? " and " + juce::String(static_cast<int>(item.missingAssets.size()) - 1) + " more"
+                                                   : juce::String{});
+        auto row = std::make_unique<juce::ToggleButton>(text);
+        row->setComponentID("liveImportItem" + juce::String(static_cast<int>(i) + 1));
+        row->setToggleState(item.take, juce::dontSendNotification);
+        row->setEnabled(item.problem.empty() && !item.same);
+        row->onClick = [this, i] { tickImport(i, importRows_[i]->getToggleState()); };
+        content_.addAndMakeVisible(*row);
+        importRows_.push_back(std::move(row));
+    }
+    const bool shown = importing_ != juce::File{} && preview_.error.empty();
+    importApply_.setVisible(shown);
+    importCancel_.setVisible(shown);
+    resized();
+}
+void LivePanel::applyImport() {
+    if (importing_ == juce::File{}) return;
+    const auto report = bessel::desktop::applyImport(importing_, std::filesystem::path(state_.bankRoot), GlobalSetup().file(), preview_);
+    preview_ = {};
+    const auto from = importing_.getFileName();
+    importing_ = juce::File();
+    showPreview();
+    showReport(report, "Import " + from);
+    // The library and Global Setup as they are now.
+    processor_.requestEditorBank(state_.bankRoot);
+    const auto global = GlobalSetup().read();
+    processor_.setTunerReference(global.tunerReference);
+    processor_.setTunerMutes(global.tunerMutes);
+    refreshSoon();
+}
+void LivePanel::showReport(const BackupReport &report, const juce::String &what) {
+    juce::String text = what + ": " + juce::String(static_cast<int>(report.done.size())) + " done, " +
+                        juce::String(static_cast<int>(report.skipped.size())) + " skipped, " +
+                        juce::String(static_cast<int>(report.failed.size())) + " failed";
+    for (const auto &f : report.failed) text << "\nFailed: " << juce::String(f);
+    for (const auto &s : report.skipped) text << "\nSkipped: " << juce::String(s);
+    report_.setText(text, juce::dontSendNotification);
+    say(report.failed.empty() ? juce::String{} : juce::String("Some items failed: see the list"));
+    resized();
+}
 
 juce::Rectangle<int> LivePanel::panel() const {
     return getLocalBounds().withSizeKeepingCentre(juce::jmin(getWidth() - 20, 900), juce::jmin(getHeight() - 20, 680));
@@ -814,6 +945,25 @@ void LivePanel::resized() {
         row->value.setBounds(line.reduced(2, 3));
     }
     addControl_.setBounds(lines.removeFromTop(30).withWidth(juce::jmin(width, 360)).reduced(2, 3));
+    lines.removeFromTop(10);
+    backupTitle_.setBounds(lines.removeFromTop(24));
+    {
+        auto line = lines.removeFromTop(30);
+        backupFirst_.setBounds(line.removeFromLeft(60).reduced(2, 3));
+        backupLast_.setBounds(line.removeFromLeft(60).reduced(2, 3));
+        backupSongs_.setBounds(line.removeFromLeft(160).reduced(2, 3));
+        backupGlobal_.setBounds(line.removeFromLeft(130).reduced(2, 3));
+        backup_.setBounds(line.removeFromLeft(110).reduced(2, 3));
+        import_.setBounds(line.removeFromLeft(110).reduced(2, 3));
+    }
+    for (auto &row : importRows_) row->setBounds(lines.removeFromTop(26).reduced(2, 1));
+    if (importApply_.isVisible()) {
+        auto line = lines.removeFromTop(30);
+        importApply_.setBounds(line.removeFromLeft(200).reduced(2, 3));
+        importCancel_.setBounds(line.removeFromLeft(100).reduced(2, 3));
+    }
+    const auto reportLines = report_.getText().isEmpty() ? 0 : juce::StringArray::fromLines(report_.getText()).size();
+    report_.setBounds(lines.removeFromTop(18 * reportLines + 4));
     content_.setSize(width, lines.getY() + 4);
 }
 } // namespace bessel::desktop
