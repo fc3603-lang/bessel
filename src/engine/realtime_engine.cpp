@@ -868,6 +868,11 @@ AudioAppliedSnapshot RealtimeEngine::audioApplied() const noexcept {
     return {slot.ticket.requestId, p.audioGeneration, slot.controls ? slot.controls->revision() : 0,
             slot.plan->latencyFrames(), slot.plan->tailFrames()};
 }
+std::span<const SceneMidiMessage> RealtimeEngine::takeSceneMidi() noexcept {
+    auto &p = *impl_;
+    if (p.audioActive == noSlot || !p.slots[p.audioActive].controls) return {};
+    return p.slots[p.audioActive].controls->takeSceneMidi();
+}
 std::optional<float> RealtimeEngine::audioHostValue(std::uint32_t slot) const noexcept {
     const auto &p = *impl_;
     if (p.audioActive == noSlot)

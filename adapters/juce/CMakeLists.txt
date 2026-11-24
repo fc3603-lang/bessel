@@ -3,8 +3,9 @@ include("${PROJECT_SOURCE_DIR}/cmake/JuceDependency.cmake")
 # One JUCE plug-in target per MIDI setting: JUCE fixes MIDI input per target at
 # compile time, and for an AU it also decides the type (MIDI in makes it aumf).
 #   bessel_plugin   AU   aufx Bssl Hnkl, no MIDI: unchanged, for audio-track inserts.
-#   bessel_vst      VST3 same codes (same VST3 class IDs), with MIDI input.
-#   bessel_midi_au  AU   aumf Bsmc Hnkl, MIDI-controlled effect: a trial, staged only.
+#   bessel_vst      VST3 same codes (same VST3 class IDs), with MIDI input and output (Scene MIDI).
+#   bessel_midi_au  AU   aumf Bsmc Hnkl, MIDI-controlled effect with MIDI output: a trial, staged only.
+# MIDI output does not change an AU's type (only MIDI input makes it aumf).
 set(_bessel_plugin_sources BesselProcessor.cpp HostParameter.cpp BesselEditor.cpp PresetSaveForm.cpp
     AssetLibrary.cpp AnalyserView.cpp)
 function(bessel_add_plugin target formats code product bundle midi)
@@ -18,7 +19,7 @@ function(bessel_add_plugin target formats code product bundle midi)
         DESCRIPTION "BESSEL development adapter"
         IS_SYNTH FALSE
         NEEDS_MIDI_INPUT ${midi}
-        NEEDS_MIDI_OUTPUT FALSE
+        NEEDS_MIDI_OUTPUT ${midi}
         IS_MIDI_EFFECT FALSE
         EDITOR_WANTS_KEYBOARD_FOCUS FALSE
         AU_SANDBOX_SAFE TRUE

@@ -809,6 +809,27 @@ BesselEditor::MapPanel::MapPanel(BesselEditor &owner) : owner_(owner) {
                             juce::dontSendNotification);
     modifiersTitle_.setFont(juce::FontOptions(14.0f, juce::Font::bold));
     content_.addAndMakeVisible(modifiersTitle_);
+    sceneMidiTitle_.setFont(juce::FontOptions(14.0f, juce::Font::bold));
+    content_.addAndMakeVisible(sceneMidiTitle_);
+    addProgram_.setComponentID("sceneMidiAddPc");
+    addControl_.setComponentID("sceneMidiAddCc");
+    resend_.setComponentID("sceneMidiResend");
+    addProgram_.onClick = [this] {
+        sendSceneMidi([](auto &list) { list.push_back({SceneMidiKind::programChange, 1, 0, 0}); });
+        owner_.refreshFromProcessor();
+    };
+    addControl_.onClick = [this] {
+        sendSceneMidi([](auto &list) { list.push_back({SceneMidiKind::controlChange, 1, 0, 0}); });
+        owner_.refreshFromProcessor();
+    };
+    resend_.onClick = [this] {
+        const auto current = owner_.processor_.readEditorState();
+        if (current.editToken)
+            owner_.processor_.requestEditorSceneMidiResend(resend_.getToggleState(), *current.editToken);
+        owner_.refreshFromProcessor();
+    };
+    for (auto *c : std::initializer_list<juce::Component *>{&addProgram_, &addControl_, &resend_})
+        content_.addAndMakeVisible(*c);
     viewport_.setViewedComponent(&content_, false);
     viewport_.setScrollBarsShown(true, false);
     addAndMakeVisible(viewport_);
@@ -976,6 +997,7 @@ void BesselEditor::MapPanel::sync() {
     }
     syncMacros();
     syncModifiers();
+    syncSceneMidi();
     note_.setText(!owner_.processor_.acceptsMidi()
         ? "This plug-in receives no MIDI. MIDI control works in the VST3, the Standalone and the "
           "MIDI-controlled AU (BESSEL Development MIDI). Macro knobs work here too."
@@ -1464,6 +1486,111 @@ void BesselEditor::MapPanel::syncModifiers() {
     }
     newModifier_->setEnabled(editable && !modifierCandidates_.empty());
 }
+void BesselEditor::MapPanel::sendSceneMidi(const std::function<void(std::vector<SceneMidiMessage> &)> &change) {
+    const auto current = owner_.processor_.readEditorState();
+    if (!current.editToken || current.scene < 0 || static_cast<std::size_t>(current.scene) >= current.sceneMidi.size())
+        return;
+    auto messages = current.sceneMidi[static_cast<std::size_t>(current.scene)];
+    change(messages);
+    owner_.processor_.requestEditorSceneMidi(static_cast<std::uint32_t>(current.scene), std::move(messages),
+                                             *current.editToken);
+}
+void BesselEditor::MapPanel::syncSceneMidi() {
+    const auto &state = owner_.state_;
+    const bool editable = state.editToken.has_value() && !state.editorBusy;
+    const bool scenes = state.scenesEnabled && state.scene >= 0 &&
+                        static_cast<std::size_t>(state.scene) < state.sceneMidi.size();
+    const auto &messages = scenes ? state.sceneMidi[static_cast<std::size_t>(state.scene)]
+                                  : std::vector<SceneMidiMessage>{};
+    sceneMidiTitle_.setText(!scenes ? "Scene MIDI: turn Scenes on to send MIDI messages when a Scene is entered"
+                                    : "Scene MIDI: sent in this order when Scene " + juce::String(state.scene + 1) +
+                                          " is entered (Program Changes counted from 0)",
+                            juce::dontSendNotification);
+    juce::String key;
+    key << state.scene << ":";
+    for (const auto &m : messages) key << static_cast<int>(m.kind) << ",";
+    if (key != sceneMidiKey_) {
+        sceneMidiKey_ = key;
+        sceneMidi_.clear();
+        for (std::size_t i = 0; i < messages.size(); ++i) {
+            MidiRow row{std::make_unique<juce::ComboBox>(), {}, {}, std::make_unique<juce::TextButton>("Remove")};
+            const auto index = juce::String(static_cast<int>(i));
+            row.kind->setComponentID("sceneMidiKind:" + index);
+            row.kind->addItemList({"Program Change", "Control Change"}, 1);
+            row.kind->setSelectedId(static_cast<int>(messages[i].kind) + 1, juce::dontSendNotification);
+            row.kind->onChange = [this, i, box = row.kind.get()] {
+                const auto kind = static_cast<SceneMidiKind>(box->getSelectedId() - 1);
+                sendSceneMidi([&](auto &list) { if (i < list.size()) list[i].kind = kind; });
+                owner_.refreshFromProcessor();
+            };
+            static constexpr const char *names[]{"Channel", "Number", "Value"};
+            static constexpr const char *tips[]{"MIDI channel, 1-16 (the receiving device's)",
+                                                "Program 0-127, or the controller number 0-127",
+                                                "The controller's value, 0-127"};
+            for (std::size_t k = 0; k < row.fields.size(); ++k) {
+                auto field = std::make_unique<juce::TextEditor>();
+                field->setComponentID(juce::String("sceneMidi") + names[k] + ":" + index);
+                field->setTooltip(tips[k]);
+                field->setTextToShowWhenEmpty(names[k], juce::Colours::grey);
+                field->setJustification(juce::Justification::centredRight);
+                field->setSelectAllWhenFocused(true);
+                content_.addAndMakeVisible(*field);
+                row.fields[k] = std::move(field);
+            }
+            row.remove->setComponentID("sceneMidiRemove:" + index);
+            row.remove->onClick = [this, i] {
+                sendSceneMidi([&](auto &list) { if (i < list.size()) list.erase(list.begin() + static_cast<std::ptrdiff_t>(i)); });
+                owner_.refreshFromProcessor();
+            };
+            content_.addAndMakeVisible(*row.kind);
+            content_.addAndMakeVisible(*row.remove);
+            sceneMidi_.push_back(std::move(row));
+        }
+        for (std::size_t i = 0; i < sceneMidi_.size(); ++i)
+            for (std::size_t k = 0; k < 3; ++k) {
+                auto *row = &sceneMidi_[i];
+                const auto commit = [this, row, i, k] {
+                    const auto typed = row->fields[k]->getText();
+                    if (typed == row->shown[k]) return;
+                    row->shown[k] = typed;
+                    const auto text = typed.trim();
+                    if (text.isNotEmpty() && text.containsOnly("0123456789") && text.length() <= 3) {
+                        const auto v = static_cast<std::uint32_t>(text.getIntValue());
+                        sendSceneMidi([&](auto &list) {
+                            if (i >= list.size()) return;
+                            (k == 0 ? list[i].channel : k == 1 ? list[i].number : list[i].value) = v;
+                        });
+                    }
+                    owner_.refreshFromProcessor(); // Refused: the applied value again.
+                };
+                row->fields[k]->onReturnKey = commit;
+                row->fields[k]->onFocusLost = commit;
+            }
+        resized();
+    }
+    for (std::size_t i = 0; i < sceneMidi_.size() && i < messages.size(); ++i) {
+        auto &row = sceneMidi_[i];
+        const auto &m = messages[i];
+        row.kind->setEnabled(editable);
+        row.remove->setEnabled(editable);
+        if (editable) row.kind->setSelectedId(static_cast<int>(m.kind) + 1, juce::dontSendNotification);
+        const std::array<std::uint32_t, 3> values{m.channel, m.number, m.value};
+        for (std::size_t k = 0; k < 3; ++k) {
+            auto &field = *row.fields[k];
+            field.setVisible(k < 2 || m.kind == SceneMidiKind::controlChange);
+            if (field.hasKeyboardFocus(false) && field.getText() != row.shown[k]) continue;
+            field.setEnabled(editable);
+            const auto text = juce::String(values[k]);
+            if (field.getText() != text) field.setText(text, juce::dontSendNotification);
+            row.shown[k] = text;
+        }
+    }
+    const bool room = scenes && editable && messages.size() < maxSceneMidiMessages;
+    addProgram_.setEnabled(room);
+    addControl_.setEnabled(room);
+    resend_.setEnabled(editable);
+    resend_.setToggleState(state.sceneMidiResend, juce::dontSendNotification);
+}
 juce::Rectangle<int> BesselEditor::MapPanel::panel() const {
     return getLocalBounds().withSizeKeepingCentre(juce::jmin(getWidth() - 20, 780), juce::jmin(getHeight() - 20, 560));
 }
@@ -1536,6 +1663,20 @@ void BesselEditor::MapPanel::resized() {
         lines.removeFromTop(6);
     }
     if (newModifier_) newModifier_->setBounds(lines.removeFromTop(30).withWidth(juce::jmin(width, 380)).reduced(0, 3));
+    lines.removeFromTop(10);
+    sceneMidiTitle_.setBounds(lines.removeFromTop(24));
+    for (auto &row : sceneMidi_) {
+        auto line = lines.removeFromTop(28);
+        row.remove->setBounds(line.removeFromRight(90).reduced(0, 2));
+        row.kind->setBounds(line.removeFromLeft(160).reduced(2, 2));
+        for (auto &field : row.fields) field->setBounds(line.removeFromLeft(80).reduced(2, 2));
+    }
+    {
+        auto line = lines.removeFromTop(30);
+        addProgram_.setBounds(line.removeFromLeft(90).reduced(2, 3));
+        addControl_.setBounds(line.removeFromLeft(90).reduced(2, 3));
+        resend_.setBounds(line.reduced(6, 3));
+    }
     content_.setSize(width, lines.getY() + 4);
 }
 bool BesselEditor::MapPanel::keyPressed(const juce::KeyPress &key) {

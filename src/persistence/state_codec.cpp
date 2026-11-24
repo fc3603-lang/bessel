@@ -162,7 +162,8 @@ FIELDS(BindingTarget, x.address, x.minimum, x.maximum, x.curveExponent,
 FIELDS(MacroDefinition, x.id, x.targets)
 FIELDS(ControlBinding, x.id, x.sourceId, x.target, x.macroId, x.takeover)
 FIELDS(ChannelChoice, x.instanceId, x.channel)
-FIELDS(SceneDefinition, x.id, x.values, x.bindings, x.channels) // Reader / Writer: channels only from schema 7.
+FIELDS(SceneMidiMessage, x.kind, x.channel, x.number, x.value)
+FIELDS(SceneDefinition, x.id, x.values, x.bindings, x.channels, x.midi) // Reader / Writer: channels, midi from 7.
 FIELDS(ChannelSet, x.instanceId, x.channel, x.values)
 FIELDS(ModifierDefinition, x.id, x.kind, x.shape, x.rateHz, x.division, x.phaseDegrees, x.attackMs, x.releaseMs,
        x.sensitivityDb, x.steps, x.dampingMs, x.targets)
@@ -170,7 +171,7 @@ FIELDS(HostSlot, x.slot, x.address, x.normalizedValue, x.occupied, x.targetValid
 FIELDS(StompDefinition, x.id, x.onValues, x.momentary)
 FIELDS(ControlDocument, x.baseValues, x.scenes, x.defaultScene, x.macros, x.hostSlots, x.stomps,
        x.bindings, x.channels, x.sceneIgnore, x.sceneRevert,
-       x.modifiers) // Reader: bindings only from schema 4, the rest from 7 (Reader::get below).
+       x.modifiers, x.sceneMidiResend) // Reader: bindings only from schema 4, the rest from 7 (Reader::get below).
 FIELDS(ModuleIdentity, x.instanceId, x.typeId, x.algorithmVersion, x.parameterSchemaVersion,
        x.qualityProfile)
 FIELDS(AssetReference, x.nodeId, x.path, x.sha256, x.role) // Reader / Writer: role only from schema 6.
@@ -197,6 +198,8 @@ template <class T> constexpr unsigned enumMax() {
         return 4;
     if constexpr (std::is_same_v<T, ModifierKind>)
         return 2;
+    if constexpr (std::is_same_v<T, SceneMidiKind>)
+        return 1;
     return 4;
 }
 struct Writer {
@@ -267,11 +270,11 @@ struct Writer {
     void put(const ControlDocument &v) {
         (*this)(v.baseValues, v.scenes, v.defaultScene, v.macros, v.hostSlots, v.stomps);
         if (schema >= 4) put(v.bindings);
-        if (schema >= 7) (*this)(v.channels, v.sceneIgnore, v.sceneRevert, v.modifiers);
+        if (schema >= 7) (*this)(v.channels, v.sceneIgnore, v.sceneRevert, v.modifiers, v.sceneMidiResend);
     }
     void put(const SceneDefinition &v) {
         (*this)(v.id, v.values, v.bindings);
-        if (schema >= 7) put(v.channels);
+        if (schema >= 7) (*this)(v.channels, v.midi);
     }
     void put(const BindingTarget &v) {
         (*this)(v.address, v.minimum, v.maximum, v.curveExponent);
@@ -367,11 +370,11 @@ struct Reader {
     void get(ControlDocument &v) {
         (*this)(v.baseValues, v.scenes, v.defaultScene, v.macros, v.hostSlots, v.stomps);
         if (schema >= 4) get(v.bindings);
-        if (schema >= 7) (*this)(v.channels, v.sceneIgnore, v.sceneRevert, v.modifiers);
+        if (schema >= 7) (*this)(v.channels, v.sceneIgnore, v.sceneRevert, v.modifiers, v.sceneMidiResend);
     }
     void get(SceneDefinition &v) {
         (*this)(v.id, v.values, v.bindings);
-        if (schema >= 7) get(v.channels);
+        if (schema >= 7) (*this)(v.channels, v.midi);
     }
     void get(BindingTarget &v) {
         (*this)(v.address, v.minimum, v.maximum, v.curveExponent);
@@ -408,6 +411,9 @@ void control(const ControlDocument &c) {
     for (auto &s : c.scenes) {
         id(scenes, s.id);
         values(s.values);
+        require(s.midi.size() <= maxSceneMidiMessages, "too many Scene MIDI messages");
+        for (const auto &m : s.midi)
+            require(m.channel >= 1 && m.channel <= 16 && m.number <= 127 && m.value <= 127, "invalid Scene MIDI message");
         for (auto &b : s.bindings)
             binding(b);
         bindingIds.clear();
@@ -632,11 +638,12 @@ template <class T> CodecResult<std::string> encodeAs(T input, char kind, std::ui
             const auto none = [](const ControlDocument &c) {
                 bool chosen = false;
                 for (const auto &scene : c.scenes) chosen |= !scene.channels.empty();
-                bool macroMap = false;
+                bool macroMap = c.sceneMidiResend;
                 for (const auto &b : c.bindings) macroMap |= !b.macroId.empty();
+                for (const auto &scene : c.scenes) macroMap |= !scene.midi.empty();
                 require(c.channels.empty() && !chosen && c.sceneIgnore.empty() && c.sceneRevert && c.modifiers.empty() &&
                             !macroMap,
-                        "Channels, Scene Ignore / Revert, Modifiers and macro Control Map entries need schema 7");
+                        "Channels, Scene Ignore / Revert, Modifiers, macro Control Map entries and Scene MIDI need schema 7");
             };
             if constexpr (std::is_same_v<T, RigPreset>) none(input.controls);
             else {

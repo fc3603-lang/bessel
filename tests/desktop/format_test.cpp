@@ -56,6 +56,7 @@ BESSEL_TEST(vst3_actual_bundle_editorless_audio_and_state_roundtrip, "format_vst
     CHECK(error.isEmpty());
     CHECK(source->getParameters().size() >= 128);
     CHECK(source->acceptsMidi()); // The VST3 takes MIDI for the Control Map.
+    CHECK(source->producesMidi()); // And sends Scene MIDI.
     source->prepareToPlay(48000, 128);
     render(*source, .25f);
     auto *parameter = gainSlot(*source);

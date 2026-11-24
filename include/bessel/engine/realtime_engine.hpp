@@ -180,6 +180,9 @@ class RealtimeEngine {
     // requires joined callbacks; no audio-thread access is allowed after finish.
     [[nodiscard]] AudioAppliedSnapshot audioApplied() const noexcept;
     [[nodiscard]] std::optional<float> audioHostValue(std::uint32_t slot) const noexcept;
+    // Audio owner, after process: the MIDI messages of the Scene entered in it (Scene MIDI),
+    // once; valid until the next process.
+    [[nodiscard]] std::span<const SceneMidiMessage> takeSceneMidi() noexcept;
     EngineStats stats() const noexcept; // Independent atomic counters, no M1 refs.
     void requestStop() noexcept;
     void finishShutdownAfterAudioStopped();

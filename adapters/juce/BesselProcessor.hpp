@@ -183,6 +183,10 @@ struct EditorState {
     std::vector<EditorMacro> macros;
     // Modifiers (LFO, envelope follower, sequencer), each with its targets.
     std::vector<ModifierDefinition> modifiers;
+    // Scene MIDI: each Scene's messages (empty with Scenes off) and whether selecting the Scene
+    // in force sends them again.
+    std::vector<std::vector<SceneMidiMessage>> sceneMidi;
+    bool sceneMidiResend{};
     // The processor was busy at the moment of reading: the last full reading
     // with editing withheld (no tokens, pending), not a change of the rig.
     bool contended{};
@@ -228,7 +232,9 @@ class BesselProcessor final : public juce::AudioProcessor {
     static inline std::atomic<int> idleApplyMilliseconds{250};
     bool isBusesLayoutSupported(const BusesLayout &) const override;
     bool acceptsMidi() const override { return midiInput_; }
-    bool producesMidi() const override { return false; }
+    // Scene MIDI goes out where MIDI comes in (the VST3, the aumf AU trial, the Standalone);
+    // the aufx AU has neither.
+    bool producesMidi() const override { return midiInput_; }
     bool isMidiEffect() const override { return false; }
     double getTailLengthSeconds() const override;
     bool hasEditor() const override { return true; }
@@ -371,6 +377,12 @@ class BesselProcessor final : public juce::AudioProcessor {
     // 0 up to 64, moved by nothing else (no MIDI map, macro, host slot or other Modifier); 16
     // targets in all.
     bool requestEditorModifier(ModifierDefinition modifier, NativeEditToken expected);
+    // Non-RT, undoable: the MIDI messages Scene `scene` (0-based) sends when entered, in order
+    // (at most 16; channel 1-16, numbers and values 0-127), through the plug-in's MIDI output
+    // (the VST3, the MIDI AU). Needs Scenes on.
+    bool requestEditorSceneMidi(std::uint32_t scene, std::vector<SceneMidiMessage> messages, NativeEditToken expected);
+    // Non-RT, undoable: whether selecting the Scene in force sends its messages again.
+    bool requestEditorSceneMidiResend(bool resend, NativeEditToken expected);
     // MIDI Program Change n (0-127, any channel) that reaches processBlock
     // recalls library position n + 1 (PC 0 = 001); one past 120 or an empty
     // position is ignored, never wrapped. (A VST3 host has no Program Change

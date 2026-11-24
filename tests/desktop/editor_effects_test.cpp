@@ -3640,6 +3640,134 @@ BESSEL_TEST(editor_control_map_modifiers, "editor_effects") {
     CHECK(p.readEditorState().modifiers.empty() && !find("modifierKind:modifier1"));
     p.releaseResources();
 }
+// Scene MIDI through the plug-in: entering a Scene puts its messages, in order, at the start
+// of the next host block's MIDI output; reselecting it sends nothing (unless resend is on); a
+// Scene entered while the host sends no audio sends nothing, then or later; a plug-in without
+// MIDI output (the aufx AU) sends nothing.
+BESSEL_TEST(processor_scene_midi_goes_out_on_entering_a_scene, "editor_effects") {
+    BesselProcessor p(BesselProcessor::Interfaces::plugin, true);
+    CHECK(p.producesMidi());
+    CHECK(insert(p, "delay.digital", "g"));
+    p.prepareToPlay(48000, 128); CHECK(p.lastError().empty());
+    settle(p);
+    const auto token = [&] { return *p.readEditorState().editToken; };
+    // Blocks of host audio; the MIDI each one sent.
+    const auto blocks = [&](int n) {
+        std::vector<juce::MidiMessage> sent;
+        juce::AudioBuffer<float> audio(2, 128);
+        for (int i = 0; i < n; ++i) {
+            juce::MidiBuffer midi;
+            audio.clear();
+            p.processBlock(audio, midi);
+            for (const auto metadata : midi) sent.push_back(metadata.getMessage());
+            p.readEditorState();
+        }
+        return sent;
+    };
+    const auto select = [&](std::uint32_t scene) {
+        CHECK(p.requestEditorScene(scene, token()));
+        return blocks(3);
+    };
+    CHECK(scene(p, 1)); // Scenes on.
+    CHECK(!p.requestEditorSceneMidi(9, {}, token()));
+    CHECK(!p.requestEditorSceneMidi(2, {{SceneMidiKind::programChange, 17, 1, 0}}, token()));
+    const std::vector<SceneMidiMessage> third{{SceneMidiKind::programChange, 2, 12, 0},
+                                              {SceneMidiKind::controlChange, 2, 11, 100}};
+    CHECK(p.requestEditorSceneMidi(2, third, token())); waitEffects(p); blocks(3);
+    CHECK(p.readEditorState().sceneMidi.size() == 4 && p.readEditorState().sceneMidi[2] == third);
+    auto sent = select(2);
+    CHECK(sent.size() == 2);
+    CHECK(sent[0].isProgramChange() && sent[0].getChannel() == 2 && sent[0].getProgramChangeNumber() == 12);
+    CHECK(sent[1].isController() && sent[1].getChannel() == 2 && sent[1].getControllerNumber() == 11 &&
+          sent[1].getControllerValue() == 100);
+    CHECK(select(2).empty()); // The Scene in force.
+    CHECK(p.requestEditorSceneMidiResend(true, token())); waitEffects(p); blocks(3);
+    CHECK(p.readEditorState().sceneMidiResend);
+    CHECK(select(2).size() == 2);
+    CHECK(select(0).empty()); // Scene 1 has none.
+    // Entered while the host sends no audio: applied by the editor's idle blocks, never sent.
+    {
+        struct Idle {
+            Idle() { BesselProcessor::idleApplyMilliseconds.store(0); }
+            ~Idle() { BesselProcessor::idleApplyMilliseconds.store(-1); }
+        } idle;
+        CHECK(p.requestEditorScene(2, token()));
+        for (int i = 0; i < 5; ++i) (void)p.readEditorState();
+        CHECK(p.readEditorState().scene == 2);
+    }
+    CHECK(blocks(3).empty());
+    // Saved with the project.
+    juce::MemoryBlock project; p.getStateInformation(project);
+    BesselProcessor reopened(BesselProcessor::Interfaces::plugin, true);
+    reopened.setStateInformation(project.getData(), static_cast<int>(project.getSize()));
+    CHECK(reopened.readEditorState().sceneMidi.size() == 4 && reopened.readEditorState().sceneMidi[2] == third);
+    p.releaseResources();
+    // No MIDI output: nothing goes out.
+    BesselProcessor plain;
+    CHECK(!plain.producesMidi());
+    plain.setStateInformation(project.getData(), static_cast<int>(project.getSize()));
+    plain.prepareToPlay(48000, 128); CHECK(plain.lastError().empty());
+    settle(plain);
+    CHECK(plain.requestEditorScene(0, *plain.readEditorState().editToken)); waitEffects(plain); settle(plain);
+    CHECK(plain.requestEditorScene(2, *plain.readEditorState().editToken));
+    juce::AudioBuffer<float> audio(2, 128);
+    for (int i = 0; i < 3; ++i) {
+        juce::MidiBuffer midi;
+        plain.processBlock(audio, midi);
+        CHECK(midi.isEmpty());
+        plain.readEditorState();
+    }
+    plain.releaseResources();
+}
+// Scene MIDI in the Control Map window: messages of the shown Scene added, typed, removed;
+// resend toggled. Off until Scenes are on.
+BESSEL_TEST(editor_control_map_scene_midi, "editor_effects") {
+    juce::ScopedJuceInitialiser_GUI gui;
+    BesselProcessor p(BesselProcessor::Interfaces::plugin, true);
+    CHECK(insert(p, "delay.digital", "g"));
+    p.prepareToPlay(48000, 128); CHECK(p.lastError().empty());
+    settle(p);
+    BesselEditor editor(p);
+    const auto find = [&](const juce::String &id) -> juce::Component * {
+        std::function<juce::Component *(juce::Component &)> search = [&](juce::Component &root) -> juce::Component * {
+            if (root.getComponentID() == id) return &root;
+            for (auto *child : root.getChildren()) if (auto *found = search(*child)) return found;
+            return nullptr;
+        };
+        return search(editor);
+    };
+    const auto step = [&] { waitEffects(p); settle(p); settle(p); editor.refreshFromProcessor(); };
+    const auto type = [&](const juce::String &id, const juce::String &text) {
+        auto *field = dynamic_cast<juce::TextEditor *>(find(id));
+        CHECK(field && field->isEnabled());
+        field->setText(text, false);
+        field->onReturnKey();
+        step();
+    };
+    editor.refreshFromProcessor();
+    dynamic_cast<juce::Button *>(find("midi"))->onClick();
+    CHECK(!find("sceneMidiAddPc")->isEnabled()); // Scenes off.
+    CHECK(scene(p, 1)); editor.refreshFromProcessor();
+    const auto messages = [&] { return p.readEditorState().sceneMidi.at(1); };
+    dynamic_cast<juce::Button *>(find("sceneMidiAddPc"))->onClick(); step();
+    type("sceneMidiChannel:0", "2");
+    type("sceneMidiNumber:0", "12");
+    type("sceneMidiNumber:0", "200"); // Refused.
+    dynamic_cast<juce::Button *>(find("sceneMidiAddCc"))->onClick(); step();
+    type("sceneMidiChannel:1", "2");
+    type("sceneMidiNumber:1", "11");
+    type("sceneMidiValue:1", "100");
+    CHECK(messages() == std::vector<SceneMidiMessage>({{SceneMidiKind::programChange, 2, 12, 0},
+                                                       {SceneMidiKind::controlChange, 2, 11, 100}}));
+    CHECK(!find("sceneMidiValue:0")->isVisible() && find("sceneMidiValue:1")->isVisible());
+    auto *resend = dynamic_cast<juce::ToggleButton *>(find("sceneMidiResend"));
+    resend->setToggleState(true, juce::dontSendNotification);
+    resend->onClick(); step();
+    CHECK(p.readEditorState().sceneMidiResend);
+    dynamic_cast<juce::Button *>(find("sceneMidiRemove:0"))->onClick(); step();
+    CHECK(messages().size() == 1 && messages()[0].kind == SceneMidiKind::controlChange);
+    p.releaseResources();
+}
 BESSEL_TEST(editor_without_midi_input_has_no_learn, "editor_effects") {
     juce::ScopedJuceInitialiser_GUI gui;
     BesselProcessor p;

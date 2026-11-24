@@ -1647,6 +1647,7 @@ void BesselProcessor::prepareToPlay(double rate, int block) {
         }
         x.engine->process({inputs, {outputs, x.layout.mainOutputs}, 128}, {}, {},
                           {x.events.data(), pending});
+        (void)x.engine->takeSceneMidi(); // A pre-roll, not host audio.
         for (std::size_t i = 0; i < hostSlotCount; ++i) {
             const auto word = x.parameters[i]->snapshot();
             if (static_cast<std::uint32_t>(word >> 32) == x.consumed[i])
@@ -1703,6 +1704,19 @@ void BesselProcessor::processBlock(juce::AudioBuffer<float> &buffer, juce::MidiB
     x.physicalCount = 0;
     if (midiInput_) x.takeMidi(midi);
     render(buffer, false);
+    // Scene MIDI out, at the block's start, from the plug-ins that send MIDI (the input MIDI
+    // was taken above); the others drop it.
+    if (producesMidi()) {
+        midi.clear();
+        if (x.engine)
+            for (const auto &m : x.engine->takeSceneMidi())
+                midi.addEvent(m.kind == SceneMidiKind::programChange
+                                  ? juce::MidiMessage::programChange(static_cast<int>(m.channel), static_cast<int>(m.number))
+                                  : juce::MidiMessage::controllerEvent(static_cast<int>(m.channel), static_cast<int>(m.number),
+                                                                       static_cast<int>(m.value)),
+                              0);
+    } else if (x.engine)
+        (void)x.engine->takeSceneMidi();
     x.consumer.store(Impl::consumerFree, std::memory_order_seq_cst);
 }
 void BesselProcessor::render(juce::AudioBuffer<float> &buffer, bool idle) {
@@ -1806,6 +1820,7 @@ void BesselProcessor::render(juce::AudioBuffer<float> &buffer, bool idle) {
                                  silence[3].data()};
         float *outputs[] = {silence[0].data(), silence[1].data()};
         x.engine->process({inputs, {outputs, x.layout.mainOutputs}, 128});
+        (void)x.engine->takeSceneMidi(); // Not host audio: nothing to send it with.
         if (x.engine->audioApplied().requestId == gate) {
             auto expected = gate;
             if (x.gate.compare_exchange_strong(expected, 0, std::memory_order_acq_rel)) {
@@ -1995,6 +2010,8 @@ EditorState BesselProcessor::readEditorState() const {
                     break; // Audio is back.
                 x.idleBuffer.clear();
                 const_cast<BesselProcessor *>(this)->render(x.idleBuffer, true);
+                // No host block to carry it: a Scene entered here sends nothing, now or later.
+                (void)x.engine->takeSceneMidi();
                 x.consumer.store(Impl::consumerFree, std::memory_order_seq_cst);
                 x.flushParameters();
             }
@@ -2077,6 +2094,8 @@ EditorState BesselProcessor::readEditorState() const {
         state.macros.push_back(std::move(shown));
     }
     state.modifiers = controls.modifiers;
+    for (const auto &scene : controls.scenes) state.sceneMidi.push_back(scene.midi);
+    state.sceneMidiResend = controls.sceneMidiResend;
     // A parameter its MIDI CC is moving shows the value it sounds at.
     const auto heard = [&](const std::string &instance, std::vector<EditorParameter> &parameters) {
         if (!applied || awaiting) return;
@@ -2918,7 +2937,8 @@ bool BesselProcessor::requestEditorScene(std::uint32_t index, NativeEditToken ex
         return x.startGraphJob(buses, shown, std::move(start), shown.ampPath, shown.cabPath, false, std::move(change));
     }
     if (x.engine) {
-        if (applied->applied.state.sceneId == id && !x.wantedScene) return true;
+        // The Scene in force: nothing to do, unless its Scene MIDI is to be sent again.
+        if (applied->applied.state.sceneId == id && !x.wantedScene && !controls.sceneMidiResend) return true;
         x.wantedScene = id;
         std::erase_if(x.parameterBacklog, [](const ControlCommand &c) { return c.kind == ControlCommandKind::scene; });
         ControlCommand select;
@@ -3375,6 +3395,45 @@ bool BesselProcessor::requestEditorModifier(ModifierDefinition modifier, NativeE
             } else if (at != list.end()) *at = modifier;
             else list.push_back(modifier);
         });
+}
+bool BesselProcessor::requestEditorSceneMidi(std::uint32_t scene, std::vector<SceneMidiMessage> messages,
+                                             NativeEditToken expected) {
+    if (messages.size() > maxSceneMidiMessages) return false;
+    for (const auto &m : messages)
+        if (static_cast<unsigned>(m.kind) > static_cast<unsigned>(SceneMidiKind::controlChange) || m.channel < 1 ||
+            m.channel > 16 || m.number > 127 || m.value > 127)
+            return false;
+    const auto shown = readEditorState();
+    auto &x = *impl_;
+    std::unique_lock lifecycle(x.assetLifecycle, std::try_to_lock);
+    if (!lifecycle.owns_lock()) return false;
+    std::unique_lock lock(x.mutex, std::try_to_lock);
+    if (!lock.owns_lock() || x.editorBusy.load()) return false;
+    const auto buses = layoutOf(getBusesLayout());
+    auto candidate = x.historyPoint();
+    if (x.graphPending() || !inspectRig(candidate, candidate.controls, buses).supported || expected != x.editToken() ||
+        scene >= candidate.controls.scenes.size())
+        return false;
+    if (candidate.controls.scenes[scene].midi == messages) return true;
+    return x.startGraphJob(buses, shown, std::move(candidate), shown.ampPath, shown.cabPath, false,
+        [scene, messages = std::move(messages)](RigPreset &p) {
+            if (scene < p.controls.scenes.size()) p.controls.scenes[scene].midi = messages;
+        });
+}
+bool BesselProcessor::requestEditorSceneMidiResend(bool resend, NativeEditToken expected) {
+    const auto shown = readEditorState();
+    auto &x = *impl_;
+    std::unique_lock lifecycle(x.assetLifecycle, std::try_to_lock);
+    if (!lifecycle.owns_lock()) return false;
+    std::unique_lock lock(x.mutex, std::try_to_lock);
+    if (!lock.owns_lock() || x.editorBusy.load()) return false;
+    const auto buses = layoutOf(getBusesLayout());
+    auto candidate = x.historyPoint();
+    if (x.graphPending() || !inspectRig(candidate, candidate.controls, buses).supported || expected != x.editToken())
+        return false;
+    if (candidate.controls.sceneMidiResend == resend) return true;
+    return x.startGraphJob(buses, shown, std::move(candidate), shown.ampPath, shown.cabPath, false,
+                           [resend](RigPreset &p) { p.controls.sceneMidiResend = resend; });
 }
 bool BesselProcessor::requestEditorMacroMidi(const std::string &id, std::uint32_t channel, std::uint32_t controller,
                                              NativeEditToken expected, TakeoverPolicy takeover) {

@@ -140,6 +140,7 @@ struct Scene {
     std::string id;
     std::vector<std::size_t> bindings;
     std::vector<std::pair<std::size_t, std::size_t>> macroSources{};
+    std::vector<SceneMidiMessage> midi{}; // Sent when it is entered.
 };
 struct Macro {
     std::string id;
@@ -248,6 +249,8 @@ struct PreparedControl::Impl {
     // Per parameter: the Modifier moving it and which of its targets, or none.
     std::vector<std::pair<std::size_t, std::size_t>> modulated;
     std::vector<ChannelGroup> groups;
+    // Audio owner: the Scene whose MIDI messages wait for the audio callback (none: no wait).
+    std::size_t pendingMidi{none};
     // Per parameter: its module's Channel group (none: no Channels, and a bypass, which Scenes
     // keep); whether its module is Scene Ignore (its values are its base values in every Scene).
     std::vector<std::size_t> group;
@@ -778,9 +781,14 @@ ControlOutcome PreparedControl::apply(const ControlCommand &c) noexcept {
         x.manual(p, c.value, c.explicitRelease);
         break;
     }
-    case ControlCommandKind::scene:
-        x.selectScene(Impl::named(x.scenes, c.id));
+    case ControlCommandKind::scene: {
+        // Entering a Scene sends its MIDI messages; selecting the one in force only with resend.
+        const auto next = Impl::named(x.scenes, c.id);
+        if ((next != x.state.scene || x.preset.controls.sceneMidiResend) && !x.scenes[next].midi.empty())
+            x.pendingMidi = next;
+        x.selectScene(next);
         break;
+    }
     case ControlCommandKind::physical:
         x.physical(x.source(c.id), c.value);
         break;
@@ -897,6 +905,12 @@ std::span<const ParameterEvent> PreparedControl::takeEvents(std::uint32_t offset
             x.dirty[p] = 0;
         }
     return {x.events.data(), count};
+}
+std::span<const SceneMidiMessage> PreparedControl::takeSceneMidi() noexcept {
+    auto &x = *impl_;
+    const auto scene = std::exchange(x.pendingMidi, none);
+    if (scene == none) return {};
+    return x.scenes[scene].midi;
 }
 bool PreparedControl::hasModifiers() const noexcept { return !impl_->modifiers.empty(); }
 std::uint32_t PreparedControl::framesToModifierTick() const noexcept {
@@ -1529,7 +1543,7 @@ ControlCompileResult compileControl(const RigPreset &input,
             fail("too many bindings");
             return result;
         }
-        Scene compiled{scene.id, {}};
+        Scene compiled{scene.id, {}, {}, scene.midi};
         for (std::size_t bi = 0; bi < scene.bindings.size(); ++bi) {
             const auto &b = scene.bindings[bi];
             string(b.id);

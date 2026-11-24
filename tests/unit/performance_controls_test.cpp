@@ -926,3 +926,48 @@ BESSEL_TEST(modifier_envelope_hears_the_main_input_only, "control") {
     for (const auto &r : frame->applied.state.parameters)
         if (r.address == ParameterAddress{"g", "gain"}) CHECK(r.effectiveValue == 0);
 }
+
+// Scene MIDI (33): entering a Scene gives its messages once, in order; loading the rig or
+// selecting the Scene in force gives none unless resend is on. Saved as schema 7, refused
+// as 6; invalid messages refused.
+BESSEL_TEST(scene_midi_goes_out_when_a_scene_is_entered, "control") {
+    auto p = scenesWithChannels();
+    const std::vector<SceneMidiMessage> second{{SceneMidiKind::programChange, 2, 12, 0},
+                                               {SceneMidiKind::controlChange, 2, 11, 100}};
+    p.controls.scenes[1].midi = second;
+    auto c = prep(p);
+    CHECK(c->takeSceneMidi().empty()); // Loading sends nothing.
+    CHECK(c->apply(command(ControlCommandKind::scene, "s2")) == ControlOutcome::applied);
+    const auto sent = c->takeSceneMidi();
+    CHECK(std::vector<SceneMidiMessage>(sent.begin(), sent.end()) == second);
+    CHECK(c->takeSceneMidi().empty()); // Once.
+    CHECK(c->apply(command(ControlCommandKind::scene, "s2")) == ControlOutcome::applied);
+    CHECK(c->takeSceneMidi().empty()); // The Scene in force: not again.
+    CHECK(c->apply(command(ControlCommandKind::scene, "s1")) == ControlOutcome::applied);
+    CHECK(c->takeSceneMidi().empty()); // Scene 1 has none.
+    auto again = p;
+    again.controls.sceneMidiResend = true;
+    auto r = prep(again);
+    CHECK(r->apply(command(ControlCommandKind::scene, "s2")) == ControlOutcome::applied);
+    CHECK(r->takeSceneMidi().size() == 2);
+    CHECK(r->apply(command(ControlCommandKind::scene, "s2")) == ControlOutcome::applied);
+    CHECK(r->takeSceneMidi().size() == 2); // Resent.
+    // Codec.
+    auto bytes = encodePreset(again);
+    CHECK(bytes);
+    auto decoded = decodePreset(*bytes.value);
+    CHECK(decoded && decoded.value->controls.scenes[1].midi == second && decoded.value->controls.sceneMidiResend);
+    auto plain = again;
+    plain.controls.channels.clear();
+    for (auto &scene : plain.controls.scenes) scene.channels.clear();
+    CHECK(!encodePresetAsSchema(plain, 6));
+    auto bad = p;
+    bad.controls.scenes[1].midi[0].channel = 0;
+    CHECK(!encodePreset(bad));
+    bad = p;
+    bad.controls.scenes[1].midi[1].value = 128;
+    CHECK(!encodePreset(bad));
+    bad = p;
+    bad.controls.scenes[1].midi.resize(17);
+    CHECK(!encodePreset(bad));
+}

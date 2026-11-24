@@ -43,11 +43,22 @@ struct ChannelChoice {
     std::uint32_t channel{};
     friend bool operator==(const ChannelChoice &, const ChannelChoice &) = default;
 };
+// A MIDI message a Scene sends when it is entered (Scene MIDI, 33; schema 7): a Program Change
+// (number 0-127, counted from 0) or a Control Change (controller `number`, `value`), on
+// channel 1-16. A Scene's messages go out in their order.
+enum class SceneMidiKind { programChange, controlChange };
+inline constexpr std::size_t maxSceneMidiMessages = 16;
+struct SceneMidiMessage {
+    SceneMidiKind kind{SceneMidiKind::programChange};
+    std::uint32_t channel{1}, number{}, value{};
+    friend bool operator==(const SceneMidiMessage &, const SceneMidiMessage &) = default;
+};
 struct SceneDefinition {
     std::string id;
     std::vector<ParameterValue> values;
     std::vector<ControlBinding> bindings;
     std::vector<ChannelChoice> channels; // Schema 7.
+    std::vector<SceneMidiMessage> midi;  // Schema 7.
     friend bool operator==(const SceneDefinition &, const SceneDefinition &) = default;
 };
 // A module's Channels (schema 7): recallable sets of its parameter values, A to D. A
@@ -111,6 +122,8 @@ struct ControlDocument {
     std::vector<std::string> sceneIgnore;
     bool sceneRevert{true};
     std::vector<ModifierDefinition> modifiers;
+    // Scene MIDI: whether selecting the Scene already in force sends its messages again.
+    bool sceneMidiResend{};
     friend bool operator==(const ControlDocument &, const ControlDocument &) = default;
 };
 // Where a parameter's stored value lives in a document, in a Scene (sceneId; empty: Scenes

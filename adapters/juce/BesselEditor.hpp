@@ -317,6 +317,20 @@ class BesselEditor final : public juce::AudioProcessorEditor, private juce::Time
         void syncModifiers();
         void sendModifier(const std::string &id, const std::function<void(ModifierDefinition &)> &change);
         void commitSetting(ModifierRow &, Setting &);
+        // Scene MIDI of the shown Scene: one row per message (PC or CC, channel, number, value).
+        struct MidiRow {
+            std::unique_ptr<juce::ComboBox> kind;
+            std::array<std::unique_ptr<juce::TextEditor>, 3> fields; // Channel, number, value.
+            std::array<juce::String, 3> shown;
+            std::unique_ptr<juce::TextButton> remove;
+        };
+        std::vector<MidiRow> sceneMidi_;
+        juce::String sceneMidiKey_;
+        juce::Label sceneMidiTitle_;
+        juce::TextButton addProgram_{"Add PC"}, addControl_{"Add CC"};
+        juce::ToggleButton resend_{"Send again when the Scene in force is selected"};
+        void syncSceneMidi();
+        void sendSceneMidi(const std::function<void(std::vector<SceneMidiMessage> &)> &change);
         BesselEditor &owner_;
         std::vector<Row> rows_;
         std::vector<MacroRow> macros_;
