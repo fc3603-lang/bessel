@@ -405,11 +405,40 @@ void dropStaleMaps(RigPreset &preset) {
     auto &c = preset.controls;
     for (auto &macro : c.macros)
         std::erase_if(macro.targets, [&](const BindingTarget &t) { return !rigParameter(preset, t.address); });
+    // A macro left without targets (its modules went) goes too, unless a Scene's own binding
+    // (not an editor document) still names it.
+    std::erase_if(c.macros, [&](const MacroDefinition &m) {
+        if (!m.targets.empty()) return false;
+        for (const auto &scene : c.scenes)
+            for (const auto &b : scene.bindings)
+                if (b.macroId == m.id) return false;
+        return true;
+    });
     std::erase_if(c.bindings, [&](const ControlBinding &map) {
         if (!map.macroId.empty())
             return std::none_of(c.macros.begin(), c.macros.end(), [&](const MacroDefinition &m) { return m.id == map.macroId; });
         return !rigParameter(preset, map.target.address);
     });
+}
+// Whether the control runtime can take a document's bindings: a Control Map entry (a macro's
+// with each of its targets) is in force in every Scene, so it counts once per Scene, with each
+// Scene's own; and the macros' targets together (ControlLimits). Checked before an edit is
+// accepted, so it never fails in the job.
+bool withinBindingBudget(const ControlDocument &c) {
+    const std::size_t limit = ControlLimits{}.maxBindings;
+    std::size_t macroTargets = 0;
+    const auto fanout = [&](const ControlBinding &b) -> std::size_t {
+        if (b.macroId.empty()) return 1;
+        for (const auto &m : c.macros)
+            if (m.id == b.macroId) return m.targets.size();
+        return 0;
+    };
+    for (const auto &m : c.macros) macroTargets += m.targets.size();
+    std::size_t map = 0, own = 0;
+    for (const auto &b : c.bindings) map += fanout(b);
+    for (const auto &scene : c.scenes)
+        for (const auto &b : scene.bindings) own += fanout(b);
+    return macroTargets <= limit && own + map * std::max<std::size_t>(1, c.scenes.size()) <= limit;
 }
 // Keeps every Scene complete after a rig edit: values of modules that are gone
 // are dropped, and a parameter no Scene knows yet starts in each of them from
@@ -2853,15 +2882,19 @@ bool BesselProcessor::requestEditorScene(std::uint32_t index, NativeEditToken ex
         if (index == 0) return true;
         // Running, the new Scenes are selected once applied (readEditorState);
         // not running, the document simply opens in the one asked for.
+        auto change = [first = x.engine ? sceneId(0) : id](RigPreset &candidate) {
+            candidate.controls.scenes.clear();
+            for (std::size_t i = 0; i < editorSceneCount; ++i)
+                candidate.controls.scenes.push_back({sceneId(i), {}, {}});
+            candidate.controls.defaultScene = first;
+        };
+        auto start = x.historyPoint();
+        auto probe = start;
+        change(probe);
+        if (!withinBindingBudget(probe.controls)) return false; // Too many MIDI maps for four Scenes.
         if (x.engine) x.wantedScene = id;
         x.nextHistory = Impl::History::none;
-        return x.startGraphJob(buses, shown, x.historyPoint(), shown.ampPath, shown.cabPath, false,
-            [first = x.engine ? sceneId(0) : id](RigPreset &candidate) {
-                candidate.controls.scenes.clear();
-                for (std::size_t i = 0; i < editorSceneCount; ++i)
-                    candidate.controls.scenes.push_back({sceneId(i), {}, {}});
-                candidate.controls.defaultScene = first;
-            });
+        return x.startGraphJob(buses, shown, std::move(start), shown.ampPath, shown.cabPath, false, std::move(change));
     }
     if (x.engine) {
         if (applied->applied.state.sceneId == id && !x.wantedScene) return true;
@@ -3168,19 +3201,23 @@ bool BesselProcessor::requestEditorMidiMap(const std::string &instanceId, const 
         for (const auto &b : controls.bindings)
             if (mapped(b) && midiCcKey(b.sourceId) == midiCcKey(channel, controller) && b.takeover == takeover)
                 return true;
-    return x.startGraphJob(buses, shown, x.historyPoint(), shown.ampPath, shown.cabPath, false,
-        [address, channel, controller, takeover, minimum = definition->minimum,
-         maximum = definition->maximum](RigPreset &candidate) {
-            auto &map = candidate.controls.bindings;
-            // A new map covers the whole range; a changed one keeps its range and curve.
-            BindingTarget target{address, minimum, maximum, 1};
-            for (const auto &b : map)
-                if (b.target.address == address) target = b.target;
-            std::erase_if(map, [&](const ControlBinding &b) { return b.target.address == address; });
-            if (channel)
-                map.push_back({"midi:" + address.instanceId + ":" + address.parameterId,
-                               midiCcSourceId(channel, controller), target, "", takeover});
-        });
+    auto change = [address, channel, controller, takeover, minimum = definition->minimum,
+                   maximum = definition->maximum](RigPreset &candidate) {
+        auto &map = candidate.controls.bindings;
+        // A new map covers the whole range; a changed one keeps its range and curve.
+        BindingTarget target{address, minimum, maximum, 1};
+        for (const auto &b : map)
+            if (b.target.address == address) target = b.target;
+        std::erase_if(map, [&](const ControlBinding &b) { return b.target.address == address; });
+        if (channel)
+            map.push_back({"midi:" + address.instanceId + ":" + address.parameterId,
+                           midiCcSourceId(channel, controller), target, "", takeover});
+    };
+    auto start = x.historyPoint();
+    auto probe = start;
+    change(probe);
+    if (!withinBindingBudget(probe.controls)) return false;
+    return x.startGraphJob(buses, shown, std::move(start), shown.ampPath, shown.cabPath, false, std::move(change));
 }
 bool BesselProcessor::requestEditorMacro(const std::string &id, std::vector<BindingTarget> targets,
                                          NativeEditToken expected) {
@@ -3214,20 +3251,30 @@ bool BesselProcessor::requestEditorMacro(const std::string &id, std::vector<Bind
         for (const auto &scene : c.scenes)
             for (const auto &b : scene.bindings)
                 if (b.target.address == t.address) return false;
+        // A host slot owns it (slot 001 the Gain): the macro could never move it.
+        for (const auto &slot : c.hostSlots)
+            if (slot.occupied && slot.address == t.address) return false;
         targets[i].linear = false;
     }
+    // A Scene's own binding (not an editor document) names the macro: left alone.
+    for (const auto &scene : c.scenes)
+        for (const auto &b : scene.bindings)
+            if (b.macroId == id) return false;
     const auto existing = std::find_if(c.macros.begin(), c.macros.end(), [&](const MacroDefinition &m) { return m.id == id; });
-    if (existing == c.macros.end() ? targets.empty() : existing->targets == targets) return true;
-    return x.startGraphJob(buses, shown, std::move(candidate), shown.ampPath, shown.cabPath, false,
-        [id, targets = std::move(targets)](RigPreset &p) {
-            auto &c = p.controls;
-            const auto macro = std::find_if(c.macros.begin(), c.macros.end(), [&](const MacroDefinition &m) { return m.id == id; });
-            if (targets.empty()) {
-                if (macro != c.macros.end()) c.macros.erase(macro);
-                std::erase_if(c.bindings, [&](const ControlBinding &b) { return b.macroId == id; });
-            } else if (macro != c.macros.end()) macro->targets = targets;
-            else c.macros.push_back({id, targets});
-        });
+    if (existing == c.macros.end() ? targets.empty() : !targets.empty() && existing->targets == targets) return true;
+    auto change = [id, targets = std::move(targets)](RigPreset &p) {
+        auto &c = p.controls;
+        const auto macro = std::find_if(c.macros.begin(), c.macros.end(), [&](const MacroDefinition &m) { return m.id == id; });
+        if (targets.empty()) {
+            if (macro != c.macros.end()) c.macros.erase(macro);
+            std::erase_if(c.bindings, [&](const ControlBinding &b) { return b.macroId == id; });
+        } else if (macro != c.macros.end()) macro->targets = targets;
+        else c.macros.push_back({id, targets});
+    };
+    auto probe = candidate;
+    change(probe);
+    if (!withinBindingBudget(probe.controls)) return false;
+    return x.startGraphJob(buses, shown, std::move(candidate), shown.ampPath, shown.cabPath, false, std::move(change));
 }
 bool BesselProcessor::requestEditorMacroMidi(const std::string &id, std::uint32_t channel, std::uint32_t controller,
                                              NativeEditToken expected, TakeoverPolicy takeover) {
@@ -3245,18 +3292,24 @@ bool BesselProcessor::requestEditorMacroMidi(const std::string &id, std::uint32_
         return false;
     const auto &c = candidate.controls;
     if (std::none_of(c.macros.begin(), c.macros.end(), [&](const MacroDefinition &m) { return m.id == id; })) return false;
+    for (const auto &scene : c.scenes) // A Scene's own binding names the macro (not an editor document).
+        for (const auto &b : scene.bindings)
+            if (b.macroId == id) return false;
     const auto mapped = [&](const ControlBinding &b) { return b.macroId == id; };
     const auto map = std::find_if(c.bindings.begin(), c.bindings.end(), mapped);
     if (map == c.bindings.end() ? !channel
                                 : channel && midiCcKey(map->sourceId) == midiCcKey(channel, controller) &&
                                       map->takeover == takeover)
         return true;
-    return x.startGraphJob(buses, shown, std::move(candidate), shown.ampPath, shown.cabPath, false,
-        [id, channel, controller, takeover](RigPreset &p) {
-            auto &map = p.controls.bindings;
-            std::erase_if(map, [&](const ControlBinding &b) { return b.macroId == id; });
-            if (channel) map.push_back({"macro:" + id, midiCcSourceId(channel, controller), {}, id, takeover});
-        });
+    auto change = [id, channel, controller, takeover](RigPreset &p) {
+        auto &map = p.controls.bindings;
+        std::erase_if(map, [&](const ControlBinding &b) { return b.macroId == id; });
+        if (channel) map.push_back({"macro:" + id, midiCcSourceId(channel, controller), {}, id, takeover});
+    };
+    auto probe = candidate;
+    change(probe);
+    if (!withinBindingBudget(probe.controls)) return false;
+    return x.startGraphJob(buses, shown, std::move(candidate), shown.ampPath, shown.cabPath, false, std::move(change));
 }
 bool BesselProcessor::requestEditorMacroPosition(const std::string &id, float position) {
     if (!std::isfinite(position) || position < 0 || position > 1) return false;

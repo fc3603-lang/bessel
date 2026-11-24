@@ -1000,7 +1000,8 @@ void BesselEditor::MapPanel::syncMacros() {
     for (const auto &node : state.nodes)
         for (const auto &parameter : node.parameters) {
             const ParameterAddress address{node.instanceId, parameter.id};
-            bool taken = parameter.unit == "button" || parameter.unit == "curve" || parameter.midiChannel >= 0;
+            bool taken = parameter.unit == "button" || parameter.unit == "curve" || parameter.midiChannel >= 0 ||
+                         parameter.hostSlot >= 0; // The host's: a macro could never move it.
             for (const auto &macro : state.macros)
                 for (const auto &t : macro.targets) taken |= t.address == address;
             if (!taken)
@@ -1024,6 +1025,9 @@ void BesselEditor::MapPanel::syncMacros() {
     if (key != macroKey_ || !newMacro_) {
         macroKey_ = key;
         candidates_ = std::move(candidates);
+        // Knob positions kept by macro (not running, the processor has none to give back).
+        std::map<std::string, double> knobs;
+        for (const auto &row : macros_) knobs[row.id] = row.knob->getValue();
         macros_.clear();
         for (const auto &macro : state.macros) {
             const juce::String id(macro.id);
@@ -1041,10 +1045,13 @@ void BesselEditor::MapPanel::syncMacros() {
             row.knob->setSliderStyle(juce::Slider::LinearHorizontal);
             row.knob->setTextBoxStyle(juce::Slider::NoTextBox, true, 0, 0);
             row.knob->setRange(0, 1);
-            row.knob->setValue(macro.hasPosition ? macro.position : 0, juce::dontSendNotification);
+            row.knob->setValue(macro.hasPosition ? macro.position : knobs.count(macro.id) ? knobs[macro.id] : 0,
+                               juce::dontSendNotification);
             row.knob->setTooltip("Moves every target of the macro at once");
             row.knob->onValueChange = [this, id = macro.id, knob = row.knob.get()] {
-                owner_.processor_.requestEditorMacroPosition(id, static_cast<float>(knob->getValue()));
+                if (!owner_.processor_.requestEditorMacroPosition(id, static_cast<float>(knob->getValue())))
+                    owner_.assetNote_ = "The macro cannot move now: one of its parameters is automated by the "
+                                        "host or held by its MIDI control";
             };
             row.learn->setComponentID("macroLearn:" + id);
             row.learn->setClickingTogglesState(false);

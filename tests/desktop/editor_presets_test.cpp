@@ -244,13 +244,14 @@ BESSEL_TEST(editor_presets_reject_scene_stomp_and_other_host_maps, "editor_prese
     {
         auto macro = nativeRig();
         macro.controls.macros = {{"level", {{{"g", "bypass"}, 0, 1, 1}}}};
+        macro.controls.bindings = {{"macro:level", midiCcSourceId(1, 11), {}, "level", TakeoverPolicy::pickup}};
         BesselProcessor supported; restore(supported, HostState{macro}); CHECK(supported.lastError().empty());
         CHECK(supported.snapshotEditorPresetForSave());
         const auto token = store(directory.bank(), 10, macro);
         BesselProcessor loader; chooseBank(loader, directory.bank());
         CHECK(loader.requestEditorLoadPreset(10, token)); waitEditor(loader);
         CHECK(loader.lastError().empty() && loader.readEditorState().activePresetSlot == 10u);
-        CHECK(loader.readEditorState().macros.size() == 1);
+        CHECK(loader.readEditorState().macros.size() == 1 && loader.readEditorState().macros[0].midiController == 11);
     }
     for (int variant : {0, 2, 3}) {
         auto rich = nativeRig();

@@ -3367,6 +3367,39 @@ BESSEL_TEST(processor_macros_move_several_parameters, "editor_effects") {
     CHECK(p.readEditorState().macros.empty());
     CHECK(p.requestEditorUndo(false, token())); step();
     CHECK(p.readEditorState().macros.size() == 1 && p.readEditorState().macros[0].midiController == 11);
+    // The Gain (Host Slot 001's) is never a target.
+    CHECK(!p.requestEditorMacro("macro2", {{{"g", "gain"}, 0, 2, 1}}, token()));
+    // Removing the delay takes its targets, and the macro left with none and its map.
+    CHECK(p.requestEditorGraphEdit({Kind::remove, "delay", {}, -1, {}, {}}, token())); step();
+    CHECK(p.lastError().empty() && p.readEditorState().macros.empty());
+    CHECK(p.requestEditorUndo(false, token())); step();
+    CHECK(p.readEditorState().macros.size() == 1);
+    p.releaseResources();
+}
+// More MIDI-mapped targets than the control program takes (a Control Map entry counts once
+// in each of the four Scenes) are refused up front, never failing in the job.
+BESSEL_TEST(processor_macro_maps_are_refused_past_the_binding_budget, "editor_effects") {
+    BesselProcessor p(BesselProcessor::Interfaces::plugin, true);
+    for (int i = 0; i < 10; ++i) CHECK(insert(p, "delay.digital", "g")); // Four numbers each.
+    p.prepareToPlay(48000, 128); CHECK(p.lastError().empty());
+    settle(p);
+    const auto token = [&] { return *p.readEditorState().editToken; };
+    const auto step = [&] { waitEffects(p); settle(p); settle(p); };
+    std::vector<BindingTarget> targets;
+    for (const auto &node : p.readEditorState().nodes)
+        if (node.typeId == "delay.digital")
+            for (const auto &parameter : node.parameters)
+                if (parameter.unit != "button" && parameter.unit != "curve" && !parameter.discrete)
+                    targets.push_back({{node.instanceId, parameter.id}, parameter.minimum, parameter.maximum, 1});
+    CHECK(targets.size() > 32 && targets.size() <= 128);
+    CHECK(scene(p, 1));
+    CHECK(p.requestEditorMacro("macro1", targets, token())); step();
+    CHECK(p.lastError().empty() && p.readEditorState().macros.size() == 1);
+    CHECK(!p.requestEditorMacroMidi("macro1", 1, 11, token())); // Four Scenes: over 128.
+    targets.resize(30);
+    CHECK(p.requestEditorMacro("macro1", targets, token())); step();
+    CHECK(p.requestEditorMacroMidi("macro1", 1, 11, token())); step();
+    CHECK(p.lastError().empty() && p.readEditorState().macros[0].midiController == 11);
     p.releaseResources();
 }
 // Macros in the Control Map window: a new macro from its first parameter, a second one added,
