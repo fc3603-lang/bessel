@@ -82,7 +82,7 @@ struct PerformanceSet {
     std::vector<FootswitchLayout> layouts;
     std::uint32_t startupLayout{}; // The layout shown when a window opens.
     // The foot controller: switch k (0-based, on every page) sends CC
-    // switchControllers[k] on switchChannel (1..16); -1: not assigned.
+    // switchControllers[k] (1..119 but 32) on switchChannel (1..16); -1: not assigned.
     // Value 64 or more is down, less is up.
     std::uint32_t switchChannel{1};
     std::array<std::int32_t, switchesPerPage> switchControllers{-1, -1, -1, -1, -1, -1, -1, -1};

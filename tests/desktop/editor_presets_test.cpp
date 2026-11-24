@@ -616,7 +616,7 @@ BESSEL_TEST(editor_presets_performance_set_file_round_trips_and_refuses_damage, 
     layout.pages[1].switches[7] = {"Pg", 0xff000000, {SwitchAction::previousPage, 0, {}}, {}};
     set.layouts = {layout};
     set.switchChannel = 3;
-    set.switchControllers = {80, 81, 82, 83, -1, -1, -1, 0};
+    set.switchControllers = {80, 81, 82, 83, -1, -1, -1, 1};
     CHECK(validate(set).empty());
     const auto bytes = encodePerformanceSet(set);
     auto back = decodePerformanceSet(bytes);
@@ -628,8 +628,103 @@ BESSEL_TEST(editor_presets_performance_set_file_round_trips_and_refuses_damage, 
     CHECK(!decodePerformanceSet(R"({"format": 1, "switchControllers": [1, 1, -1, -1, -1, -1, -1, -1]})", &why) &&
           why.find("same controller") != std::string::npos);
     CHECK(switchForController(set, 3, 82) == std::optional<std::size_t>{2});
+    for (int bad : {0, 32, 120, 123}) {
+        auto cc = set;
+        cc.switchControllers[4] = bad;
+        CHECK(!validate(cc).empty());
+    }
     CHECK(!switchForController(set, 1, 82) && !switchForController(set, 3, 84));
     auto unnamed = set;
     unnamed.layouts[0].pages[0].switches[1].press.instanceId.clear();
     CHECK(!validate(unnamed).empty());
+}
+
+// The foot controller's CCs work the layout's switches (through the program thread, never the
+// Control Map): a switch without a hold action acts on its down, one with a hold action acts
+// on its up, or holds after holdMilliseconds; page switches change the page; a CC is either a
+// switch or in the Control Map, refused both ways.
+BESSEL_TEST(editor_presets_footswitches_press_hold_and_page, "editor_presets") {
+    PresetDirectory directory;
+    store(directory.bank(), 4, scenedRig(2, "first"), "First");
+    store(directory.bank(), 9, scenedRig(4, "second"), "Second");
+    auto mapped = scenedRig(3, "mapped");
+    mapped.graph.nodes.insert(mapped.graph.nodes.begin() + 2, {"drive", "drive.overdrive", 2});
+    mapped.graph.nodes[2].layoutSlot = 0;
+    mapped.graph.connections = {{"in", "out", "g", "in"}, {"g", "out", "drive", "in"}, {"drive", "out", "out", "in"}};
+    ControlBinding map;
+    map.id = "map1";
+    map.sourceId = midiCcSourceId(1, 21);
+    map.target = {{"drive", "drive"}, 0, 10, 1};
+    mapped.controls.bindings = {map};
+    store(directory.bank(), 12, mapped, "Mapped");
+    BesselProcessor p(BesselProcessor::Interfaces::plugin, true);
+    chooseBank(p, directory.bank());
+    p.prepareToPlay(48000, 64);
+    juce::AudioBuffer<float> audio(2, 64);
+    settle(p, audio);
+    auto set = songsFor(4, 9);
+    FootswitchLayout layout{"Main", {FootswitchPage{}, FootswitchPage{}}};
+    layout.pages[0].switches[0] = {"Next", 0xff336699, {SwitchAction::nextSection, 0, {}}, {SwitchAction::songStart, 0, {}}};
+    layout.pages[0].switches[1] = {"Sc3", 0xff336699, {SwitchAction::scene, 2, {}}, {}};
+    layout.pages[0].switches[3] = {"Page", 0xff336699, {SwitchAction::nextPage, 0, {}}, {}};
+    layout.pages[1].switches[3] = {"Back", 0xff336699, {SwitchAction::previousPage, 0, {}}, {}};
+    layout.pages[1].switches[0] = {"Tuner", 0xff336699, {SwitchAction::tuner, 0, {}}, {}};
+    set.layouts = {layout};
+    set.switchControllers = {20, 21, 22, 23, -1, -1, -1, -1};
+    CHECK(p.requestEditorPerformanceSet(set));
+    const auto pump = [&](int milliseconds) {
+        const auto end = std::chrono::steady_clock::now() + std::chrono::milliseconds(milliseconds);
+        do { waitEditor(p); settle(p, audio); std::this_thread::sleep_for(std::chrono::milliseconds(5)); }
+        while (std::chrono::steady_clock::now() < end);
+    };
+    const auto cc = [&](int controller, int value) {
+        for (int c = 0; c < 2; ++c) std::fill_n(audio.getWritePointer(c), 64, .25f);
+        juce::MidiBuffer midi;
+        midi.addEvent(juce::MidiMessage::controllerEvent(1, controller, value), 0);
+        p.processBlock(audio, midi);
+    };
+    const auto at = [&] {
+        const auto s = p.readEditorState();
+        return std::pair{s.activePresetSlot.value_or(999), s.scenesEnabled ? s.scene : -1};
+    };
+    // Next (has a hold): nothing on the down, the first section on the up.
+    cc(20, 127); pump(60);
+    CHECK(!p.readEditorState().setlistPosition);
+    cc(20, 0); pump(400);
+    CHECK(p.readEditorState().setlistPosition == SetlistPosition{0, 0, 0});
+    CHECK(at() == std::pair<std::uint32_t, std::int32_t>{4, 1});
+    cc(20, 127); cc(20, 0); pump(300); // A quick press: the next section.
+    CHECK(p.readEditorState().setlistPosition == SetlistPosition{0, 0, 1});
+    // Held past holdMilliseconds: the Song's start, and the up does nothing more.
+    cc(20, 127); pump(holdMilliseconds + 200);
+    CHECK(p.readEditorState().setlistPosition == SetlistPosition{0, 0, 0});
+    cc(20, 0); pump(200);
+    CHECK(p.readEditorState().setlistPosition == SetlistPosition{0, 0, 0});
+    // No hold action: acts on the down; repeats of the same value do nothing.
+    cc(21, 127); cc(21, 127); pump(300);
+    CHECK(at() == std::pair<std::uint32_t, std::int32_t>{4, 2});
+    cc(21, 0);
+    // Pages: switch 4 moves to page 2, where it moves back; switch 1 there shows the tuner.
+    cc(23, 127); pump(100); cc(23, 0); pump(100);
+    CHECK(p.readEditorState().footPage == 1);
+    const auto toggles = p.readEditorState().tunerToggles;
+    cc(20, 127); pump(100); cc(20, 0); pump(100);
+    CHECK(p.readEditorState().tunerToggles == toggles + 1);
+    cc(23, 127); pump(100); cc(23, 0); pump(100);
+    CHECK(p.readEditorState().footPage == 0);
+    // On screen: the same switches.
+    std::string why;
+    CHECK(p.requestEditorSwitch(0, false, &why)); pump(300);
+    CHECK(p.readEditorState().setlistPosition == SetlistPosition{0, 0, 1});
+    // One owner: a switch CC cannot be mapped; a sound mapping a switch CC refuses the set.
+    CHECK(!p.requestEditorMidiMap("g", "gain", 1, 22, *p.readEditorState().editToken));
+    CHECK(p.lastError().find("footswitch") != std::string::npos);
+    CHECK(p.requestEditorRecall(12, -1, &why)); pump(400);
+    CHECK(at().first == 12);
+    auto clash = set;
+    CHECK(!p.requestEditorPerformanceSet(clash)); // CC 21 is mapped in this sound.
+    CHECK(p.lastError().find("Control Map") != std::string::npos);
+    clash.switchControllers[1] = 25;
+    CHECK(p.requestEditorPerformanceSet(clash));
+    p.releaseResources();
 }

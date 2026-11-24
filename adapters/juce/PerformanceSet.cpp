@@ -75,7 +75,8 @@ std::string validate(const PerformanceSet &s) {
     if (s.switchChannel < 1 || s.switchChannel > 16) return "the foot controller's channel is 1 to 16";
     std::set<std::int32_t> controllers;
     for (auto cc : s.switchControllers) {
-        if (cc < -1 || cc > 127) return "a switch's controller is 0 to 127";
+        // Bank Select and the channel-mode messages a host's stop button sends are not switches.
+        if (cc < -1 || cc == 0 || cc == 32 || cc > 119) return "a switch's controller is 1 to 119 (not 32)";
         if (cc >= 0 && !controllers.insert(cc).second) return "two switches send the same controller";
     }
     return {};

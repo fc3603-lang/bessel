@@ -873,6 +873,27 @@ struct BesselProcessor::Impl {
     std::uint32_t ccHeard{};
     std::atomic<std::uint64_t> lastCc{};
     std::atomic<std::int32_t> pendingProgram{-1}, actedProgram{-1};
+    // The foot controller of the library's set (read by the audio thread): its channel (0:
+    // none) and each switch's controller (-1: none). A switch's CC never reaches the Control
+    // Map; its downs and ups go to the program thread through switchEdges (one producer,
+    // one consumer): bit 7 down, bits 0-6 the switch.
+    std::atomic<std::uint32_t> footChannel{0};
+    std::array<std::atomic<std::int32_t>, switchesPerPage> footControllers{-1, -1, -1, -1, -1, -1, -1, -1};
+    static constexpr std::uint32_t edgeCapacity = 64;
+    std::array<std::uint8_t, edgeCapacity> switchEdges{};
+    std::atomic<std::uint32_t> edgeWrite{}, edgeRead{};
+    std::array<bool, switchesPerPage> footDown{}; // Audio thread: the last state of each switch.
+    std::uint32_t footLayout{}, footPage{};       // mutex: the layout and page shown.
+    std::atomic<std::uint32_t> tunerToggles{};    // Switches asking the editor to show / hide the tuner.
+    // Caller holds mutex: the set's foot controller for the audio thread.
+    void armFootswitches() {
+        footChannel.store(0, std::memory_order_release);
+        for (std::size_t k = 0; k < switchesPerPage; ++k)
+            footControllers[k].store(performance->switchControllers[k], std::memory_order_relaxed);
+        footChannel.store(performance->switchChannel, std::memory_order_release);
+        footLayout = performance->layouts.empty() ? 0 : performance->startupLayout;
+        footPage = 0;
+    }
     void takeMidi(const juce::MidiBuffer &midi) noexcept {
         // The raw bytes: a MidiMessage of a long (SysEx) event would allocate.
         for (const auto metadata : midi) {
@@ -887,6 +908,24 @@ struct BesselProcessor::Impl {
             const auto key = midiCcKey(channel, controller);
             if (key == 0) continue;
             const float position = static_cast<float>(metadata.data[2] & 0x7f) / 127.f;
+            if (channel == footChannel.load(std::memory_order_acquire)) {
+                std::size_t k = 0;
+                while (k < switchesPerPage &&
+                       footControllers[k].load(std::memory_order_relaxed) != static_cast<std::int32_t>(controller))
+                    ++k;
+                if (k < switchesPerPage) {
+                    lastCc.store((static_cast<std::uint64_t>(++ccHeard) << 32) | key, std::memory_order_release);
+                    const bool down = (metadata.data[2] & 0x7f) >= 64;
+                    if (down == footDown[k]) continue; // Repeats of the same state.
+                    footDown[k] = down;
+                    const auto write = edgeWrite.load(std::memory_order_relaxed);
+                    if (write - edgeRead.load(std::memory_order_acquire) < edgeCapacity) {
+                        switchEdges[write % edgeCapacity] = static_cast<std::uint8_t>(k | (down ? 0x80u : 0u));
+                        edgeWrite.store(write + 1, std::memory_order_release);
+                    }
+                    continue;
+                }
+            }
             // Channel-mode messages (120-127) and Bank Select (0, 32) are not
             // controls: a host's stop button sends some of them.
             if (controller >= 120 || controller == 0 || controller == 32) continue;
@@ -2189,6 +2228,8 @@ EditorState BesselProcessor::readEditorState() const {
     state.bankRoot = x.bankRoot; state.bank = x.bank;
     state.performance = x.performance; state.performanceError = x.performanceError;
     state.setlistPosition = x.setlistPosition;
+    state.footLayout = x.footLayout; state.footPage = x.footPage;
+    state.tunerToggles = x.tunerToggles.load();
     state.activePresetSlot = x.activePresetSlot; state.activePresetToken = x.activePresetToken;
     state.activePresetName = x.activePresetName; state.presetStatus = x.presetStatus;
     if (state.supportedGain && applied)
@@ -3183,8 +3224,48 @@ void BesselProcessor::startProgramChanges() {
     programChanges_ = std::jthread([this](std::stop_token stop) {
         auto &x = *impl_;
         int attempts = 0;
+        // Footswitches: a press acts on release (or at once when the switch has no hold
+        // action), a hold after holdMilliseconds. The action waiting to be taken: the latest.
+        std::array<bool, switchesPerPage> held{}, fired{};
+        std::array<std::chrono::steady_clock::time_point, switchesPerPage> downAt{};
+        std::optional<SwitchBinding> action;
+        int actionAttempts = 0;
         while (!stop.stop_requested()) {
-            std::this_thread::sleep_for(std::chrono::milliseconds(20));
+            std::this_thread::sleep_for(std::chrono::milliseconds(10));
+            const auto now = std::chrono::steady_clock::now();
+            const auto bindingOf = [&](std::size_t k, bool hold) -> std::optional<SwitchBinding> {
+                const auto shown = readEditorState();
+                const auto *page = footPageOf(shown);
+                if (!page) return std::nullopt;
+                return hold ? page->switches[k].hold : page->switches[k].press;
+            };
+            const auto take = [&](std::optional<SwitchBinding> b) {
+                if (b && b->action != SwitchAction::none) { action = std::move(b); actionAttempts = 0; }
+            };
+            for (auto read = x.edgeRead.load(std::memory_order_relaxed);
+                 read != x.edgeWrite.load(std::memory_order_acquire); ++read) {
+                const auto edge = x.switchEdges[read % Impl::edgeCapacity];
+                x.edgeRead.store(read + 1, std::memory_order_release);
+                const std::size_t k = edge & 0x7fu;
+                if (k >= switchesPerPage) continue;
+                if (edge & 0x80u) {
+                    held[k] = true; fired[k] = false; downAt[k] = now;
+                    const auto hold = bindingOf(k, true);
+                    if (!hold || hold->action == SwitchAction::none) { take(bindingOf(k, false)); fired[k] = true; }
+                } else {
+                    if (held[k] && !fired[k]) take(bindingOf(k, false));
+                    held[k] = false;
+                }
+            }
+            for (std::size_t k = 0; k < switchesPerPage; ++k)
+                if (held[k] && !fired[k] && now - downAt[k] >= std::chrono::milliseconds(holdMilliseconds)) {
+                    take(bindingOf(k, true));
+                    fired[k] = true;
+                }
+            if (action) {
+                // Busy (a preset still loading): tried again for a second, then given up.
+                if (requestEditorSwitchAction(*action) || ++actionAttempts > 100) action.reset();
+            }
             const auto program = x.pendingProgram.load(std::memory_order_acquire);
             if (program < 0) { attempts = 0; continue; }
             const auto slot = static_cast<std::uint32_t>(program);
@@ -3204,7 +3285,7 @@ void BesselProcessor::startProgramChanges() {
                     juce::MessageManager::callAsync(
                         [self = this, alive = x.alive] { reportAfterRecall(*self, alive, 20); });
                 drop();
-            } else if (++attempts > 50) drop(); // Still busy after a second: give it up.
+            } else if (++attempts > 100) drop(); // Still busy after a second: give it up.
         }
     });
 }
@@ -3218,6 +3299,11 @@ bool BesselProcessor::requestEditorMidiMap(const std::string &instanceId, const 
     if (channel > 16 || (channel && (controller >= 120 || controller == 0 || controller == 32))) return false;
     const auto shown = readEditorState();
     auto &x = *impl_;
+    if (channel && shown.performance && switchForController(*shown.performance, channel, controller)) {
+        std::lock_guard lock(x.mutex);
+        x.error = "That CC is a footswitch of this library";
+        return false;
+    }
     std::unique_lock lifecycle(x.assetLifecycle, std::try_to_lock);
     if (!lifecycle.owns_lock()) return false;
     std::unique_lock lock(x.mutex, std::try_to_lock);
@@ -3468,6 +3554,11 @@ bool BesselProcessor::requestEditorMacroMidi(const std::string &id, std::uint32_
     if (static_cast<unsigned>(takeover) > static_cast<unsigned>(TakeoverPolicy::hold)) return false;
     const auto shown = readEditorState();
     auto &x = *impl_;
+    if (channel && shown.performance && switchForController(*shown.performance, channel, controller)) {
+        std::lock_guard lock(x.mutex);
+        x.error = "That CC is a footswitch of this library";
+        return false;
+    }
     std::unique_lock lifecycle(x.assetLifecycle, std::try_to_lock);
     if (!lifecycle.owns_lock()) return false;
     std::unique_lock lock(x.mutex, std::try_to_lock);
@@ -3701,6 +3792,7 @@ bool BesselProcessor::requestEditorBank(std::string root) {
         x.bankRoot = path.string(); x.bank = std::move(snapshot);
         x.performance = std::make_shared<const PerformanceSet>(set.value_or(PerformanceSet{}));
         x.performanceError = set ? std::string{} : "Songs and layouts: " + why;
+        x.armFootswitches();
         x.error.clear(); x.presetStatus = "Preset library ready";
     });
 }
@@ -3836,6 +3928,18 @@ bool BesselProcessor::requestEditorPerformanceSet(PerformanceSet next) {
         root = x.bankRoot;
         if (root.empty()) { x.error = "Choose a library first"; return false; }
         if (auto why = validate(next); !why.empty()) { x.error = why; return false; }
+        // A CC the sound's Control Map uses cannot also be a switch (one owner each).
+        const auto applied = x.engine ? x.engine->readDawState() : std::nullopt;
+        const auto &controls = applied ? applied->applied.document : controlsOf(x.configured);
+        for (const auto &binding : controls.bindings)
+            for (std::size_t k = 0; k < switchesPerPage; ++k)
+                if (next.switchControllers[k] >= 0 &&
+                    binding.sourceId == midiCcSourceId(next.switchChannel,
+                                                       static_cast<std::uint32_t>(next.switchControllers[k]))) {
+                    x.error = "CC " + std::to_string(next.switchControllers[k]) +
+                              " is in this sound's Control Map; remove it there first";
+                    return false;
+                }
     }
     // The file is written without the lock the audio thread may want.
     const auto diagnostics = PresetBank(root).writeExtra(performanceSetFile, encodePerformanceSet(next));
@@ -3844,9 +3948,15 @@ bool BesselProcessor::requestEditorPerformanceSet(PerformanceSet next) {
     if (x.bankRoot != root) return false; // Another library meanwhile: it was saved to the one asked for.
     // The place in the Setlist stays where it still exists.
     if (x.setlistPosition && !sectionAt(next, *x.setlistPosition)) x.setlistPosition.reset();
+    const auto layout = x.footLayout, page = x.footPage;
     x.performance = std::make_shared<const PerformanceSet>(std::move(next));
     x.performanceError.clear();
     x.error.clear();
+    x.armFootswitches();
+    // The page shown stays while it is still there.
+    if (layout < x.performance->layouts.size() && page < x.performance->layouts[layout].pages.size()) {
+        x.footLayout = layout; x.footPage = page;
+    }
     return true;
 }
 bool BesselProcessor::requestEditorSetlistPosition(SetlistPosition position, std::string *refusal) {
@@ -3872,6 +3982,68 @@ bool BesselProcessor::requestEditorNavigate(SwitchAction action, std::string *re
         to = navigate(*shown.performance, from, action);
     if (!to) return refuse("Nothing there");
     return requestEditorSetlistPosition(*to, refusal);
+}
+const FootswitchPage *footPageOf(const EditorState &shown) {
+    if (!shown.performance || shown.footLayout >= shown.performance->layouts.size()) return nullptr;
+    const auto &layout = shown.performance->layouts[shown.footLayout];
+    return shown.footPage < layout.pages.size() ? &layout.pages[shown.footPage] : nullptr;
+}
+bool BesselProcessor::requestEditorSwitchAction(const SwitchBinding &b, std::string *refusal) {
+    const auto refuse = [&](std::string why) { if (refusal) *refusal = std::move(why); return false; };
+    constexpr auto busy = "the current sound is busy. Try again.";
+    switch (b.action) {
+    case SwitchAction::none: return true;
+    case SwitchAction::preset: return requestEditorRecall(b.number, -1, refusal);
+    case SwitchAction::scene: {
+        const auto shown = readEditorState();
+        if (b.number >= editorSceneCount || !shown.editToken) return refuse(busy);
+        return requestEditorScene(b.number, *shown.editToken) || refuse(busy);
+    }
+    case SwitchAction::bypass:
+    case SwitchAction::channel: {
+        const auto shown = readEditorState();
+        const auto node = std::find_if(shown.nodes.begin(), shown.nodes.end(),
+                                       [&](const EditorNode &n) { return n.instanceId == b.instanceId; });
+        if (node == shown.nodes.end()) return refuse("This sound has no module " + b.instanceId);
+        if (b.action == SwitchAction::channel) {
+            if (b.number >= node->channels || !shown.editToken) return refuse("The module has no such Channel");
+            return requestEditorChannel(b.instanceId, b.number, *shown.editToken) || refuse(busy);
+        }
+        const auto bypass = std::find_if(node->parameters.begin(), node->parameters.end(),
+                                         [](const EditorParameter &p) { return p.id == "bypass"; });
+        if (bypass == node->parameters.end()) return refuse("The module cannot be bypassed");
+        return requestEditorParameter(b.instanceId, "bypass", bypass->value >= .5f ? 0.f : 1.f) || refuse(busy);
+    }
+    case SwitchAction::nextSection:
+    case SwitchAction::previousSection:
+    case SwitchAction::songStart:
+    case SwitchAction::nextSong:
+    case SwitchAction::previousSong: return requestEditorNavigate(b.action, refusal);
+    case SwitchAction::nextPage:
+    case SwitchAction::previousPage: {
+        auto &x = *impl_;
+        std::lock_guard lock(x.mutex);
+        if (x.footLayout >= x.performance->layouts.size()) return refuse("No layout");
+        const auto pages = static_cast<std::uint32_t>(x.performance->layouts[x.footLayout].pages.size());
+        x.footPage = (x.footPage + (b.action == SwitchAction::nextPage ? 1 : pages - 1)) % pages;
+        return true;
+    }
+    case SwitchAction::tuner: impl_->tunerToggles.fetch_add(1); return true;
+    }
+    return refuse("Unknown action");
+}
+bool BesselProcessor::requestEditorSwitch(std::size_t index, bool hold, std::string *refusal) {
+    const auto shown = readEditorState();
+    const auto *page = footPageOf(shown);
+    if (!page || index >= switchesPerPage) { if (refusal) *refusal = "No such switch"; return false; }
+    return requestEditorSwitchAction(hold ? page->switches[index].hold : page->switches[index].press, refusal);
+}
+bool BesselProcessor::requestEditorFootLayout(std::uint32_t layout, std::uint32_t page) {
+    auto &x = *impl_;
+    std::lock_guard lock(x.mutex);
+    if (layout >= x.performance->layouts.size() || page >= x.performance->layouts[layout].pages.size()) return false;
+    x.footLayout = layout; x.footPage = page;
+    return true;
 }
 bool BesselProcessor::requestEditorBlankRig(std::string *refusal) {
     const auto refuse = [&](std::string why) { if (refusal) *refusal = std::move(why); return false; };

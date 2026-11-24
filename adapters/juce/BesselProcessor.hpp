@@ -208,9 +208,13 @@ struct EditorState {
     std::shared_ptr<const PerformanceSet> performance;
     std::string performanceError;
     std::optional<SetlistPosition> setlistPosition;
+    std::uint32_t footLayout{}, footPage{}; // The footswitch layout and page shown.
+    std::uint32_t tunerToggles{};           // Counts tuner switches: show / hide it on a change.
     std::optional<std::uint32_t> activePresetSlot;
     PresetSlotToken activePresetToken;
 };
+// The footswitch page shown, if the set has it.
+const FootswitchPage *footPageOf(const EditorState &);
 // Names shown for a module and for one of its parameters, in the editor and
 // (joined) as the host's name for an automated parameter.
 juce::String editorModuleTitle(const std::string &instanceId, const std::string &typeId);
@@ -434,6 +438,15 @@ class BesselProcessor final : public juce::AudioProcessor {
     bool requestEditorSetlistPosition(SetlistPosition position, std::string *refusal = nullptr);
     // Next / previous section or Song, or the Song's start, from where the player is.
     bool requestEditorNavigate(SwitchAction action, std::string *refusal = nullptr);
+    // Takes a footswitch action now (an on-screen switch, or the program thread for the foot
+    // controller): a preset (in its default Scene), a Scene, a module's bypass toggled or its
+    // Channel, a Setlist move, the layout's next / previous page, or the tuner shown / hidden
+    // (tunerToggles counts up; the editor follows).
+    bool requestEditorSwitchAction(const SwitchBinding &, std::string *refusal = nullptr);
+    // Switch `index` of the page shown: its press or its hold action.
+    bool requestEditorSwitch(std::size_t index, bool hold, std::string *refusal = nullptr);
+    // Shows this layout's page (for this window; a new one opens the set's startup layout).
+    bool requestEditorFootLayout(std::uint32_t layout, std::uint32_t page);
     // Replaces the rig with an empty one (input level 0 dB, no modules, no
     // Scenes), as recalling a preset would, bound to no library position.
     bool requestEditorBlankRig(std::string *refusal = nullptr);
