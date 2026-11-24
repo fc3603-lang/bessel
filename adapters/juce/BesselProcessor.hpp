@@ -187,6 +187,7 @@ struct EditorState {
     // in force sends them again.
     std::vector<std::vector<SceneMidiMessage>> sceneMidi;
     bool sceneMidiResend{};
+    bool sceneRevert{}; // Leaving a Scene drops the edits made in it.
     // The processor was busy at the moment of reading: the last full reading
     // with editing withheld (no tokens, pending), not a change of the rig.
     bool contended{};
@@ -389,6 +390,10 @@ class BesselProcessor final : public juce::AudioProcessor {
     bool requestEditorSceneMidi(std::uint32_t scene, std::vector<SceneMidiMessage> messages, NativeEditToken expected);
     // Non-RT, undoable: whether selecting the Scene in force sends its messages again.
     bool requestEditorSceneMidiResend(bool resend, NativeEditToken expected);
+    // Non-RT, undoable: Scene Revert. On, leaving a Scene (or selecting it again) drops the
+    // edits made in it since it was entered, its values and Channel choices (not the Channels'
+    // own values, which every Scene on them shares); off (the default), they stay.
+    bool requestEditorSceneRevert(bool revert, NativeEditToken expected);
     // MIDI Program Change n (0-127, any channel) that reaches processBlock
     // recalls library position n + 1 (PC 0 = 001); one past 120 or an empty
     // position is ignored, never wrapped. (A VST3 host has no Program Change

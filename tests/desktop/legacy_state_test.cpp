@@ -787,14 +787,14 @@ BESSEL_TEST(legacy_scene_states_open_and_sound_the_same, "legacy_state") {
         const auto &daw = std::get<DawState>(decoded.value->core);
         CHECK(daw.committed.controls.scenes.size() == 4 && daw.committed.controls.bindings.size() == 1);
         CHECK(daw.committed.controls.bindings[0].takeover == TakeoverPolicy::hold);
-        // Opened as schema 6 (migrated): Revert on, as Scenes behaved; no Channels or Ignore.
+        // Opened as schema 6 (migrated): Revert off (edits stay, as Scenes behaved); no Channels or Ignore.
         CHECK(decoded.migrated);
-        CHECK(daw.committed.controls.sceneRevert);
-        CHECK(daw.applied.document.sceneRevert);
+        CHECK(!daw.committed.controls.sceneRevert); // Revert off: edits stay, as Scenes behaved.
+        CHECK(!daw.applied.document.sceneRevert);
         CHECK(daw.committed.controls.channels.empty() && daw.committed.controls.sceneIgnore.empty());
         const auto preset = decodePreset(readFile(name(".preset")));
         CHECK(preset && preset.value->controls.defaultScene == "scene" + std::to_string(active));
-        CHECK(preset.migrated && preset.value->controls.sceneRevert && preset.value->controls.channels.empty());
+        CHECK(preset.migrated && !preset.value->controls.sceneRevert && preset.value->controls.channels.empty());
     }
     for (std::size_t a = 0; a < renders.size(); ++a)
         for (std::size_t b = a + 1; b < renders.size(); ++b) CHECK(renders[a] != renders[b]); // Each Scene sounds different.

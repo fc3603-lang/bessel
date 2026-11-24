@@ -116,11 +116,12 @@ struct ControlDocument {
     // targets it moves; a parameter a Scene's own binding owns cannot be in it too.
     std::vector<ControlBinding> bindings;
     // Schema 7: module Channels; modules that Scenes leave alone (Scene Ignore: their values
-    // are the base values in every Scene); whether coming back to a Scene recalls its stored
-    // values (Revert, the default) or keeps what was changed there since; Modifiers.
+    // are the base values in every Scene); Scene Revert: leaving a Scene drops the edits made
+    // in it (its values and Channel choices), so coming back recalls it as it was entered; off
+    // (the default, as Scenes always behaved), the edits stay; Modifiers.
     std::vector<ChannelSet> channels;
     std::vector<std::string> sceneIgnore;
-    bool sceneRevert{true};
+    bool sceneRevert{};
     std::vector<ModifierDefinition> modifiers;
     // Scene MIDI: whether selecting the Scene already in force sends its messages again.
     bool sceneMidiResend{};

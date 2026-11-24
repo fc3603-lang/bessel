@@ -23,7 +23,7 @@ RigPreset channelRig() {
     p.controls.scenes = {{"one", {}, {}, {{"drive", 0}}}, {"two", {}, {}, {{"drive", 1}}}};
     p.controls.defaultScene = "one";
     p.controls.sceneIgnore = {"drive"};
-    p.controls.sceneRevert = false;
+    p.controls.sceneRevert = true;
     ModifierDefinition lfo;
     lfo.id = "lfo1";
     lfo.rateHz = 2;
@@ -39,7 +39,7 @@ RigPreset channelRig() {
 } // namespace
 
 // Schema 7 holds Channels, the Scenes' Channel choices, Scene Ignore, Revert and Modifiers;
-// a schema-6 file opens with none of them (Revert on, as Scenes behaved), and a rig that has
+// a schema-6 file opens with none of them (Revert off: edits stay, as Scenes behaved), and a rig that has
 // any cannot be written as schema 6. Invalid ones are refused.
 BESSEL_TEST(schema_7_holds_channels_ignore_revert_and_modifiers, "control") {
     const auto p = channelRig();
@@ -49,7 +49,7 @@ BESSEL_TEST(schema_7_holds_channels_ignore_revert_and_modifiers, "control") {
     CHECK(decoded && !decoded.migrated);
     CHECK(decoded.value->controls.channels == p.controls.channels);
     CHECK(decoded.value->controls.scenes == p.controls.scenes);
-    CHECK(decoded.value->controls.sceneIgnore == p.controls.sceneIgnore && !decoded.value->controls.sceneRevert);
+    CHECK(decoded.value->controls.sceneIgnore == p.controls.sceneIgnore && decoded.value->controls.sceneRevert);
     CHECK(decoded.value->controls.modifiers == p.controls.modifiers);
     CHECK(!encodePresetAsSchema(p, 6));
     auto plain = p;
@@ -58,7 +58,7 @@ BESSEL_TEST(schema_7_holds_channels_ignore_revert_and_modifiers, "control") {
     auto six = encodePresetAsSchema(plain, 6);
     CHECK(six);
     auto opened = decodePreset(*six.value);
-    CHECK(opened && opened.migrated && opened.value->controls.channels.empty() && opened.value->controls.sceneRevert &&
+    CHECK(opened && opened.migrated && opened.value->controls.channels.empty() && !opened.value->controls.sceneRevert &&
           opened.value->controls.modifiers.empty() && opened.value->controls.scenes[0].channels.empty());
     // Refused: one Channel, a choice past the module's Channels, a Channel holding another
     // module's value, a sequencer with no steps.
@@ -982,4 +982,42 @@ BESSEL_TEST(scene_midi_goes_out_when_a_scene_is_entered, "control") {
     bad = p;
     bad.controls.scenes[1].midi.resize(17);
     CHECK(!encodePreset(bad));
+}
+
+// Scene Revert: on, leaving a Scene (or selecting it again) drops the edits made in it, its
+// values and Channel choice, so it comes back as it was entered, also over an edit of the rig;
+// off (the default, as Scenes always behaved), the edits stay.
+BESSEL_TEST(scene_revert_drops_a_scenes_edits_on_leaving_it, "control") {
+    const auto mixIn = [](PreparedControl &c) { return value(c, "delay", "mix"); };
+    // Off: an edit stays.
+    auto kept = prep(scenesWithChannels());
+    CHECK(kept->apply(command(ControlCommandKind::manual, {}, 77, {"delay", "mix"})) == ControlOutcome::applied);
+    CHECK(kept->apply(command(ControlCommandKind::scene, "s2")) == ControlOutcome::applied);
+    CHECK(kept->apply(command(ControlCommandKind::scene, "s1")) == ControlOutcome::applied);
+    CHECK(mixIn(*kept) == 77);
+    // On.
+    auto p = scenesWithChannels();
+    p.controls.sceneRevert = true;
+    auto c = prep(p);
+    CHECK(mixIn(*c) == 10);
+    CHECK(c->apply(command(ControlCommandKind::manual, {}, 77, {"delay", "mix"})) == ControlOutcome::applied);
+    CHECK(c->apply(command(ControlCommandKind::channel, "drive", 1)) == ControlOutcome::applied); // B in s1.
+    CHECK(mixIn(*c) == 77 && value(*c, "drive", "drive") == 7);
+    CHECK(c->apply(command(ControlCommandKind::scene, "s2")) == ControlOutcome::applied);
+    CHECK(mixIn(*c) == 20);
+    CHECK(c->apply(command(ControlCommandKind::scene, "s1")) == ControlOutcome::applied);
+    CHECK(mixIn(*c) == 10 && value(*c, "drive", "drive") == 2); // As entered: A, mix 10.
+    // Selecting the Scene in force again reverts it too.
+    CHECK(c->apply(command(ControlCommandKind::manual, {}, 55, {"delay", "mix"})) == ControlOutcome::applied);
+    CHECK(c->apply(command(ControlCommandKind::scene, "s1")) == ControlOutcome::applied);
+    CHECK(mixIn(*c) == 10);
+    // An edit of the rig in between keeps the Scene as it was entered (not as edited).
+    CHECK(c->apply(command(ControlCommandKind::manual, {}, 66, {"delay", "mix"})) == ControlOutcome::applied);
+    auto edited = p;
+    edited.controls = frame(*c).document;
+    auto after = edit(*c, edited, 2);
+    CHECK(mixIn(*after) == 66);
+    CHECK(after->apply(command(ControlCommandKind::scene, "s3")) == ControlOutcome::applied);
+    CHECK(after->apply(command(ControlCommandKind::scene, "s1")) == ControlOutcome::applied);
+    CHECK(mixIn(*after) == 10);
 }

@@ -3778,6 +3778,18 @@ BESSEL_TEST(editor_control_map_scene_midi, "editor_effects") {
     CHECK(p.readEditorState().sceneMidiResend);
     dynamic_cast<juce::Button *>(find("sceneMidiRemove:0"))->onClick(); step();
     CHECK(messages().size() == 1 && messages()[0].kind == SceneMidiKind::controlChange);
+    // Scene Revert: off by default; on, an edit in Scene 2 is gone after a trip to Scene 1.
+    auto *revert = dynamic_cast<juce::ToggleButton *>(find("sceneRevert"));
+    CHECK(revert && revert->isEnabled() && !revert->getToggleState() && !p.readEditorState().sceneRevert);
+    revert->setToggleState(true, juce::dontSendNotification);
+    revert->onClick(); step();
+    CHECK(p.readEditorState().sceneRevert);
+    const auto mix = shownValue(p, "delay", "mix");
+    CHECK(p.requestEditorParameter("delay", "mix", mix + 30)); settle(p); settle(p);
+    CHECK_NEAR(shownValue(p, "delay", "mix"), mix + 30, 1e-3);
+    CHECK(scene(p, 0));
+    CHECK(scene(p, 1));
+    CHECK_NEAR(shownValue(p, "delay", "mix"), mix, 1e-3);
     p.releaseResources();
 }
 BESSEL_TEST(editor_without_midi_input_has_no_learn, "editor_effects") {

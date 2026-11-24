@@ -251,6 +251,25 @@ struct PreparedControl::Impl {
     std::vector<ChannelGroup> groups;
     // Audio owner: the Scene whose MIDI messages wait for the audio callback (none: no wait).
     std::size_t pendingMidi{none};
+    // Scene Revert: the Scene in force as it was entered (its values and Channel choices), put
+    // back when it is left. Audio owner; sized at compile.
+    bool revert{};
+    std::vector<SceneValuePod> entryValues, entryChannels;
+    bool revertable(std::size_t scene) const noexcept { return revert && scene != none && scene != hidden; }
+    void snapshotEntry() noexcept {
+        if (!revertable(state.scene)) return;
+        std::copy_n(state.sceneValues.begin() + static_cast<std::ptrdiff_t>(state.scene * catalog.size()), catalog.size(),
+                    entryValues.begin());
+        std::copy_n(state.sceneChannels.begin() + static_cast<std::ptrdiff_t>(state.scene * groups.size()), groups.size(),
+                    entryChannels.begin());
+    }
+    void revertScene() noexcept {
+        if (!revertable(state.scene)) return;
+        std::copy(entryValues.begin(), entryValues.end(),
+                  state.sceneValues.begin() + static_cast<std::ptrdiff_t>(state.scene * catalog.size()));
+        std::copy(entryChannels.begin(), entryChannels.end(),
+                  state.sceneChannels.begin() + static_cast<std::ptrdiff_t>(state.scene * groups.size()));
+    }
     // Per parameter: its module's Channel group (none: no Channels, and a bypass, which Scenes
     // keep); whether its module is Scene Ignore (its values are its base values in every Scene).
     std::vector<std::size_t> group;
@@ -412,6 +431,7 @@ struct PreparedControl::Impl {
         }
     }
     void selectScene(std::size_t next) noexcept {
+        revertScene(); // Leaving (or selecting again) a Scene with Revert drops its edits.
         std::fill(state.stomps.begin(), state.stomps.end(), 0);
         for (auto &b : state.bindings)
             b = {};
@@ -429,6 +449,7 @@ struct PreparedControl::Impl {
             else
                 refresh(p);
         }
+        snapshotEntry();
         if (next != none) {
             for (auto b : scenes[next].bindings)
                 engage(b, false);
@@ -1174,7 +1195,8 @@ void PreparedControl::activate(std::uint64_t generation, const PreparedControl *
     // The Modifier grid is the stream's, whatever rig is loaded (a load lands on a block
     // boundary, which depends on the host's blocks).
     if (old) x.state.frame = old->state.frame;
-    if (old && x.transitionFrom == old) {
+    const bool transition = old && x.transitionFrom == old;
+    if (transition) {
         x.previousGeneration = old->state.generation;
         x.redirectReady = true;
         if (x.mode == RigLoadMode::sameRigEdit) {
@@ -1359,6 +1381,22 @@ void PreparedControl::activate(std::uint64_t generation, const PreparedControl *
         for (auto b : x.scenes[x.state.scene].bindings)
             if (x.bindingMigration[b] == none)
                 x.engage(b, false);
+    // Scene Revert: an edit of the rig keeps the Scene in force as it was entered; otherwise
+    // the Scene is entered now.
+    if (x.revertable(x.state.scene)) {
+        const bool carried = transition && x.mode == RigLoadMode::sameRigEdit &&
+                             old->revertable(old->state.scene) && x.sceneMigration[x.state.scene] == old->state.scene;
+        if (carried) {
+            const auto scene = x.state.scene;
+            for (std::size_t p = 0; p < x.catalog.size(); ++p)
+                x.entryValues[p] = x.parameterMigration[p] != none ? old->entryValues[x.parameterMigration[p]]
+                                                                   : x.state.sceneValues[scene * x.catalog.size() + p];
+            for (std::size_t g = 0; g < x.groups.size(); ++g)
+                x.entryChannels[g] = x.groupMigration[g] != none ? old->entryChannels[x.groupMigration[g]]
+                                                                 : x.state.sceneChannels[scene * x.groups.size() + g];
+        } else
+            x.snapshotEntry();
+    }
     std::fill(x.dirty.begin(), x.dirty.end(), 1);
 }
 bool PreparedControl::acceptsPreviousGeneration(const ControlCommand &c,
@@ -1781,6 +1819,9 @@ ControlCompileResult compileControl(const RigPreset &input,
     state.sceneChannels.resize(x->scenes.size() * x->groups.size());
     state.channel.assign(x->groups.size(), 0);
     state.baseChannel.assign(x->groups.size(), 0);
+    x->revert = doc.sceneRevert;
+    x->entryValues.resize(catalog.size());
+    x->entryChannels.resize(x->groups.size());
     for (const auto &set : doc.channels) {
         const auto g = x->groupOf(set.instanceId);
         if (g == none) continue;

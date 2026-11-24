@@ -828,7 +828,16 @@ BesselEditor::MapPanel::MapPanel(BesselEditor &owner) : owner_(owner) {
             owner_.processor_.requestEditorSceneMidiResend(resend_.getToggleState(), *current.editToken);
         owner_.refreshFromProcessor();
     };
-    for (auto *c : std::initializer_list<juce::Component *>{&addProgram_, &addControl_, &resend_})
+    revert_.setComponentID("sceneRevert");
+    revert_.setTooltip("On: coming back to a Scene recalls it as it was entered (its values and Channel "
+                       "choices). Off: edits made in a Scene stay in it.");
+    revert_.onClick = [this] {
+        const auto current = owner_.processor_.readEditorState();
+        if (current.editToken)
+            owner_.processor_.requestEditorSceneRevert(revert_.getToggleState(), *current.editToken);
+        owner_.refreshFromProcessor();
+    };
+    for (auto *c : std::initializer_list<juce::Component *>{&addProgram_, &addControl_, &resend_, &revert_})
         content_.addAndMakeVisible(*c);
     viewport_.setViewedComponent(&content_, false);
     viewport_.setScrollBarsShown(true, false);
@@ -1591,6 +1600,8 @@ void BesselEditor::MapPanel::syncSceneMidi() {
     addControl_.setEnabled(room);
     resend_.setEnabled(editable);
     resend_.setToggleState(state.sceneMidiResend, juce::dontSendNotification);
+    revert_.setEnabled(editable && scenes);
+    revert_.setToggleState(state.sceneRevert, juce::dontSendNotification);
 }
 juce::Rectangle<int> BesselEditor::MapPanel::panel() const {
     return getLocalBounds().withSizeKeepingCentre(juce::jmin(getWidth() - 20, 780), juce::jmin(getHeight() - 20, 560));
@@ -1678,6 +1689,7 @@ void BesselEditor::MapPanel::resized() {
         addControl_.setBounds(line.removeFromLeft(90).reduced(2, 3));
         resend_.setBounds(line.reduced(6, 3));
     }
+    revert_.setBounds(lines.removeFromTop(30).reduced(2, 3));
     content_.setSize(width, lines.getY() + 4);
 }
 bool BesselEditor::MapPanel::keyPressed(const juce::KeyPress &key) {

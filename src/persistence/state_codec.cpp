@@ -641,7 +641,7 @@ template <class T> CodecResult<std::string> encodeAs(T input, char kind, std::ui
                 bool macroMap = c.sceneMidiResend;
                 for (const auto &b : c.bindings) macroMap |= !b.macroId.empty();
                 for (const auto &scene : c.scenes) macroMap |= !scene.midi.empty();
-                require(c.channels.empty() && !chosen && c.sceneIgnore.empty() && c.sceneRevert && c.modifiers.empty() &&
+                require(c.channels.empty() && !chosen && c.sceneIgnore.empty() && !c.sceneRevert && c.modifiers.empty() &&
                             !macroMap,
                         "Channels, Scene Ignore / Revert, Modifiers, macro Control Map entries and Scene MIDI need schema 7");
             };

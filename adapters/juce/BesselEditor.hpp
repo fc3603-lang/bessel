@@ -330,6 +330,7 @@ class BesselEditor final : public juce::AudioProcessorEditor, private juce::Time
         juce::Label sceneMidiTitle_;
         juce::TextButton addProgram_{"Add PC"}, addControl_{"Add CC"};
         juce::ToggleButton resend_{"Send again when the Scene in force is selected"};
+        juce::ToggleButton revert_{"Scene Revert: leaving a Scene drops the edits made in it"};
         void syncSceneMidi();
         void sendSceneMidi(const std::function<void(std::vector<SceneMidiMessage> &)> &change);
         BesselEditor &owner_;

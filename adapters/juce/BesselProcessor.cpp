@@ -2100,6 +2100,7 @@ EditorState BesselProcessor::readEditorState() const {
     state.modifiers = controls.modifiers;
     for (const auto &scene : controls.scenes) state.sceneMidi.push_back(scene.midi);
     state.sceneMidiResend = controls.sceneMidiResend;
+    state.sceneRevert = controls.sceneRevert;
     // A parameter its MIDI CC is moving shows the value it sounds at.
     const auto heard = [&](const std::string &instance, std::vector<EditorParameter> &parameters) {
         if (!applied || awaiting) return;
@@ -3423,6 +3424,21 @@ bool BesselProcessor::requestEditorSceneMidi(std::uint32_t scene, std::vector<Sc
         [scene, messages = std::move(messages)](RigPreset &p) {
             if (scene < p.controls.scenes.size()) p.controls.scenes[scene].midi = messages;
         });
+}
+bool BesselProcessor::requestEditorSceneRevert(bool revert, NativeEditToken expected) {
+    const auto shown = readEditorState();
+    auto &x = *impl_;
+    std::unique_lock lifecycle(x.assetLifecycle, std::try_to_lock);
+    if (!lifecycle.owns_lock()) return false;
+    std::unique_lock lock(x.mutex, std::try_to_lock);
+    if (!lock.owns_lock() || x.editorBusy.load()) return false;
+    const auto buses = layoutOf(getBusesLayout());
+    auto candidate = x.historyPoint();
+    if (x.graphPending() || !inspectRig(candidate, candidate.controls, buses).supported || expected != x.editToken())
+        return false;
+    if (candidate.controls.sceneRevert == revert) return true;
+    return x.startGraphJob(buses, shown, std::move(candidate), shown.ampPath, shown.cabPath, false,
+                           [revert](RigPreset &p) { p.controls.sceneRevert = revert; });
 }
 bool BesselProcessor::requestEditorSceneMidiResend(bool resend, NativeEditToken expected) {
     const auto shown = readEditorState();
