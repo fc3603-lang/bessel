@@ -45,6 +45,18 @@ struct EditorParameter {
     float midiMinimum{}, midiMaximum{1}, midiCurve{1};
     bool operator==(const EditorParameter &) const = default;
 };
+// A macro: one control (its knob, a MIDI CC) moving several parameters at once, each
+// between its own two ends with its own curve (BindingTarget: the value at 0 and at 1).
+struct EditorMacro {
+    std::string id;
+    std::vector<BindingTarget> targets;
+    float position{};
+    bool hasPosition{}; // Moved since the rig was loaded (running only).
+    // Its Control Map entry: MIDI CC channel 1-16 and controller 0-127, or -1.
+    std::int32_t midiChannel{-1}, midiController{-1};
+    TakeoverPolicy midiTakeover{TakeoverPolicy::pickup};
+    bool operator==(const EditorMacro &) const = default;
+};
 struct ToneMatchReading {
     double referenceSeconds{}, localSeconds{};
     bool capturingReference{}, capturingLocal{};
@@ -167,6 +179,7 @@ struct EditorState {
     std::array<EditorInterface, 4> inputs, outputs;
     // Present only while the shown rig is editable and nothing is pending.
     std::optional<NativeEditToken> editToken;
+    std::vector<EditorMacro> macros;
     // The processor was busy at the moment of reading: the last full reading
     // with editing withheld (no tokens, pending), not a change of the rig.
     bool contended{};
@@ -334,6 +347,19 @@ class BesselProcessor final : public juce::AudioProcessor {
     // reverses it) and the curve (above 0 up to 64; 1 is straight). Mapping again with requestEditorMidiMap keeps the range. A graph edit.
     bool requestEditorMidiRange(const std::string &instanceId, const std::string &parameterId, float minimum,
                                 float maximum, float curve, NativeEditToken expected);
+    // Non-RT, undoable (a graph edit): gives macro `id` these targets, creating it, or with none
+    // removes it and its Control Map entry. Each target is an editable number, switch or choice
+    // of the rig (not a button or curve) with ends inside its range (whole numbers when
+    // discrete) and a curve above 0 up to 64; a parameter is in one macro at most and not also
+    // mapped to MIDI on its own.
+    bool requestEditorMacro(const std::string &id, std::vector<BindingTarget> targets, NativeEditToken expected);
+    // Non-RT, undoable: maps MIDI CC `controller` on `channel` (1-16) to macro `id`, in force in
+    // every Scene; channel 0 removes it. As requestEditorMidiMap.
+    bool requestEditorMacroMidi(const std::string &id, std::uint32_t channel, std::uint32_t controller,
+                                NativeEditToken expected, TakeoverPolicy takeover = TakeoverPolicy::pickup);
+    // Non-RT: moves macro `id` to `position` (0-1): every target at once, or none when one is
+    // automated by the host (or the edit cannot be taken now).
+    bool requestEditorMacroPosition(const std::string &id, float position);
     // MIDI Program Change n (0-127, any channel) that reaches processBlock
     // recalls library position n + 1 (PC 0 = 001); one past 120 or an empty
     // position is ignored, never wrapped. (A VST3 host has no Program Change

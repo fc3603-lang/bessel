@@ -372,7 +372,7 @@ template <class Publish> auto keepOnThrow(TapBoard &taps, const TapBoard::ToneMa
 // sceneId(0..), each holding a value for every editable parameter but buttons (presses).
 std::string sceneId(std::size_t index) { return "scene" + std::to_string(index + 1); }
 bool nativeControls(const ControlDocument &controls) {
-    if (!controls.macros.empty() || !controls.stomps.empty()) return false;
+    if (!controls.stomps.empty()) return false;
     if (controls.scenes.empty()) return controls.defaultScene.empty();
     if (controls.scenes.size() != editorSceneCount) return false;
     bool defaulted = false;
@@ -382,15 +382,33 @@ bool nativeControls(const ControlDocument &controls) {
     }
     return defaulted;
 }
+// The definition of a parameter of the rig, if it has it.
+std::optional<ParameterDefinition> rigParameter(const RigPreset &preset, const ParameterAddress &address) {
+    for (const auto &node : preset.graph.nodes)
+        if (node.instanceId == address.instanceId)
+            for (auto &definition : editableParameters(node))
+                if (definition.id == address.parameterId) return definition;
+    return std::nullopt;
+}
+// Whether a binding target can be taken as the control runtime takes it: ends inside the
+// parameter's range (whole numbers when discrete) and a curve above 0 up to 64.
+bool bindableRange(const ParameterDefinition &d, float minimum, float maximum, float curve) {
+    const auto inside = [&](float v) {
+        return std::isfinite(v) && v >= d.minimum && v <= d.maximum && (!d.discrete || std::trunc(v) == v);
+    };
+    return inside(minimum) && inside(maximum) && minimum != maximum && std::isfinite(curve) && curve > 0 && curve <= 64;
+}
 // A Control Map entry whose parameter went with its module (removed, or
-// replaced by another type) goes too, so the rig still compiles.
+// replaced by another type) goes too, so the rig still compiles; so do such macro targets,
+// and an entry whose macro has gone.
 void dropStaleMaps(RigPreset &preset) {
-    std::erase_if(preset.controls.bindings, [&](const ControlBinding &map) {
-        for (const auto &node : preset.graph.nodes)
-            if (node.instanceId == map.target.address.instanceId)
-                for (const auto &definition : editableParameters(node))
-                    if (definition.id == map.target.address.parameterId) return false;
-        return true;
+    auto &c = preset.controls;
+    for (auto &macro : c.macros)
+        std::erase_if(macro.targets, [&](const BindingTarget &t) { return !rigParameter(preset, t.address); });
+    std::erase_if(c.bindings, [&](const ControlBinding &map) {
+        if (!map.macroId.empty())
+            return std::none_of(c.macros.begin(), c.macros.end(), [&](const MacroDefinition &m) { return m.id == map.macroId; });
+        return !rigParameter(preset, map.target.address);
     });
 }
 // Keeps every Scene complete after a rig edit: values of modules that are gone
@@ -1197,7 +1215,7 @@ struct BesselProcessor::Impl {
         }
         if (!nativeControls(captured.preset.controls) ||
             !inspectRig(captured.preset, captured.preset.controls, buses).supported)
-            return fail("editor.unsupported", "Native presets require a main input/output rig with Host Slot 001 on Gain, without Scenes, macros or Stomps");
+            return fail("editor.unsupported", "Native presets require a main input/output rig with Host Slot 001 on Gain, without Scenes or Stomps");
         if (parameters[0]->snapshot() != captured.token.hostWord)
             return fail("editor.busy", "Gain changed during the save snapshot; retry saving");
         auto normalized = validatePreset(captured.preset);
@@ -1997,11 +2015,28 @@ EditorState BesselProcessor::readEditorState() const {
         if (node.instanceId == "cab") { cabSeen = true; if (!ampSeen) state.assetOrder = SerialAssetOrder::cabThenAmp; }
     }
     state.nodes = std::move(serial.nodes);
+    for (const auto &macro : controls.macros) {
+        EditorMacro shown{macro.id, macro.targets};
+        for (const auto &map : controls.bindings)
+            if (map.macroId == macro.id)
+                if (const auto key = midiCcKey(map.sourceId)) {
+                    shown.midiChannel = static_cast<std::int32_t>((key - 1) / 128 + 1);
+                    shown.midiController = static_cast<std::int32_t>((key - 1) % 128);
+                    shown.midiTakeover = map.takeover;
+                }
+        if (applied && !awaiting)
+            for (const auto &readback : applied->applied.state.macros)
+                if (readback.id == macro.id) {
+                    shown.position = readback.position;
+                    shown.hasPosition = readback.hasValue;
+                }
+        state.macros.push_back(std::move(shown));
+    }
     // A parameter its MIDI CC is moving shows the value it sounds at.
     const auto heard = [&](const std::string &instance, std::vector<EditorParameter> &parameters) {
         if (!applied || awaiting) return;
         for (auto &parameter : parameters) {
-            if (parameter.midiChannel < 0 || parameter.hostSlot >= 0) continue;
+            if (parameter.hostSlot >= 0) continue; // Its own map or a macro's.
             for (const auto &readback : applied->applied.state.parameters)
                 if (readback.address == ParameterAddress{instance, parameter.id} &&
                     readback.source == ControlSource::physical) {
@@ -3116,11 +3151,16 @@ bool BesselProcessor::requestEditorMidiMap(const std::string &instanceId, const 
     // Host Slot 001's input level has no editable parameters, so it is never mapped.
     if (!definition) return false;
     const ParameterAddress address{instanceId, parameterId};
-    // A Scene's own binding owns it (not an editor document): the map cannot.
+    // A Scene's own binding owns it (not an editor document): the map cannot; nor while a macro
+    // moves it.
     for (const auto &scene : controls.scenes)
         for (const auto &binding : scene.bindings)
             if (binding.target.address == address) return false;
-    const auto mapped = [&](const ControlBinding &b) { return b.target.address == address; };
+    if (channel)
+        for (const auto &macro : controls.macros)
+            for (const auto &t : macro.targets)
+                if (t.address == address) return false;
+    const auto mapped = [&](const ControlBinding &b) { return b.macroId.empty() && b.target.address == address; };
     const bool had = std::any_of(controls.bindings.begin(), controls.bindings.end(), mapped);
     if (!channel && !had) return true;
     if (static_cast<unsigned>(takeover) > static_cast<unsigned>(TakeoverPolicy::hold)) return false;
@@ -3142,6 +3182,122 @@ bool BesselProcessor::requestEditorMidiMap(const std::string &instanceId, const 
                                midiCcSourceId(channel, controller), target, "", takeover});
         });
 }
+bool BesselProcessor::requestEditorMacro(const std::string &id, std::vector<BindingTarget> targets,
+                                         NativeEditToken expected) {
+    if (id.empty()) return false;
+    const auto shown = readEditorState();
+    auto &x = *impl_;
+    std::unique_lock lifecycle(x.assetLifecycle, std::try_to_lock);
+    if (!lifecycle.owns_lock()) return false;
+    std::unique_lock lock(x.mutex, std::try_to_lock);
+    if (!lock.owns_lock() || x.editorBusy.load()) return false;
+    const auto buses = layoutOf(getBusesLayout());
+    auto candidate = x.historyPoint();
+    if (x.graphPending() || !inspectRig(candidate, candidate.controls, buses).supported || expected != x.editToken())
+        return false;
+    const auto &c = candidate.controls;
+    // Checked here, as the control runtime would, so an accepted edit never fails in the job.
+    for (std::size_t i = 0; i < targets.size(); ++i) {
+        const auto &t = targets[i];
+        const auto definition = rigParameter(candidate, t.address);
+        if (!definition || definition->unit == "button" || definition->unit == "curve" ||
+            !bindableRange(*definition, t.minimum, t.maximum, t.curveExponent))
+            return false;
+        for (std::size_t j = 0; j < i; ++j)
+            if (targets[j].address == t.address) return false;
+        for (const auto &b : c.bindings)
+            if (b.macroId.empty() && b.target.address == t.address) return false; // Mapped on its own.
+        for (const auto &m : c.macros)
+            if (m.id != id)
+                for (const auto &other : m.targets)
+                    if (other.address == t.address) return false; // In another macro.
+        for (const auto &scene : c.scenes)
+            for (const auto &b : scene.bindings)
+                if (b.target.address == t.address) return false;
+        targets[i].linear = false;
+    }
+    const auto existing = std::find_if(c.macros.begin(), c.macros.end(), [&](const MacroDefinition &m) { return m.id == id; });
+    if (existing == c.macros.end() ? targets.empty() : existing->targets == targets) return true;
+    return x.startGraphJob(buses, shown, std::move(candidate), shown.ampPath, shown.cabPath, false,
+        [id, targets = std::move(targets)](RigPreset &p) {
+            auto &c = p.controls;
+            const auto macro = std::find_if(c.macros.begin(), c.macros.end(), [&](const MacroDefinition &m) { return m.id == id; });
+            if (targets.empty()) {
+                if (macro != c.macros.end()) c.macros.erase(macro);
+                std::erase_if(c.bindings, [&](const ControlBinding &b) { return b.macroId == id; });
+            } else if (macro != c.macros.end()) macro->targets = targets;
+            else c.macros.push_back({id, targets});
+        });
+}
+bool BesselProcessor::requestEditorMacroMidi(const std::string &id, std::uint32_t channel, std::uint32_t controller,
+                                             NativeEditToken expected, TakeoverPolicy takeover) {
+    if (channel > 16 || (channel && (controller >= 120 || controller == 0 || controller == 32))) return false;
+    if (static_cast<unsigned>(takeover) > static_cast<unsigned>(TakeoverPolicy::hold)) return false;
+    const auto shown = readEditorState();
+    auto &x = *impl_;
+    std::unique_lock lifecycle(x.assetLifecycle, std::try_to_lock);
+    if (!lifecycle.owns_lock()) return false;
+    std::unique_lock lock(x.mutex, std::try_to_lock);
+    if (!lock.owns_lock() || x.editorBusy.load()) return false;
+    const auto buses = layoutOf(getBusesLayout());
+    auto candidate = x.historyPoint();
+    if (x.graphPending() || !inspectRig(candidate, candidate.controls, buses).supported || expected != x.editToken())
+        return false;
+    const auto &c = candidate.controls;
+    if (std::none_of(c.macros.begin(), c.macros.end(), [&](const MacroDefinition &m) { return m.id == id; })) return false;
+    const auto mapped = [&](const ControlBinding &b) { return b.macroId == id; };
+    const auto map = std::find_if(c.bindings.begin(), c.bindings.end(), mapped);
+    if (map == c.bindings.end() ? !channel
+                                : channel && midiCcKey(map->sourceId) == midiCcKey(channel, controller) &&
+                                      map->takeover == takeover)
+        return true;
+    return x.startGraphJob(buses, shown, std::move(candidate), shown.ampPath, shown.cabPath, false,
+        [id, channel, controller, takeover](RigPreset &p) {
+            auto &map = p.controls.bindings;
+            std::erase_if(map, [&](const ControlBinding &b) { return b.macroId == id; });
+            if (channel) map.push_back({"macro:" + id, midiCcSourceId(channel, controller), {}, id, takeover});
+        });
+}
+bool BesselProcessor::requestEditorMacroPosition(const std::string &id, float position) {
+    if (!std::isfinite(position) || position < 0 || position > 1) return false;
+    auto &x = *impl_;
+    std::unique_lock lock(x.mutex, std::try_to_lock);
+    if (!lock.owns_lock()) return false;
+    auto applied = x.engine ? x.engine->readDawState() : std::nullopt;
+    const auto &preset = applied ? applied->committed : presetOf(x.configured);
+    const auto &controls = applied ? applied->applied.document : controlsOf(x.configured);
+    const auto macro = std::find_if(controls.macros.begin(), controls.macros.end(),
+                                    [&](const MacroDefinition &m) { return m.id == id; });
+    if (macro == controls.macros.end()) return false;
+    // All or nothing: an automated target (its host parameter owns it) refuses the move.
+    std::vector<std::pair<ParameterAddress, float>> values;
+    for (const auto &t : macro->targets) {
+        const auto target = ParameterLookup::find(*this, t.address.instanceId, t.address.parameterId);
+        const auto definition = rigParameter(preset, t.address);
+        if (!target || target->settling || target->hostSlot >= 0 || !definition) return false;
+        values.emplace_back(t.address, bindingValue(t, position, *definition));
+    }
+    if (x.engine) {
+        if (!x.parameterBacklog.empty() && x.parameterBacklog.back().kind == ControlCommandKind::macro &&
+            x.parameterBacklog.back().id == id)
+            x.parameterBacklog.back().value = position;
+        else {
+            ControlCommand command;
+            command.kind = ControlCommandKind::macro;
+            command.id = id;
+            command.value = position;
+            x.parameterBacklog.push_back(std::move(command));
+        }
+        x.flushParameters();
+        return true;
+    }
+    // Unprepared: the configured document is the sound.
+    if (const auto *daw = std::get_if<DawState>(&x.configured.core))
+        x.configured.core = currentPreset(daw->committed, daw->applied);
+    for (const auto &[address, value] : values) storeValue(std::get<RigPreset>(x.configured.core), address, value);
+    x.custom = true;
+    return true;
+}
 bool BesselProcessor::requestEditorMidiRange(const std::string &instanceId, const std::string &parameterId,
                                              float minimum, float maximum, float curve, NativeEditToken expected) {
     const auto shown = readEditorState();
@@ -3158,20 +3314,8 @@ bool BesselProcessor::requestEditorMidiRange(const std::string &instanceId, cons
     const auto map = std::find_if(candidate.controls.bindings.begin(), candidate.controls.bindings.end(),
                                   [&](const ControlBinding &b) { return b.target.address == address; });
     if (map == candidate.controls.bindings.end()) return false;
-    std::optional<ParameterDefinition> definition;
-    for (const auto &node : candidate.graph.nodes)
-        if (node.instanceId == instanceId)
-            for (auto &d : editableParameters(node))
-                if (d.id == parameterId) definition = d;
-    // As the control runtime checks a binding: whole numbers for a discrete parameter, a curve
-    // above 0 up to 64.
-    const auto inside = [&](float v) {
-        return std::isfinite(v) && v >= definition->minimum && v <= definition->maximum &&
-               (!definition->discrete || std::trunc(v) == v);
-    };
-    if (!definition || !inside(minimum) || !inside(maximum) || minimum == maximum || !std::isfinite(curve) ||
-        curve <= 0 || curve > 64)
-        return false;
+    const auto definition = rigParameter(candidate, address);
+    if (!definition || !bindableRange(*definition, minimum, maximum, curve)) return false;
     if (map->target.minimum == minimum && map->target.maximum == maximum && map->target.curveExponent == curve) return true;
     return x.startGraphJob(buses, shown, std::move(candidate), shown.ampPath, shown.cabPath, false,
         [address, minimum, maximum, curve](RigPreset &p) {
@@ -3350,7 +3494,7 @@ bool BesselProcessor::requestEditorLoadPreset(std::uint32_t slot, PresetSlotToke
     x.clearHistory();
     if (!x.nativeCurrent(buses)) {
         x.error = x.presetStatus =
-            "This rig was not made in this editor (macros, Stomps or other host maps); presets cannot replace it";
+            "This rig was not made in this editor (Stomps or other host maps); presets cannot replace it";
         return refuse(x.error);
     }
     const auto baseline = x.parameterWords();
@@ -3362,7 +3506,7 @@ bool BesselProcessor::requestEditorLoadPreset(std::uint32_t slot, PresetSlotToke
             auto loaded = library.readSlot(slot, expected);
             if (!loaded) throw std::runtime_error(diagnostic(loaded.diagnostics));
             if (!nativeLayout(loaded.value->preset))
-                throw std::runtime_error("Native presets require a main input/output Gain rig without Scenes, macros or Stomps");
+                throw std::runtime_error("Native presets require a main input/output Gain rig without Scenes or Stomps");
             auto refreshed = library.refresh();
             if (!refreshed) throw std::runtime_error(diagnostic(refreshed.diagnostics));
             auto snapshot = std::make_shared<const PresetBankSnapshot>(std::move(*refreshed.value));

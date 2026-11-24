@@ -609,6 +609,9 @@ base:
     return find(c.baseValues);
 }
 } // namespace
+float bindingValue(const BindingTarget &t, float position, const ParameterDefinition &d) noexcept {
+    return mapped({0, t.minimum, t.maximum, t.curveExponent, t.linear}, position, d);
+}
 std::optional<float> storedValue(const ControlDocument &c, std::string_view sceneId, const ParameterAddress &a,
                                  std::string_view unit) {
     if (const auto *v = storedSlot(c, sceneId, a, unit)) return v->value;

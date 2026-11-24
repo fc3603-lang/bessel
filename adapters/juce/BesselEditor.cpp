@@ -770,6 +770,16 @@ void BesselEditor::checkLearn() {
     const auto current = processor_.readEditorState();
     // Busy (another edit in hand): try again on the next tick.
     if (!current.editToken || current.editorBusy) return;
+    if (learning_->macro) {
+        if (!processor_.requestEditorMacroMidi(learning_->parameter, channel, controller, *current.editToken)) {
+            if (processor_.readEditorState().editorBusy) return;
+            assetNote_ = "That macro cannot take a MIDI control now";
+        } else
+            assetNote_ = "The macro follows MIDI CC " + juce::String(controller) + " on channel " +
+                         juce::String(channel) + ". It takes over once it reaches the macro's position.";
+        learning_.reset();
+        return;
+    }
     if (!processor_.requestEditorMidiMap(learning_->instance, learning_->parameter, channel, controller,
                                          *current.editToken)) {
         if (processor_.readEditorState().editorBusy) return;
@@ -790,6 +800,87 @@ BesselEditor::MapPanel::MapPanel(BesselEditor &owner) : owner_(owner) {
     addAndMakeVisible(close_);
     note_.setJustificationType(juce::Justification::topLeft);
     addAndMakeVisible(note_);
+    macrosTitle_.setText("Macros: one knob or MIDI control moving several parameters, each between its own Min and Max",
+                         juce::dontSendNotification);
+    macrosTitle_.setFont(juce::FontOptions(14.0f, juce::Font::bold));
+    content_.addAndMakeVisible(macrosTitle_);
+    viewport_.setViewedComponent(&content_, false);
+    viewport_.setScrollBarsShown(true, false);
+    addAndMakeVisible(viewport_);
+}
+std::unique_ptr<BesselEditor::MapPanel::Range>
+BesselEditor::MapPanel::makeRange(const juce::String &idSuffix, std::function<void(std::array<float, 3>)> send) {
+    auto range = std::make_unique<Range>();
+    range->send = std::move(send);
+    static constexpr const char *ids[]{"mapMin:", "mapMax:", "mapCurve:"};
+    static constexpr const char *tips[]{"The value at the control's heel (above Max reverses the control)",
+                                        "The value at the control's toe",
+                                        "Curve: 1 is straight; above 1 moves slowly at first"};
+    auto *r = range.get(); // Owns the fields: their callbacks never outlive it.
+    for (std::size_t k = 0; k < r->fields.size(); ++k) {
+        auto field = std::make_unique<juce::TextEditor>();
+        field->setComponentID(juce::String(ids[k]) + idSuffix);
+        field->setTooltip(tips[k]);
+        field->setJustification(juce::Justification::centredRight);
+        field->setSelectAllWhenFocused(true);
+        field->onReturnKey = [this, r] { commitRange(*r); };
+        // Moving to another of the three fields sends nothing yet (Min = Max can be on the way
+        // to a reversed range); leaving them or Return sends all three.
+        field->onFocusLost = [this, r] {
+            for (auto &f : r->fields)
+                if (f->hasKeyboardFocus(false)) return;
+            commitRange(*r);
+        };
+        field->onEscapeKey = [this, r] {
+            for (auto &f : r->fields) f->setText({}, juce::dontSendNotification);
+            r->shown = {};
+            sync();
+        };
+        content_.addAndMakeVisible(*field);
+        r->fields[k] = std::move(field);
+    }
+    return range;
+}
+void BesselEditor::MapPanel::showRange(Range &range, std::array<float, 3> values, bool enabled) {
+    for (std::size_t k = 0; k < range.fields.size(); ++k) {
+        auto &field = *range.fields[k];
+        // Being typed: kept, and enabled (disabling takes the focus and the typed text).
+        if (field.hasKeyboardFocus(false) && field.getText() != range.shown[k]) continue;
+        field.setEnabled(enabled);
+        // Three decimals at most, without trailing zeros; an unchanged field sends the applied
+        // value itself, not this rounding.
+        auto text = juce::String(values[k], 3);
+        if (text.containsChar('.')) text = text.trimCharactersAtEnd("0").trimCharactersAtEnd(".");
+        if (text == "-0") text = "0";
+        if (field.getText() != text) field.setText(text, juce::dontSendNotification);
+        range.shown[k] = text;
+        range.applied[k] = values[k];
+    }
+}
+void BesselEditor::MapPanel::commitRange(Range &range) {
+    bool typed = false;
+    for (std::size_t k = 0; k < range.fields.size(); ++k) typed = typed || range.fields[k]->getText() != range.shown[k];
+    if (!typed) return;
+    std::array<float, 3> values{};
+    bool numbers = true;
+    for (std::size_t k = 0; k < range.fields.size(); ++k) {
+        const auto typedText = range.fields[k]->getText();
+        if (typedText == range.shown[k]) {
+            values[k] = range.applied[k];
+            continue;
+        }
+        range.shown[k] = typedText; // Sent: the applied range replaces it from now on.
+        // The whole text must be one number ("--3", "." or "1.2.3" are not), with a point
+        // whatever the locale (JUCE's parser ignores it).
+        static const std::regex number{R"([-+]?(\d+\.?\d*|\.\d+)([eE][-+]?\d+)?)"};
+        const auto text = typedText.trim();
+        numbers = numbers && std::regex_match(text.toStdString(), number);
+        values[k] = text.getFloatValue();
+    }
+    // Refused (not a number, outside the parameter, Min = Max, Curve outside 0-64, or another
+    // edit in hand): the applied range shows again.
+    if (numbers) range.send(values);
+    owner_.refreshFromProcessor();
 }
 void BesselEditor::MapPanel::sync() {
     struct Entry {
@@ -801,6 +892,7 @@ void BesselEditor::MapPanel::sync() {
     };
     std::vector<Entry> entries;
     const auto &state = owner_.state_;
+    const bool editable = state.editToken.has_value() && !state.editorBusy;
     const auto add = [&](const std::string &instance, const std::string &typeId,
                          const std::vector<EditorParameter> &parameters) {
         for (const auto &parameter : parameters)
@@ -824,16 +916,17 @@ void BesselEditor::MapPanel::sync() {
     if (!same) {
         rows_.clear();
         for (auto &entry : entries) {
+            const auto suffix = juce::String(entry.instance) + ":" + juce::String(entry.parameter);
             Row row{entry.instance, entry.parameter, entry.key, std::make_unique<juce::Label>(),
-                    std::make_unique<juce::ComboBox>(), std::make_unique<juce::TextButton>("Remove")};
+                    std::make_unique<juce::ComboBox>(), std::make_unique<juce::TextButton>("Remove"), nullptr};
             row.text->setText(entry.text, juce::dontSendNotification);
-            row.text->setComponentID("mapRow:" + juce::String(entry.instance) + ":" + juce::String(entry.parameter));
+            row.text->setComponentID("mapRow:" + suffix);
             // Item IDs are TakeoverPolicy + 1 (immediate, pickup, hold).
             row.takeover->addItem("Immediate", static_cast<int>(TakeoverPolicy::immediate) + 1);
             row.takeover->addItem("Pickup", static_cast<int>(TakeoverPolicy::pickup) + 1);
             row.takeover->addItem("Hold", static_cast<int>(TakeoverPolicy::hold) + 1);
             row.takeover->setSelectedId(static_cast<int>(entry.takeover) + 1, juce::dontSendNotification);
-            row.takeover->setComponentID("takeover:" + juce::String(entry.instance) + ":" + juce::String(entry.parameter));
+            row.takeover->setComponentID("takeover:" + suffix);
             row.takeover->setTooltip("Pickup: takes over once the control reaches the knob's value. Immediate: "
                                      "the knob jumps to the control. Hold: takes over when the control moves.");
             row.takeover->onChange = [this, instance = entry.instance, parameter = entry.parameter,
@@ -846,45 +939,21 @@ void BesselEditor::MapPanel::sync() {
                                                            static_cast<TakeoverPolicy>(box->getSelectedId() - 1));
                 owner_.refreshFromProcessor();
             };
-            addAndMakeVisible(*row.takeover);
-            static constexpr const char *rangeIds[]{"mapMin:", "mapMax:", "mapCurve:"};
-            static constexpr const char *rangeTips[]{
-                "The value at the control's heel (above Max reverses the control)",
-                "The value at the control's toe", "Curve: 1 is straight; above 1 moves slowly at first"};
-            for (std::size_t k = 0; k < row.range.size(); ++k) {
-                auto field = std::make_unique<juce::TextEditor>();
-                field->setComponentID(juce::String(rangeIds[k]) + juce::String(entry.instance) + ":" +
-                                      juce::String(entry.parameter));
-                field->setTooltip(rangeTips[k]);
-                field->setJustification(juce::Justification::centredRight);
-                field->setSelectAllWhenFocused(true);
-                const auto index = rows_.size();
-                field->onReturnKey = [this, index] { commitRange(index); };
-                // Moving to another field of the row sends nothing yet (Min = Max can be on the
-                // way to a reversed range); leaving the row or Return sends all three.
-                field->onFocusLost = [this, index] {
-                    if (index >= rows_.size()) return;
-                    for (auto &f : rows_[index].range)
-                        if (f->hasKeyboardFocus(false)) return;
-                    commitRange(index);
-                };
-                field->onEscapeKey = [this, index] {
-                    for (auto &f : rows_[index].range) f->setText({}, juce::dontSendNotification);
-                    rows_[index].shown = {};
-                    sync();
-                };
-                addAndMakeVisible(*field);
-                row.range[k] = std::move(field);
-            }
-            row.remove->setComponentID("unmap:" + juce::String(entry.instance) + ":" + juce::String(entry.parameter));
+            content_.addAndMakeVisible(*row.takeover);
+            row.range = makeRange(suffix, [this, instance = entry.instance, parameter = entry.parameter](auto v) {
+                const auto current = owner_.processor_.readEditorState();
+                if (current.editToken)
+                    owner_.processor_.requestEditorMidiRange(instance, parameter, v[0], v[1], v[2], *current.editToken);
+            });
+            row.remove->setComponentID("unmap:" + suffix);
             row.remove->onClick = [this, instance = entry.instance, parameter = entry.parameter] {
                 const auto current = owner_.processor_.readEditorState();
                 if (current.editToken)
                     owner_.processor_.requestEditorMidiMap(instance, parameter, 0, 0, *current.editToken);
                 owner_.refreshFromProcessor();
             };
-            addAndMakeVisible(*row.text);
-            addAndMakeVisible(*row.remove);
+            content_.addAndMakeVisible(*row.text);
+            content_.addAndMakeVisible(*row.remove);
             rows_.push_back(std::move(row));
         }
         resized();
@@ -892,68 +961,211 @@ void BesselEditor::MapPanel::sync() {
     for (std::size_t i = 0; i < rows_.size(); ++i) {
         auto &row = rows_[i];
         if (row.text->getText() != entries[i].text) row.text->setText(entries[i].text, juce::dontSendNotification);
-        row.remove->setEnabled(state.editToken.has_value() && !state.editorBusy);
-        row.takeover->setEnabled(row.remove->isEnabled());
+        row.remove->setEnabled(editable);
+        row.takeover->setEnabled(editable);
         // Kept in place (never rebuilt from inside its own change); shows the applied choice
         // once the edit is in.
-        if (row.remove->isEnabled())
+        if (editable)
             row.takeover->setSelectedId(static_cast<int>(entries[i].takeover) + 1, juce::dontSendNotification);
-        for (std::size_t k = 0; k < row.range.size(); ++k) {
-            auto &field = *row.range[k];
-            // Being typed: kept, and enabled (disabling takes the focus and the typed text).
-            if (field.hasKeyboardFocus(false) && field.getText() != row.shown[k]) continue;
-            field.setEnabled(row.remove->isEnabled());
-            // Three decimals at most, without trailing zeros; an unchanged field sends the applied
-            // value itself, not this rounding.
-            auto text = juce::String(entries[i].range[k], 3);
-            if (text.containsChar('.')) text = text.trimCharactersAtEnd("0").trimCharactersAtEnd(".");
-            if (text == "-0") text = "0";
-            if (field.getText() != text) field.setText(text, juce::dontSendNotification);
-            row.shown[k] = text;
-            row.applied[k] = entries[i].range[k];
-        }
+        showRange(*row.range, entries[i].range, editable);
     }
+    syncMacros();
     note_.setText(!owner_.processor_.acceptsMidi()
         ? "This plug-in receives no MIDI. MIDI control works in the VST3, the Standalone and the "
-          "MIDI-controlled AU (BESSEL Development MIDI)."
+          "MIDI-controlled AU (BESSEL Development MIDI). Macro knobs work here too."
         : entries.empty() ? "No MIDI maps yet. Click M beside a knob, then move a control on your controller."
                           : "A map takes over once the control reaches the knob's value (pickup); it is in "
                             "force in every Scene and saved with the preset. Min and Max are its values at "
                             "the control's two ends; Curve 1 is straight.",
                   juce::dontSendNotification);
 }
-void BesselEditor::MapPanel::commitRange(std::size_t index) {
-    if (index >= rows_.size()) return;
-    auto &row = rows_[index];
-    bool typed = false;
-    for (std::size_t k = 0; k < row.range.size(); ++k) typed = typed || row.range[k]->getText() != row.shown[k];
-    if (!typed) return;
-    std::array<float, 3> values{};
-    bool numbers = true;
-    for (std::size_t k = 0; k < row.range.size(); ++k) {
-        const auto typedText = row.range[k]->getText();
-        if (typedText == row.shown[k]) {
-            values[k] = row.applied[k];
-            continue;
-        }
-        row.shown[k] = typedText; // Sent: the applied range replaces it from now on.
-        // The whole text must be one number ("--3", "." or "1.2.3" are not), with a point
-        // whatever the locale (JUCE's parser ignores it).
-        static const std::regex number{R"([-+]?(\d+\.?\d*|\.\d+)([eE][-+]?\d+)?)"};
-        const auto text = typedText.trim();
-        numbers = numbers && std::regex_match(text.toStdString(), number);
-        values[k] = text.getFloatValue();
-    }
-    // Refused (not a number, outside the parameter, Min = Max, Curve outside 0-64, or
-    // another edit in hand): the applied range shows again.
+void BesselEditor::MapPanel::addTarget(const std::string &macro, const ParameterAddress &address) {
     const auto current = owner_.processor_.readEditorState();
-    if (numbers && current.editToken)
-        owner_.processor_.requestEditorMidiRange(row.instance, row.parameter, values[0], values[1], values[2],
-                                                 *current.editToken);
-    owner_.refreshFromProcessor();
+    if (!current.editToken) return;
+    std::vector<BindingTarget> targets;
+    for (const auto &m : current.macros)
+        if (m.id == macro) targets = m.targets;
+    // The whole range, straight.
+    for (const auto &node : current.nodes)
+        if (node.instanceId == address.instanceId)
+            for (const auto &parameter : node.parameters)
+                if (parameter.id == address.parameterId)
+                    targets.push_back({address, parameter.minimum, parameter.maximum, 1});
+    owner_.processor_.requestEditorMacro(macro, std::move(targets), *current.editToken);
+}
+void BesselEditor::MapPanel::syncMacros() {
+    const auto &state = owner_.state_;
+    const bool editable = state.editToken.has_value() && !state.editorBusy;
+    std::vector<std::pair<ParameterAddress, juce::String>> candidates;
+    for (const auto &node : state.nodes)
+        for (const auto &parameter : node.parameters) {
+            const ParameterAddress address{node.instanceId, parameter.id};
+            bool taken = parameter.unit == "button" || parameter.unit == "curve" || parameter.midiChannel >= 0;
+            for (const auto &macro : state.macros)
+                for (const auto &t : macro.targets) taken |= t.address == address;
+            if (!taken)
+                candidates.emplace_back(address, editorModuleTitle(node.instanceId, node.typeId) + "  " +
+                                                     editorParameterCaption(parameter.id));
+        }
+    const auto title = [&](const ParameterAddress &a) {
+        for (const auto &node : state.nodes)
+            if (node.instanceId == a.instanceId)
+                return editorModuleTitle(node.instanceId, node.typeId) + "  " + editorParameterCaption(a.parameterId);
+        return juce::String(a.instanceId + " " + a.parameterId);
+    };
+    // Rebuilt when a macro, a target, a MIDI map or the parameters it can take change.
+    juce::String key;
+    for (const auto &macro : state.macros) {
+        key << macro.id << "|" << macro.midiChannel << ":" << macro.midiController << "|";
+        for (const auto &t : macro.targets) key << t.address.instanceId << "." << t.address.parameterId << ",";
+        key << ";";
+    }
+    for (const auto &[address, text] : candidates) key << address.instanceId << "." << address.parameterId << ",";
+    if (key != macroKey_ || !newMacro_) {
+        macroKey_ = key;
+        candidates_ = std::move(candidates);
+        macros_.clear();
+        for (const auto &macro : state.macros) {
+            const juce::String id(macro.id);
+            MacroRow row{macro.id, std::make_unique<juce::Label>(), std::make_unique<juce::Slider>(),
+                         std::make_unique<juce::TextButton>(macro.midiChannel >= 0 ? "M" + juce::String(macro.midiController)
+                                                                                   : juce::String("M")),
+                         std::make_unique<juce::TextButton>("Remove"), {}, std::make_unique<juce::ComboBox>()};
+            const auto name = macro.id.rfind("macro", 0) == 0 ? "Macro " + id.substring(5) : id;
+            row.name->setText(name + (macro.midiChannel >= 0 ? "   CC " + juce::String(macro.midiController) + "  ch " +
+                                                                   juce::String(macro.midiChannel)
+                                                             : juce::String()),
+                              juce::dontSendNotification);
+            row.name->setComponentID("macroName:" + id);
+            row.knob->setComponentID("macroKnob:" + id);
+            row.knob->setSliderStyle(juce::Slider::LinearHorizontal);
+            row.knob->setTextBoxStyle(juce::Slider::NoTextBox, true, 0, 0);
+            row.knob->setRange(0, 1);
+            row.knob->setValue(macro.hasPosition ? macro.position : 0, juce::dontSendNotification);
+            row.knob->setTooltip("Moves every target of the macro at once");
+            row.knob->onValueChange = [this, id = macro.id, knob = row.knob.get()] {
+                owner_.processor_.requestEditorMacroPosition(id, static_cast<float>(knob->getValue()));
+            };
+            row.learn->setComponentID("macroLearn:" + id);
+            row.learn->setClickingTogglesState(false);
+            row.learn->setToggleState(macro.midiChannel >= 0, juce::dontSendNotification);
+            row.learn->setTooltip("MIDI Learn: click, then move a control (click again or Esc to cancel); "
+                                  "when mapped, a click removes the map");
+            row.learn->onClick = [this, id = macro.id, mapped = macro.midiChannel >= 0] {
+                auto &o = owner_;
+                if (o.learning_ && o.learning_->macro && o.learning_->parameter == id) {
+                    o.learning_.reset();
+                    o.assetNote_ = "MIDI Learn cancelled";
+                } else if (mapped) {
+                    const auto current = o.processor_.readEditorState();
+                    if (current.editToken && o.processor_.requestEditorMacroMidi(id, 0, 0, *current.editToken))
+                        o.assetNote_ = "MIDI map removed";
+                } else {
+                    o.learning_ = Learning{{}, id, o.processor_.lastMidiCc() >> 32, true};
+                    o.assetNote_ = "Move a MIDI control for the macro now. Click M again or press Esc to cancel.";
+                }
+                o.refreshFromProcessor();
+            };
+            row.remove->setComponentID("macroRemove:" + id);
+            row.remove->onClick = [this, id = macro.id] {
+                const auto current = owner_.processor_.readEditorState();
+                if (current.editToken) owner_.processor_.requestEditorMacro(id, {}, *current.editToken);
+                owner_.refreshFromProcessor();
+            };
+            for (const auto &t : macro.targets) {
+                const auto suffix = id + ":" + juce::String(t.address.instanceId) + ":" + juce::String(t.address.parameterId);
+                MacroTarget target{t.address, std::make_unique<juce::Label>(), nullptr,
+                                   std::make_unique<juce::TextButton>("Remove")};
+                target.text->setText("      " + title(t.address), juce::dontSendNotification);
+                target.range = makeRange(suffix, [this, id = macro.id, address = t.address](auto v) {
+                    const auto current = owner_.processor_.readEditorState();
+                    if (!current.editToken) return;
+                    for (const auto &m : current.macros)
+                        if (m.id == id) {
+                            auto targets = m.targets;
+                            for (auto &x : targets)
+                                if (x.address == address) {
+                                    x.minimum = v[0];
+                                    x.maximum = v[1];
+                                    x.curveExponent = v[2];
+                                }
+                            owner_.processor_.requestEditorMacro(id, std::move(targets), *current.editToken);
+                        }
+                });
+                target.remove->setComponentID("macroTargetRemove:" + suffix);
+                target.remove->onClick = [this, id = macro.id, address = t.address] {
+                    const auto current = owner_.processor_.readEditorState();
+                    if (!current.editToken) return;
+                    for (const auto &m : current.macros)
+                        if (m.id == id) {
+                            auto targets = m.targets;
+                            std::erase_if(targets, [&](const BindingTarget &x) { return x.address == address; });
+                            owner_.processor_.requestEditorMacro(id, std::move(targets), *current.editToken);
+                        }
+                    owner_.refreshFromProcessor();
+                };
+                content_.addAndMakeVisible(*target.text);
+                content_.addAndMakeVisible(*target.remove);
+                row.targets.push_back(std::move(target));
+            }
+            row.add->setComponentID("macroAdd:" + id);
+            row.add->setTextWhenNothingSelected("Add a parameter...");
+            for (std::size_t i = 0; i < candidates_.size(); ++i)
+                row.add->addItem(candidates_[i].second, static_cast<int>(i) + 1);
+            row.add->onChange = [this, id = macro.id, box = row.add.get()] {
+                const auto i = box->getSelectedId() - 1;
+                if (i >= 0 && static_cast<std::size_t>(i) < candidates_.size()) addTarget(id, candidates_[static_cast<std::size_t>(i)].first);
+                owner_.refreshFromProcessor();
+            };
+            for (auto *c : std::initializer_list<juce::Component *>{row.name.get(), row.knob.get(), row.learn.get(),
+                                                                  row.remove.get(), row.add.get()})
+                content_.addAndMakeVisible(*c);
+            macros_.push_back(std::move(row));
+        }
+        newMacro_ = std::make_unique<juce::ComboBox>();
+        newMacro_->setComponentID("macroNew");
+        newMacro_->setTextWhenNothingSelected("New macro: pick its first parameter...");
+        for (std::size_t i = 0; i < candidates_.size(); ++i)
+            newMacro_->addItem(candidates_[i].second, static_cast<int>(i) + 1);
+        newMacro_->onChange = [this] {
+            const auto i = newMacro_->getSelectedId() - 1;
+            if (i < 0 || static_cast<std::size_t>(i) >= candidates_.size()) return;
+            // The first free "macroN".
+            std::string id;
+            for (int n = 1; id.empty(); ++n) {
+                const auto candidate = "macro" + std::to_string(n);
+                if (std::none_of(owner_.state_.macros.begin(), owner_.state_.macros.end(),
+                                 [&](const EditorMacro &m) { return m.id == candidate; }))
+                    id = candidate;
+            }
+            addTarget(id, candidates_[static_cast<std::size_t>(i)].first);
+            owner_.refreshFromProcessor();
+        };
+        content_.addAndMakeVisible(*newMacro_);
+        resized();
+    }
+    for (std::size_t m = 0; m < macros_.size() && m < state.macros.size(); ++m) {
+        auto &row = macros_[m];
+        const auto &macro = state.macros[m];
+        if (macro.hasPosition && !row.knob->isMouseButtonDown())
+            row.knob->setValue(macro.position, juce::dontSendNotification);
+        row.learn->setButtonText(owner_.learning_ && owner_.learning_->macro && owner_.learning_->parameter == row.id
+                                     ? juce::String("...")
+                                     : macro.midiChannel >= 0 ? "M" + juce::String(macro.midiController) : juce::String("M"));
+        row.learn->setVisible(owner_.processor_.acceptsMidi());
+        row.learn->setEnabled(editable);
+        row.remove->setEnabled(editable);
+        row.add->setEnabled(editable && !candidates_.empty());
+        for (std::size_t t = 0; t < row.targets.size() && t < macro.targets.size(); ++t) {
+            const auto &target = macro.targets[t];
+            row.targets[t].remove->setEnabled(editable);
+            showRange(*row.targets[t].range, {target.minimum, target.maximum, target.curveExponent}, editable);
+        }
+    }
+    newMacro_->setEnabled(editable && !candidates_.empty());
 }
 juce::Rectangle<int> BesselEditor::MapPanel::panel() const {
-    return getLocalBounds().withSizeKeepingCentre(juce::jmin(getWidth() - 20, 780), 420);
+    return getLocalBounds().withSizeKeepingCentre(juce::jmin(getWidth() - 20, 780), juce::jmin(getHeight() - 20, 560));
 }
 void BesselEditor::MapPanel::paint(juce::Graphics &g) {
     g.fillAll(juce::Colours::black.withAlpha(.45f));
@@ -969,13 +1181,39 @@ void BesselEditor::MapPanel::resized() {
     area.removeFromTop(34);
     close_.setBounds(area.removeFromBottom(32).removeFromRight(100));
     note_.setBounds(area.removeFromTop(44));
+    viewport_.setBounds(area);
+    const int width = area.getWidth() - viewport_.getScrollBarThickness();
+    juce::Rectangle<int> lines{0, 0, width, 100000};
+    const auto ranged = [&](juce::Rectangle<int> &line, Range &range) {
+        for (auto k = range.fields.size(); k-- > 0;) range.fields[k]->setBounds(line.removeFromRight(64).reduced(3, 2));
+    };
     for (auto &row : rows_) {
-        auto line = area.removeFromTop(28);
+        auto line = lines.removeFromTop(28);
         row.remove->setBounds(line.removeFromRight(90).reduced(0, 2));
         row.takeover->setBounds(line.removeFromRight(110).reduced(4, 2));
-        for (auto k = row.range.size(); k-- > 0;) row.range[k]->setBounds(line.removeFromRight(64).reduced(3, 2));
+        ranged(line, *row.range);
         row.text->setBounds(line);
     }
+    lines.removeFromTop(10);
+    macrosTitle_.setBounds(lines.removeFromTop(24));
+    for (auto &row : macros_) {
+        auto line = lines.removeFromTop(30);
+        row.remove->setBounds(line.removeFromRight(90).reduced(0, 3));
+        row.learn->setBounds(line.removeFromRight(56).reduced(4, 3));
+        row.knob->setBounds(line.removeFromRight(juce::jmax(120, width / 3)).reduced(4, 3));
+        row.name->setBounds(line);
+        for (auto &target : row.targets) {
+            auto t = lines.removeFromTop(28);
+            target.remove->setBounds(t.removeFromRight(90).reduced(0, 2));
+            t.removeFromRight(110);
+            ranged(t, *target.range);
+            target.text->setBounds(t);
+        }
+        row.add->setBounds(lines.removeFromTop(28).withTrimmedLeft(30).withWidth(juce::jmin(width - 30, 320)).reduced(0, 2));
+        lines.removeFromTop(6);
+    }
+    if (newMacro_) newMacro_->setBounds(lines.removeFromTop(30).withWidth(juce::jmin(width, 360)).reduced(0, 3));
+    content_.setSize(width, lines.getY() + 4);
 }
 bool BesselEditor::MapPanel::keyPressed(const juce::KeyPress &key) {
     if (key != juce::KeyPress::escapeKey) return false;

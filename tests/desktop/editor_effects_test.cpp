@@ -2362,16 +2362,17 @@ BESSEL_TEST(editor_reopens_the_preset_library_used_last, "editor_effects") {
     state = p.readEditorState();
     CHECK(state.activePresetSlot == 0u && state.activePresetName == "Clean");
     for (const auto &n : state.nodes) CHECK(n.instanceId != "drive");
-    // A rig with a macro (not made in this editor) is never replaced; it says so.
+    // A rig with a Stomp (not made in this editor) is never replaced; it says so.
     {
         RigPreset rig;
-        rig.graph = {"macro-rig", {{"in", "utility.input", 2}, {"g", "utility.gain", 2}, {"out", "utility.output", 2}},
+        rig.graph = {"stomp-rig", {{"in", "utility.input", 2}, {"g", "utility.gain", 2}, {"out", "utility.output", 2}},
                      {{"in", "out", "g", "in"}, {"g", "out", "out", "in"}}};
         rig.controls.baseValues = {{{"g", "gain"}, 1}};
         rig.controls.hostSlots = {{0, {"g", "gain"}, 0.53125f}};
-        rig.controls.macros = {{"level", {{{"g", "gain"}, 0, 4, 1}}}};
+        rig.controls.stomps = {{"mute", {{{"g", "bypass"}, 1}}, false}};
         auto bytes = encodeHostState(HostState{rig}); CHECK(bytes);
         p.setStateInformation(bytes.value->data(), static_cast<int>(bytes.value->size()));
+        CHECK(p.lastError().empty());
         waitEffects(p); settle(p); settle(p);
         std::string why;
         const bool ok = p.requestEditorLoadPreset(0, p.readEditorState().bank->slots[0]->token, &why);
@@ -3293,6 +3294,148 @@ BESSEL_TEST(editor_midi_learn_and_control_map, "editor_effects") {
     CHECK(shownParameter(p.readEditorState(), "delay", "mix").midiController == 11);
     learn->onClick(); step();
     CHECK(shownParameter(p.readEditorState(), "delay", "mix").midiChannel == -1);
+    p.releaseResources();
+}
+// Macros from the processor's side: one control moves the delay's mix up and its feedback
+// down, by its knob or a MIDI CC in every Scene; refused targets; an automated target refuses
+// the whole move; undo; a removed module's targets go; a project restored with no audio shows,
+// moves and saves its macro without processBlock.
+BESSEL_TEST(processor_macros_move_several_parameters, "editor_effects") {
+    BesselProcessor p(BesselProcessor::Interfaces::plugin, true);
+    CHECK(insert(p, "delay.digital", "g"));
+    p.prepareToPlay(48000, 128); CHECK(p.lastError().empty());
+    settle(p);
+    const auto token = [&] { return *p.readEditorState().editToken; };
+    const auto step = [&] { waitEffects(p); settle(p); settle(p); };
+    const std::vector<BindingTarget> both{{{"delay", "mix"}, 0, 100, 1}, {{"delay", "feedback"}, 50, 0, 1}};
+    // Refused: a button or unknown parameter, ends outside or equal, a duplicate target.
+    CHECK(!p.requestEditorMacro("macro1", {{{"delay", "nope"}, 0, 1, 1}}, token()));
+    CHECK(!p.requestEditorMacro("macro1", {{{"delay", "mix"}, 0, 150, 1}}, token()));
+    CHECK(!p.requestEditorMacro("macro1", {{{"delay", "mix"}, 20, 20, 1}}, token()));
+    CHECK(!p.requestEditorMacro("macro1", {{{"delay", "mix"}, 0, 100, 1}, {{"delay", "mix"}, 100, 0, 1}}, token()));
+    CHECK(!p.requestEditorMacro("macro1", {{{"delay", "mode"}, 0, .5f, 1}}, token())); // Discrete: whole ends.
+    CHECK(p.requestEditorMacro("macro1", both, token())); step();
+    auto state = p.readEditorState();
+    CHECK(state.macros.size() == 1 && state.macros[0].id == "macro1" && state.macros[0].targets == both);
+    CHECK(state.macros[0].midiChannel == -1 && !state.macros[0].hasPosition);
+    // Its knob: both at once.
+    CHECK(p.requestEditorMacroPosition("macro1", .5f)); settle(p); settle(p);
+    CHECK_NEAR(shownValue(p, "delay", "mix"), 50, 1e-3);
+    CHECK_NEAR(shownValue(p, "delay", "feedback"), 25, 1e-3);
+    CHECK(p.readEditorState().macros[0].hasPosition && p.readEditorState().macros[0].position == .5f);
+    // Mapped to CC 11 (immediate) and moved in another Scene.
+    CHECK(p.requestEditorMacroMidi("macro1", 1, 11, token(), TakeoverPolicy::immediate)); step();
+    state = p.readEditorState();
+    CHECK(state.macros[0].midiChannel == 1 && state.macros[0].midiController == 11 &&
+          state.macros[0].midiTakeover == TakeoverPolicy::immediate);
+    CHECK(scene(p, 1));
+    sendCc(p, 1, 11, 127); settle(p);
+    CHECK_NEAR(shownValue(p, "delay", "mix"), 100, 1e-3);
+    CHECK_NEAR(shownValue(p, "delay", "feedback"), 0, 1e-3);
+    CHECK(shownParameter(p.readEditorState(), "delay", "mix").midiOwns);
+    // A target cannot also be mapped on its own, nor be in a second macro.
+    CHECK(!p.requestEditorMidiMap("delay", "mix", 1, 12, token()));
+    CHECK(!p.requestEditorMacro("macro2", {{{"delay", "mix"}, 0, 100, 1}}, token()));
+    // An automated target refuses the knob's whole move.
+    CHECK(p.requestEditorMacroMidi("macro1", 0, 0, token())); step();
+    CHECK(p.readEditorState().macros[0].midiChannel == -1);
+    CHECK(p.requestEditorAutomation("delay", "feedback", true)); settle(p); settle(p);
+    const auto mix = shownValue(p, "delay", "mix");
+    CHECK(!p.requestEditorMacroPosition("macro1", .2f));
+    CHECK(shownValue(p, "delay", "mix") == mix);
+    CHECK(p.requestEditorAutomation("delay", "feedback", false)); settle(p); settle(p);
+    // Undo takes the MIDI removal back; removing the delay takes its targets.
+    CHECK(p.requestEditorUndo(false, token())); step();
+    CHECK(p.readEditorState().macros[0].midiController == 11);
+    // Saved and reopened with no audio: shown, moved and saved without processBlock.
+    juce::MemoryBlock project; p.getStateInformation(project);
+    {
+        BesselProcessor cold(BesselProcessor::Interfaces::plugin, true);
+        cold.setStateInformation(project.getData(), static_cast<int>(project.getSize()));
+        CHECK(cold.lastError().empty());
+        CHECK(cold.readEditorState().macros.size() == 1 && cold.readEditorState().macros[0].targets == both);
+        CHECK(cold.requestEditorMacroPosition("macro1", .25f));
+        CHECK_NEAR(shownValue(cold, "delay", "mix"), 25, 1e-3);
+        CHECK_NEAR(shownValue(cold, "delay", "feedback"), 37.5f, 1e-3);
+        juce::MemoryBlock saved; cold.getStateInformation(saved);
+        BesselProcessor again(BesselProcessor::Interfaces::plugin, true);
+        again.setStateInformation(saved.getData(), static_cast<int>(saved.getSize()));
+        CHECK(again.lastError().empty() && again.readEditorState().macros[0].midiController == 11);
+        CHECK_NEAR(shownValue(again, "delay", "mix"), 25, 1e-3);
+    }
+    CHECK(p.requestEditorMacro("macro1", {}, token())); step();
+    CHECK(p.readEditorState().macros.empty());
+    CHECK(p.requestEditorUndo(false, token())); step();
+    CHECK(p.readEditorState().macros.size() == 1 && p.readEditorState().macros[0].midiController == 11);
+    p.releaseResources();
+}
+// Macros in the Control Map window: a new macro from its first parameter, a second one added,
+// its knob moving both, a target's range, MIDI Learn on its M, then a target and the macro
+// removed.
+BESSEL_TEST(editor_control_map_macros, "editor_effects") {
+    juce::ScopedJuceInitialiser_GUI gui;
+    BesselProcessor p(BesselProcessor::Interfaces::plugin, true);
+    CHECK(insert(p, "delay.digital", "g"));
+    p.prepareToPlay(48000, 128); CHECK(p.lastError().empty());
+    settle(p);
+    BesselEditor editor(p);
+    const auto find = [&](const juce::String &id) -> juce::Component * {
+        std::function<juce::Component *(juce::Component &)> search = [&](juce::Component &root) -> juce::Component * {
+            if (root.getComponentID() == id) return &root;
+            for (auto *child : root.getChildren()) if (auto *found = search(*child)) return found;
+            return nullptr;
+        };
+        return search(editor);
+    };
+    const auto step = [&] { waitEffects(p); settle(p); settle(p); editor.refreshFromProcessor(); };
+    const auto pick = [&](const juce::String &box, const juce::String &item) {
+        auto *combo = dynamic_cast<juce::ComboBox *>(find(box));
+        CHECK(combo && combo->isEnabled());
+        for (int i = 0; i < combo->getNumItems(); ++i)
+            if (combo->getItemText(i).endsWith(item)) {
+                combo->setSelectedItemIndex(i, juce::sendNotificationSync);
+                return;
+            }
+        CHECK(false);
+    };
+    editor.refreshFromProcessor();
+    dynamic_cast<juce::Button *>(find("midi"))->onClick();
+    CHECK(find("controlMap")->isVisible());
+    pick("macroNew", "Mix"); step();
+    CHECK(p.readEditorState().macros.size() == 1 && p.readEditorState().macros[0].id == "macro1");
+    pick("macroAdd:macro1", "Feedback"); step();
+    const auto macro = [&] { return p.readEditorState().macros.at(0); };
+    CHECK(macro().targets.size() == 2);
+    // Feedback reversed and only up to 50 through its fields.
+    auto *low = dynamic_cast<juce::TextEditor *>(find("mapMin:macro1:delay:feedback"));
+    auto *high = dynamic_cast<juce::TextEditor *>(find("mapMax:macro1:delay:feedback"));
+    CHECK(low && high);
+    low->setText("50", false);
+    high->setText("0", false);
+    high->onReturnKey(); step();
+    CHECK(macro().targets[1].minimum == 50 && macro().targets[1].maximum == 0);
+    // The knob moves both.
+    auto *knob = dynamic_cast<juce::Slider *>(find("macroKnob:macro1"));
+    CHECK(knob);
+    knob->setValue(.5, juce::sendNotificationSync); settle(p); settle(p); editor.refreshFromProcessor();
+    CHECK_NEAR(shownValue(p, "delay", "mix"), 50, 1e-3);
+    CHECK_NEAR(shownValue(p, "delay", "feedback"), 25, 1e-3);
+    // A parameter in the macro is offered to no other one.
+    auto *fresh = dynamic_cast<juce::ComboBox *>(find("macroNew"));
+    for (int i = 0; i < fresh->getNumItems(); ++i) CHECK(!fresh->getItemText(i).endsWith("Mix"));
+    // M learns a CC for the macro.
+    auto *learn = dynamic_cast<juce::TextButton *>(find("macroLearn:macro1"));
+    CHECK(learn && learn->isVisible() && learn->getButtonText() == "M");
+    learn->onClick(); editor.refreshFromProcessor();
+    CHECK(dynamic_cast<juce::TextButton *>(find("macroLearn:macro1"))->getButtonText() == "...");
+    sendCc(p, 2, 21, 0); editor.refreshFromProcessor(); step();
+    CHECK(macro().midiChannel == 2 && macro().midiController == 21);
+    CHECK(dynamic_cast<juce::TextButton *>(find("macroLearn:macro1"))->getButtonText() == "M21");
+    // Remove one target, then the macro.
+    dynamic_cast<juce::Button *>(find("macroTargetRemove:macro1:delay:mix"))->onClick(); step();
+    CHECK(macro().targets.size() == 1 && macro().targets[0].address.parameterId == "feedback");
+    dynamic_cast<juce::Button *>(find("macroRemove:macro1"))->onClick(); step();
+    CHECK(p.readEditorState().macros.empty() && !find("macroKnob:macro1"));
     p.releaseResources();
 }
 BESSEL_TEST(editor_without_midi_input_has_no_learn, "editor_effects") {

@@ -185,8 +185,9 @@ class BesselEditor final : public juce::AudioProcessorEditor, private juce::Time
     // CC heard after learnSince maps to this parameter.
     std::array<juce::TextButton, knobCount> learn_;
     struct Learning {
-        std::string instance, parameter;
+        std::string instance, parameter; // A macro's: no instance, its ID as the parameter.
         std::uint64_t since{};
+        bool macro{};
     };
     std::optional<Learning> learning_;
     void learnClicked(std::size_t knob);
@@ -241,7 +242,8 @@ class BesselEditor final : public juce::AudioProcessorEditor, private juce::Time
     AnalyserSettings analyserSettings() const; // The shown analyser module's display parameters.
     std::unique_ptr<juce::FileChooser> chooser_;
     SavePanel savePanel_;
-    // MIDI > Control Map: every MIDI CC map of the rig, each with Remove.
+    // MIDI > Control Map: every MIDI CC map of the rig, each with its takeover, range and
+    // Remove; then the macros, each with its knob, M (MIDI Learn), Remove and its targets.
     class MapPanel final : public juce::Component {
       public:
         explicit MapPanel(BesselEditor &);
@@ -252,23 +254,52 @@ class BesselEditor final : public juce::AudioProcessorEditor, private juce::Time
         void mouseDown(const juce::MouseEvent &) override {}
         juce::Rectangle<int> panel() const;
       private:
+        // Min, Max (the values at the control's two ends) and Curve. Typed text (unlike `shown`,
+        // the text last put there) stays until Return or leaving the three fields sends it; then
+        // the applied range shows.
+        struct Range {
+            std::array<std::unique_ptr<juce::TextEditor>, 3> fields;
+            std::array<juce::String, 3> shown;
+            std::array<float, 3> applied{};
+            std::function<void(std::array<float, 3>)> send;
+        };
+        std::unique_ptr<Range> makeRange(const juce::String &idSuffix, std::function<void(std::array<float, 3>)> send);
+        void showRange(Range &, std::array<float, 3> values, bool enabled);
+        void commitRange(Range &);
         struct Row {
             std::string instance, parameter;
             juce::String key; // The label without "(moving it)": a change of it rebuilds the rows.
             std::unique_ptr<juce::Label> text;
             std::unique_ptr<juce::ComboBox> takeover; // Immediate, Pickup, Hold.
             std::unique_ptr<juce::TextButton> remove;
-            // Min, Max (the values at the control's two ends) and Curve. Typed text (unlike
-            // `shown`, the text last put there) stays until Return or leaving the field sends
-            // it; then the applied range shows.
-            std::array<std::unique_ptr<juce::TextEditor>, 3> range;
-            std::array<juce::String, 3> shown;
-            std::array<float, 3> applied{};
+            std::unique_ptr<Range> range;
         };
-        void commitRange(std::size_t row);
+        struct MacroTarget {
+            ParameterAddress address;
+            std::unique_ptr<juce::Label> text;
+            std::unique_ptr<Range> range;
+            std::unique_ptr<juce::TextButton> remove;
+        };
+        struct MacroRow {
+            std::string id;
+            std::unique_ptr<juce::Label> name;
+            std::unique_ptr<juce::Slider> knob; // Its position, 0-1.
+            std::unique_ptr<juce::TextButton> learn, remove;
+            std::vector<MacroTarget> targets;
+            std::unique_ptr<juce::ComboBox> add; // Adds one of `candidates`.
+        };
+        // Parameters a macro can take: not a button or curve, not mapped on their own, in no macro.
+        std::vector<std::pair<ParameterAddress, juce::String>> candidates_;
+        std::unique_ptr<juce::ComboBox> newMacro_; // Picking a parameter makes a macro of it.
+        juce::String macroKey_;                    // What the macro rows were built from.
+        void syncMacros();
+        void addTarget(const std::string &macro, const ParameterAddress &);
         BesselEditor &owner_;
         std::vector<Row> rows_;
-        juce::Label note_;
+        std::vector<MacroRow> macros_;
+        juce::Label note_, macrosTitle_;
+        juce::Viewport viewport_;
+        juce::Component content_;
         juce::TextButton close_{"Close"};
     };
     MapPanel mapPanel_{*this};

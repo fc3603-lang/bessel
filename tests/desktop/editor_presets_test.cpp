@@ -238,12 +238,23 @@ BESSEL_TEST(editor_presets_native_layout_follows_host_but_external_state_remains
     p.prepareToPlay(48000, 128); CHECK(!p.lastError().empty());
 }
 
-BESSEL_TEST(editor_presets_reject_scene_macro_stomp_and_other_host_maps, "editor_presets") {
+BESSEL_TEST(editor_presets_reject_scene_stomp_and_other_host_maps, "editor_presets") {
     PresetDirectory directory;
-    for (int variant : {0, 1, 2, 3}) {
+    // A macro (made in the editor since step 11) is native: saved and loaded.
+    {
+        auto macro = nativeRig();
+        macro.controls.macros = {{"level", {{{"g", "bypass"}, 0, 1, 1}}}};
+        BesselProcessor supported; restore(supported, HostState{macro}); CHECK(supported.lastError().empty());
+        CHECK(supported.snapshotEditorPresetForSave());
+        const auto token = store(directory.bank(), 10, macro);
+        BesselProcessor loader; chooseBank(loader, directory.bank());
+        CHECK(loader.requestEditorLoadPreset(10, token)); waitEditor(loader);
+        CHECK(loader.lastError().empty() && loader.readEditorState().activePresetSlot == 10u);
+        CHECK(loader.readEditorState().macros.size() == 1);
+    }
+    for (int variant : {0, 2, 3}) {
         auto rich = nativeRig();
         if (variant == 0) { rich.controls.scenes = {{"A", {{{"g", "gain"}, 2}}, {}}}; rich.controls.defaultScene = "A"; }
-        if (variant == 1) rich.controls.macros = {{"level", {{{"g", "gain"}, 0, 4, 1}}}};
         if (variant == 2) rich.controls.stomps = {{"bypass", {{{"g", "bypass"}, 1}}, true}};
         if (variant == 3) rich.controls.hostSlots.push_back({1, {"g", "bypass"}, 0});
         BesselProcessor unsupported; restore(unsupported, HostState{rich}); CHECK(unsupported.lastError().empty());

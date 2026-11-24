@@ -122,6 +122,9 @@ struct ControlDocument {
 std::optional<float> storedValue(const ControlDocument &, std::string_view sceneId, const ParameterAddress &,
                                  std::string_view unit);
 void storeValue(ControlDocument &, std::string_view sceneId, const ParameterAddress &, std::string_view unit, float value);
+// The value a binding target gives its parameter at a control position 0-1, as the control
+// runtime maps it (curve, log scale, rounding of choices).
+float bindingValue(const BindingTarget &, float position, const ParameterDefinition &) noexcept;
 // Whether a module's parameter is taken from its Channel (not bypass, a button or a curve).
 bool channelParameter(std::string_view parameterId, std::string_view unit) noexcept;
 // The Channel a module has in a Scene (empty: Scenes off), or none without Channels.
