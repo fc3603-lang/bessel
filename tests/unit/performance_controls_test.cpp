@@ -1,4 +1,5 @@
 // Step 11, performance controls: module Channels, Scene Ignore / Revert, Modifiers.
+#include "bessel/application/graph_edit.hpp"
 #include "bessel/application/rig_service.hpp"
 #include "bessel/control/control_runtime.hpp"
 #include "bessel/engine/realtime_engine.hpp"
@@ -249,14 +250,100 @@ BESSEL_TEST(channel_changes_respect_host_and_held_controls, "control") {
     release.hostSlot = 1;
     CHECK(c->apply(release) == ControlOutcome::applied);
     CHECK(value(*c, "drive", "drive") == 7);
-    // A Hold Control Map binding moved by its control keeps the parameter through a Channel change.
-    auto mapped = scenesWithChannels();
-    mapped.controls.bindings = {{"m", midiCcSourceId(1, 11), {{"drive", "drive"}, 0, 10, 1}, "", TakeoverPolicy::immediate}};
-    auto m = prep(mapped);
-    CHECK(m->applyPhysical({midiCcKey(1, 11), .1f}));
-    CHECK_NEAR(value(*m, "drive", "drive"), 1, 1e-5);
-    CHECK(m->apply(command(ControlCommandKind::channel, "drive", 1)) == ControlOutcome::applied);
-    CHECK_NEAR(value(*m, "drive", "drive"), 1, 1e-5);
+    // An Immediate, then a Hold, Control Map binding moved by its control keeps the parameter
+    // through a Channel change.
+    for (const auto policy : {TakeoverPolicy::immediate, TakeoverPolicy::hold}) {
+        auto mapped = scenesWithChannels();
+        mapped.controls.bindings = {{"m", midiCcSourceId(1, 11), {{"drive", "drive"}, 0, 10, 1}, "", policy}};
+        auto m = prep(mapped);
+        CHECK(m->applyPhysical({midiCcKey(1, 11), .3f}));
+        CHECK(m->applyPhysical({midiCcKey(1, 11), .1f}));
+        CHECK_NEAR(value(*m, "drive", "drive"), 1, 1e-5);
+        CHECK(m->apply(command(ControlCommandKind::channel, "drive", 1)) == ControlOutcome::applied);
+        CHECK_NEAR(value(*m, "drive", "drive"), 1, 1e-5);
+    }
+}
+
+// Making a module Scene Ignore keeps what it plays: with Channels, the Channel of the Scene it
+// was made Ignore in (B in Scene 2, drive 7) becomes its base Channel.
+BESSEL_TEST(scene_ignore_with_channels_keeps_the_sound, "control") {
+    auto c = prep(scenesWithChannels());
+    CHECK(c->apply(command(ControlCommandKind::scene, "s2")) == ControlOutcome::applied);
+    CHECK(value(*c, "drive", "drive") == 7);
+    auto ignored = scenesWithChannels();
+    ignored.controls = frame(*c).document;
+    ignored.controls.sceneIgnore = {"drive"};
+    auto after = edit(*c, ignored, 2);
+    CHECK(value(*after, "drive", "drive") == 7);
+    CHECK(after->apply(command(ControlCommandKind::scene, "s1")) == ControlOutcome::applied);
+    CHECK(value(*after, "drive", "drive") == 7); // Ignore: the same in every Scene.
+    CHECK(frame(*after).document.channels[0].channel == 1);
+}
+
+// An edit that makes a module Scene Ignore, or gives it Channels, leaves a parameter a held
+// control owns where the control has it.
+BESSEL_TEST(ignore_or_channels_edit_keeps_a_held_control, "control") {
+    auto p = scenesWithChannels();
+    p.controls.bindings = {{"m", midiCcSourceId(1, 11), {{"delay", "mix"}, 0, 100, 1}, "", TakeoverPolicy::hold}};
+    auto c = prep(p);
+    CHECK(c->applyPhysical({midiCcKey(1, 11), .5f}));
+    CHECK(c->applyPhysical({midiCcKey(1, 11), .8f}));
+    CHECK_NEAR(value(*c, "delay", "mix"), 80, 1e-3);
+    auto ignored = p;
+    ignored.controls = frame(*c).document;
+    ignored.controls.sceneIgnore = {"delay"};
+    auto after = edit(*c, ignored, 2);
+    CHECK_NEAR(value(*after, "delay", "mix"), 80, 1e-3);
+    auto channels = p;
+    channels.controls = frame(*after).document;
+    channels.controls.sceneIgnore.clear();
+    channels.controls.channels.push_back({"delay", 0, {{{{"delay", "mix"}, 5}}, {{{"delay", "mix"}, 6}}}});
+    auto again = edit(*after, channels, 3);
+    CHECK_NEAR(value(*again, "delay", "mix"), 80, 1e-3);
+}
+
+// A waiting pickup binding picks up at the value a Channel change gives the parameter (as after
+// a Scene change), not at the value it had before.
+BESSEL_TEST(pickup_after_a_channel_change_waits_for_the_new_value, "control") {
+    auto p = scenesWithChannels();
+    p.controls.scenes.clear();
+    p.controls.defaultScene.clear();
+    p.controls.bindings = {{"m", midiCcSourceId(1, 11), {{"drive", "drive"}, 0, 10, 1}, "", TakeoverPolicy::pickup}};
+    auto c = prep(p);
+    (void)c->applyPhysical({midiCcKey(1, 11), .1f}); // 1: waiting for Channel A's 2.
+    CHECK(value(*c, "drive", "drive") == 2);
+    CHECK(c->apply(command(ControlCommandKind::channel, "drive", 1)) == ControlOutcome::applied);
+    CHECK(value(*c, "drive", "drive") == 7);
+    (void)c->applyPhysical({midiCcKey(1, 11), .3f}); // Crosses 2, not 7: still waiting.
+    CHECK(value(*c, "drive", "drive") == 7);
+    (void)c->applyPhysical({midiCcKey(1, 11), .8f}); // Crosses 7: taken over.
+    CHECK_NEAR(value(*c, "drive", "drive"), 8, 1e-5);
+}
+
+// A Scene's pickup binding must be reachable from every Channel's value of its parameter (a
+// Channel can be selected at any time), not from the Scene's own value, unused.
+BESSEL_TEST(scene_pickup_reachability_uses_channel_values, "control") {
+    auto p = scenesWithChannels();
+    for (auto &v : p.controls.scenes[0].values)
+        if (v.address.parameterId == "drive") v.value = 3; // Reachable, but unused.
+    p.controls.scenes[0].bindings = {{"b", midiCcSourceId(1, 11), {{"drive", "drive"}, 0, 5, 1}, "", TakeoverPolicy::pickup}};
+    CHECK(!compileControl(p, makeBuiltinCatalog(p), {}, RigLoadMode::replaceRig)); // Channel B's 7.
+    p.controls.scenes[0].bindings[0].target.maximum = 8;
+    CHECK(compileControl(p, makeBuiltinCatalog(p), {}, RigLoadMode::replaceRig));
+}
+
+// Removing a module takes its Channels, Scene Channel choices, Scene Ignore and Control Map
+// entries with it: a module added later with the same ID starts afresh.
+BESSEL_TEST(removing_a_module_forgets_its_channels_and_ignore, "control") {
+    auto p = scenesWithChannels();
+    p.controls.sceneIgnore = {"drive"};
+    p.controls.bindings = {{"m", midiCcSourceId(1, 11), {{"drive", "tone"}, 0, 100, 1}, "", TakeoverPolicy::pickup}};
+    auto removed = removeNodeBridging(p, "drive");
+    CHECK(removed);
+    const auto &c = removed.value->controls;
+    CHECK(c.channels.empty() && c.sceneIgnore.empty() && c.bindings.empty());
+    for (const auto &scene : c.scenes) CHECK(scene.channels.empty());
+    CHECK(freshInstanceId(removed.value->graph, "drive") == "drive");
 }
 
 // On the audio thread: a Channel change posted to the engine applies at a block start, ramps
@@ -323,7 +410,10 @@ BESSEL_TEST(stored_value_agrees_with_the_runtime, "control") {
 // Taking a module's Channels away in an edit keeps each Scene's sound: a Scene takes the values
 // of the Channel it selected (here the drive of Scenes 1 and 3 is Channel A's 2, Scene 2's B's 7).
 BESSEL_TEST(removing_channels_keeps_each_scene, "control") {
-    auto c = prep(scenesWithChannels());
+    auto rig = scenesWithChannels();
+    for (auto &v : rig.controls.scenes[1].values)
+        if (v.address.parameterId == "tone") v.value = 30; // Unused: Channel B has no tone (base 50).
+    auto c = prep(rig);
     auto without = scenesWithChannels();
     without.controls = frame(*c).document;
     without.controls.channels.clear();
@@ -334,7 +424,7 @@ BESSEL_TEST(removing_channels_keeps_each_scene, "control") {
         CHECK(after->apply(command(ControlCommandKind::scene, scene)) == ControlOutcome::applied);
         CHECK(value(*after, "drive", "drive") == drive);
     }
-    CHECK(value(*after, "drive", "tone") == 40); // Channel A's tone; Scene 2 (B, no tone) keeps its own.
+    CHECK(value(*after, "drive", "tone") == 40); // Channel A's tone; Scene 2 (B, no tone) the base value it played.
     CHECK(after->apply(command(ControlCommandKind::scene, "s2")) == ControlOutcome::applied);
     CHECK(value(*after, "drive", "tone") == 50);
 }

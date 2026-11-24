@@ -4182,6 +4182,20 @@ BESSEL_TEST(editor_channels_and_scene_ignore, "editor_effects") {
         cold.prepareToPlay(48000, 128); CHECK(cold.lastError().empty());
         CHECK_NEAR(echo(cold), .3f, 1e-5);
         cold.releaseResources();
+        // Not running, the document is the sound. Scene Ignore made in Scene 4 (D, .25) keeps
+        // .25 in every Scene; off again, Scene 1 is back on A (.3).
+        const auto token = [&] { return *cold.readEditorState().editToken; };
+        CHECK(cold.requestEditorScene(3, token()) && shownValue(cold, "delay", "mix") == 25);
+        CHECK(cold.requestEditorSceneIgnore("delay", true, token())); waitEffects(cold);
+        CHECK(shownValue(cold, "delay", "mix") == 25);
+        CHECK(cold.requestEditorScene(0, token()) && shownValue(cold, "delay", "mix") == 25);
+        CHECK(cold.requestEditorSceneIgnore("delay", false, token())); waitEffects(cold);
+        CHECK(shownValue(cold, "delay", "mix") == 30);
+        // Channels off keeps each Scene's Channel values, the edits made on them included.
+        CHECK(cold.requestEditorChannels("delay", false, token())); waitEffects(cold);
+        CHECK(node(cold).channels == 0 && shownValue(cold, "delay", "mix") == 30);
+        CHECK(cold.requestEditorScene(3, token()) && shownValue(cold, "delay", "mix") == 25);
+        CHECK(cold.requestEditorScene(2, token()) && shownValue(cold, "delay", "mix") == 30);
     }
     // Off: each Scene keeps its Channel's values (1 and 3 on A: .4, 2 on B: .5).
     CHECK(p.requestEditorChannels("delay", false, *p.readEditorState().editToken)); waitEffects(p); settle(p);
@@ -4199,5 +4213,26 @@ BESSEL_TEST(editor_channels_and_scene_ignore, "editor_effects") {
     CHECK(p.requestEditorSceneIgnore("delay", false, *p.readEditorState().editToken)); waitEffects(p); settle(p);
     CHECK(!node(p).sceneIgnore);
     CHECK_NEAR(echo(p), .25f, 1e-5);
+    p.releaseResources();
+}
+// Undo past turning Scenes on keeps the Scenes, but not their choice of Channels the undo
+// point has not got: Channels on (no Scenes), an edit, Scenes on, a Channel chosen, then Undo
+// twice goes back to before the Channels without an error.
+BESSEL_TEST(editor_undo_before_channels_keeps_the_scenes, "editor_effects") {
+    BesselProcessor p;
+    p.prepareToPlay(48000, 128); CHECK(p.lastError().empty());
+    CHECK(insert(p, "delay.digital", "g")); impulse(p);
+    const auto token = [&] { return *p.readEditorState().editToken; };
+    CHECK(p.requestEditorChannels("delay", true, token())); waitEffects(p); settle(p);
+    CHECK(p.requestEditorParameter("delay", "mix", 40)); settle(p);
+    CHECK(scene(p, 1));
+    CHECK(p.requestEditorChannel("delay", 2, token())); settle(p);
+    CHECK(p.requestEditorUndo(false, token())); waitEffects(p); settle(p);
+    CHECK(p.lastError().empty());
+    CHECK(p.requestEditorUndo(false, token())); waitEffects(p); settle(p);
+    CHECK(p.lastError().empty());
+    CHECK(p.readEditorState().scenesEnabled);
+    for (const auto &n : p.readEditorState().nodes)
+        if (n.instanceId == "delay") CHECK(n.channels == 0);
     p.releaseResources();
 }

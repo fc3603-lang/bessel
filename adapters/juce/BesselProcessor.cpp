@@ -361,6 +361,15 @@ RigView inspectRig(const RigPreset &preset, const ControlDocument &controls, Bus
 }
 // The editor's Scenes: none at all, or exactly editorSceneCount of them named
 // sceneId(0..), each holding a value for every editable parameter but buttons (presses).
+// Runs publish; if it throws, the tone matches' captures forgotten for it are put back.
+template <class Publish> auto keepOnThrow(TapBoard &taps, const TapBoard::ToneMatches &forgotten, Publish &&publish) {
+    try {
+        return publish();
+    } catch (...) {
+        taps.keepToneMatches(forgotten);
+        throw;
+    }
+}
 std::string sceneId(std::size_t index) { return "scene" + std::to_string(index + 1); }
 bool nativeControls(const ControlDocument &controls) {
     if (!controls.macros.empty() || !controls.stomps.empty()) return false;
@@ -996,6 +1005,15 @@ struct BesselProcessor::Impl {
                     if (candidate.controls.scenes.empty() && !scenes.empty()) {
                         candidate.controls.scenes = std::move(scenes);
                         candidate.controls.defaultScene = std::move(defaultScene);
+                        // Kept Scenes may choose Channels this point has not got (an Undo to before
+                        // Channels were turned on).
+                        auto &c = candidate.controls;
+                        for (auto &scene : c.scenes)
+                            std::erase_if(scene.channels, [&](const ChannelChoice &choice) {
+                                return std::none_of(c.channels.begin(), c.channels.end(), [&](const ChannelSet &set) {
+                                    return set.instanceId == choice.instanceId && choice.channel < set.values.size();
+                                });
+                            });
                     }
                     completeScenes(candidate);
                     dropStaleMaps(candidate);
@@ -1831,7 +1849,7 @@ void BesselProcessor::setStateInformation(const void *bytes, int size) {
         x.preflight(*decoded.value, mode, true);
         const auto forgotten = x.taps->forgetToneMatches(); // Nor are its tone matches' captures.
         if (x.engine) {
-            const auto result = x.publish(*decoded.value, mode, true, true);
+            const auto result = keepOnThrow(*x.taps, forgotten, [&] { return x.publish(*decoded.value, mode, true, true); });
             if (result.outcome != RequestOutcome::accepted) {
                 x.taps->keepToneMatches(forgotten);
                 return;
@@ -2858,7 +2876,38 @@ bool BesselProcessor::requestEditorChannels(const std::string &instanceId, bool 
         [instanceId, on](RigPreset &p) {
             auto &c = p.controls;
             if (!on) {
-                // The control program gives each Scene its Channel's values on the way.
+                // Each Scene keeps its sound: it takes the values of the Channel it selected (the
+                // base value where that Channel has none), and the base takes the base Channel's.
+                // (Running, the control program does the same on the way.)
+                const auto set = std::find_if(c.channels.begin(), c.channels.end(),
+                                              [&](const ChannelSet &s) { return s.instanceId == instanceId; });
+                if (set == c.channels.end()) return;
+                const auto oldBase = c.baseValues;
+                const auto put = [](std::vector<ParameterValue> &values, const ParameterValue &v) {
+                    const auto it = std::find_if(values.begin(), values.end(),
+                                                 [&](const ParameterValue &x) { return x.address == v.address; });
+                    if (it != values.end()) it->value = v.value;
+                    else values.push_back(v);
+                };
+                const auto valueIn = [&](std::uint32_t channel, const ParameterAddress &a) -> std::optional<float> {
+                    for (const auto &v : set->values[channel])
+                        if (v.address == a) return v.value;
+                    for (const auto &v : oldBase)
+                        if (v.address == a) return v.value;
+                    return std::nullopt;
+                };
+                for (const auto &node : p.graph.nodes)
+                    if (node.instanceId == instanceId)
+                        for (const auto &definition : editableParameters(node)) {
+                            if (!channelParameter(definition.id, definition.unit)) continue;
+                            const ParameterAddress address{instanceId, definition.id};
+                            if (const auto v = valueIn(set->channel, address)) put(c.baseValues, {address, *v});
+                            for (auto &scene : c.scenes) {
+                                const auto chosen = selectedChannel(c, scene.id, instanceId).value_or(set->channel);
+                                if (const auto v = valueIn(chosen, address)) put(scene.values, {address, *v});
+                                else std::erase_if(scene.values, [&](const ParameterValue &x) { return x.address == address; });
+                            }
+                        }
                 std::erase_if(c.channels, [&](const ChannelSet &set) { return set.instanceId == instanceId; });
                 for (auto &scene : c.scenes)
                     std::erase_if(scene.channels, [&](const ChannelChoice &choice) { return choice.instanceId == instanceId; });
@@ -2904,15 +2953,18 @@ bool BesselProcessor::requestEditorSceneIgnore(const std::string &instanceId, bo
         [instanceId, on](RigPreset &p) {
             auto &ignore = p.controls.sceneIgnore;
             if (on) {
+                auto without = p.controls;
                 ignore.push_back(instanceId);
                 // Unprepared, the document is the sound: the module keeps the values it has in the
-                // shown Scene as its base values (running, the control program does this).
+                // shown Scene as its base values, and the Channel it plays there as its base Channel
+                // (running, the control program does this).
+                if (const auto chosen = selectedChannel(without, p.controls.defaultScene, instanceId))
+                    for (auto &set : p.controls.channels)
+                        if (set.instanceId == instanceId) set.channel = *chosen;
                 for (const auto &node : p.graph.nodes)
                     if (node.instanceId == instanceId)
                         for (const auto &definition : editableParameters(node)) {
                             const ParameterAddress address{instanceId, definition.id};
-                            auto without = p.controls;
-                            std::erase(without.sceneIgnore, instanceId);
                             if (const auto v = storedValue(without, p.controls.defaultScene, address, definition.unit)) {
                                 auto &base = p.controls.baseValues;
                                 const auto it = std::find_if(base.begin(), base.end(), [&](const ParameterValue &b) { return b.address == address; });
@@ -3329,7 +3381,7 @@ bool BesselProcessor::requestEditorLoadPreset(std::uint32_t slot, PresetSlotToke
             Impl::BankBinding binding{root, loaded.value->name, slot, loaded.value->token, {}};
             const auto forgotten = x.taps->forgetToneMatches(); // Another preset: the captures end.
             if (x.engine) {
-                auto result = x.publish(state, RigLoadMode::replaceRig, true, true, true, &baseline);
+                auto result = keepOnThrow(*x.taps, forgotten, [&] { return x.publish(state, RigLoadMode::replaceRig, true, true, true, &baseline); });
                 if (result.outcome != RequestOutcome::accepted) {
                     x.taps->keepToneMatches(forgotten);
                     x.presetStatus = x.error; return;
@@ -3385,7 +3437,7 @@ bool BesselProcessor::requestEditorBlankRig(std::string *refusal) {
         if (x.assetEpoch.load() != epoch) return;
         const auto forgotten = x.taps->forgetToneMatches(); // Another preset: the captures end.
         if (x.engine) {
-            auto result = x.publish(state, RigLoadMode::replaceRig, true, true, true, nullptr);
+            auto result = keepOnThrow(*x.taps, forgotten, [&] { return x.publish(state, RigLoadMode::replaceRig, true, true, true, nullptr); });
             if (result.outcome != RequestOutcome::accepted) { x.taps->keepToneMatches(forgotten); x.presetStatus = x.error; return; }
             x.explicitRestore = {};
             x.presetStatus = "Blank preset ready; waiting for audio to apply";
@@ -3410,7 +3462,7 @@ BeginResult BesselProcessor::loadPreset(RigPreset preset, RigLoadMode mode, bool
         HostState state{std::move(preset), x.values()};
         x.preflight(state, mode, adopt);
         const auto forgotten = x.taps->forgetToneMatches(); // Another preset: the captures end.
-        auto result = x.publish(state, mode, adopt, false);
+        auto result = keepOnThrow(*x.taps, forgotten, [&] { return x.publish(state, mode, adopt, false); });
         if (result.outcome != RequestOutcome::accepted) x.taps->keepToneMatches(forgotten);
         if (result.outcome == RequestOutcome::accepted) {
             ++x.editEpoch;

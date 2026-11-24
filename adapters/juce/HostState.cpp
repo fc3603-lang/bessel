@@ -151,7 +151,9 @@ CodecResult<HostState> decodeHostState(std::string_view bytes) {
                         "host value contradicts occupied core slot");
             }
         state.hostValues = values;
-        return {std::move(state), {}};
+        CodecResult<HostState> result{std::move(state), {}};
+        result.migrated = migrated;
+        return result;
     } catch (const std::exception &error) {
         return failure<HostState>(error);
     }

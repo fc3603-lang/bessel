@@ -337,6 +337,15 @@ void forgetControls(RigPreset &out, std::string_view id) {
     }
     for (auto &macro : out.controls.macros) erase(macro.targets);
     for (auto &stomp : out.controls.stomps) erase(stomp.onValues);
+    // The Control Map, Modifier targets, Channels, Scene Channel choices and Scene Ignore go
+    // too: a module added later may get the same ID.
+    auto &c = out.controls;
+    std::erase_if(c.bindings, [&](const ControlBinding &b) { return b.macroId.empty() && b.target.address.instanceId == id; });
+    for (auto &modifier : c.modifiers) erase(modifier.targets);
+    std::erase_if(c.channels, [&](const ChannelSet &set) { return set.instanceId == id; });
+    for (auto &scene : c.scenes)
+        std::erase_if(scene.channels, [&](const ChannelChoice &choice) { return choice.instanceId == id; });
+    std::erase(c.sceneIgnore, id);
 }
 }
 

@@ -333,6 +333,10 @@ struct PreparedControl::Impl {
             const auto b = activeBinding(p);
             if (b != none && state.bindings[b].owns) continue; // A control holding it keeps it.
             target(p, configured(p), configuredSource(p));
+            // A waiting pickup picks up at the Channel's value, as after a Scene change.
+            if (b != none && state.bindings[b].state == TakeoverState::waiting &&
+                bindings[b].policy == TakeoverPolicy::pickup)
+                state.bindings[b].anchor = state.parameters[p].target;
         }
     }
     void refresh(std::size_t p) noexcept {
@@ -1102,13 +1106,21 @@ void PreparedControl::activate(std::uint64_t generation, const PreparedControl *
                     if (os == none || os == old->hidden) continue;
                     const auto &choice = s.sceneChannels[os * old->groups.size() + og];
                     const auto v = channelValue(choice.present ? static_cast<std::size_t>(choice.value) : s.baseChannel[og]);
-                    if (v.present) x.state.sceneValues[scene * x.catalog.size() + p] = {v.value, true};
+                    // A Channel without a value played the base value.
+                    x.state.sceneValues[scene * x.catalog.size() + p] = {v.present ? v.value : s.parameters[o].base, true};
                 }
             }
-            // A module made Scene Ignore by this edit keeps the value it has now as its base.
+            // A module made Scene Ignore by this edit keeps the value it has now as its base, and
+            // with Channels the Channel it plays now as its base Channel.
             for (std::size_t p = 0; p < x.catalog.size(); ++p) {
                 const auto o = x.parameterMigration[p];
                 if (o != none && x.ignored[p] && !old->ignored[o]) x.state.parameters[p].base = old->configured(o);
+            }
+            for (std::size_t g = 0; g < x.groups.size(); ++g) {
+                const auto og = x.groupMigration[g];
+                if (og != none && x.groups[g].ignored && !old->groups[og].ignored &&
+                    s.channel[og] < x.groups[g].count)
+                    x.state.baseChannel[g] = s.channel[og];
             }
             x.state.scene = s.scene == none ? none : Impl::named(x.scenes, old->scenes[s.scene].id);
             if (x.state.scene == none) x.state.scene = x.hidden;
@@ -1126,11 +1138,19 @@ void PreparedControl::activate(std::uint64_t generation, const PreparedControl *
                 if (x.macroMigration[i] != none)
                     x.state.macros[i] = s.macros[x.macroMigration[i]];
             // New targets take the draft value for the now-current Scene, and so does a parameter
-            // whose module gained or lost Channels or Scene Ignore in this edit.
+            // whose module gained or lost Channels or Scene Ignore in this edit, unless a host slot
+            // or a control holding it keeps it.
             for (std::size_t p = 0; p < x.catalog.size(); ++p) {
                 const auto o = x.parameterMigration[p];
-                if (o == none || (x.group[p] == none) != (old->group[o] == none) || x.ignored[p] != old->ignored[o])
+                if (o == none) {
                     x.target(p, x.configured(p), x.configuredSource(p));
+                    continue;
+                }
+                if ((x.group[p] == none) == (old->group[o] == none) && x.ignored[p] == old->ignored[o]) continue;
+                if (old->host(o) != none) continue;
+                const auto b = x.activeBinding(p);
+                if (b != none && x.state.bindings[b].owns) continue;
+                x.target(p, x.configured(p), x.configuredSource(p));
             }
             // A parameter a removed Control Map binding owned goes back to its
             // stored value; a new Control Map binding of the Scene engages.
@@ -1618,11 +1638,24 @@ ControlCompileResult compileControl(const RigPreset &input,
             v.occupied = true;
             v.targetValid = v.parameter != none;
         }
+    // A Scene's pickup binding must be reachable from the value its parameter has there: the
+    // Scene's own, or with Channels every Channel's (a Channel can be selected at any time;
+    // one without a value plays the base value), else the base value.
     for (const auto &b : x->bindings)
         if (b.policy == TakeoverPolicy::pickup && !b.map) {
-            const auto &sv = state.sceneValues[b.scene * catalog.size() + b.leaf.parameter];
-            float anchor = sv.present ? sv.value : state.parameters[b.leaf.parameter].base;
-            if (!reachable(b.leaf, anchor))
+            const auto p = b.leaf.parameter;
+            const auto base = state.parameters[p].base;
+            bool ok = true;
+            if (const auto g = x->group[p]; g != none) {
+                for (std::size_t c = 0; c < x->groups[g].count; ++c) {
+                    const auto &v = state.channelValues[c * catalog.size() + p];
+                    ok = ok && reachable(b.leaf, v.present ? v.value : base);
+                }
+            } else {
+                const auto &sv = state.sceneValues[b.scene * catalog.size() + p];
+                ok = reachable(b.leaf, sv.present && !x->ignored[p] ? sv.value : base);
+            }
+            if (!ok)
                 fail("pickup target is unreachable in Scene " + x->scenes[b.scene].id);
         }
     if (!result.diagnostics.empty())
