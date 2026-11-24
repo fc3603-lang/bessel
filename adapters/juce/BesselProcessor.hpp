@@ -2,6 +2,7 @@
 #include "bessel/application/rig_service.hpp"
 #include "bessel/application/preset_bank.hpp"
 #include "bessel/application/serial_asset_order.hpp"
+#include "PerformanceSet.hpp"
 #include <juce_audio_processors/juce_audio_processors.h>
 #include <array>
 #include <thread>
@@ -202,6 +203,11 @@ struct EditorState {
     std::string ampPath, cabPath, requestedAmpPath, requestedCabPath;
     std::string bankRoot, activePresetName, presetStatus;
     std::shared_ptr<const PresetBankSnapshot> bank;
+    // The library's Songs, Setlists and layouts (empty set without a library), why they could
+    // not be read, and where the player is in them (none until a section is played).
+    std::shared_ptr<const PerformanceSet> performance;
+    std::string performanceError;
+    std::optional<SetlistPosition> setlistPosition;
     std::optional<std::uint32_t> activePresetSlot;
     PresetSlotToken activePresetToken;
 };
@@ -412,7 +418,22 @@ class BesselProcessor final : public juce::AudioProcessor {
                                  bool replaceOccupied);
     // A refusal sets refusal (when given) to why: busy now, or a reason that
     // lasts for this rig.
-    bool requestEditorLoadPreset(std::uint32_t slot, PresetSlotToken expected, std::string *refusal = nullptr);
+    // scene: the Scene (0..3) the preset opens in instead of its default one; -1 keeps the default.
+    bool requestEditorLoadPreset(std::uint32_t slot, PresetSlotToken expected, std::string *refusal = nullptr,
+                                 std::int32_t scene = -1);
+    // Plays a Song section: preset position slot in Scene scene (-1: the preset's default).
+    // The preset already playing at that position only changes Scene (its edits stay, Scene
+    // MIDI is sent as for any Scene change; -1 changes nothing); another is loaded straight
+    // into that Scene (a rig load: no Scene MIDI).
+    bool requestEditorRecall(std::uint32_t slot, std::int32_t scene, std::string *refusal = nullptr);
+    // Replaces the library's Songs, Setlists and footswitch layouts (written to the library
+    // folder). False, with lastError(), when there is no library, it is invalid or cannot be
+    // written.
+    bool requestEditorPerformanceSet(PerformanceSet next);
+    // Moves to a place in a Setlist and plays its section.
+    bool requestEditorSetlistPosition(SetlistPosition position, std::string *refusal = nullptr);
+    // Next / previous section or Song, or the Song's start, from where the player is.
+    bool requestEditorNavigate(SwitchAction action, std::string *refusal = nullptr);
     // Replaces the rig with an empty one (input level 0 dB, no modules, no
     // Scenes), as recalling a preset would, bound to no library position.
     bool requestEditorBlankRig(std::string *refusal = nullptr);

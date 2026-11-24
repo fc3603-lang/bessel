@@ -303,6 +303,34 @@ CodecResult<LoadedBankPreset> PresetBank::readSlot(
         return {loadSlot(root_, snapshot, slot), {}};
     } catch (const std::exception &e) { return failure<LoadedBankPreset>(e); }
 }
+namespace {
+std::filesystem::path extraPath(const std::filesystem::path &root, std::string_view name) {
+    const std::filesystem::path file{std::string(name)};
+    require(!name.empty() && file.filename() == file && name != "." && name != ".." &&
+                name != "index.bessel-bank" && name != ".bessel-bank.lock" && name != "blobs",
+            "bank.extra", "library file must be a plain name beside the presets");
+    return root / file;
+}
+} // namespace
+CodecResult<std::string> PresetBank::readExtra(std::string_view name) const {
+    try {
+        const auto path = extraPath(root_, name);
+        LibraryLock lock(root_);
+        readIndex(root_); // Only in a library.
+        if (std::filesystem::symlink_status(path).type() == std::filesystem::file_type::not_found)
+            return {std::string{}, {}};
+        return {readBounded(path, maxPresetBankIndexBytes, "bank.extra"), {}};
+    } catch (const std::exception &e) { return failure<std::string>(e); }
+}
+std::vector<Diagnostic> PresetBank::writeExtra(std::string_view name, std::string_view bytes) const {
+    try {
+        const auto path = extraPath(root_, name);
+        require(bytes.size() <= maxPresetBankIndexBytes, "bank.extra", "library file is too large");
+        LibraryLock lock(root_);
+        readIndex(root_);
+        return atomicSave(path, bytes);
+    } catch (const std::exception &e) { return failure<std::string>(e).diagnostics; }
+}
 SaveSlotResult PresetBank::saveSlot(const SaveSlotRequest &request) const {
     bool indexCommitted = false;
     try {

@@ -67,6 +67,11 @@ class PresetBank {
         std::uint32_t zeroBasedSlot,
         std::optional<PresetSlotToken> expected = std::nullopt) const;
     SaveSlotResult saveSlot(const SaveSlotRequest &) const;
+    // A file of this library beside its presets (the Songs, Setlists and footswitch layouts),
+    // read and replaced whole under the library's lock; name is a plain file name. A missing
+    // file reads as empty. At most maxPresetBankIndexBytes.
+    CodecResult<std::string> readExtra(std::string_view name) const;
+    std::vector<Diagnostic> writeExtra(std::string_view name, std::string_view bytes) const;
     const std::filesystem::path &root() const noexcept { return root_; }
 
   private:

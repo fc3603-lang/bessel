@@ -521,3 +521,115 @@ BESSEL_TEST(editor_presets_exported_payload_mutation_cannot_change_opaque_captur
     CHECK(*encodedStored.value == *encodedOriginal.value);
     CHECK_NEAR(p.readEditorState().requestedGain, 2, 1e-6);
 }
+
+namespace {
+RigPreset scenedRig(float gain, std::string id) {
+    auto p = nativeRig(gain, std::move(id));
+    for (int i = 1; i <= 4; ++i) p.controls.scenes.push_back({"scene" + std::to_string(i), {}, {}});
+    p.controls.defaultScene = "scene1";
+    return p;
+}
+PerformanceSet songsFor(std::uint32_t a, std::uint32_t b) {
+    PerformanceSet set;
+    set.songs = {{"s1", "Opener", {{"Intro", a, 1}, {"Verse", a, 2}, {"Chorus", b, 3}}},
+                 {"s2", "Empty", {}},
+                 {"s3", "Closer", {{"Solo", b, 0}}}};
+    set.setlists = {{"Friday", {"s1", "s2", "s3"}}};
+    return set;
+}
+} // namespace
+
+// Song sections recall a preset position in a Scene: another preset opens straight in that
+// Scene, the preset playing only changes Scene. Next / previous section and Song walk the
+// Setlist (Songs without sections passed over). The set is kept in the library folder.
+BESSEL_TEST(editor_presets_setlist_sections_recall_presets_in_scenes, "editor_presets") {
+    PresetDirectory directory;
+    store(directory.bank(), 4, scenedRig(2, "first"), "First");
+    store(directory.bank(), 9, scenedRig(4, "second"), "Second");
+    BesselProcessor p; chooseBank(p, directory.bank());
+    CHECK(p.readEditorState().performance && p.readEditorState().performance->songs.empty());
+    CHECK(p.readEditorState().performanceError.empty());
+    p.prepareToPlay(48000, 64);
+    juce::AudioBuffer<float> audio(2, 64);
+    settle(p, audio);
+    CHECK(p.requestEditorPerformanceSet(songsFor(4, 9)));
+    CHECK(std::filesystem::exists(directory.bank() / performanceSetFile));
+    const auto at = [&] {
+        for (int i = 0; i < 20; ++i) { waitEditor(p); settle(p, audio); }
+        const auto s = p.readEditorState();
+        return std::pair{s.activePresetSlot.value_or(999), s.scenesEnabled ? s.scene : -1};
+    };
+    std::string why;
+    // Nothing played yet: the first Song's first section.
+    CHECK(p.requestEditorNavigate(SwitchAction::nextSection, &why));
+    CHECK(at() == std::pair<std::uint32_t, std::int32_t>{4, 1});
+    CHECK(p.readEditorState().setlistPosition == SetlistPosition{0, 0, 0});
+    CHECK(p.requestEditorNavigate(SwitchAction::nextSection, &why)); // Same preset: Scene 3.
+    CHECK(at() == std::pair<std::uint32_t, std::int32_t>{4, 2});
+    CHECK(p.requestEditorNavigate(SwitchAction::nextSection, &why)); // Another preset, opened in Scene 4.
+    CHECK(at() == std::pair<std::uint32_t, std::int32_t>{9, 3});
+    CHECK(p.requestEditorNavigate(SwitchAction::nextSection, &why)); // The empty Song passed over.
+    CHECK(p.readEditorState().setlistPosition == SetlistPosition{0, 2, 0});
+    CHECK(at() == std::pair<std::uint32_t, std::int32_t>{9, 0});
+    CHECK(!p.requestEditorNavigate(SwitchAction::nextSection, &why) && !why.empty()); // The end.
+    CHECK(p.requestEditorNavigate(SwitchAction::previousSection, &why)); // Back into the Opener's last.
+    CHECK(p.readEditorState().setlistPosition == SetlistPosition{0, 0, 2});
+    CHECK(at() == std::pair<std::uint32_t, std::int32_t>{9, 3});
+    CHECK(p.requestEditorNavigate(SwitchAction::songStart, &why));
+    CHECK(at() == std::pair<std::uint32_t, std::int32_t>{4, 1});
+    CHECK(p.requestEditorNavigate(SwitchAction::nextSong, &why));
+    CHECK(p.readEditorState().setlistPosition == SetlistPosition{0, 2, 0});
+    CHECK(at() == std::pair<std::uint32_t, std::int32_t>{9, 0});
+    // A section naming an empty position is refused and the place does not move.
+    auto broken = songsFor(4, 9);
+    broken.songs[2].sections[0].slot = 50;
+    CHECK(p.requestEditorPerformanceSet(broken));
+    CHECK(!p.requestEditorSetlistPosition({0, 2, 0}, &why) && why.find("empty") != std::string::npos);
+    // Invalid sets are refused and leave the stored one.
+    auto bad = songsFor(4, 9);
+    bad.setlists[0].songs.push_back("nobody");
+    CHECK(!p.requestEditorPerformanceSet(bad));
+    CHECK(*p.readEditorState().performance == broken);
+    // Another window on the library reads the same set; which sections use a position.
+    BesselProcessor other; chooseBank(other, directory.bank());
+    CHECK(other.readEditorState().performance && *other.readEditorState().performance == broken);
+    CHECK(sectionsUsing(broken, 4) == std::vector<std::string>{"Opener: Intro", "Opener: Verse"});
+    CHECK(sectionsUsing(broken, 50) == std::vector<std::string>{"Closer: Solo"});
+    // A damaged file: the library still opens, with an empty set and the reason.
+    {
+        std::ofstream damaged(directory.bank() / performanceSetFile, std::ios::trunc);
+        damaged << "{ not json";
+    }
+    BesselProcessor third; chooseBank(third, directory.bank());
+    CHECK(third.readEditorState().performance->songs.empty());
+    CHECK(!third.readEditorState().performanceError.empty());
+    CHECK(third.readEditorState().bank->slots[4].has_value());
+    p.releaseResources();
+}
+
+// The set's file: written and read back the same; damaged or newer files are refused.
+BESSEL_TEST(editor_presets_performance_set_file_round_trips_and_refuses_damage, "editor_presets") {
+    auto set = songsFor(0, 119);
+    FootswitchLayout layout{"Main", {FootswitchPage{}, FootswitchPage{}}};
+    layout.pages[0].switches[0] = {"Next", 0xff336699, {SwitchAction::nextSection, 0, {}}, {SwitchAction::songStart, 0, {}}};
+    layout.pages[0].switches[1] = {"Drive", 0xffaa3300, {SwitchAction::bypass, 0, "drive"}, {SwitchAction::channel, 2, "drive"}};
+    layout.pages[1].switches[7] = {"Pg", 0xff000000, {SwitchAction::previousPage, 0, {}}, {}};
+    set.layouts = {layout};
+    set.switchChannel = 3;
+    set.switchControllers = {80, 81, 82, 83, -1, -1, -1, 0};
+    CHECK(validate(set).empty());
+    const auto bytes = encodePerformanceSet(set);
+    auto back = decodePerformanceSet(bytes);
+    CHECK(back && *back == set);
+    CHECK(decodePerformanceSet("") && decodePerformanceSet("")->songs.empty());
+    std::string why;
+    CHECK(!decodePerformanceSet(R"({"format": 2})", &why) && why.find("newer") != std::string::npos);
+    CHECK(!decodePerformanceSet(R"({"format": 1, "songs": [{"id": "a", "sections": [{"slot": 120, "scene": 0}]}]})"));
+    CHECK(!decodePerformanceSet(R"({"format": 1, "switchControllers": [1, 1, -1, -1, -1, -1, -1, -1]})", &why) &&
+          why.find("same controller") != std::string::npos);
+    CHECK(switchForController(set, 3, 82) == std::optional<std::size_t>{2});
+    CHECK(!switchForController(set, 1, 82) && !switchForController(set, 3, 84));
+    auto unnamed = set;
+    unnamed.layouts[0].pages[0].switches[1].press.instanceId.clear();
+    CHECK(!validate(unnamed).empty());
+}

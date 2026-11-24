@@ -825,6 +825,9 @@ struct BesselProcessor::Impl {
     std::atomic<EditorJob> editorJob{EditorJob::none};
     std::string bankRoot, activePresetName, presetStatus;
     std::shared_ptr<const PresetBankSnapshot> bank;
+    std::shared_ptr<const PerformanceSet> performance = std::make_shared<const PerformanceSet>();
+    std::string performanceError;
+    std::optional<SetlistPosition> setlistPosition;
     std::optional<std::uint32_t> activePresetSlot;
     PresetSlotToken activePresetToken;
     struct BankBinding {
@@ -2184,6 +2187,8 @@ EditorState BesselProcessor::readEditorState() const {
         if (ampSeen && cabSeen) state.swapToken = state.editToken;
     }
     state.bankRoot = x.bankRoot; state.bank = x.bank;
+    state.performance = x.performance; state.performanceError = x.performanceError;
+    state.setlistPosition = x.setlistPosition;
     state.activePresetSlot = x.activePresetSlot; state.activePresetToken = x.activePresetToken;
     state.activePresetName = x.activePresetName; state.presetStatus = x.presetStatus;
     if (state.supportedGain && applied)
@@ -3686,9 +3691,16 @@ bool BesselProcessor::requestEditorBank(std::string root) {
         auto refreshed = PresetBank(path).refresh();
         if (!refreshed) throw std::runtime_error(diagnostic(refreshed.diagnostics));
         auto snapshot = std::make_shared<const PresetBankSnapshot>(std::move(*refreshed.value));
+        // The library's Songs and layouts; one that cannot be read leaves the library usable.
+        std::string why;
+        std::optional<PerformanceSet> set;
+        if (auto bytes = PresetBank(path).readExtra(performanceSetFile)) set = decodePerformanceSet(*bytes.value, &why);
+        else why = diagnostic(bytes.diagnostics);
         std::lock_guard commit(x.mutex);
-        if (x.bankRoot != path.string()) x.clearBankBinding();
+        if (x.bankRoot != path.string()) { x.clearBankBinding(); x.setlistPosition.reset(); }
         x.bankRoot = path.string(); x.bank = std::move(snapshot);
+        x.performance = std::make_shared<const PerformanceSet>(set.value_or(PerformanceSet{}));
+        x.performanceError = set ? std::string{} : "Songs and layouts: " + why;
         x.error.clear(); x.presetStatus = "Preset library ready";
     });
 }
@@ -3710,7 +3722,8 @@ bool BesselProcessor::requestEditorSavePreset(std::uint32_t slot, std::string na
                              replaceOccupied, buses);
 }
 
-bool BesselProcessor::requestEditorLoadPreset(std::uint32_t slot, PresetSlotToken expected, std::string *refusal) {
+bool BesselProcessor::requestEditorLoadPreset(std::uint32_t slot, PresetSlotToken expected, std::string *refusal,
+                                             std::int32_t scene) {
     const auto refuse = [&](std::string why) { if (refusal) *refusal = std::move(why); return false; };
     constexpr auto busy = "the current sound is busy. Try again.";
     readEditorState();
@@ -3735,10 +3748,14 @@ bool BesselProcessor::requestEditorLoadPreset(std::uint32_t slot, PresetSlotToke
     const auto root = x.bankRoot;
     x.presetStatus = "Loading preset " + std::to_string(slot + 1);
     return x.startEditorJob(Impl::EditorJob::load,
-        [&x, root, slot, expected = std::move(expected), buses, baseline](std::uint64_t epoch) {
+        [&x, root, slot, scene, expected = std::move(expected), buses, baseline](std::uint64_t epoch) {
             PresetBank library(root);
             auto loaded = library.readSlot(slot, expected);
             if (!loaded) throw std::runtime_error(diagnostic(loaded.diagnostics));
+            // A Song section's Scene: the preset opens in it (a preset without Scenes as it is).
+            if (scene >= 0 && scene < static_cast<std::int32_t>(editorSceneCount) &&
+                !loaded.value->preset.controls.scenes.empty())
+                loaded.value->preset.controls.defaultScene = sceneId(static_cast<std::size_t>(scene));
             if (!nativeLayout(loaded.value->preset))
                 throw std::runtime_error("Native presets require a main input/output Gain rig without Scenes or Stomps");
             auto refreshed = library.refresh();
@@ -3793,6 +3810,68 @@ bool BesselProcessor::requestEditorLoadPreset(std::uint32_t slot, PresetSlotToke
             x.custom = true; x.pickerLayout = buses; x.error.clear(); ++x.editEpoch;
             x.requestedAmpPath = assets.ampPath; x.requestedCabPath = assets.cabPath;
         });
+}
+bool BesselProcessor::requestEditorRecall(std::uint32_t slot, std::int32_t scene, std::string *refusal) {
+    const auto refuse = [&](std::string why) { if (refusal) *refusal = std::move(why); return false; };
+    const auto shown = readEditorState();
+    if (slot >= presetBankSlotCount || scene < -1 || scene >= static_cast<std::int32_t>(editorSceneCount))
+        return refuse("no such preset position or Scene");
+    if (!shown.bank) return refuse("Choose a library first");
+    const auto &entry = shown.bank->slots[slot];
+    if (shown.activePresetSlot == slot && (!entry || entry->token == shown.activePresetToken)) {
+        // The preset playing: only its Scene changes.
+        if (scene < 0 || !shown.editToken) return true;
+        if (requestEditorScene(static_cast<std::uint32_t>(scene), *shown.editToken)) return true;
+        return refuse("the current sound is busy. Try again.");
+    }
+    if (!entry) return refuse("Preset position " + std::to_string(slot + 1) + " is empty");
+    return requestEditorLoadPreset(slot, entry->token, refusal, scene);
+}
+bool BesselProcessor::requestEditorPerformanceSet(PerformanceSet next) {
+    auto &x = *impl_;
+    std::string root;
+    {
+        std::unique_lock lock(x.mutex, std::try_to_lock);
+        if (!lock.owns_lock()) return false;
+        root = x.bankRoot;
+        if (root.empty()) { x.error = "Choose a library first"; return false; }
+        if (auto why = validate(next); !why.empty()) { x.error = why; return false; }
+    }
+    // The file is written without the lock the audio thread may want.
+    const auto diagnostics = PresetBank(root).writeExtra(performanceSetFile, encodePerformanceSet(next));
+    std::lock_guard lock(x.mutex);
+    if (!diagnostics.empty()) { x.error = "Songs and layouts not saved: " + diagnostic(diagnostics); return false; }
+    if (x.bankRoot != root) return false; // Another library meanwhile: it was saved to the one asked for.
+    // The place in the Setlist stays where it still exists.
+    if (x.setlistPosition && !sectionAt(next, *x.setlistPosition)) x.setlistPosition.reset();
+    x.performance = std::make_shared<const PerformanceSet>(std::move(next));
+    x.performanceError.clear();
+    x.error.clear();
+    return true;
+}
+bool BesselProcessor::requestEditorSetlistPosition(SetlistPosition position, std::string *refusal) {
+    const auto refuse = [&](std::string why) { if (refusal) *refusal = std::move(why); return false; };
+    const auto shown = readEditorState();
+    const auto *section = shown.performance ? sectionAt(*shown.performance, position) : nullptr;
+    if (!section) return refuse("That Setlist place is not there");
+    if (!requestEditorRecall(section->slot, section->scene, refusal)) return false;
+    std::lock_guard lock(impl_->mutex);
+    impl_->setlistPosition = position;
+    return true;
+}
+bool BesselProcessor::requestEditorNavigate(SwitchAction action, std::string *refusal) {
+    const auto refuse = [&](std::string why) { if (refusal) *refusal = std::move(why); return false; };
+    const auto shown = readEditorState();
+    if (!shown.performance || shown.performance->setlists.empty()) return refuse("No Setlist");
+    // Before any section is played: the first Setlist's first Song.
+    const auto from = shown.setlistPosition.value_or(SetlistPosition{});
+    std::optional<SetlistPosition> to;
+    if (!shown.setlistPosition && action != SwitchAction::previousSection && action != SwitchAction::previousSong)
+        to = sectionAt(*shown.performance, from) ? std::optional{from} : navigate(*shown.performance, from, SwitchAction::nextSong);
+    else
+        to = navigate(*shown.performance, from, action);
+    if (!to) return refuse("Nothing there");
+    return requestEditorSetlistPosition(*to, refusal);
 }
 bool BesselProcessor::requestEditorBlankRig(std::string *refusal) {
     const auto refuse = [&](std::string why) { if (refusal) *refusal = std::move(why); return false; };
