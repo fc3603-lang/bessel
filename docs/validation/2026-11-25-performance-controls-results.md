@@ -20,7 +20,13 @@
 
 ## 文档格式（schema 7）
 
-schema 7 在本步内新增、尚未发布，本步中途直接扩充过（加入场景 MIDI 和重发设置），没有已提交的 schema 7 样本受影响。新增内容：
+schema 7 在本步内新增、尚未发布，本步中途直接扩充过（加入场景 MIDI 和重发设置），并改正了 `sceneRevert` 的默认值。核对过本机没有 schema 7 的数据：
+
+- 已安装的只有 `~/Library/Audio/Plug-Ins/Components/BESSEL Development.component`，日期 11-19，早于 schema 7（`9f92bf8`，11-22）；没有安装 VST3；
+- 记住的预设库（`~/Documents`）里五个预设文件都早于 11-22；
+- 仓库里没有 schema 7 的样本。
+
+新增内容：
 
 - `ChannelSet`（每个模块 2–4 个 Channel 的值和所选 Channel）、Scene 的 Channel 选择；
 - `sceneIgnore`、`sceneRevert`；
@@ -114,9 +120,19 @@ schema 7 在本步内新增、尚未发布，本步中途直接扩充过（加�
 - desktop-amp debug／asan／tsan 各 48 个，用本机素材；
 - desktop-amp-release 45 个。
 
+## 限制与行为变化
+
+- Modifier 的时钟从音频流开始计数，每次 `prepareToPlay` 重新开始；按音符时值的 LFO 和序列器不对齐歌曲位置，从不同位置开始导出的结果不同。
+- 一个块超过预留的网格点（准备的块长超过 4096 帧，或宿主送来的块比准备的长）且目标很多时，Modifier 在块的后段保持不动，这时与分块无关的说法不成立。
+- Modifier 运行时，渲染按不超过 32 帧分段，CPU 开销没有测。
+- 用同一 ID 的模块替换时，原模块的 MIDI 映射一并删除（模块的映射随模块走）。
+- Channel 切换会让等待中的 Hold 绑定跟随新 Channel 的值。
+- 宏的 MIDI 映射为 Immediate 并正在占用目标时，宏旋钮不动，也没有提示。
+- 有几项新测试没有在去掉修正的代码上确认会失败：未准备时关闭 Channel、未准备时设 Ignore、侧链与包络、编辑与待发场景 MIDI 同块（溢出测试已在旧代码上用 ASan 确认会失败）。
+
 ## 未做与待本人验证
 
-- **尚未做**：独立版的 MIDI 输出端口；Control Map 窗口里宏映射的接管方式选择（宏映射目前只用拾取）。
+- **尚未做**：独立版的 MIDI 输出端口；Control Map 窗口里宏映射的接管方式选择（宏映射目前只用拾取）；Modifier 的 CPU 压力测试。
 - **待本人验证**（见 `tests/host/standalone.md`）：
   - 在原生窗口中用 Tab、Esc、Return 编辑范围和设置；
   - 用实际表情踏板走 Min／Max／Curve 和宏；

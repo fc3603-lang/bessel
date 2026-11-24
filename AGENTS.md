@@ -32,6 +32,7 @@
 - 速度：包装别的模块的类必须转发 `Processor::setTempo`。
 - Scene：切换只投递 `scene` 控制命令；按“当前 Scene”取值，不要直接读写 `baseValues`；Scene 开启后不可在编辑中移除。
 - 电平：IN／OUT 电平模块不可移动、交换、替换或删除；界面用分贝，宿主参数 001 的映射约定不变；暂不用嵌套子菜单（“Logic 中嵌套子菜单不回传选择”是未经确认的推断）。
+- 演奏控制：一个参数只有一个主人（MIDI 映射、宏、Modifier、宿主槽、Stomp、Scene 绑定互斥，入口双向检查）；Modifier 不写存储值；收到的 MIDI 永远不转发；运行时会拒绝的编辑在请求时就拒绝。细则见 `docs/development-rules.md` 的“演奏控制”。
 - 界面验证：不能把组件测试、浏览器原型或 `editor_snapshot` 离屏图当作原生窗口通过或验收证据。
 
 ## 必须保护的边界

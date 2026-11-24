@@ -2942,8 +2942,10 @@ bool BesselProcessor::requestEditorScene(std::uint32_t index, NativeEditToken ex
         return x.startGraphJob(buses, shown, std::move(start), shown.ampPath, shown.cabPath, false, std::move(change));
     }
     if (x.engine) {
-        // The Scene in force: nothing to do, unless its Scene MIDI is to be sent again.
-        if (applied->applied.state.sceneId == id && !x.wantedScene && !controls.sceneMidiResend) return true;
+        // The Scene in force: nothing to do, unless its Scene MIDI is to be sent again or Scene
+        // Revert drops its edits.
+        if (applied->applied.state.sceneId == id && !x.wantedScene && !controls.sceneMidiResend && !controls.sceneRevert)
+            return true;
         x.wantedScene = id;
         std::erase_if(x.parameterBacklog, [](const ControlCommand &c) { return c.kind == ControlCommandKind::scene; });
         ControlCommand select;

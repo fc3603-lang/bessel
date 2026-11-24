@@ -3790,6 +3790,10 @@ BESSEL_TEST(editor_control_map_scene_midi, "editor_effects") {
     CHECK(scene(p, 0));
     CHECK(scene(p, 1));
     CHECK_NEAR(shownValue(p, "delay", "mix"), mix, 1e-3);
+    // Selecting the Scene in force again reverts it too.
+    CHECK(p.requestEditorParameter("delay", "mix", mix + 20)); settle(p); settle(p);
+    CHECK(scene(p, 1));
+    CHECK_NEAR(shownValue(p, "delay", "mix"), mix, 1e-3);
     p.releaseResources();
 }
 BESSEL_TEST(editor_without_midi_input_has_no_learn, "editor_effects") {
