@@ -452,11 +452,19 @@ void control(const ControlDocument &c) {
             else
                 require(macros.contains(b.macroId), "missing macro");
         }
-    // The Control Map: direct targets only.
+    // The Control Map: one parameter, or a macro (schema 7).
     for (auto &b : c.bindings) {
         binding(b);
-        require(b.macroId.empty(), "a Control Map binding targets one parameter");
-        target(b.target);
+        if (b.macroId.empty()) {
+            require(1 <= maxStateItems - expanded, "expanded binding budget exceeded");
+            ++expanded;
+            target(b.target);
+        } else {
+            require(macros.contains(b.macroId), "missing macro");
+            const auto count = fanout[b.macroId];
+            require(count <= maxStateItems - expanded, "expanded binding budget exceeded");
+            expanded += count;
+        }
     }
     // Channels: one set per module, 2 to 4 Channels of values of that module; a Scene selects
     // one of them for a module that has them.
@@ -624,8 +632,11 @@ template <class T> CodecResult<std::string> encodeAs(T input, char kind, std::ui
             const auto none = [](const ControlDocument &c) {
                 bool chosen = false;
                 for (const auto &scene : c.scenes) chosen |= !scene.channels.empty();
-                require(c.channels.empty() && !chosen && c.sceneIgnore.empty() && c.sceneRevert && c.modifiers.empty(),
-                        "Channels, Scene Ignore / Revert and Modifiers need schema 7");
+                bool macroMap = false;
+                for (const auto &b : c.bindings) macroMap |= !b.macroId.empty();
+                require(c.channels.empty() && !chosen && c.sceneIgnore.empty() && c.sceneRevert && c.modifiers.empty() &&
+                            !macroMap,
+                        "Channels, Scene Ignore / Revert, Modifiers and macro Control Map entries need schema 7");
             };
             if constexpr (std::is_same_v<T, RigPreset>) none(input.controls);
             else {

@@ -510,3 +510,76 @@ BESSEL_TEST(takeover_modes_follow_the_spec_cases, "control") {
         CHECK(offline);
     }
 }
+
+namespace {
+// The spec's macro example: one pedal (CC 11) raises the delay's mix and lowers the drive's
+// level, through a macro in the Control Map.
+RigPreset macroRig() {
+    auto p = scenesWithChannels();
+    p.controls.macros = {{"pedal", {{{"delay", "mix"}, 0, 100, 1}, {{"drive", "level"}, 0, -20, 1}}}};
+    ControlBinding map{"m", midiCcSourceId(1, 11), {}, "pedal", TakeoverPolicy::immediate};
+    p.controls.bindings = {map};
+    return p;
+}
+} // namespace
+
+// A Control Map entry can move a macro: the control moves every target of it in every Scene
+// (and with Scenes off), each over its own range; the macro reads back the position.
+BESSEL_TEST(control_map_moves_a_macro_in_every_scene, "control") {
+    for (const bool scenes : {true, false}) {
+        auto p = macroRig();
+        if (!scenes) {
+            p.controls.scenes.clear();
+            p.controls.defaultScene.clear();
+            p.controls.channels[0].channel = 0;
+        }
+        auto c = prep(p);
+        CHECK(c->applyPhysical({midiCcKey(1, 11), .25f}));
+        CHECK_NEAR(value(*c, "delay", "mix"), 25, 1e-4);
+        CHECK_NEAR(value(*c, "drive", "level"), -5, 1e-4);
+        const auto f = frame(*c);
+        CHECK(f.state.macros.size() == 1 && f.state.macros[0].hasValue && f.state.macros[0].position == .25f);
+        if (scenes) {
+            CHECK(c->apply(command(ControlCommandKind::scene, "s2")) == ControlOutcome::applied);
+            CHECK(c->applyPhysical({midiCcKey(1, 11), .5f}));
+            CHECK_NEAR(value(*c, "delay", "mix"), 50, 1e-4);
+            CHECK_NEAR(value(*c, "drive", "level"), -10, 1e-4);
+        }
+    }
+}
+
+// A macro moved by hand (the editor's macro knob) is refused as a whole when a host slot owns
+// one of its targets: neither target changes.
+BESSEL_TEST(macro_move_is_all_or_nothing, "control") {
+    auto p = macroRig();
+    p.controls.bindings.clear();
+    p.controls.hostSlots = {{1, {"drive", "level"}, .5f}};
+    auto c = prep(p);
+    const auto mix = value(*c, "delay", "mix"), level = value(*c, "drive", "level");
+    CHECK(c->apply(command(ControlCommandKind::macro, "pedal", .8f)) == ControlOutcome::rejected);
+    CHECK(value(*c, "delay", "mix") == mix && value(*c, "drive", "level") == level);
+    p.controls.hostSlots.clear();
+    auto free = prep(p);
+    CHECK(free->apply(command(ControlCommandKind::macro, "pedal", .8f)) == ControlOutcome::applied);
+    CHECK_NEAR(value(*free, "delay", "mix"), 80, 1e-4);
+}
+
+// Saved as schema 7 (not as 6); a macro target also mapped directly, a macro naming one
+// parameter twice, or an unknown macro are refused.
+BESSEL_TEST(macro_control_map_entries_need_schema_7, "control") {
+    const auto p = macroRig();
+    auto bytes = encodePreset(p);
+    CHECK(bytes);
+    auto decoded = decodePreset(*bytes.value);
+    CHECK(decoded && decoded.value->controls.bindings == p.controls.bindings);
+    CHECK(!encodePresetAsSchema(p, 6));
+    auto both = p;
+    both.controls.bindings.push_back({"d", midiCcSourceId(1, 12), {{"delay", "mix"}, 0, 100, 1}, "", TakeoverPolicy::pickup});
+    CHECK(!compileControl(both, makeBuiltinCatalog(both)));
+    auto twice = p;
+    twice.controls.macros[0].targets.push_back({{"delay", "mix"}, 100, 0, 1});
+    CHECK(!compileControl(twice, makeBuiltinCatalog(twice)));
+    auto unknown = p;
+    unknown.controls.bindings[0].macroId = "other";
+    CHECK(!encodePreset(unknown) && !compileControl(unknown, makeBuiltinCatalog(unknown)));
+}

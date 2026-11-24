@@ -137,10 +137,12 @@ BESSEL_TEST(control_map_follows_every_scene_with_pickup_again, "control") {
     auto p = rig(true);
     p.controls.scenes[1].bindings = {{"own", "pedal", {{"g", "gain"}, 0, 10, 1}, "", TakeoverPolicy::pickup}};
     CHECK(!compileControl(p, makeBuiltinCatalog(p)));
-    // And a map binding must target a parameter directly.
+    // A map binding may move a macro (schema 7), one that exists.
     auto m = rig();
     m.controls.macros = {{"both", {{{"g", "gain"}, 0, 1, 1}}}};
     m.controls.bindings[0].macroId = "both";
+    CHECK(compileControl(m, makeBuiltinCatalog(m)));
+    m.controls.bindings[0].macroId = "neither";
     CHECK(!compileControl(m, makeBuiltinCatalog(m)));
 }
 

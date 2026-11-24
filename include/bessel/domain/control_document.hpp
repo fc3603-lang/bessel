@@ -101,8 +101,8 @@ struct ControlDocument {
     std::vector<HostSlot> hostSlots;
     std::vector<StompDefinition> stomps;
     // The Control Map: bindings in force whatever the Scene, and with Scenes
-    // off (schema 4). Each targets one parameter directly (no macro), and a
-    // parameter a Scene's own binding owns cannot be in it too.
+    // off (schema 4). Each targets one parameter directly, or (schema 7) a macro whose
+    // targets it moves; a parameter a Scene's own binding owns cannot be in it too.
     std::vector<ControlBinding> bindings;
     // Schema 7: module Channels; modules that Scenes leave alone (Scene Ignore: their values
     // are the base values in every Scene); whether coming back to a Scene recalls its stored

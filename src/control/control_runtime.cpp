@@ -1477,8 +1477,6 @@ ControlCompileResult compileControl(const RigPreset &input,
         const auto &b = doc.bindings[bi];
         string(b.id);
         string(b.sourceId);
-        if (!b.macroId.empty())
-            fail("a Control Map binding targets one parameter");
         for (std::size_t j = 0; j < bi; ++j)
             if (doc.bindings[j].id == b.id)
                 fail("duplicate Control Map binding ID");
@@ -1489,21 +1487,41 @@ ControlCompileResult compileControl(const RigPreset &input,
             s = x->sourceIds.size();
             x->sourceIds.push_back(b.sourceId);
         }
-        const auto l = leaf(b.target);
-        if (l.parameter == none)
-            continue;
+        // Its parameter, or with a macro (schema 7) each of the macro's (as a Scene's macro
+        // binding: the control moves the macro).
+        std::vector<Leaf> leaves;
+        auto m = none;
+        if (b.macroId.empty()) {
+            const auto l = leaf(b.target);
+            if (l.parameter != none) leaves.push_back(l);
+        } else {
+            string(b.target.address.instanceId, false);
+            string(b.target.address.parameterId, false);
+            m = PreparedControl::Impl::named(x->macros, b.macroId);
+            if (m == none) fail("unknown macro ID");
+            else
+                for (const auto &l : x->macros[m].leaves)
+                    if (l.parameter != none) leaves.push_back(l);
+        }
         for (std::size_t i = 0; i < x->scenes.size(); ++i) {
             auto &scene = x->scenes[i];
-            if (++expanded > limits.maxBindings)
-                break;
-            for (auto existing : scene.bindings) {
-                if (x->bindings[existing].leaf.parameter == l.parameter)
-                    fail("conflicting expanded continuous owners");
+            for (auto existing : scene.bindings)
                 if (x->bindings[existing].id == b.id)
                     fail("duplicate binding ID in Scene");
+            if (m != none) {
+                scene.macroSources.emplace_back(s, m);
+                ++macroRoutes;
             }
-            scene.bindings.push_back(x->bindings.size());
-            x->bindings.push_back({b.id, i, s, l, b.takeover, true});
+            const auto first = scene.bindings.size();
+            for (const auto &l : leaves) {
+                if (++expanded > limits.maxBindings)
+                    break;
+                for (std::size_t k = 0; k < scene.bindings.size(); ++k)
+                    if (x->bindings[scene.bindings[k]].leaf.parameter == l.parameter)
+                        fail(k < first ? "conflicting expanded continuous owners" : "duplicate final macro target");
+                scene.bindings.push_back(x->bindings.size());
+                x->bindings.push_back({b.id, i, s, l, b.takeover, true});
+            }
         }
     }
     for (const auto &id : x->sourceIds)
