@@ -923,3 +923,61 @@ BESSEL_TEST(editor_presets_live_window_backs_up_and_imports, "editor_presets") {
     CHECK(library.value->slots[4]->name == "First" && library.value->slots[40]->name == "Far");
     editor.reset();
 }
+
+namespace {
+RigPreset driveRig() {
+    auto rig = scenedRig(3, "mapped");
+    rig.graph.nodes.insert(rig.graph.nodes.begin() + 2, {"drive", "drive.overdrive", 2});
+    rig.graph.nodes[2].layoutSlot = 0;
+    rig.graph.connections = {{"in", "out", "g", "in"}, {"g", "out", "drive", "in"}, {"drive", "out", "out", "in"}};
+    return rig;
+}
+} // namespace
+
+// Review fixes: a recall of the preset playing never turns Scenes on, and is refused (not
+// reported done) while its Scene cannot change; a set is refused while a Control Map edit is
+// still to apply; an unreadable set file is kept aside, never written over.
+BESSEL_TEST(editor_presets_recall_and_set_refusals_after_review, "editor_presets") {
+    PresetDirectory directory;
+    store(directory.bank(), 4, nativeRig(2, "plain"), "Plain");
+    store(directory.bank(), 5, driveRig(), "Drive");
+    BesselProcessor p; chooseBank(p, directory.bank());
+    p.prepareToPlay(48000, 64);
+    juce::AudioBuffer<float> audio(2, 64);
+    settle(p, audio);
+    const auto pump = [&] { for (int i = 0; i < 20; ++i) { waitEditor(p); settle(p, audio); } };
+    std::string why;
+    CHECK(p.requestEditorRecall(4, 2, &why)); pump();
+    CHECK(!p.readEditorState().scenesEnabled); // A preset without Scenes opens as it is...
+    CHECK(p.requestEditorRecall(4, 2, &why)); pump();
+    CHECK(!p.readEditorState().scenesEnabled); // ...and stays so when its section plays again.
+    CHECK(p.requestEditorRecall(5, 0, &why)); pump();
+    CHECK(p.requestEditorMidiMap("drive", "drive", 1, 30, *p.readEditorState().editToken)); // A rig edit to apply.
+    why.clear();
+    CHECK(!p.requestEditorRecall(5, 3, &why) && why.find("busy") != std::string::npos);
+    PerformanceSet set;
+    set.switchControllers[0] = 30;
+    CHECK(!p.requestEditorPerformanceSet(set)); // Its Control Map is not known yet.
+    pump();
+    CHECK(!p.requestEditorPerformanceSet(set)); // Applied: CC 30 is in the Control Map.
+    CHECK(p.lastError().find("Control Map") != std::string::npos);
+    p.releaseResources();
+    // An unreadable (newer) set file: kept beside the new one.
+    PresetDirectory other;
+    store(other.bank(), 4, scenedRig(2, "first"), "First");
+    const std::string newer = R"({"format": 2, "songs": []})";
+    { std::ofstream f(other.bank() / performanceSetFile, std::ios::trunc); f << newer; }
+    BesselProcessor q; chooseBank(q, other.bank());
+    CHECK(!q.readEditorState().performanceError.empty());
+    PerformanceSet next;
+    next.setlists = {{"x", {}}};
+    CHECK(q.requestEditorPerformanceSet(next));
+    bool kept = false;
+    for (const auto &entry : std::filesystem::directory_iterator(other.bank()))
+        if (entry.path().filename().string().rfind(std::string(performanceSetFile) + ".unreadable-", 0) == 0) {
+            std::ifstream f(entry.path());
+            kept = std::string((std::istreambuf_iterator<char>(f)), {}) == newer;
+        }
+    CHECK(kept);
+    CHECK(q.readEditorState().performanceError.empty() && q.readEditorState().performance->setlists.size() == 1);
+}

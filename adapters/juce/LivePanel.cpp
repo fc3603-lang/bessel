@@ -119,7 +119,7 @@ LivePanel::LivePanel(BesselProcessor &processor, std::function<void()> refresh)
             if (next.layouts.size() >= maxLayouts) { say("At most 16 layouts"); return; }
             next.layouts.push_back({"Layout " + std::to_string(next.layouts.size() + 1), {FootswitchPage{}}});
             if (send(std::move(next)))
-                processor_.requestEditorFootLayout(static_cast<std::uint32_t>(set_.layouts.size()), 0);
+                processor_.requestEditorFootLayout(static_cast<std::uint32_t>(set_.layouts.size() - 1), 0);
         } else if (id > 0) processor_.requestEditorFootLayout(static_cast<std::uint32_t>(id - 1), 0);
         refreshSoon();
     };
@@ -135,8 +135,9 @@ LivePanel::LivePanel(BesselProcessor &processor, std::function<void()> refresh)
         auto &pages = next.layouts[state_.footLayout].pages;
         if (pages.size() >= maxLayoutPages) { say("At most 8 pages"); return; }
         pages.push_back({});
-        if (send(std::move(next)))
-            processor_.requestEditorFootLayout(state_.footLayout, static_cast<std::uint32_t>(pages.size() - 1));
+        const auto layout = state_.footLayout;
+        if (send(std::move(next)) && layout < set_.layouts.size())
+            processor_.requestEditorFootLayout(layout, static_cast<std::uint32_t>(set_.layouts[layout].pages.size() - 1));
         refreshSoon();
     };
     removePage_.onClick = [this] {
@@ -531,7 +532,9 @@ void LivePanel::showSwitchMenu(std::size_t k) {
                                const auto i = static_cast<std::size_t>(id - (hold ? 2000 : 1000));
                                if (i < choices.size()) assignSwitch(k, hold, choices[i].first);
                            } else if (id == 3000) {
-                               if (state_.footLayout >= set_.layouts.size()) return;
+                               if (state_.footLayout >= set_.layouts.size() ||
+                                   state_.footPage >= set_.layouts[state_.footLayout].pages.size())
+                                   return;
                                auto next = set_;
                                auto &sw = next.layouts[state_.footLayout].pages[state_.footPage].switches[k];
                                const auto at = std::find(palette.begin(), palette.end(), sw.colour);
@@ -565,8 +568,16 @@ void LivePanel::checkLearn() {
     learning_.reset();
     if (key == 0) return;
     auto next = set_;
-    next.switchChannel = (key - 1) / 128 + 1;
+    const auto channel = (key - 1) / 128 + 1;
     const auto cc = static_cast<std::int32_t>((key - 1) % 128);
+    // All switches share one channel: another switch on another channel would move with it.
+    for (std::size_t other = 0; other < switchesPerPage; ++other)
+        if (other != k && next.switchControllers[other] >= 0 && channel != next.switchChannel) {
+            say("That CC came on channel " + juce::String(static_cast<int>(channel)) + "; the other switches use channel " +
+                juce::String(static_cast<int>(next.switchChannel)));
+            return;
+        }
+    next.switchChannel = channel;
     for (auto &other : next.switchControllers)
         if (other == cc) other = -1; // Moved to this switch.
     next.switchControllers[k] = cc;
@@ -594,7 +605,10 @@ void LivePanel::sync(const EditorState &state) {
     state_ = state;
     if (state_.performance) set_ = *state_.performance;
     checkLearn();
-    if (const auto k = key(); k != key_) {
+    // Rows are not rebuilt while a field of them is being typed in (the text would go).
+    const auto *focused = juce::Component::getCurrentlyFocusedComponent();
+    const bool typing = focused && dynamic_cast<const juce::TextEditor *>(focused) && content_.isParentOf(focused);
+    if (const auto k = key(); k != key_ && !typing) {
         key_ = k;
         rebuild();
     }

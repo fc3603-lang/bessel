@@ -883,11 +883,14 @@ struct BesselProcessor::Impl {
     std::array<std::uint8_t, edgeCapacity> switchEdges{};
     std::atomic<std::uint32_t> edgeWrite{}, edgeRead{};
     std::array<bool, switchesPerPage> footDown{}; // Audio thread: the last state of each switch.
+    std::atomic<std::uint32_t> footGeneration{};  // Changes with the foot controller: footDown starts again.
+    std::uint32_t footSeen{};                     // Audio thread.
     std::uint32_t footLayout{}, footPage{};       // mutex: the layout and page shown.
     std::atomic<std::uint32_t> tunerToggles{};    // Switches asking the editor to show / hide the tuner.
     // Caller holds mutex: the set's foot controller for the audio thread.
     void armFootswitches() {
         footChannel.store(0, std::memory_order_release);
+        footGeneration.fetch_add(1, std::memory_order_release);
         for (std::size_t k = 0; k < switchesPerPage; ++k)
             footControllers[k].store(performance->switchControllers[k], std::memory_order_relaxed);
         footChannel.store(performance->switchChannel, std::memory_order_release);
@@ -908,6 +911,10 @@ struct BesselProcessor::Impl {
             const auto key = midiCcKey(channel, controller);
             if (key == 0) continue;
             const float position = static_cast<float>(metadata.data[2] & 0x7f) / 127.f;
+            if (const auto generation = footGeneration.load(std::memory_order_acquire); generation != footSeen) {
+                footSeen = generation;
+                footDown = {};
+            }
             if (channel == footChannel.load(std::memory_order_acquire)) {
                 std::size_t k = 0;
                 while (k < switchesPerPage &&
@@ -3265,7 +3272,10 @@ void BesselProcessor::startProgramChanges() {
                 }
             if (action) {
                 // Busy (a preset still loading): tried again for a second, then given up.
-                if (requestEditorSwitchAction(*action) || ++actionAttempts > 100) action.reset();
+                std::string why;
+                if (requestEditorSwitchAction(*action, &why) || why.find("busy") == std::string::npos ||
+                    ++actionAttempts > 100)
+                    action.reset();
             }
             const auto program = x.pendingProgram.load(std::memory_order_acquire);
             if (program < 0) { attempts = 0; continue; }
@@ -3950,9 +3960,10 @@ bool BesselProcessor::requestEditorRecall(std::uint32_t slot, std::int32_t scene
     if (!shown.bank) return refuse("Choose a library first");
     const auto &entry = shown.bank->slots[slot];
     if (shown.activePresetSlot == slot && (!entry || entry->token == shown.activePresetToken)) {
-        // The preset playing: only its Scene changes.
-        if (scene < 0 || !shown.editToken) return true;
-        if (requestEditorScene(static_cast<std::uint32_t>(scene), *shown.editToken)) return true;
+        // The preset playing: only its Scene changes (one without Scenes stays as it is, as a
+        // load would leave it).
+        if (scene < 0 || !shown.scenesEnabled) return true;
+        if (shown.editToken && requestEditorScene(static_cast<std::uint32_t>(scene), *shown.editToken)) return true;
         return refuse("the current sound is busy. Try again.");
     }
     if (!entry) return refuse("Preset position " + std::to_string(slot + 1) + " is empty");
@@ -3961,27 +3972,51 @@ bool BesselProcessor::requestEditorRecall(std::uint32_t slot, std::int32_t scene
 bool BesselProcessor::requestEditorPerformanceSet(PerformanceSet next) {
     auto &x = *impl_;
     std::string root;
+    bool unreadable{};
     {
         std::unique_lock lock(x.mutex, std::try_to_lock);
-        if (!lock.owns_lock()) return false;
+        // A library job (it re-reads the set) or a rig edit still to apply (its Control Map is
+        // not known yet): later.
+        if (!lock.owns_lock() || x.editorBusy.load() || x.graphPending()) { if (lock.owns_lock()) x.error = "Busy: try again"; return false; }
         root = x.bankRoot;
         if (root.empty()) { x.error = "Choose a library first"; return false; }
         if (auto why = validate(next); !why.empty()) { x.error = why; return false; }
+        unreadable = !x.performanceError.empty();
         // A CC the sound's Control Map uses cannot also be a switch (one owner each).
         const auto applied = x.engine ? x.engine->readDawState() : std::nullopt;
         const auto &controls = applied ? applied->applied.document : controlsOf(x.configured);
-        for (const auto &binding : controls.bindings)
+        const auto clash = [&](const ControlBinding &binding) {
             for (std::size_t k = 0; k < switchesPerPage; ++k)
                 if (next.switchControllers[k] >= 0 &&
                     binding.sourceId == midiCcSourceId(next.switchChannel,
                                                        static_cast<std::uint32_t>(next.switchControllers[k]))) {
                     x.error = "CC " + std::to_string(next.switchControllers[k]) +
                               " is in this sound's Control Map; remove it there first";
-                    return false;
+                    return true;
                 }
+            return false;
+        };
+        for (const auto &binding : controls.bindings)
+            if (clash(binding)) return false;
+        for (const auto &scene : controls.scenes)
+            for (const auto &binding : scene.bindings)
+                if (clash(binding)) return false;
+    }
+    PresetBank library(root);
+    if (unreadable) {
+        // The file that could not be read (damaged, or from a newer BESSEL) is kept beside it,
+        // never written over.
+        auto old = library.readExtra(performanceSetFile);
+        const auto kept = std::string(performanceSetFile) + ".unreadable-" +
+                          std::to_string(std::chrono::system_clock::now().time_since_epoch().count());
+        if (!old || !library.writeExtra(kept, *old.value).empty()) {
+            std::lock_guard lock(x.mutex);
+            x.error = "The library's Songs and layouts file cannot be read or kept aside; nothing was changed";
+            return false;
+        }
     }
     // The file is written without the lock the audio thread may want.
-    const auto diagnostics = PresetBank(root).writeExtra(performanceSetFile, encodePerformanceSet(next));
+    const auto diagnostics = library.writeExtra(performanceSetFile, encodePerformanceSet(next));
     std::lock_guard lock(x.mutex);
     if (!diagnostics.empty()) { x.error = "Songs and layouts not saved: " + diagnostic(diagnostics); return false; }
     if (x.bankRoot != root) return false; // Another library meanwhile: it was saved to the one asked for.
