@@ -292,6 +292,9 @@ RigView inspectRig(const RigPreset &preset, const ControlDocument &controls, Bus
                         shown.midiChannel = static_cast<std::int32_t>((key - 1) / 128 + 1);
                         shown.midiController = static_cast<std::int32_t>((key - 1) % 128);
                         shown.midiTakeover = map.takeover;
+                        shown.midiMinimum = map.target.minimum;
+                        shown.midiMaximum = map.target.maximum;
+                        shown.midiCurve = map.target.curveExponent;
                     }
             parameters.push_back(std::move(shown));
         }
@@ -3070,11 +3073,50 @@ bool BesselProcessor::requestEditorMidiMap(const std::string &instanceId, const 
         [address, channel, controller, takeover, minimum = definition->minimum,
          maximum = definition->maximum](RigPreset &candidate) {
             auto &map = candidate.controls.bindings;
+            // A new map covers the whole range; a changed one keeps its range and curve.
+            BindingTarget target{address, minimum, maximum, 1};
+            for (const auto &b : map)
+                if (b.target.address == address) target = b.target;
             std::erase_if(map, [&](const ControlBinding &b) { return b.target.address == address; });
             if (channel)
                 map.push_back({"midi:" + address.instanceId + ":" + address.parameterId,
-                               midiCcSourceId(channel, controller), {address, minimum, maximum, 1}, "",
-                               takeover});
+                               midiCcSourceId(channel, controller), target, "", takeover});
+        });
+}
+bool BesselProcessor::requestEditorMidiRange(const std::string &instanceId, const std::string &parameterId,
+                                             float minimum, float maximum, float curve, NativeEditToken expected) {
+    const auto shown = readEditorState();
+    auto &x = *impl_;
+    std::unique_lock lifecycle(x.assetLifecycle, std::try_to_lock);
+    if (!lifecycle.owns_lock()) return false;
+    std::unique_lock lock(x.mutex, std::try_to_lock);
+    if (!lock.owns_lock() || x.editorBusy.load()) return false;
+    const auto buses = layoutOf(getBusesLayout());
+    auto candidate = x.historyPoint();
+    if (x.graphPending() || !inspectRig(candidate, candidate.controls, buses).supported || expected != x.editToken())
+        return false;
+    const ParameterAddress address{instanceId, parameterId};
+    const auto map = std::find_if(candidate.controls.bindings.begin(), candidate.controls.bindings.end(),
+                                  [&](const ControlBinding &b) { return b.target.address == address; });
+    if (map == candidate.controls.bindings.end()) return false;
+    std::optional<ParameterDefinition> definition;
+    for (const auto &node : candidate.graph.nodes)
+        if (node.instanceId == instanceId)
+            for (auto &d : editableParameters(node))
+                if (d.id == parameterId) definition = d;
+    const auto inside = [&](float v) { return std::isfinite(v) && v >= definition->minimum && v <= definition->maximum; };
+    if (!definition || !inside(minimum) || !inside(maximum) || minimum == maximum || !std::isfinite(curve) || curve < .1f ||
+        curve > 10)
+        return false;
+    if (map->target.minimum == minimum && map->target.maximum == maximum && map->target.curveExponent == curve) return true;
+    return x.startGraphJob(buses, shown, std::move(candidate), shown.ampPath, shown.cabPath, false,
+        [address, minimum, maximum, curve](RigPreset &p) {
+            for (auto &b : p.controls.bindings)
+                if (b.target.address == address) {
+                    b.target.minimum = minimum;
+                    b.target.maximum = maximum;
+                    b.target.curveExponent = curve;
+                }
         });
 }
 bool BesselProcessor::requestEditorUndo(bool redo, NativeEditToken expected) {

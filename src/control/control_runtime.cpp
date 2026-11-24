@@ -288,9 +288,9 @@ struct PreparedControl::Impl {
     }
     // The Scene's own value of p is used unless p's module is Scene Ignore or takes p from its
     // Channel (a Scene then keeps its stored value, unused).
-    bool usesScene(std::size_t p) const noexcept {
-        return state.scene != none && !ignored[p] && group[p] == none &&
-               state.sceneValues[state.scene * catalog.size() + p].present;
+    bool usesScene(std::size_t p) const noexcept { return usesSceneIn(state.scene, p); }
+    bool usesSceneIn(std::size_t scene, std::size_t p) const noexcept {
+        return scene != none && !ignored[p] && group[p] == none && state.sceneValues[scene * catalog.size() + p].present;
     }
     SceneValuePod *channelValue(std::size_t p) noexcept {
         if (group[p] == none) return nullptr;
@@ -409,12 +409,12 @@ struct PreparedControl::Impl {
     bool canManual(std::size_t p, float value, bool release) const noexcept {
         if (p == none || !inRange(catalog[p].definition, value) || host(p) != none)
             return false;
+        // A Scene's own pickup binding must stay reachable from every value its Scene can
+        // store (it could not engage again); a Control Map binding simply waits.
         const bool editsScene = usesScene(p);
         for (const auto &candidate : bindings)
-            if (candidate.leaf.parameter == p && candidate.policy == TakeoverPolicy::pickup) {
-                const bool affected =
-                    editsScene ? candidate.scene == state.scene
-                               : !state.sceneValues[candidate.scene * catalog.size() + p].present;
+            if (candidate.leaf.parameter == p && candidate.policy == TakeoverPolicy::pickup && !candidate.map) {
+                const bool affected = editsScene ? candidate.scene == state.scene : !usesSceneIn(candidate.scene, p);
                 if (affected && !reachable(candidate.leaf, value))
                     return false;
             }
@@ -427,7 +427,7 @@ struct PreparedControl::Impl {
         if (v.owns && !release &&
             (!bindings[b].map || bindings[b].policy == TakeoverPolicy::immediate))
             return false;
-        if (v.state == TakeoverState::waiting && bindings[b].policy == TakeoverPolicy::pickup &&
+        if (v.state == TakeoverState::waiting && bindings[b].policy == TakeoverPolicy::pickup && !bindings[b].map &&
             !reachable(bindings[b].leaf, value))
             return false;
         return true;
@@ -1619,7 +1619,7 @@ ControlCompileResult compileControl(const RigPreset &input,
             v.targetValid = v.parameter != none;
         }
     for (const auto &b : x->bindings)
-        if (b.policy == TakeoverPolicy::pickup) {
+        if (b.policy == TakeoverPolicy::pickup && !b.map) {
             const auto &sv = state.sceneValues[b.scene * catalog.size() + b.leaf.parameter];
             float anchor = sv.present ? sv.value : state.parameters[b.leaf.parameter].base;
             if (!reachable(b.leaf, anchor))

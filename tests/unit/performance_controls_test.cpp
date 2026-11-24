@@ -338,3 +338,75 @@ BESSEL_TEST(removing_channels_keeps_each_scene, "control") {
     CHECK(after->apply(command(ControlCommandKind::scene, "s2")) == ControlOutcome::applied);
     CHECK(value(*after, "drive", "tone") == 50);
 }
+
+namespace {
+// A Gain driven 0-10 by CC 11 (channel 1) with the given takeover, through two Scenes that store
+// 5 (as the spec's cases: the Scene's value at mid travel).
+RigPreset pedalRig(TakeoverPolicy policy) {
+    RigPreset p;
+    p.graph.rigId = "pedal";
+    p.graph.nodes = {{"i", "utility.input"}, {"g", "utility.gain"}, {"o", "utility.output"}};
+    p.graph.connections = {{"i", "out", "g", "in"}, {"g", "out", "o", "in"}};
+    p.controls.baseValues = {{{"g", "gain"}, 5}};
+    p.controls.scenes = {{"A", {{{"g", "gain"}, 5}}, {}}, {"B", {{{"g", "gain"}, 5}}, {}}};
+    p.controls.defaultScene = "A";
+    p.controls.bindings = {{"m", midiCcSourceId(1, 11), {{"g", "gain"}, 0, 10, 1}, "", policy}};
+    return p;
+}
+void pedal(PreparedControl &c, float position) { (void)c.applyPhysical({midiCcKey(1, 11), position}); }
+} // namespace
+
+// The spec's takeover cases (developer spec, control ownership table):
+// - Immediate: on activation the pedal's remembered position is used (pedal at the heel, the
+//   Scene's 5 at mid travel: immediate gives 0).
+// - Pickup: waits to reach or cross the anchor; from 0.3 to 0.7 crosses 0.5 with no event at
+//   exactly 0.5; a knob edit while waiting moves the anchor.
+// - Hold (move): the Scene's value holds until the pedal really moves; the same position sent
+//   again is not a move.
+// - Disconnected: the last value stays; on reconnection the takeover rule applies again.
+BESSEL_TEST(takeover_modes_follow_the_spec_cases, "control") {
+    {
+        auto c = prep(pedalRig(TakeoverPolicy::immediate));
+        pedal(*c, 0);
+        CHECK(value(*c, "g", "gain") == 0);
+        CHECK(c->apply(command(ControlCommandKind::scene, "B")) == ControlOutcome::applied);
+        CHECK(value(*c, "g", "gain") == 0); // The remembered heel position, not the Scene's 5.
+    }
+    {
+        auto c = prep(pedalRig(TakeoverPolicy::pickup));
+        pedal(*c, .3f);
+        CHECK(value(*c, "g", "gain") == 5);
+        pedal(*c, .7f);
+        CHECK_NEAR(value(*c, "g", "gain"), 7, 1e-5); // Crossed 0.5.
+        CHECK(c->apply(command(ControlCommandKind::scene, "B")) == ControlOutcome::applied);
+        CHECK(value(*c, "g", "gain") == 5); // Waiting again, at the Scene's value.
+        CHECK(c->apply(command(ControlCommandKind::manual, {}, 8, {"g", "gain"})) == ControlOutcome::applied);
+        pedal(*c, .6f);
+        CHECK(value(*c, "g", "gain") == 8); // The anchor is the knob's 8 now: 0.6 has not reached it.
+        pedal(*c, .9f);
+        CHECK_NEAR(value(*c, "g", "gain"), 9, 1e-5);
+    }
+    {
+        auto c = prep(pedalRig(TakeoverPolicy::hold));
+        pedal(*c, .2f);
+        pedal(*c, .2f);
+        CHECK(c->apply(command(ControlCommandKind::scene, "B")) == ControlOutcome::applied);
+        CHECK(value(*c, "g", "gain") == 5);
+        pedal(*c, .2f); // The same position again: not a move.
+        CHECK(value(*c, "g", "gain") == 5);
+        pedal(*c, .25f);
+        CHECK_NEAR(value(*c, "g", "gain"), 2.5f, 1e-5);
+    }
+    {
+        auto c = prep(pedalRig(TakeoverPolicy::pickup));
+        pedal(*c, .4f);
+        pedal(*c, .6f);
+        CHECK_NEAR(value(*c, "g", "gain"), 6, 1e-5);
+        auto off = command(ControlCommandKind::disconnect, midiCcSourceId(1, 11));
+        CHECK(c->apply(off) == ControlOutcome::applied);
+        CHECK_NEAR(value(*c, "g", "gain"), 6, 1e-5); // Unplugged: the last value stays.
+        bool offline = false;
+        for (const auto &b : frame(*c).state.bindings) offline |= b.state == TakeoverState::offline;
+        CHECK(offline);
+    }
+}

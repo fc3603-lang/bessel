@@ -40,6 +40,9 @@ struct EditorParameter {
     // Names of the values minimum, minimum + 1, ... when the parameter is a
     // choice; empty for numbers and switches.
     std::vector<std::string> choices;
+    // The map's range: the values at the control's two ends (reversed when minimum > maximum)
+    // and its curve (the position raised to it before mapping; 1 is straight).
+    float midiMinimum{}, midiMaximum{1}, midiCurve{1};
     bool operator==(const EditorParameter &) const = default;
 };
 struct ToneMatchReading {
@@ -326,6 +329,11 @@ class BesselProcessor final : public juce::AudioProcessor {
     // The last MIDI CC processBlock saw: (count << 32) | midiCcKey, 0 before
     // any. Learn waits for the count to change. Lock-free; any thread.
     std::uint64_t lastMidiCc() const noexcept;
+    // The range of a parameter's Control Map entry: its value at the control's heel and toe
+    // (inside the parameter's range; heel above toe reverses it) and the curve (0.1-10; 1 is
+    // straight). Mapping again with requestEditorMidiMap keeps the range. A graph edit.
+    bool requestEditorMidiRange(const std::string &instanceId, const std::string &parameterId, float minimum,
+                                float maximum, float curve, NativeEditToken expected);
     // MIDI Program Change n (0-127, any channel) that reaches processBlock
     // recalls library position n + 1 (PC 0 = 001); one past 120 or an empty
     // position is ignored, never wrapped. (A VST3 host has no Program Change
