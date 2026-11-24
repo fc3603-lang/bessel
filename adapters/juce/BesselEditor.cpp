@@ -3,8 +3,7 @@
 #include "bessel/application/graph_edit.hpp"
 #include "bessel/modules/effects.hpp"
 #include <cctype>
-#include <cerrno>
-#include <cstdlib>
+#include <regex>
 #include <map>
 #include <cmath>
 #include <vector>
@@ -828,6 +827,7 @@ void BesselEditor::MapPanel::sync() {
             Row row{entry.instance, entry.parameter, entry.key, std::make_unique<juce::Label>(),
                     std::make_unique<juce::ComboBox>(), std::make_unique<juce::TextButton>("Remove")};
             row.text->setText(entry.text, juce::dontSendNotification);
+            row.text->setComponentID("mapRow:" + juce::String(entry.instance) + ":" + juce::String(entry.parameter));
             // Item IDs are TakeoverPolicy + 1 (immediate, pickup, hold).
             row.takeover->addItem("Immediate", static_cast<int>(TakeoverPolicy::immediate) + 1);
             row.takeover->addItem("Pickup", static_cast<int>(TakeoverPolicy::pickup) + 1);
@@ -937,13 +937,12 @@ void BesselEditor::MapPanel::commitRange(std::size_t index) {
             continue;
         }
         row.shown[k] = typedText; // Sent: the applied range replaces it from now on.
-        // The whole text must be one number ("--3", "." or "1.2.3" are not).
-        const auto text = typedText.trim().toStdString();
-        char *end = nullptr;
-        errno = 0;
-        values[k] = std::strtof(text.c_str(), &end);
-        numbers = numbers && !text.empty() && errno == 0 && end == text.c_str() + text.size() &&
-                  !std::isspace(static_cast<unsigned char>(text.front()));
+        // The whole text must be one number ("--3", "." or "1.2.3" are not), with a point
+        // whatever the locale (JUCE's parser ignores it).
+        static const std::regex number{R"([-+]?(\d+\.?\d*|\.\d+)([eE][-+]?\d+)?)"};
+        const auto text = typedText.trim();
+        numbers = numbers && std::regex_match(text.toStdString(), number);
+        values[k] = text.getFloatValue();
     }
     // Refused (not a number, outside the parameter, Min = Max, Curve outside 0-64, or
     // another edit in hand): the applied range shows again.

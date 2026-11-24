@@ -3268,11 +3268,18 @@ BESSEL_TEST(editor_midi_learn_and_control_map, "editor_effects") {
     CHECK(p.requestEditorMidiRange("delay", "mode", 1, 0, 1, *p.readEditorState().editToken)); step();
     CHECK(shownParameter(p.readEditorState(), "delay", "mode").midiMinimum == 1);
     CHECK(p.requestEditorMidiMap("delay", "mode", 0, 0, *p.readEditorState().editToken)); step();
-    // Rows are kept (and typed text with them) when only "(moving it)" changes.
+    // The rows are not rebuilt when only "(moving it)" changes: a pickup map on Time starts
+    // moving it once its CC crosses the knob's value. (Text kept while typed needs keyboard
+    // focus: tests/host/standalone.md.)
+    CHECK(p.requestEditorMidiMap("delay", "time", 3, 9, *p.readEditorState().editToken)); step();
     low = dynamic_cast<juce::TextEditor *>(find("mapMin:delay:mix"));
-    low->setText("33", false);
-    sendCc(p, 3, 7, 64); step();
-    CHECK(find("mapMin:delay:mix") == low);
+    auto *timeRow = dynamic_cast<juce::Label *>(find("mapRow:delay:time"));
+    CHECK(low && timeRow && !timeRow->getText().endsWith("(moving it)"));
+    sendCc(p, 3, 9, 0); step();
+    sendCc(p, 3, 9, 127); step();
+    CHECK(timeRow->getText().endsWith("(moving it)"));
+    CHECK(find("mapMin:delay:mix") == low && find("mapRow:delay:time") == timeRow);
+    CHECK(p.requestEditorMidiMap("delay", "time", 0, 0, *p.readEditorState().editToken)); step();
     auto *remove = dynamic_cast<juce::Button *>(find("unmap:delay:mix"));
     CHECK(remove && remove->isEnabled());
     remove->onClick(); step();
