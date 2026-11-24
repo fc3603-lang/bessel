@@ -2816,7 +2816,8 @@ bool BesselProcessor::requestEditorAutomation(const std::string &instanceId,
     if (!target) return false;
     if (assign == (target->hostSlot >= 0)) return true;
     const ParameterAddress address{instanceId, parameterId};
-    if (assign) { // A Modifier moves it: the host could only silence the Modifier.
+    if (assign) { // A Modifier moves it (or an edit that may add one is in hand): the host could only silence it.
+        if (x.graphPending()) return false;
         const auto applied = x.engine ? x.engine->readDawState() : std::nullopt;
         if (modulated(applied ? applied->applied.document : controlsOf(x.configured), address)) return false;
     }
@@ -3302,7 +3303,7 @@ bool BesselProcessor::requestEditorMacro(const std::string &id, std::vector<Bind
 }
 bool BesselProcessor::requestEditorModifier(ModifierDefinition modifier, NativeEditToken expected) {
     const auto &m = modifier;
-    if (m.id.empty()) return false;
+    if (m.id.empty() || m.id.find('\0') != std::string::npos) return false; // As a preset's IDs.
     // Settings as a preset holds them (the codec's checks).
     const bool timed = std::isfinite(m.rateHz) && m.rateHz > 0 && m.rateHz <= 100 && m.division <= delayDivisionBeats.size();
     const auto ms = [](float v) { return std::isfinite(v) && v >= 0 && v <= 5000; };
@@ -3353,6 +3354,13 @@ bool BesselProcessor::requestEditorModifier(ModifierDefinition modifier, NativeE
                 if (v.address == t.address) return false;
         for (const auto &slot : c.hostSlots)
             if (slot.occupied && slot.address == t.address) return false;
+        // Nor while a host slot for it is still on its way to the audio thread.
+        const auto binds = [&](const ControlCommand &cmd) {
+            return cmd.kind == ControlCommandKind::bindHost && cmd.address == t.address;
+        };
+        if (std::any_of(x.parameterBacklog.begin(), x.parameterBacklog.end(), binds) ||
+            std::any_of(x.inFlight.begin(), x.inFlight.end(), binds))
+            return false;
         t.linear = false;
     }
     const auto existing = std::find_if(c.modifiers.begin(), c.modifiers.end(),

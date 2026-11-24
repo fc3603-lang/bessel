@@ -874,3 +874,55 @@ BESSEL_TEST(modifier_envelope_sounds_the_same_whatever_the_blocks, "control") {
         CHECK(worst < 1e-6f);
     }
 }
+
+// A block far longer than the engine was prepared for, with many host events near its end and
+// a Modifier on 16 targets: Modifier ticks never take the host events' room (no write past the
+// event buffer; the ticks past the reserve count as invalid and the Modifier holds there).
+BESSEL_TEST(modifier_ticks_leave_room_for_host_events, "control") {
+    RigPreset p;
+    p.graph.rigId = "wide";
+    p.graph.nodes = {{"i", "utility.input"}, {"e1", "eq.parametric"}, {"e2", "eq.parametric"}, {"o", "utility.output"}};
+    p.graph.connections = {{"i", "out", "e1", "in"}, {"e1", "out", "e2", "in"}, {"e2", "out", "o", "in"}};
+    ModifierDefinition wide;
+    wide.id = "wide";
+    for (const char *eq : {"e1", "e2"})
+        for (const auto &d : effectParameters("eq.parametric"))
+            if (!d.discrete && d.smoothingFrames && wide.targets.size() < 16)
+                wide.targets.push_back({{eq, d.id}, d.minimum, d.maximum, 1});
+    p.controls.modifiers = {wide};
+    RealtimeOptions options;
+    options.parameterCapacity = 128;
+    RealtimeEngine engine{{48000, 128, 4}, options};
+    RigService service{engine, [](auto task) { task(); }};
+    CHECK(service.beginPreset(p, {}, 1, RigLoadMode::replaceRig).outcome == RequestOutcome::accepted);
+    std::vector<float> in(8192, .1f), out(8192);
+    const float *ins[] = {in.data()};
+    float *outs[] = {out.data()};
+    engine.process({ins, outs, 128});
+    std::vector<ParameterEvent> events;
+    for (std::uint32_t i = 0; i < 200; ++i) events.push_back({"e2", "bypass", 0, 8000 + i, 0});
+    const auto before = engine.stats().invalidEvents;
+    engine.process({ins, outs, 8192}, events);
+    CHECK(engine.stats().invalidEvents > before); // The ticks past the reserve.
+}
+
+// The envelope follower hears the main input (channels 0-1), not the side chain after it.
+BESSEL_TEST(modifier_envelope_hears_the_main_input_only, "control") {
+    ModifierDefinition env;
+    env.id = "env";
+    env.kind = ModifierKind::envelope;
+    env.attackMs = 0;
+    auto p = modifierRig(env);
+    RealtimeEngine engine{{48000, 512, 4}};
+    RigService service{engine, [](auto task) { task(); }};
+    CHECK(service.beginPreset(p, {}, 1, RigLoadMode::replaceRig).outcome == RequestOutcome::accepted);
+    std::vector<float> silent(512), loud(512, .9f), out(512), out2(512);
+    const float *ins[] = {silent.data(), silent.data(), loud.data(), loud.data()};
+    float *outs[] = {out.data(), out2.data()};
+    for (int i = 0; i < 8; ++i) engine.process({ins, outs, 512});
+    // The Gain sees silence on its input: only a moved gain would show, so read it back.
+    const auto frame = engine.readDawState();
+    CHECK(frame);
+    for (const auto &r : frame->applied.state.parameters)
+        if (r.address == ParameterAddress{"g", "gain"}) CHECK(r.effectiveValue == 0);
+}
