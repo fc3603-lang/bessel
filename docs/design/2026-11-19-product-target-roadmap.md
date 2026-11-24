@@ -37,7 +37,7 @@
 | 8 ✅ | **箱头与箱体**：物理建模箱头（02）、Cab 双麦／麦位／极性／延时（03）、IR 播放器（16）、NAM 面板控制（23）。麦位需要多位置素材，未做 | 实琴听音 |
 | 9 ✅ | **路由与工具**：分频（06，从第 5 步移来）、Mixer（19）、Multiplexer（21）、Send／Return（34）、RTA（28）、Looper（17），以及按端口画线。循环录音的内容在图编辑后会丢失，见验收记录 | 实琴、原生窗口 |
 | 10 ✅ | **音高类**：Pitch（26）、Synth（35）、Vocoder（39）、Tone Match（37）。Tone Match 只有 1/3 和 1 八度两档平滑，见验收记录 | 听音 |
-| 11 | **演奏控制**：Channel、Scene Ignore／Revert、Modifier（LFO、包络、序列器）、宏、踏板接管、场景 MIDI（33） | Logic |
+| 11 ✅ | **演奏控制**：Channel、Scene Ignore／Revert、Modifier（LFO、包络、序列器）、宏、踏板接管、场景 MIDI（33）。Scene Revert 是提案，默认关；独立版的 MIDI 输出端口未接；见验收记录 | Logic |
 | 12 | **演出与全局**：Setlist／Song、脚踏布局、Performance 页、Global Setup 全部分页、备份与导入 | 本人 |
 
 已知问题：TSan 版的界面防闪烁测试 `editor_busy_moments_do_not_flicker_controls_off` 偶发失败（第 1a、1b 步都出现过），需要单独诊断，不要靠重跑碰运气。

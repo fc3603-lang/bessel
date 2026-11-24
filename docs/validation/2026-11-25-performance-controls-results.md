@@ -107,7 +107,12 @@ schema 7 在本步内新增、尚未发布，本步中途直接扩充过（加�
 
 ## 矩阵
 
-见本节末尾的结果。
+每个切片都由 checker 子代理审查，审查确认的问题都已修正并补了测试。最后一次修正之后（`a23d905`），8 个构建配置全部通过，日志在 `build/matrix-<配置>.log`：
+
+- core debug／asan／tsan 各 31 个；
+- desktop-macos-debug 44 个；
+- desktop-amp debug／asan／tsan 各 48 个，用本机素材；
+- desktop-amp-release 45 个。
 
 ## 未做与待本人验证
 

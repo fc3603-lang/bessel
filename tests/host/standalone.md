@@ -15,6 +15,7 @@
 | 主对为 Stereo to Stereo；IN 标记选中后调“Channel”为 Left／Right，只向声卡右路送信号 | Left 无声、Right 有声、Stereo 只有右边；门限从最低（关闭）调高，最轻的拨弦能否开门。待本人验证 |
 | Global Setup 填 MIDI input 设备名，Apply、Enable；在旋钮旁点 M，再拧控制器 | 详情行显示 MIDI 设备；M 变成 “M<CC 号>”；旋钮到达当前值后随控制器变化；Control Map 列出这条映射。待本人验证 |
 | MIDI > Control Map：在一行的 Min 输入 100，按 Tab 到 Max 输入 0，再点行外 | Tab 时不提交；离开该行后范围变为 100→0（控制器反向）；Esc 恢复已应用的值；输入中拧控制器，输入不丢；编辑器忙时按 Return，记录输入是否保留。待本人验证 |
+| 宏和 Modifier 的设置框（速率、步进、起音／释音等）：输入后按 Tab、Esc、Return，再点框外 | Return 和点框外提交；非法数字恢复为已应用的值；Esc 恢复已应用的值。独立版暂不输出场景 MIDI（尚未接 MIDI 输出端口）。待本人验证 |
 | 控制器发送 Program Change 0 和 1 | 分别调出预设库的 001 和 002；发送超过 119 的 PC 时不动作。待本人验证 |
 | 关闭 App | 本轮设备／回调停止，无残留本轮进程；保留日志和设置 |
 
