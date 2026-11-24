@@ -799,3 +799,88 @@ BESSEL_TEST(legacy_scene_states_open_and_sound_the_same, "legacy_state") {
     for (std::size_t a = 0; a < renders.size(); ++a)
         for (std::size_t b = a + 1; b < renders.size(); ++b) CHECK(renders[a] != renders[b]); // Each Scene sounds different.
 }
+
+// Schema-7 rigs as step 11 left them (cfa5659), recorded before step 12 adds schema 8: a drive
+// with two Channels (the Scenes pick A and B), the gain set to Scene Ignore, Scene Revert on, an
+// LFO on the delay's mix, a macro on the drive's tone and the delay's feedback with a Control Map
+// entry, and Scene MIDI on the second Scene. One file per active Scene. Written with
+// BESSEL_WRITE_V1_FIXTURES=v7-controls.
+namespace {
+const std::filesystem::path v7Dir = fixtureDir.parent_path() / "v7-controls";
+RigPreset v7Rig(int active) {
+    RigPreset p;
+    p.graph.rigId = "legacy-v7-controls";
+    p.graph.nodes = {{"in", "utility.input", 2}, {"g", "utility.gain", 2}, {"drive", "drive.overdrive", 2},
+                     {"delay", "delay.digital", 2}, {"out", "utility.output", 2}};
+    p.graph.nodes[2].layoutSlot = 0;
+    p.graph.nodes[3].layoutSlot = 1;
+    p.graph.connections = {{"in", "out", "g", "in"}, {"g", "out", "drive", "in"}, {"drive", "out", "delay", "in"},
+                           {"delay", "out", "out", "in"}};
+    p.controls.baseValues = {{{"g", "gain"}, 1}, {{"drive", "drive"}, 3}, {{"delay", "mix"}, 30},
+                             {{"delay", "mode"}, 0}, {{"delay", "time"}, 200}};
+    p.controls.channels = {{"drive", 0, {{{{"drive", "drive"}, 2}, {{"drive", "level"}, -3}},
+                                         {{{"drive", "drive"}, 8}, {{"drive", "level"}, -9}}}}};
+    p.controls.sceneIgnore = {"g"};
+    p.controls.sceneRevert = true;
+    p.controls.scenes = {{"scene1", {{{"delay", "time"}, 250}}, {}, {{"drive", 0}}, {}},
+                         {"scene2", {{{"delay", "time"}, 400}}, {}, {{"drive", 1}},
+                          {{SceneMidiKind::programChange, 2, 5, 0}, {SceneMidiKind::controlChange, 1, 20, 100}}}};
+    p.controls.defaultScene = "scene" + std::to_string(active);
+    ModifierDefinition lfo;
+    lfo.id = "mod1";
+    lfo.rateHz = 40; // Fast enough to move within the render.
+    lfo.targets = {{{"delay", "mix"}, 10, 60, 1}};
+    p.controls.modifiers = {lfo};
+    p.controls.macros = {{"macro1", {{{"drive", "tone"}, 0, 10, 1}, {{"delay", "feedback"}, 0, 80, 1}}}};
+    ControlBinding map;
+    map.id = "map1";
+    map.sourceId = midiCcSourceId(1, 12);
+    map.macroId = "macro1";
+    p.controls.bindings = {map};
+    return p;
+}
+} // namespace
+
+BESSEL_TEST(legacy_v7_control_states_open_and_sound_the_same, "legacy_state") {
+    const char *writeSet = std::getenv("BESSEL_WRITE_V1_FIXTURES");
+    const bool write = writeSet && std::string_view{writeSet} == "v7-controls";
+    if (writeSet && !write) return;
+    if (write) std::filesystem::create_directories(v7Dir);
+    std::vector<std::vector<float>> renders;
+    for (int active = 1; active <= 2; ++active) {
+        const auto name = [&](const char *extension) { return v7Dir / ("scene_" + std::to_string(active) + extension); };
+        if (write) {
+            auto p = v7Rig(active);
+            auto control = compileControl(p, makeBuiltinCatalog(p));
+            CHECK(control);
+            control.control->activate(3, nullptr);
+            control.control->publish();
+            auto frame = control.control->snapshot();
+            CHECK(frame);
+            HostState state{makeDawState(p, *frame)};
+            auto bytes = encodeHostState(state);
+            CHECK(bytes);
+            writeFile(name(".hoststate"), *bytes.value);
+            auto preset = encodePreset(p);
+            CHECK(preset);
+            writeFile(name(".preset"), *preset.value);
+            const auto audio = render(*bytes.value, 160);
+            writeFile(name(".f32"), {reinterpret_cast<const char *>(audio.data()), audio.size() * sizeof(float)});
+            renders.push_back(audio);
+            continue;
+        }
+        const auto audio = render(readFile(name(".hoststate")), 160);
+        same("v7 scene_" + std::to_string(active), audio, floats(readFile(name(".f32"))));
+        renders.push_back(audio);
+        auto decoded = decodeHostState(readFile(name(".hoststate")));
+        CHECK(decoded);
+        const auto &c = std::get<DawState>(decoded.value->core).committed.controls;
+        const auto expected = v7Rig(active).controls;
+        CHECK(c.channels == expected.channels && c.sceneIgnore == expected.sceneIgnore && c.sceneRevert);
+        CHECK(c.modifiers == expected.modifiers && c.macros == expected.macros && c.bindings == expected.bindings);
+        CHECK(c.scenes == expected.scenes);
+        const auto preset = decodePreset(readFile(name(".preset")));
+        CHECK(preset && preset.value->controls == expected);
+    }
+    CHECK(renders.size() == 2 && renders[0] != renders[1]);
+}
