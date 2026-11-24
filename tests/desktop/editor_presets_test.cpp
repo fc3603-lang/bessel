@@ -1,4 +1,5 @@
 #include "BesselProcessor.hpp"
+#include "BesselEditor.hpp"
 #include "HostState.hpp"
 #include "bessel/application/preset_bank.hpp"
 #include "support/test_modules.hpp"
@@ -726,5 +727,92 @@ BESSEL_TEST(editor_presets_footswitches_press_hold_and_page, "editor_presets") {
     CHECK(p.lastError().find("Control Map") != std::string::npos);
     clash.switchControllers[1] = 25;
     CHECK(p.requestEditorPerformanceSet(clash));
+    p.releaseResources();
+}
+
+// The Live window: Songs made from the sound playing, a Setlist of them and its navigation,
+// a footswitch given an action and a CC, and the Performance page, all through its controls.
+BESSEL_TEST(editor_presets_live_window_builds_songs_setlists_and_switches, "editor_presets") {
+    juce::ScopedJuceInitialiser_GUI gui;
+    PresetDirectory directory;
+    store(directory.bank(), 4, scenedRig(2, "first"), "First");
+    store(directory.bank(), 9, scenedRig(4, "second"), "Second");
+    BesselProcessor p(BesselProcessor::Interfaces::plugin, true);
+    chooseBank(p, directory.bank());
+    p.prepareToPlay(48000, 64);
+    juce::AudioBuffer<float> audio(2, 64);
+    settle(p, audio);
+    auto editor = std::make_unique<BesselEditor>(p);
+    editor->setVisible(true);
+    const auto find = [&](const juce::String &id) -> juce::Component * {
+        std::function<juce::Component *(juce::Component *)> walk = [&](juce::Component *c) -> juce::Component * {
+            if (c->getComponentID() == id) return c;
+            for (auto *child : c->getChildren()) if (auto *f = walk(child)) return f;
+            return nullptr;
+        };
+        auto *found = walk(editor.get());
+        if (!found) throw std::runtime_error("no component " + id.toStdString());
+        return found;
+    };
+    const auto pump = [&] { for (int i = 0; i < 10; ++i) { waitEditor(p); settle(p, audio); } editor->refreshFromProcessor(); };
+    const auto click = [&](const juce::String &id) { dynamic_cast<juce::Button *>(find(id))->onClick(); pump(); };
+    const auto choose = [&](const juce::String &id, int item) {
+        dynamic_cast<juce::ComboBox *>(find(id))->setSelectedId(item, juce::sendNotificationSync);
+        pump();
+    };
+    click("live");
+    auto *panel = dynamic_cast<LivePanel *>(find("livePanel"));
+    CHECK(panel && panel->isVisible());
+    // A Song with two sections, made from the sounds playing.
+    choose("liveSong", 1000);
+    CHECK(p.readEditorState().performance->songs.size() == 1);
+    CHECK(p.requestEditorRecall(4, 1)); pump();
+    click("liveAddSection");
+    CHECK(p.requestEditorRecall(9, 3)); pump();
+    click("liveAddSection");
+    const auto songs = p.readEditorState().performance->songs;
+    CHECK(songs.size() == 1 && songs[0].sections.size() == 2);
+    CHECK(songs[0].sections[0].slot == 4 && songs[0].sections[0].scene == 1);
+    CHECK(songs[0].sections[1].slot == 9 && songs[0].sections[1].scene == 3);
+    // A section renamed in its field.
+    auto *name = dynamic_cast<juce::TextEditor *>(find("liveSectionName1"));
+    name->setText("Verse", juce::dontSendNotification);
+    name->onReturnKey(); pump();
+    CHECK(p.readEditorState().performance->songs[0].sections[0].name == "Verse");
+    // A Setlist with the Song, and Next section from the start.
+    choose("liveSetlist", 1000);
+    choose("liveAddEntry", 1);
+    CHECK(p.readEditorState().performance->setlists.size() == 1 &&
+          p.readEditorState().performance->setlists[0].songs.size() == 1);
+    click("liveNextSection");
+    CHECK(p.readEditorState().setlistPosition == SetlistPosition{0, 0, 0});
+    CHECK(p.readEditorState().activePresetSlot == 4u && p.readEditorState().scene == 1);
+    CHECK(dynamic_cast<juce::Label *>(find("livePosition"))->getText().contains("Verse"));
+    // A footswitch: Next section, CC 20 on channel 1; its label follows the action.
+    CHECK(panel->assignSwitch(0, false, {SwitchAction::nextSection, 0, {}})); pump();
+    CHECK(p.readEditorState().performance->layouts.size() == 1);
+    CHECK(dynamic_cast<juce::Button *>(find("footswitch1"))->getButtonText() == "Next section");
+    auto *cc = dynamic_cast<juce::TextEditor *>(find("footswitchCc1"));
+    cc->setText("20", juce::dontSendNotification);
+    cc->onReturnKey(); pump();
+    CHECK(p.readEditorState().performance->switchControllers[0] == 20);
+    cc->setText("32", juce::dontSendNotification); // Not a switch CC: refused, the field restored.
+    cc->onReturnKey(); pump();
+    CHECK(p.readEditorState().performance->switchControllers[0] == 20 && !panel->status().isEmpty());
+    juce::MidiBuffer midi;
+    midi.addEvent(juce::MidiMessage::controllerEvent(1, 20, 127), 0);
+    p.processBlock(audio, midi);
+    std::this_thread::sleep_for(std::chrono::milliseconds(150)); pump();
+    CHECK(p.readEditorState().setlistPosition == SetlistPosition{0, 0, 1});
+    CHECK(p.readEditorState().activePresetSlot == 9u);
+    // The menu offers the sound's Scenes and the Setlist moves.
+    const auto choices = panel->switchChoices();
+    CHECK(std::any_of(choices.begin(), choices.end(), [](const auto &c) { return c.second == "Scene 3"; }));
+    CHECK(std::any_of(choices.begin(), choices.end(), [](const auto &c) { return c.second == "Song start"; }));
+    // Removing the Song takes its Setlist entry with it.
+    click("liveRemoveSongButton");
+    CHECK(p.readEditorState().performance->songs.empty());
+    CHECK(p.readEditorState().performance->setlists[0].songs.empty());
+    editor.reset();
     p.releaseResources();
 }

@@ -2,6 +2,7 @@
 #include "BesselProcessor.hpp"
 #include "AnalyserView.hpp"
 #include "PresetSaveForm.hpp"
+#include "LivePanel.hpp"
 #include <array>
 #include <functional>
 
@@ -343,6 +344,10 @@ class BesselEditor final : public juce::AudioProcessorEditor, private juce::Time
         juce::TextButton close_{"Close"};
     };
     MapPanel mapPanel_{*this};
+    // Live: footswitches, Setlist, Songs and the Performance page.
+    LivePanel livePanel_{processor_, [this] { refreshFromProcessor(); }};
+    juce::TextButton live_{"Live"};
+    std::optional<std::uint32_t> tunerToggles_; // The processor's count last seen (a switch shows / hides the tuner).
     std::unique_ptr<PresetSaveForm> saveForm_;
     juce::String assetNote_;
     juce::String presetNote_;

@@ -279,6 +279,18 @@ BesselEditor::BesselEditor(BesselProcessor &processor)
             mapPanel_.toFront(true);
         }
     };
+    live_.setComponentID("live");
+    live_.setTooltip("Live: footswitches, Setlists and Songs, and the Performance page");
+    live_.onClick = [this] {
+        cable_.reset();
+        livePanel_.setVisible(!livePanel_.isVisible());
+        if (livePanel_.isVisible()) {
+            livePanel_.sync(state_);
+            livePanel_.toFront(true);
+        }
+    };
+    addAndMakeVisible(live_);
+    addChildComponent(livePanel_);
     tuner_.setComponentID("tuner");
     tuner_.setClickingTogglesState(true);
     tuner_.setTooltip("Show the tuner: the pitch of the main input, before any processing");
@@ -736,9 +748,19 @@ void BesselEditor::showSaveAs(std::optional<std::uint32_t> selected) {
                 safe->presetNote_ = "Existing position was preserved. Select Replace to overwrite it.";
             } else {
                 const auto expected = bank->slots[slot] ? bank->slots[slot]->token : PresetSlotToken{};
-                safe->presetNote_ = safe->processor_.requestEditorSavePresetSnapshot(sound, slot,
-                    name.toStdString(), expected, safe->saveForm_->replaceApproved()) ? juce::String{}
+                const bool accepted = safe->processor_.requestEditorSavePresetSnapshot(sound, slot,
+                    name.toStdString(), expected, safe->saveForm_->replaceApproved());
+                safe->presetNote_ = accepted ? juce::String{}
                     : juce::String("Save was not accepted. Wait until the current sound is ready.");
+                // Another sound over a position Songs play: those sections now play it.
+                const auto shown = safe->processor_.readEditorState();
+                if (accepted && bank->slots[slot] && shown.performance)
+                    if (const auto used = sectionsUsing(*shown.performance, slot); !used.empty()) {
+                        juce::StringArray names;
+                        for (const auto &u : used) names.add(juce::String(u));
+                        safe->presetNote_ = "Position " + juce::String(slot + 1).paddedLeft('0', 3) +
+                            " is played by Song sections; check them: " + names.joinIntoString(", ");
+                    }
             }
         }
         safe->refreshFromProcessor();
@@ -941,7 +963,13 @@ void BesselEditor::MapPanel::sync() {
                 const auto key = "CC " + juce::String(parameter.midiController) + "  ch " +
                                  juce::String(parameter.midiChannel) + "   " + editorModuleTitle(instance, typeId) +
                                  "  " + editorParameterCaption(parameter.id);
-                entries.push_back({instance, parameter.id, key, key + (parameter.midiOwns ? "  (moving it)" : ""),
+                // A footswitch of the library takes this CC: the map is not in force.
+                const bool footswitch = state.performance &&
+                    switchForController(*state.performance, static_cast<std::uint32_t>(parameter.midiChannel),
+                                        static_cast<std::uint32_t>(parameter.midiController));
+                entries.push_back({instance, parameter.id, key + (footswitch ? "  (a footswitch's CC: not in force)" : ""),
+                                   key + (footswitch ? "  (a footswitch's CC: not in force)"
+                                                     : parameter.midiOwns ? "  (moving it)" : ""),
                                    parameter.midiChannel, parameter.midiController, parameter.midiTakeover,
                                    {parameter.midiMinimum, parameter.midiMaximum, parameter.midiCurve}});
             }
@@ -2860,6 +2888,14 @@ void BesselEditor::refreshFromProcessor() {
     processor_.setTunerShown(tunerShown && isVisible() && (getPeer() == nullptr || isShowing()));
     tunerOverlay_.setVisible(tunerShown);
     if (mapPanel_.isVisible()) mapPanel_.sync();
+    if (livePanel_.isVisible()) livePanel_.sync(state_);
+    // A footswitch asked for the tuner: shown or hidden as its button would.
+    const bool toggled = tunerToggles_ && *tunerToggles_ != state_.tunerToggles;
+    tunerToggles_ = state_.tunerToggles;
+    if (toggled) {
+        showTuner(!tuner_.getToggleState()); // Refreshes again, with the count seen.
+        return;
+    }
     tunerReading_ = tunerShown ? processor_.readTuner() : std::nullopt;
     auto next = processor_.readMeters();
     const auto now = juce::Time::getMillisecondCounterHiRes();
@@ -2887,7 +2923,9 @@ void BesselEditor::resized() {
     tunerOverlay_.setBounds(getLocalBounds());
     savePanel_.setBounds(getLocalBounds());
     mapPanel_.setBounds(getLocalBounds());
+    livePanel_.setBounds(getLocalBounds());
     bounds(tap_, 570, 22, 44, 32);
+    bounds(live_, 622, 22, 76, 32);
     bounds(tuner_, 705, 22, 64, 32);
     bounds(midi_, 777, 22, 56, 32);
     bounds(setup_, 841, 22, 137, 32);
