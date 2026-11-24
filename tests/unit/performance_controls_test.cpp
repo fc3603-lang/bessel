@@ -583,3 +583,19 @@ BESSEL_TEST(macro_control_map_entries_need_schema_7, "control") {
     unknown.controls.bindings[0].macroId = "other";
     CHECK(!encodePreset(unknown) && !compileControl(unknown, makeBuiltinCatalog(unknown)));
 }
+
+// A macro moving a parameter of a module with Channels writes into the Channel the Scene plays
+// (heard in every Scene on that Channel), and a Channel change afterwards gives that Channel's
+// own value back.
+BESSEL_TEST(macro_on_a_module_with_channels_edits_the_channel, "control") {
+    auto p = macroRig();
+    p.controls.bindings.clear();
+    p.controls.macros = {{"pedal", {{{"drive", "drive"}, 0, 10, 1}}}};
+    auto c = prep(p);
+    CHECK(c->apply(command(ControlCommandKind::macro, "pedal", .4f)) == ControlOutcome::applied);
+    CHECK_NEAR(value(*c, "drive", "drive"), 4, 1e-4);
+    CHECK(c->apply(command(ControlCommandKind::scene, "s3")) == ControlOutcome::applied); // Also on A.
+    CHECK_NEAR(value(*c, "drive", "drive"), 4, 1e-4);
+    CHECK(c->apply(command(ControlCommandKind::scene, "s2")) == ControlOutcome::applied); // B.
+    CHECK(value(*c, "drive", "drive") == 7);
+}
