@@ -106,6 +106,7 @@ struct RealtimeEngine::Impl {
         return 2 * o.parameterCapacity + o.maxAudioEvents + ticks * ControlLimits{}.maxModifierTargets;
     }
     std::size_t eventCapacity{};
+    float inputPeak{}; // Audio thread: the input's peak so far in the current Modifier interval.
     Impl(ProcessSpec s, RealtimeOptions o)
         : spec(s), options(o), commits(o.commitQueueCapacity), controlQueue(o.controlCapacity) {
         eventCapacity = eventCapacityFor(s, o);
@@ -798,10 +799,22 @@ void RealtimeEngine::process(AudioBlockView block, std::span<const ParameterEven
         delta.invalidEvents += events.size() - audioEvents;
         // Modifier ticks at their grid points, merged with the host's events by offset (the
         // plan takes events in offset order).
+        // An envelope follower hears the input's peak over each interval (read before the plan
+        // renders, so in-place blocks are still the input; non-finite samples are left out).
         std::uint32_t tick = s.controls && s.controls->hasModifiers() ? s.controls->framesToModifierTick() : block.frames;
+        std::uint32_t scanned = 0;
+        const auto scan = [&](std::uint32_t to) noexcept {
+            for (const auto *channel : block.inputs)
+                if (channel)
+                    for (auto i = scanned; i < to; ++i)
+                        if (const auto v = std::abs(channel[i]); std::isfinite(v)) p.inputPeak = std::max(p.inputPeak, v);
+            scanned = to;
+        };
         const auto ticksUntil = [&](std::uint32_t until) noexcept {
             for (; tick < until && tick < block.frames; tick += modifierInterval) {
-                s.controls->tickModifiers(p.spec.sampleRate, context.tempo);
+                scan(tick);
+                s.controls->tickModifiers(p.spec.sampleRate, context.tempo, p.inputPeak);
+                p.inputPeak = 0;
                 for (const auto &event : s.controls->takeEvents(tick)) {
                     if (count < p.eventCapacity) s.events[count++] = event;
                     else ++delta.invalidEvents;
@@ -825,7 +838,10 @@ void RealtimeEngine::process(AudioBlockView block, std::span<const ParameterEven
             else
                 ++delta.invalidEvents;
         }
-        if (s.controls) ticksUntil(block.frames);
+        if (s.controls) {
+            ticksUntil(block.frames);
+            if (s.controls->hasModifiers()) scan(block.frames);
+        }
         s.plan->setTempo(context.tempo);
         s.plan->process(block, {s.events.get(), count}, delta);
         if (s.controls) {

@@ -51,9 +51,10 @@ class PreparedControl {
     // Audio owner. Whether the rig has Modifiers; frames from now to the next grid point (0: one
     // is now); at a grid point, each Modifier's output for the interval that starts there (its
     // targets follow; takeEvents gives them); and the block's frames once it is rendered.
+    // inputPeak: the rig input's peak over the interval that ends there (envelope followers).
     [[nodiscard]] bool hasModifiers() const noexcept;
     [[nodiscard]] std::uint32_t framesToModifierTick() const noexcept;
-    void tickModifiers(double sampleRate, double tempo) noexcept;
+    void tickModifiers(double sampleRate, double tempo, float inputPeak = 0) noexcept;
     void advanceFrames(std::uint32_t frames) noexcept;
     [[nodiscard]] bool applyParameter(const ParameterEvent &, ParameterEvent &effective) noexcept;
     void publish() noexcept;

@@ -539,7 +539,7 @@ struct PreparedControl::Impl {
             const auto step = static_cast<std::uint64_t>(std::floor(phase)) % d.steps.size();
             return d.steps[static_cast<std::size_t>(step)];
         }
-        if (d.kind != ModifierKind::lfo) return 0; // The envelope follows the input (not wired yet).
+        if (d.kind != ModifierKind::lfo) return static_cast<float>(phase); // The envelope: its level.
         const double x = phase + d.phaseDegrees / 360.0, cycle = std::floor(x), frac = x - cycle;
         switch (d.shape) {
         case 0: return static_cast<float>(.5 + .5 * std::sin(2 * std::numbers::pi * frac)); // Sine.
@@ -555,18 +555,32 @@ struct PreparedControl::Impl {
         }
         }
     }
-    void tickModifiers(double sampleRate, double tempo) noexcept {
+    // A one-pole step toward a target over `ms` (0: at once), one interval long.
+    static double follow(double from, double to, double ms, double sampleRate) noexcept {
+        if (ms <= 0) return to;
+        const double a = std::exp(-static_cast<double>(modifierInterval) / (ms / 1000.0 * sampleRate));
+        return a * from + (1 - a) * to;
+    }
+    void tickModifiers(double sampleRate, double tempo, float inputPeak) noexcept {
         if (!(tempo > 0) || !std::isfinite(tempo)) tempo = 120;
         for (std::size_t m = 0; m < modifiers.size(); ++m) {
             const auto &d = modifiers[m].definition;
             auto &pod = state.modifiers[m];
-            const float raw = modifierValue(d, pod.phase);
-            if (!pod.hasOutput || d.dampingMs <= 0) pod.output = raw;
-            else {
-                const double a = std::exp(-modifierInterval / (d.dampingMs / 1000.0 * sampleRate));
-                pod.output = static_cast<float>(a * pod.output + (1 - a) * raw);
+            if (d.kind == ModifierKind::envelope) {
+                // The input's level, raised by the sensitivity, from -60 dB (0) to 0 dB (1); it
+                // rises over the attack and falls over the release. Kept in phase.
+                const double db = inputPeak > 0 ? 20 * std::log10(inputPeak) + d.sensitivityDb : -120;
+                const double level = std::clamp((db + 60) / 60, 0.0, 1.0);
+                pod.phase = follow(pod.phase, level, level > pod.phase ? d.attackMs : d.releaseMs, sampleRate);
             }
+            const float raw = modifierValue(d, pod.phase);
+            pod.output = pod.hasOutput ? static_cast<float>(follow(pod.output, raw, d.dampingMs, sampleRate)) : raw;
             pod.hasOutput = true;
+            if (d.kind == ModifierKind::envelope) {
+                for (const auto &leaf : modifiers[m].leaves)
+                    if (leaf.parameter != none) refresh(leaf.parameter);
+                continue;
+            }
             // Cycles (steps) per second; with a division one lasts that many beats.
             const double rate = d.division ? tempo / 60.0 / delayDivisionBeats[d.division - 1] : d.rateHz;
             pod.phase += rate * modifierInterval / sampleRate;
@@ -888,8 +902,9 @@ bool PreparedControl::hasModifiers() const noexcept { return !impl_->modifiers.e
 std::uint32_t PreparedControl::framesToModifierTick() const noexcept {
     return static_cast<std::uint32_t>((modifierInterval - impl_->state.frame % modifierInterval) % modifierInterval);
 }
-void PreparedControl::tickModifiers(double sampleRate, double tempo) noexcept {
-    if (sampleRate > 0 && std::isfinite(sampleRate)) impl_->tickModifiers(sampleRate, tempo);
+void PreparedControl::tickModifiers(double sampleRate, double tempo, float inputPeak) noexcept {
+    if (sampleRate > 0 && std::isfinite(sampleRate))
+        impl_->tickModifiers(sampleRate, tempo, std::isfinite(inputPeak) ? std::max(inputPeak, 0.f) : 0.f);
 }
 void PreparedControl::advanceFrames(std::uint32_t frames) noexcept { impl_->state.frame += frames; }
 void PreparedControl::publish() noexcept {

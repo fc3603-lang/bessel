@@ -772,6 +772,22 @@ BESSEL_TEST(modifier_targets_are_checked, "control") {
     CHECK(refused(delayTime)); // Not ramped by its module.
 }
 
+// Damping smooths a Modifier's jumps: a square LFO's step reaches about 63 % of the way in its
+// damping time (10 ms = 15 intervals) instead of at once.
+BESSEL_TEST(modifier_damping_smooths_jumps, "control") {
+    ModifierDefinition square;
+    square.id = "sq";
+    square.shape = 2;
+    square.rateHz = 1; // High for half a second, then low.
+    square.dampingMs = 10;
+    auto c = prep(modifierRig(square));
+    for (int i = 0; i < 750; ++i) c->tickModifiers(48000, 120); // Settled high (gain 2).
+    CHECK_NEAR(value(*c, "g", "gain"), 2, 1e-3);
+    for (int i = 0; i < 15; ++i) c->tickModifiers(48000, 120); // Low from tick 750.
+    const auto g = value(*c, "g", "gain");
+    CHECK(std::isfinite(g) && g > .6f && g < 1); // 2 * e^-1 = .74 (one interval of lag).
+}
+
 // Modulated blocks on the audio thread allocate nothing.
 BESSEL_TEST(modifier_blocks_allocate_nothing, "control") {
     RealtimeEngine engine{{48000, 512, 4}};
@@ -787,4 +803,74 @@ BESSEL_TEST(modifier_blocks_allocate_nothing, "control") {
     }
     CHECK(allocationCount == 0 && deallocationCount == 0);
     CHECK(engine.stats().invalidEvents == 0);
+}
+
+// The envelope follower: the input's level (-60 dB to 0 dB, raised by the sensitivity) rises
+// over the attack and falls over the release, moving its targets 0-2 here.
+BESSEL_TEST(modifier_envelope_follows_the_input, "control") {
+    ModifierDefinition env;
+    env.id = "env";
+    env.kind = ModifierKind::envelope;
+    env.attackMs = 1;
+    env.releaseMs = 50;
+    auto c = prep(modifierRig(env));
+    const auto run = [&](float peak, int ticks) {
+        for (int i = 0; i < ticks; ++i) c->tickModifiers(48000, 120, peak);
+    };
+    run(0, 10);
+    CHECK(value(*c, "g", "gain") == 0);
+    run(.5f, 30); // -6 dB: level .9 within a few ms.
+    CHECK_NEAR(value(*c, "g", "gain"), 1.8f, .01f);
+    run(0, 1); // Release: falling, not gone.
+    const auto falling = value(*c, "g", "gain");
+    CHECK(falling < 1.8f && falling > 1.5f);
+    run(0, 1500); // A second later: gone.
+    CHECK(value(*c, "g", "gain") < .01f);
+    // +6 dB sensitivity: the same input reads 0 dB.
+    env.sensitivityDb = 6;
+    auto hot = prep(modifierRig(env));
+    for (int i = 0; i < 60; ++i) hot->tickModifiers(48000, 120, .5f);
+    CHECK_NEAR(value(*hot, "g", "gain"), 2, .01f);
+}
+
+// With an input that changes (silence, a burst, silence) the envelope sounds the same at any
+// block size, as the LFO does.
+BESSEL_TEST(modifier_envelope_sounds_the_same_whatever_the_blocks, "control") {
+    ModifierDefinition env;
+    env.id = "env";
+    env.kind = ModifierKind::envelope;
+    env.attackMs = 5;
+    env.releaseMs = 80;
+    env.dampingMs = 2;
+    const auto p = modifierRig(env);
+    const auto render = [&](std::uint32_t block) {
+        RealtimeEngine engine{{48000, 512, 4}};
+        RigService service{engine, [](auto task) { task(); }};
+        CHECK(service.beginPreset(p, {}, 1, RigLoadMode::replaceRig).outcome == RequestOutcome::accepted);
+        std::vector<float> in(512), out(512), all;
+        const float *ins[] = {in.data()};
+        float *outs[] = {out.data()};
+        for (std::uint32_t done = 0; done < 14400;) {
+            const auto n = std::min<std::uint32_t>(block, 14400 - done);
+            for (std::uint32_t i = 0; i < n; ++i) {
+                const auto t = done + i;
+                in[i] = t >= 2400 && t < 7200 ? .5f * static_cast<float>(std::sin(t * .05)) : 0.f;
+            }
+            engine.process({ins, outs, n});
+            all.insert(all.end(), out.begin(), out.begin() + n);
+            done += n;
+        }
+        CHECK(engine.stats().invalidEvents == 0);
+        return all;
+    };
+    const auto reference = render(32);
+    float loud = 0;
+    for (std::size_t i = 4800; i < 7200; ++i) loud = std::max(loud, std::abs(reference[i]));
+    CHECK(loud > .7f); // .5 in at about 1.8 gain.
+    for (const std::uint32_t block : {512u, 100u}) {
+        const auto other = render(block);
+        float worst = 0;
+        for (std::size_t i = 0; i < other.size(); ++i) worst = std::max(worst, std::abs(other[i] - reference[i]));
+        CHECK(worst < 1e-6f);
+    }
 }
