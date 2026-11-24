@@ -25,6 +25,7 @@ struct DeviceSettings {
     // MIDI input device opened with the audio device (for the Control Map);
     // empty: none.
     std::string midiInputName;
+    friend bool operator==(const DeviceSettings &, const DeviceSettings &) = default;
 };
 // Device channels the settings need, for a device with this many channels:
 // open these. error names the first pair that starts past the device.

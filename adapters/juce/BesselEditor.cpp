@@ -1,5 +1,6 @@
 #include "BesselEditor.hpp"
 #include "AssetLibrary.hpp"
+#include "GlobalSetup.hpp"
 #include "bessel/application/graph_edit.hpp"
 #include "bessel/modules/effects.hpp"
 #include <cctype>
@@ -165,6 +166,11 @@ void BesselEditor::ModuleButton::paintButton(juce::Graphics &g, bool over, bool 
 }
 BesselEditor::BesselEditor(BesselProcessor &processor)
     : AudioProcessorEditor(processor), processor_(processor) {
+    { // The tuner's settings are this user's (Global Setup), the same in every window.
+        const auto global = GlobalSetup().read();
+        processor_.setTunerReference(global.tunerReference);
+        processor_.setTunerMutes(global.tunerMutes);
+    }
     look_.setColour(juce::Slider::rotarySliderFillColourId, accent);
     look_.setColour(juce::Slider::rotarySliderOutlineColourId, line);
     look_.setColour(juce::Slider::thumbColourId, ink);
@@ -3163,16 +3169,24 @@ BesselEditor::TunerOverlay::TunerOverlay(BesselEditor &owner) : owner_(owner) {
         button->setRadioGroupId(1);
         button->setColour(juce::TextButton::buttonOnColourId, accent);
     }
-    mute_.onClick = [this] { owner_.processor_.setTunerMutes(true); sync(); };
-    thru_.onClick = [this] { owner_.processor_.setTunerMutes(false); sync(); };
+    mute_.onClick = [this] { owner_.processor_.setTunerMutes(true); owner_.saveTuner(); sync(); };
+    thru_.onClick = [this] { owner_.processor_.setTunerMutes(false); owner_.saveTuner(); sync(); };
     const auto step = [this](double by) {
         owner_.processor_.setTunerReference(std::round(owner_.processor_.tunerReference()) + by);
+        owner_.saveTuner();
         sync();
         repaint();
     };
     lower_.onClick = [step] { step(-1); };
     higher_.onClick = [step] { step(1); };
     for (auto *button : {&mute_, &thru_, &lower_, &higher_}) addAndMakeVisible(button);
+}
+void BesselEditor::saveTuner() {
+    GlobalSetup setup;
+    auto global = setup.read();
+    global.tunerReference = processor_.tunerReference();
+    global.tunerMutes = processor_.tunerMutes();
+    setup.write(global);
 }
 void BesselEditor::TunerOverlay::sync() {
     const bool mutes = owner_.processor_.tunerMutes();

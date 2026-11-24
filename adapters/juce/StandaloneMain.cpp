@@ -1,5 +1,6 @@
 #include "JuceDeviceBackend.hpp"
 #include "BesselEditor.hpp"
+#include "GlobalSetup.hpp"
 #include <iostream>
 #include <string_view>
 
@@ -58,6 +59,7 @@ class MainContent final : public juce::Component, private juce::Timer {
         block_.setSelectedId(128);
         routing_.setSelectedId(3);
         fillPorts();
+        restore(GlobalSetup().read().device);
         for (std::size_t pair = 0; pair < devicePairs; ++pair) {
             inputRows_[pair].port.setSelectedId(pair == 0 ? 2 : 1, juce::dontSendNotification);
             outputRows_[pair].port.setSelectedId(pair == 0 ? 2 : 1, juce::dontSendNotification);
@@ -100,7 +102,13 @@ class MainContent final : public juce::Component, private juce::Timer {
                 settings.inputStarts[pair] = inputRows_[pair].port.getSelectedId() - 2;
                 settings.outputStarts[pair] = outputRows_[pair].port.getSelectedId() - 2;
             }
-            applied_ = session_.configure(std::move(settings));
+            applied_ = session_.configure(settings);
+            if (applied_) { // Kept for the next launch (Global Setup), not opened then.
+                GlobalSetup setup;
+                auto global = setup.read();
+                global.device = std::move(settings);
+                setup.write(global);
+            }
             uiError_ = applied_ ? juce::String{} : juce::String("Check the audio settings");
             refresh();
         };
@@ -245,6 +253,28 @@ class MainContent final : public juce::Component, private juce::Timer {
                 box.addItem(chosen + " (not found)", names.size() + 2);
                 box.setSelectedId(names.size() + 2, juce::dontSendNotification);
             } else box.setSelectedId(1, juce::dontSendNotification);
+        }
+    }
+    // The choice saved last, shown again; audio stays off until Enable audio.
+    void restore(const std::optional<DeviceSettings> &saved) {
+        if (!saved) return;
+        for (const bool input : {true, false}) {
+            const auto &name = input ? saved->inputName : saved->outputName;
+            auto &box = input ? input_ : output_;
+            box.clear(juce::dontSendNotification);
+            box.addItem("System default", 1);
+            if (!name.empty()) box.addItem(juce::String(name), 2); // Checked when the panel opens.
+            box.setSelectedId(name.empty() ? 1 : 2, juce::dontSendNotification);
+        }
+        midiInput_.setText(juce::String(saved->midiInputName), juce::dontSendNotification);
+        rate_.setSelectedId(static_cast<int>(saved->sampleRate), juce::dontSendNotification);
+        block_.setSelectedId(static_cast<int>(saved->bufferFrames), juce::dontSendNotification);
+        routing_.setSelectedId(saved->inputChannels == 2 ? 3 : saved->outputChannels == 2 ? 2 : 1,
+                               juce::dontSendNotification);
+        fillPorts();
+        for (std::size_t pair = 0; pair < devicePairs; ++pair) {
+            inputRows_[pair].port.setSelectedId(saved->inputStarts[pair] + 2, juce::dontSendNotification);
+            outputRows_[pair].port.setSelectedId(saved->outputStarts[pair] + 2, juce::dontSendNotification);
         }
     }
     void changed() {

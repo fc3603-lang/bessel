@@ -104,6 +104,7 @@ class BesselEditor final : public juce::AudioProcessorEditor, private juce::Time
                    std::function<void(std::string)> then, bool allowNone = false);
     void requestAssets(std::string amp, std::string cab);
     void chooseLibrary();
+    void saveTuner(); // The tuner settings into Global Setup.
     void showPresets();
     void savePreset();
     void chooseEmptySlot(std::uint32_t slot);

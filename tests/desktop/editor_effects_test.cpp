@@ -1,4 +1,5 @@
 #include "BesselProcessor.hpp"
+#include "GlobalSetup.hpp"
 #include "BesselEditor.hpp"
 #include "HostState.hpp"
 #include "AssetLibrary.hpp"
@@ -1247,6 +1248,7 @@ BESSEL_TEST(editor_busy_moments_do_not_flicker_controls_off, "editor_effects") {
 // only while the tuner is shown, Thru leaves it playing.
 BESSEL_TEST(editor_tuner_closes_on_outside_click_and_mutes_or_passes, "editor_effects") {
     juce::ScopedJuceInitialiser_GUI gui;
+    GlobalSetup().file().deleteFile(); // This program's own Global Setup: the defaults.
     const double rate = 48000;
     BesselProcessor p;
     p.prepareToPlay(rate, 256); CHECK(p.lastError().empty());
@@ -1346,6 +1348,87 @@ BESSEL_TEST(editor_tuner_closes_on_outside_click_and_mutes_or_passes, "editor_ef
     play(220, 1); play(220, 2);
     CHECK(lastPeak > .05f);
     p.releaseResources();
+    GlobalSetup().file().deleteFile();
+}
+
+// The tuner's A4 and Mute / Thru are this user's (Global Setup): a choice made in one
+// window is what the next window, in any project, starts with.
+BESSEL_TEST(editor_tuner_settings_are_kept_for_every_window, "editor_effects") {
+    juce::ScopedJuceInitialiser_GUI gui;
+    GlobalSetup setup;
+    setup.file().deleteFile();
+    CHECK(setup.file().getParentDirectory() == AssetLibrary::defaultIndex().getParentDirectory()); // Not this account's.
+    const auto find = [](const juce::String &id, juce::Component *root) -> juce::Component * {
+        std::function<juce::Component *(juce::Component *)> walk = [&](juce::Component *c) -> juce::Component * {
+            if (c->getComponentID() == id) return c;
+            for (auto *child : c->getChildren()) if (auto *f = walk(child)) return f;
+            return nullptr;
+        };
+        return walk(root);
+    };
+    {
+        BesselProcessor p;
+        BesselEditor editor(p);
+        CHECK(p.tunerReference() == 440.0 && p.tunerMutes());
+        auto *overlay = find("tunerOverlay", &editor);
+        CHECK(overlay);
+        dynamic_cast<juce::Button *>(find("tunerReferenceUp", overlay))->onClick();
+        dynamic_cast<juce::Button *>(find("tunerReferenceUp", overlay))->onClick();
+        dynamic_cast<juce::Button *>(find("tunerThru", overlay))->onClick();
+        CHECK(setup.read().tunerReference == 442.0 && !setup.read().tunerMutes);
+    }
+    BesselProcessor other;
+    BesselEditor editor(other);
+    CHECK(other.tunerReference() == 442.0 && !other.tunerMutes());
+    setup.file().deleteFile();
+}
+
+// Global Setup's file: every value read back as written, out-of-range values brought into
+// range, and a file that cannot be read is never replaced (it may be repaired by hand).
+BESSEL_TEST(global_setup_file_round_trips_clamps_and_keeps_a_bad_file, "editor_effects") {
+    const auto folder = juce::File::getSpecialLocation(juce::File::tempDirectory)
+        .getChildFile("bessel-global-setup-" + juce::String(getpid()));
+    folder.deleteRecursively();
+    GlobalSetup setup(folder.getChildFile("Global Setup.json"));
+    CHECK(setup.read() == GlobalSettings{}); // No file: the defaults.
+    GlobalSettings s;
+    s.tunerReference = 436;
+    s.tunerMutes = false;
+    DeviceSettings d;
+    d.inputName = "Interface A";
+    d.outputName = "Interface B";
+    d.midiInputName = "Pedal";
+    d.sampleRate = 96000;
+    d.bufferFrames = 64;
+    d.inputChannels = 1;
+    d.outputChannels = 2;
+    d.inputStarts = {2, 4, -1, -1};
+    d.outputStarts = {0, -1, 6, -1};
+    s.device = d;
+    s.inputTrimDb = {3, -2, 0, 12};
+    s.monitorEqOn = true;
+    s.monitorEq[1] = {2500, -4, 2};
+    CHECK(setup.write(s));
+    CHECK(setup.read() == s);
+    // Out of range.
+    CHECK(setup.file().replaceWithText(R"({"tunerReference": 500, "inputTrimDb": [40, -40, 0, 0],
+        "device": {"sampleRate": 12345, "bufferFrames": 7, "inputChannels": 2, "outputChannels": 1,
+                   "inputStarts": [999, -5, 0, 0]},
+        "monitorEq": [{"frequency": 5, "gain": 30, "q": 0}, {}, {}]})"));
+    const auto clamped = setup.read();
+    CHECK(clamped.tunerReference == 450.0 && clamped.inputTrimDb[0] == inputTrimLimitDb &&
+          clamped.inputTrimDb[1] == -inputTrimLimitDb);
+    CHECK(clamped.device && clamped.device->sampleRate == 48000 && clamped.device->bufferFrames == 128);
+    CHECK(clamped.device->outputChannels == 2); // Stereo in is always stereo out.
+    CHECK(clamped.device->inputStarts[0] == deviceChannelLimit && clamped.device->inputStarts[1] == -1);
+    CHECK(clamped.monitorEq[0].frequencyHz == 20 && clamped.monitorEq[0].gainDb == monitorGainLimitDb &&
+          clamped.monitorEq[0].q == 0.1f);
+    // Unreadable: read as the defaults, never written over.
+    CHECK(setup.file().replaceWithText("{ not json"));
+    CHECK(setup.read() == GlobalSettings{});
+    CHECK(!setup.write(s));
+    CHECK(setup.file().loadFileAsString() == "{ not json");
+    folder.deleteRecursively();
 }
 
 // A full board must fit. The engine's default capacity (64 parameters)
