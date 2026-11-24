@@ -206,6 +206,31 @@ M7正式面板已有模型／IR选择与移除，见 `docs/validation/2026-11-10
 - **场景 MIDI**：只在 Scene 命令进入一个 Scene 时发送（加载不发；重选同一 Scene 只在“重发”打开时发）。音频线程经 `RealtimeEngine::takeSceneMidi` 取一次，写在 `processBlock` 输出 MIDI 的第 0 帧。空闲应用、prepare 预滚和离线恢复都丢弃，不会晚发。收到的 MIDI 永远不转发（空块、抢不到回调和宿主旁通时都清空输出）。
 - **Scene Revert**：默认关闭（编辑留在 Scene 里，与以前相同）；打开后，离开或重选一个 Scene 会丢掉进入以来的编辑（Scene 值和 Channel 选择，不含 Channel 自身的值）。“保存值”指进入该 Scene 时的样子，不是最近保存的预设（11-25 本人决定）。
 
+## 演出与全局（第 12 步）
+
+设计取舍见 `docs/design/2026-11-25-step-12-performance-global-design.md`，结果见 `docs/validation/2026-11-25-performance-global-results.md`。
+
+- **数据放在哪里**：
+  - Song、Setlist、脚踏布局放在预设库文件夹的 `performance.bessel-set`，用 `PresetBank::readExtra`／`writeExtra` 在库锁下整体读写；
+  - 本机设置放在 `Global Setup.json`（`GlobalSetup`），测试用 `BESSEL_GLOBAL_SETUP` 或 `BESSEL_ASSET_LIBRARY` 隔离；
+  - Performance 页放在预设里（schema 8 的 `ControlDocument::performance`）；
+  - 写文件时不持有处理器主锁。
+- **段落召回**：只经 `requestEditorRecall`。
+  - 当前绑定的位置只切 Scene，保留编辑，发场景 MIDI；
+  - 其他位置用 `requestEditorLoadPreset` 的 `scene` 参数直接在目标 Scene 打开，不先响默认 Scene，也不发场景 MIDI。
+- **脚踏开关**：
+  - 音频线程只把外接控制器的按下／松开写进固定大小的单生产者单消费者环，被开关占用的 CC 不进 Control Map；
+  - 短按、长按的判定和动作执行都在已有的 Program Change 线程里，不新增加载线程或引擎入口；
+  - 屏幕开关直接调用 `requestEditorSwitch`。
+- **一个 CC 只有一个主人**：开关占用的 CC 不能再映射（参数映射与宏映射）；当前声音已映射的 CC 不能设为开关；以后加载的预设若有冲突，开关优先，Control Map 窗口标出该条不生效。开关 CC 限 1–119 且不是 32（Bank Select 和宿主停止键发的通道模式消息不能做开关）。
+- **Performance 页**：它是视图，不是参数的新主人。改值走 `requestEditorParameter`（限在上下限内），增删走 `startGraphJob`（可撤销）；删除模块时由 `forgetControls` 一起删掉。
+- **只在独立版生效的全局处理**：输入校准和监听 EQ 在 `StandaloneBridge` 里做。音频线程只 try_lock 取新设置，取不到就下一块再取。插件里不做，否则同一个工程在不同机器上声音不同。
+- **备份与导入**：
+  - 导入一定先预览，已占用的位置和本机设置默认保留，只有勾选才替换；
+  - 预览之后被改过的位置不替换；
+  - 不认识的格式什么都不改；
+  - 测试只用临时目录。
+
 ## 宿主不送音频与空闲应用
 
 宿主可能长期不送音频块（Logic 停止状态下的非活动轨）：已发布未应用的 Rig 会一直等待。编辑器状态与工程保存都必须在这种状态下正确，测试里要有“恢复后不调用 processBlock”的用例；不要假设 pending 是瞬时的。
