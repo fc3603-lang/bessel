@@ -195,6 +195,15 @@
 - **Song／布局文件按整份写入**：写之前比较文件是否仍是本窗口读到的样子；被别的窗口或导入改过就拒绝并重新显示，需要再做一次这次修改。
 - **跨机导入 Global Setup** 时，设备选择也一并换成备份里的（只有勾选该项才导入）。
 
+## 安装（11-25，本人要求）
+
+- Logic 未运行时安装到 `~/Library/Audio/Plug-Ins/Components/`：
+  - `BESSEL Development.component`（aufx Bssl Hnkl），替换 11-19 的旧包；旧包备份在 `build/installed-backup/2026-11-25-before-da26344/`；
+  - `BESSEL Development MIDI.component`（aumf Bsmc Hnkl，MIDI 试验版），新装。
+- 两个都来自 Release 构建的已签名暂存包（`da26344`，内容与 `92c0bde` 相同），严格签名校验通过，`auval -strict` 两个都是 AU VALIDATION SUCCEEDED；安装后的可执行文件 SHA-256 与暂存包一致（主包 `1a52c3d0…f661c`）。
+- 独立版：已签名的 `build/standalone/BESSEL Development.app`。
+- 没有安装 VST3，没有打开声卡，没有启动 Logic。
+
 ## 待本人验证
 
 见 `tests/host/standalone.md`、`logic-au.md`、`cubase-vst3.md` 的第 12 步各行：
