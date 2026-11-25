@@ -478,6 +478,9 @@ class BesselProcessor final : public juce::AudioProcessor {
     void render(juce::AudioBuffer<float> &, bool idle);
     struct Impl;
     struct ParameterLookup;
+    // Message thread: toggles a host-automated bypass for a footswitch (its host slot) now,
+    // from the host parameter's own value, retried while busy; dropped once the rig changed.
+    void toggleHostBypass(std::string instanceId, std::size_t slot, std::uint64_t epoch, int attempts);
     std::unique_ptr<Impl> impl_;
 };
 } // namespace bessel::desktop

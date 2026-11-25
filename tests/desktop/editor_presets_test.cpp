@@ -1127,8 +1127,9 @@ BESSEL_TEST(editor_presets_latching_alias_and_per_preset_layouts, "editor_preset
     settle(p, audio);
     auto set = songsFor(4, 9);
     FootswitchLayout main{"Main", {FootswitchPage{}, FootswitchPage{}}}, solo{"Solo", {FootswitchPage{}}};
-    main.pages[0].switches[0] = {"Next", 0xff336699, {SwitchAction::nextSection, 0, {}}, {SwitchAction::songStart, 0, {}}};
-    main.pages[1].switches[2] = {"Alias", 0xff336699, {SwitchAction::alias, 0, {}}, {SwitchAction::alias, 0, {}}};
+    main.pages[0].switches[0] = {"Next", 0xff336699, {SwitchAction::nextSection, 0, {}}, {}}; // Latching: no hold.
+    main.pages[0].switches[1] = {"Start", 0xff336699, {SwitchAction::songStart, 0, {}}, {SwitchAction::tuner, 0, {}}};
+    main.pages[1].switches[2] = {"Alias", 0xff336699, {SwitchAction::alias, 0, {}}, {SwitchAction::alias, 1, {}}};
     main.pages[0].switches[3] = {"Page", 0xff336699, {SwitchAction::nextPage, 0, {}}, {}};
     set.layouts = {main, solo};
     set.switchControllers = {20, -1, 22, 23, -1, -1, -1, -1};
@@ -1138,7 +1139,7 @@ BESSEL_TEST(editor_presets_latching_alias_and_per_preset_layouts, "editor_preset
     auto back = decodePerformanceSet(encodePerformanceSet(set));
     CHECK(back && *back == set);
     CHECK(switchBinding(main, 1, 2, false).action == SwitchAction::nextSection); // The alias followed.
-    CHECK(switchBinding(main, 1, 2, true).action == SwitchAction::songStart);
+    CHECK(switchBinding(main, 1, 2, true).action == SwitchAction::tuner); // Switch 2's hold.
     auto bad = set;
     bad.layouts[0].pages[0].switches[1].press = {SwitchAction::alias, 1 * switchesPerPage + 2, {}}; // To an alias.
     CHECK(!validate(bad).empty());
@@ -1176,5 +1177,59 @@ BESSEL_TEST(editor_presets_latching_alias_and_per_preset_layouts, "editor_preset
     CHECK(p.readEditorState().setlistPosition == SetlistPosition{0, 0, 1});
     std::string why;
     CHECK(!p.requestEditorSwitchAction({SwitchAction::alias, 0, {}}, &why));
+    p.releaseResources();
+}
+
+// Third review fixes: a preset without its own layout leaves the chosen layout alone (unless the
+// last one had its own); a load that fails leaves the layout; a latching pedal left latched (its
+// first message "up") still acts; a latching switch has no hold.
+BESSEL_TEST(editor_presets_layout_follows_only_own_layouts_and_latching_starts_anywhere, "editor_presets") {
+    PresetDirectory directory;
+    const auto first = store(directory.bank(), 4, scenedRig(2, "first"), "First");
+    store(directory.bank(), 9, scenedRig(4, "second"), "Second");
+    store(directory.bank(), 12, scenedRig(5, "third"), "Third");
+    BesselProcessor p(BesselProcessor::Interfaces::plugin, true);
+    chooseBank(p, directory.bank());
+    p.prepareToPlay(48000, 64);
+    juce::AudioBuffer<float> audio(2, 64);
+    settle(p, audio);
+    const auto pump = [&](int ms) {
+        const auto end = std::chrono::steady_clock::now() + std::chrono::milliseconds(ms);
+        do { waitEditor(p); settle(p, audio); std::this_thread::sleep_for(std::chrono::milliseconds(5)); }
+        while (std::chrono::steady_clock::now() < end);
+    };
+    PerformanceSet set;
+    FootswitchLayout a{"A", {FootswitchPage{}, FootswitchPage{}}}, b{"B", {FootswitchPage{}}};
+    a.pages[0].switches[0] = {"Page", 0xff336699, {SwitchAction::nextPage, 0, {}}, {}};
+    set.layouts = {a, b};
+    set.switchControllers[0] = 20;
+    set.switchLatching[0] = true;
+    CHECK(p.requestEditorPerformanceSet(set));
+    // No position has its own layout: a load keeps the layout chosen.
+    CHECK(p.requestEditorFootLayout(1, 0));
+    CHECK(p.requestEditorRecall(4, -1)); pump(300);
+    CHECK(p.readEditorState().activePresetSlot == 4u && p.readEditorState().footLayout == 1);
+    // Position 10 has layout A of its own... a load of it that fails leaves the layout.
+    set.presetLayouts = {{9, 0}};
+    CHECK(p.requestEditorPerformanceSet(set));
+    CHECK(p.requestEditorLoadPreset(9, first)); pump(300); // The token of another position: refused in the job.
+    CHECK(p.readEditorState().activePresetSlot == 4u && p.readEditorState().footLayout == 1);
+    CHECK(p.requestEditorRecall(9, -1)); pump(300);
+    CHECK(p.readEditorState().footLayout == 0);
+    // ...and position 13 (none of its own) after it: back to the startup layout (A, as it happens).
+    CHECK(p.requestEditorFootLayout(0, 1));
+    CHECK(p.requestEditorRecall(12, -1)); pump(300);
+    CHECK(p.readEditorState().footLayout == 0 && p.readEditorState().footPage == 0);
+    // Latching pedal left latched: its first message is "up", and it still turns the page.
+    juce::MidiBuffer midi;
+    midi.addEvent(juce::MidiMessage::controllerEvent(1, 20, 0), 0);
+    p.processBlock(audio, midi);
+    pump(200);
+    CHECK(p.readEditorState().footPage == 1);
+    // A hold on a latching switch is refused.
+    auto held = set;
+    held.layouts[0].pages[0].switches[0].hold = {SwitchAction::tuner, 0, {}};
+    CHECK(!validate(held).empty());
+    CHECK(!decodePerformanceSet(R"({"format": 1, "switchLatching": "yes"})"));
     p.releaseResources();
 }

@@ -880,6 +880,7 @@ struct BesselProcessor::Impl {
     // one consumer): bit 7 down, bits 0-6 the switch.
     std::atomic<std::uint32_t> footChannel{0};
     std::array<std::atomic<std::int32_t>, switchesPerPage> footControllers{-1, -1, -1, -1, -1, -1, -1, -1};
+    std::array<std::atomic<bool>, switchesPerPage> footLatching{}; // Every message is a press: none dropped as a repeat.
     static constexpr std::uint32_t edgeCapacity = 64;
     std::array<std::uint8_t, edgeCapacity> switchEdges{};
     std::atomic<std::uint32_t> edgeWrite{}, edgeRead{};
@@ -893,8 +894,10 @@ struct BesselProcessor::Impl {
         // Only a changed foot controller starts the switches' states again (a switch held down
         // through an unrelated edit still has its release heard).
         bool changed = footChannel.load(std::memory_order_relaxed) != performance->switchChannel;
-        for (std::size_t k = 0; k < switchesPerPage; ++k)
+        for (std::size_t k = 0; k < switchesPerPage; ++k) {
             changed |= footControllers[k].load(std::memory_order_relaxed) != performance->switchControllers[k];
+            footLatching[k].store(performance->switchLatching[k], std::memory_order_relaxed);
+        }
         if (!changed) return;
         footChannel.store(0, std::memory_order_release);
         footGeneration.fetch_add(1, std::memory_order_release);
@@ -902,8 +905,23 @@ struct BesselProcessor::Impl {
             footControllers[k].store(performance->switchControllers[k], std::memory_order_relaxed);
         footChannel.store(performance->switchChannel, std::memory_order_release);
     }
+    // Caller holds mutex: preset position `slot` was loaded. One with its own layout shows it;
+    // after one, a position without goes back to the startup layout; otherwise the layout stays.
+    bool footFromPreset{};
+    void showPresetLayout(std::uint32_t slot) {
+        const bool own = std::any_of(performance->presetLayouts.begin(), performance->presetLayouts.end(),
+                                     [slot](const PerformanceSet::PresetLayout &o) { return o.slot == slot; });
+        if (!own && !footFromPreset) return;
+        const auto layout = layoutForSlot(*performance, slot);
+        if (layout < performance->layouts.size()) {
+            footLayout = layout;
+            footPage = 0;
+        }
+        footFromPreset = own;
+    }
     // Caller holds mutex: a library opened: its startup layout, first page.
     void showStartupLayout() {
+        footFromPreset = false;
         footLayout = performance->layouts.empty() ? 0 : performance->startupLayout;
         footPage = 0;
     }
@@ -933,7 +951,9 @@ struct BesselProcessor::Impl {
                 if (k < switchesPerPage) {
                     lastCc.store((static_cast<std::uint64_t>(++ccHeard) << 32) | key, std::memory_order_release);
                     const bool down = (metadata.data[2] & 0x7f) >= 64;
-                    if (down == footDown[k]) continue; // Repeats of the same state.
+                    // Repeats of the same state (a latching pedal's every message counts: one left
+                    // latched sends "up" first).
+                    if (down == footDown[k] && !footLatching[k].load(std::memory_order_relaxed)) continue;
                     footDown[k] = down;
                     const auto write = edgeWrite.load(std::memory_order_relaxed);
                     if (write - edgeRead.load(std::memory_order_acquire) < edgeCapacity) {
@@ -3905,12 +3925,7 @@ bool BesselProcessor::requestEditorLoadPreset(std::uint32_t slot, PresetSlotToke
     const auto baseline = x.parameterWords();
     const auto root = x.bankRoot;
     x.presetStatus = "Loading preset " + std::to_string(slot + 1);
-    // The preset's own footswitch layout, or the startup one.
-    if (const auto layout = layoutForSlot(*x.performance, slot); layout < x.performance->layouts.size() &&
-                                                                  layout != x.footLayout) {
-        x.footLayout = layout;
-        x.footPage = 0;
-    }
+
     return x.startEditorJob(Impl::EditorJob::load,
         [&x, root, slot, scene, expected = std::move(expected), buses, baseline](std::uint64_t epoch) {
             PresetBank library(root);
@@ -3973,6 +3988,7 @@ bool BesselProcessor::requestEditorLoadPreset(std::uint32_t slot, PresetSlotToke
             }
             x.custom = true; x.pickerLayout = buses; x.error.clear(); ++x.editEpoch;
             x.requestedAmpPath = assets.ampPath; x.requestedCabPath = assets.cabPath;
+            x.showPresetLayout(slot);
         });
 }
 bool BesselProcessor::requestEditorRecall(std::uint32_t slot, std::int32_t scene, std::string *refusal) {
@@ -4132,16 +4148,22 @@ bool BesselProcessor::requestEditorSwitchAction(const SwitchBinding &b, std::str
         const auto bypass = std::find_if(node->parameters.begin(), node->parameters.end(),
                                          [](const EditorParameter &p) { return p.id == "bypass"; });
         if (bypass == node->parameters.end()) return refuse("The module cannot be bypassed");
-        const float value = bypass->value >= .5f ? 0.f : 1.f;
-        // Automated by the host: the host is told on the message thread, as for a knob.
-        if (bypass->hostSlot >= 0 && !juce::MessageManager::existsAndIsCurrentThread()) {
+        // Automated by the host: toggled on the message thread from the host parameter, as a knob
+        // would be (the rig's readback lags the host's value).
+        if (bypass->hostSlot >= 0) {
             if (!juce::MessageManager::getInstanceWithoutCreating()) return refuse(busy);
-            juce::MessageManager::callAsync([self = this, alive = impl_->alive, id = b.instanceId, value] {
-                if (alive->load()) self->requestEditorParameter(id, "bypass", value);
+            std::uint64_t epoch{};
+            {
+                std::lock_guard lock(impl_->mutex);
+                epoch = impl_->editEpoch;
+            }
+            juce::MessageManager::callAsync([self = this, alive = impl_->alive, id = b.instanceId,
+                                             slot = static_cast<std::size_t>(bypass->hostSlot), epoch] {
+                if (alive->load()) self->toggleHostBypass(id, slot, epoch, 0);
             });
             return true;
         }
-        return requestEditorParameter(b.instanceId, "bypass", value) || refuse(busy);
+        return requestEditorParameter(b.instanceId, "bypass", bypass->value >= .5f ? 0.f : 1.f) || refuse(busy);
     }
     case SwitchAction::nextSection:
     case SwitchAction::previousSection:
@@ -4161,6 +4183,21 @@ bool BesselProcessor::requestEditorSwitchAction(const SwitchBinding &b, std::str
     case SwitchAction::alias: return refuse("An alias acts through its switch");
     }
     return refuse("Unknown action");
+}
+void BesselProcessor::toggleHostBypass(std::string instanceId, std::size_t slot, std::uint64_t epoch, int attempts) {
+    auto &x = *impl_;
+    {
+        std::unique_lock lock(x.mutex, std::try_to_lock);
+        if (lock.owns_lock() && x.editEpoch != epoch) return; // Another rig: the press was for the old one.
+    }
+    if (slot < hostSlotCount && x.parameters[slot]) {
+        const float value = x.parameters[slot]->getValue() >= .5f ? 0.f : 1.f;
+        if (requestEditorParameter(instanceId, "bypass", value)) return;
+    }
+    if (attempts >= 50) return; // Still busy after a second: given up, as other switch actions.
+    juce::Timer::callAfterDelay(20, [self = this, alive = x.alive, id = std::move(instanceId), slot, epoch, attempts] {
+        if (alive->load()) self->toggleHostBypass(id, slot, epoch, attempts + 1);
+    });
 }
 bool BesselProcessor::requestEditorSwitch(std::size_t index, bool hold, std::string *refusal) {
     const auto shown = readEditorState();

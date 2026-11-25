@@ -83,6 +83,12 @@ std::string validate(const PerformanceSet &s) {
     if (!s.layouts.empty() && s.startupLayout >= s.layouts.size()) return "the startup layout is not there";
     if (s.layouts.empty() && s.startupLayout != 0) return "the startup layout is not there";
     if (s.switchChannel < 1 || s.switchChannel > 16) return "the foot controller's channel is 1 to 16";
+    for (std::size_t k = 0; k < switchesPerPage; ++k)
+        if (s.switchLatching[k])
+            for (const auto &layout : s.layouts)
+                for (const auto &page : layout.pages)
+                    if (page.switches[k].hold.action != SwitchAction::none)
+                        return "a latching switch has no hold (its pedal sends no release)";
     std::set<std::uint32_t> overridden;
     for (const auto &o : s.presetLayouts)
         if (o.slot >= presetBankSlotCount || o.layout >= s.layouts.size() || !overridden.insert(o.slot).second)
@@ -247,6 +253,8 @@ std::optional<PerformanceSet> decodePerformanceSet(const std::string &bytes, std
         }
     }
     // Added to format 1 later (read as none when missing).
+    for (const char *key : {"switchLatching", "presetLayouts"})
+        if (!root[key].isVoid() && !root[key].isArray()) return fail("the foot controller's settings are damaged");
     if (const auto *latching = root["switchLatching"].getArray()) {
         if (latching->size() != static_cast<int>(switchesPerPage)) return fail("the foot controller's switches are damaged");
         for (std::size_t k = 0; k < switchesPerPage; ++k) {

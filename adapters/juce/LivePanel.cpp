@@ -231,6 +231,9 @@ LivePanel::LivePanel(BesselProcessor &processor, std::function<void()> refresh)
         latch.onClick = [this, k] {
             auto next = set_;
             next.switchLatching[k] = latching_[k].getToggleState();
+            if (next.switchLatching[k]) // It can never be held: its hold actions go.
+                for (auto &layout : next.layouts)
+                    for (auto &page : layout.pages) page.switches[k].hold = {};
             if (!send(std::move(next))) latching_[k].setToggleState(set_.switchLatching[k], juce::dontSendNotification);
         };
         content_.addAndMakeVisible(latch);
@@ -552,8 +555,17 @@ std::vector<std::pair<SwitchBinding, juce::String>> LivePanel::switchChoices() c
     // The other switches of the layout shown, as aliases (not those that are aliases themselves).
     if (state_.performance && state_.footLayout < state_.performance->layouts.size()) {
         const auto &layout = state_.performance->layouts[state_.footLayout];
-        for (std::size_t p = 0; p < layout.pages.size(); ++p)
+        // A switch other aliases follow cannot become one itself.
+        bool followed = false;
+        if (editing_)
+            for (const auto &page : layout.pages)
+                for (const auto &sw : page.switches)
+                    for (const auto *b : {&sw.press, &sw.hold})
+                        followed |= b->action == SwitchAction::alias &&
+                                    b->number == state_.footPage * switchesPerPage + *editing_;
+        for (std::size_t p = 0; p < layout.pages.size() && !followed; ++p)
             for (std::size_t k = 0; k < switchesPerPage; ++k) {
+                if (editing_ && p == state_.footPage && k == *editing_) continue; // Not itself.
                 const auto &sw = layout.pages[p].switches[k];
                 if (sw.press.action == SwitchAction::alias || sw.hold.action == SwitchAction::alias) continue;
                 if (sw.press.action == SwitchAction::none && sw.hold.action == SwitchAction::none) continue;
@@ -598,7 +610,10 @@ bool LivePanel::assignSwitch(std::size_t k, bool hold, SwitchBinding b) {
     return send(std::move(next));
 }
 void LivePanel::showSwitchMenu(std::size_t k) {
+    editing_ = k;
     const auto choices = switchChoices();
+    editing_.reset();
+    const bool latching = set_.switchLatching[k];
     const FootswitchPage *page = footPageOf(state_);
     juce::PopupMenu menu;
     // Flat: a nested submenu may not report its choice in every host.
@@ -606,7 +621,8 @@ void LivePanel::showSwitchMenu(std::size_t k) {
         menu.addSectionHeader(hold ? "Hold" : "Press");
         const auto &current = page ? (hold ? page->switches[k].hold : page->switches[k].press) : SwitchBinding{};
         for (std::size_t i = 0; i < choices.size(); ++i)
-            menu.addItem((hold ? 2000 : 1000) + static_cast<int>(i), choices[i].second, true, choices[i].first == current);
+            menu.addItem((hold ? 2000 : 1000) + static_cast<int>(i), choices[i].second, !(hold && latching),
+                         choices[i].first == current);
     }
     menu.addSeparator();
     menu.addItem(3000, "Next colour", page != nullptr);

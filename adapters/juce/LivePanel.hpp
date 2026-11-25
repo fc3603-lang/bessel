@@ -55,6 +55,7 @@ class LivePanel final : public juce::Component {
     juce::String key_, status_;
     std::size_t shownSetlist_{}, shownSong_{};
     std::optional<std::size_t> learning_;
+    std::optional<std::size_t> editing_; // The switch the set-up menu is for, while its choices are made.
     std::uint64_t learnSince_{};
     // Footswitches.
     juce::Label switchesTitle_, pageLabel_, footTitle_;
