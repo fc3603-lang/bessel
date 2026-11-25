@@ -231,9 +231,16 @@ LivePanel::LivePanel(BesselProcessor &processor, std::function<void()> refresh)
         latch.onClick = [this, k] {
             auto next = set_;
             next.switchLatching[k] = latching_[k].getToggleState();
-            if (next.switchLatching[k]) // It can never be held: its hold actions go.
-                for (auto &layout : next.layouts)
-                    for (auto &page : layout.pages) page.switches[k].hold = {};
+            // It can never be held: refused while it has hold actions (they are not removed unasked).
+            if (next.switchLatching[k])
+                for (const auto &layout : next.layouts)
+                    for (const auto &page : layout.pages)
+                        if (page.switches[k].hold.action != SwitchAction::none) {
+                            latching_[k].setToggleState(false, juce::dontSendNotification);
+                            say("Switch " + juce::String(static_cast<int>(k) + 1) +
+                                " has hold actions; set them to Nothing first (a latching pedal is never held)");
+                            return;
+                        }
             if (!send(std::move(next))) latching_[k].setToggleState(set_.switchLatching[k], juce::dontSendNotification);
         };
         content_.addAndMakeVisible(latch);

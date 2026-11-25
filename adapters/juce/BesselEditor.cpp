@@ -2915,7 +2915,9 @@ void BesselEditor::refreshFromProcessor() {
     if (mapPanel_.isVisible()) mapPanel_.sync();
     if (livePanel_.isVisible()) livePanel_.sync(state_);
     smallTuner_.setVisible(smallTunerOn_);
-    if (smallTunerOn_) {
+    // The small tuner reads at most ten times a second (the analysis takes a few ms).
+    if (const auto now = juce::Time::getMillisecondCounterHiRes(); smallTunerOn_ && now - smallTunerAt_ >= 100) {
+        smallTunerAt_ = now;
         const auto reading = tunerShown ? tunerReading_ : processor_.readTuner();
         smallTuner_.setText(reading ? juce::String(reading->note) + juce::String(reading->octave) + "  " +
                                           (reading->cents >= 0 ? "+" : "") + juce::String(juce::roundToInt(reading->cents)) + " cents"
@@ -3262,10 +3264,9 @@ void BesselEditor::showGlobalPanel() {
 }
 void BesselEditor::applyDisplay(const GlobalSettings &g) {
     smallTunerOn_ = g.smallTuner;
-    if (g.displayScale != displayScale_) {
-        displayScale_ = g.displayScale;
-        setSize(1000 * displayScale_ / 100, 760 * displayScale_ / 100);
-    }
+    displayScale_ = g.displayScale;
+    if (getWidth() != 1000 * displayScale_ / 100 || getHeight() != 760 * displayScale_ / 100)
+        setSize(1000 * displayScale_ / 100, 760 * displayScale_ / 100); // Also back to it after a resize.
     tunerOverlay_.sync();
     refreshFromProcessor();
 }

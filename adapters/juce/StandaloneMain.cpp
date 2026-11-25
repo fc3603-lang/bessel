@@ -164,12 +164,7 @@ class MainContent final : public juce::Component, private juce::Timer {
             settings.outputName = name(output_);
             settings.midiInputName = midiInput_.getText().trim().toStdString();
             settings.midiOutputName = midiOutput_.getText().trim().toStdString();
-            if (!settings.midiOutputName.empty() && settings.midiOutputName == settings.midiInputName) {
-                uiError_ = "The MIDI output cannot be the MIDI input device (Scene PCs would come back as preset changes)";
-                applied_ = false;
-                refresh();
-                return;
-            }
+
             settings.sampleRate = rate_.getSelectedId();
             settings.bufferFrames = static_cast<std::uint32_t>(block_.getSelectedId());
             settings.inputChannels = routing_.getSelectedId() == 3 ? 2 : 1;
@@ -190,6 +185,8 @@ class MainContent final : public juce::Component, private juce::Timer {
             refresh();
         };
         enable_.onClick = [this] {
+            heldIn_ = {};
+            heldOut_ = {};
             if (applied_ && !session_.enable())
                 uiError_ = session_.error();
             else
@@ -201,7 +198,7 @@ class MainContent final : public juce::Component, private juce::Timer {
             uiError_.clear();
             refresh();
         };
-        setSize(1000, 760);
+        setSize(editor_.getWidth(), editor_.getHeight()); // Global Setup > Display's window size.
         refresh();
         startTimer(100);
     }
@@ -210,6 +207,10 @@ class MainContent final : public juce::Component, private juce::Timer {
         session_.disable();
     }
     void paint(juce::Graphics &graphics) override { graphics.fillAll(juce::Colour(0xff161b22)); }
+    // The editor asked for another size (Global Setup > Display): the window follows it.
+    void childBoundsChanged(juce::Component *child) override {
+        if (child == &editor_ && editor_.getBounds() != getLocalBounds()) setSize(editor_.getWidth(), editor_.getHeight());
+    }
     void resized() override {
         editor_.setBounds(getLocalBounds());
         settingsPanel_.setBounds(getLocalBounds().removeFromBottom(600));
@@ -296,7 +297,7 @@ class MainContent final : public juce::Component, private juce::Timer {
         // Before Apply: the rate and buffer now and after it; once on, the device's own (read back).
         const auto chosen = juce::String(rate_.getSelectedId()) + " Hz / " + juce::String(block_.getSelectedId()) + " samples";
         const auto& now = session_.settings();
-        const auto current = session_.state() == DeviceSessionState::closed
+        const auto current = session_.state() != DeviceSessionState::configured
                                  ? juce::String("none applied")
                                  : juce::String(static_cast<int>(now.sampleRate)) + " Hz / " +
                                        juce::String(static_cast<int>(now.bufferFrames)) + " samples";
@@ -305,13 +306,18 @@ class MainContent final : public juce::Component, private juce::Timer {
                                           (backend_.midiInputName().isNotEmpty()
                                                ? " | MIDI in " + backend_.midiInputName() : juce::String{}) +
                                           (backend_.midiOutputName().isNotEmpty()
-                                               ? " | MIDI out " + backend_.midiOutputName() : juce::String{}) + shared
+                                               ? " | MIDI out " + backend_.midiOutputName() : juce::String{}) + shared +
+                                          (backend_.midiOutputName().isNotEmpty() &&
+                                                   backend_.midiOutputName() == backend_.midiInputName()
+                                               ? juce::String(" | MIDI in and out are one device: if it echoes, a Scene's PC "
+                                                              "comes back as a preset change")
+                                               : juce::String{})
             : uiError_.isNotEmpty() ? uiError_
             : applied_ ? "Settings ready (" + chosen + "). Enable audio when your devices are ready."
                        : "Now: " + current + ". After Apply: " + chosen + ". Audio stays off.";
         detail_.setText(details, juce::dontSendNotification);
         for (auto *component : std::initializer_list<juce::Component *>{
-                 &input_, &output_, &midiInput_, &rate_, &block_, &routing_, &apply_})
+                 &input_, &output_, &midiInput_, &midiOutput_, &rate_, &block_, &routing_, &apply_})
             component->setEnabled(!active);
         mappingLabel_.setVisible(settingsVisible_);
         const auto inputNames = backend_.channelNames(true), outputNames = backend_.channelNames(false);
@@ -333,6 +339,7 @@ class MainContent final : public juce::Component, private juce::Timer {
                     held = std::max(held, peak);
                     const auto db = [](float v) { return v > 0 ? juce::String(juce::Decibels::gainToDecibels(v), 1) : juce::String("-inf"); };
                     text = db(peak) + " (max " + db(held) + ") dBFS" +
+                           (!input && muteOutput_.getToggleState() ? juce::String("  muted") : juce::String{}) +
                            (start < names.size() ? "  " + names[start] : juce::String{});
                 }
                 row.level.setText(text, juce::dontSendNotification);

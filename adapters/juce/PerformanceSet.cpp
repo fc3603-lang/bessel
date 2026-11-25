@@ -270,6 +270,11 @@ std::optional<PerformanceSet> decodePerformanceSet(const std::string &bytes, std
                 return fail("a preset's own layout is damaged");
             s.presetLayouts.push_back({static_cast<std::uint32_t>(slot), static_cast<std::uint32_t>(layout)});
         }
+    // A latching switch has no hold (a file from before that rule may hold one): dropped.
+    for (std::size_t k = 0; k < switchesPerPage; ++k)
+        if (s.switchLatching[k])
+            for (auto &layout : s.layouts)
+                for (auto &page : layout.pages) page.switches[k].hold = {};
     if (auto problem = validate(s); !problem.empty()) {
         if (why) *why = problem;
         return std::nullopt;

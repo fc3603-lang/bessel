@@ -26,7 +26,8 @@ struct DeviceSettings {
     // empty: none.
     std::string midiInputName;
     // MIDI output device for Scene MIDI (what the processor sends, never what came in); empty:
-    // none. Never the MIDI input's name (a Scene's PC would come back as a preset change).
+    // none. It may share the input's name (one interface's two ports); the Standalone warns that a
+    // device echoing its input would bring a Scene's PC back as a preset change.
     std::string midiOutputName;
     friend bool operator==(const DeviceSettings &, const DeviceSettings &) = default;
 };

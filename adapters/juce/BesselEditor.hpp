@@ -355,6 +355,7 @@ class BesselEditor final : public juce::AudioProcessorEditor, private juce::Time
     void applyDisplay(const GlobalSettings &); // Window size (when it changed) and the small tuner.
     int displayScale_{100};
     bool smallTunerOn_{};
+    double smallTunerAt_{}; // When the small tuner last read.
     juce::Label smallTuner_;
     std::optional<std::uint32_t> tunerToggles_; // The processor's count last seen (a switch shows / hides the tuner).
     std::unique_ptr<PresetSaveForm> saveForm_;

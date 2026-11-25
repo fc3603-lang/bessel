@@ -1219,7 +1219,8 @@ BESSEL_TEST(editor_presets_layout_follows_only_own_layouts_and_latching_starts_a
     // ...and position 13 (none of its own) after it: back to the startup layout (A, as it happens).
     CHECK(p.requestEditorFootLayout(0, 1));
     CHECK(p.requestEditorRecall(12, -1)); pump(300);
-    CHECK(p.readEditorState().footLayout == 0 && p.readEditorState().footPage == 0);
+    CHECK(p.readEditorState().footLayout == 0); // The startup layout was already shown: its page stays.
+    CHECK(p.requestEditorFootLayout(0, 0));
     // Latching pedal left latched: its first message is "up", and it still turns the page.
     juce::MidiBuffer midi;
     midi.addEvent(juce::MidiMessage::controllerEvent(1, 20, 0), 0);
@@ -1231,5 +1232,43 @@ BESSEL_TEST(editor_presets_layout_follows_only_own_layouts_and_latching_starts_a
     held.layouts[0].pages[0].switches[0].hold = {SwitchAction::tuner, 0, {}};
     CHECK(!validate(held).empty());
     CHECK(!decodePerformanceSet(R"({"format": 1, "switchLatching": "yes"})"));
+    p.releaseResources();
+}
+
+// Fourth review fixes: a file giving a latching switch a hold opens (the hold dropped); a load of
+// a preset whose own layout is the one shown keeps the page; a layout chosen by hand stays when a
+// preset without its own layout loads.
+BESSEL_TEST(editor_presets_latching_file_page_kept_and_hand_choice_kept, "editor_presets") {
+    PerformanceSet old;
+    FootswitchLayout a{"A", {FootswitchPage{}, FootswitchPage{}}}, b{"B", {FootswitchPage{}}};
+    a.pages[0].switches[0] = {"X", 0xff336699, {SwitchAction::nextPage, 0, {}}, {SwitchAction::tuner, 0, {}}};
+    old.layouts = {a, b};
+    old.switchLatching[0] = true; // As an earlier build could write it: latching, with a hold.
+    const auto bytes = encodePerformanceSet(old);
+    const auto opened = decodePerformanceSet(bytes);
+    CHECK(opened && opened->switchLatching[0] && opened->layouts[0].pages[0].switches[0].hold.action == SwitchAction::none);
+
+    PresetDirectory directory;
+    store(directory.bank(), 4, scenedRig(2, "first"), "First");
+    store(directory.bank(), 9, scenedRig(4, "second"), "Second");
+    store(directory.bank(), 12, scenedRig(5, "third"), "Third");
+    BesselProcessor p;
+    chooseBank(p, directory.bank());
+    p.prepareToPlay(48000, 64);
+    juce::AudioBuffer<float> audio(2, 64);
+    settle(p, audio);
+    const auto pump = [&] { for (int i = 0; i < 20; ++i) { waitEditor(p); settle(p, audio); } };
+    PerformanceSet set;
+    set.layouts = {a, b};
+    set.layouts[0].pages[0].switches[0].hold = {};
+    set.presetLayouts = {{4, 0}, {9, 0}};
+    CHECK(p.requestEditorPerformanceSet(set));
+    CHECK(p.requestEditorRecall(4, -1)); pump();
+    CHECK(p.requestEditorFootLayout(0, 1));
+    CHECK(p.requestEditorRecall(9, -1)); pump(); // Its own layout is A, shown: the page stays.
+    CHECK(p.readEditorState().footLayout == 0 && p.readEditorState().footPage == 1);
+    CHECK(p.requestEditorFootLayout(1, 0)); // Chosen by hand...
+    CHECK(p.requestEditorRecall(12, -1)); pump(); // ...and kept by a preset without a layout of its own.
+    CHECK(p.readEditorState().footLayout == 1);
     p.releaseResources();
 }

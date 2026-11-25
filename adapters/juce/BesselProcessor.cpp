@@ -913,7 +913,7 @@ struct BesselProcessor::Impl {
                                      [slot](const PerformanceSet::PresetLayout &o) { return o.slot == slot; });
         if (!own && !footFromPreset) return;
         const auto layout = layoutForSlot(*performance, slot);
-        if (layout < performance->layouts.size()) {
+        if (layout < performance->layouts.size() && layout != footLayout) { // The page stays on the same layout.
             footLayout = layout;
             footPage = 0;
         }
@@ -4187,8 +4187,8 @@ bool BesselProcessor::requestEditorSwitchAction(const SwitchBinding &b, std::str
 void BesselProcessor::toggleHostBypass(std::string instanceId, std::size_t slot, std::uint64_t epoch, int attempts) {
     auto &x = *impl_;
     {
-        std::unique_lock lock(x.mutex, std::try_to_lock);
-        if (lock.owns_lock() && x.editEpoch != epoch) return; // Another rig: the press was for the old one.
+        std::lock_guard lock(x.mutex);
+        if (x.editEpoch != epoch) return; // Another rig: the press was for the old one.
     }
     if (slot < hostSlotCount && x.parameters[slot]) {
         const float value = x.parameters[slot]->getValue() >= .5f ? 0.f : 1.f;
@@ -4209,6 +4209,7 @@ bool BesselProcessor::requestEditorFootLayout(std::uint32_t layout, std::uint32_
     auto &x = *impl_;
     std::lock_guard lock(x.mutex);
     if (layout >= x.performance->layouts.size() || page >= x.performance->layouts[layout].pages.size()) return false;
+    if (layout != x.footLayout) x.footFromPreset = false; // Chosen by hand: the next load leaves it.
     x.footLayout = layout; x.footPage = page;
     return true;
 }

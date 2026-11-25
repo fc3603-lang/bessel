@@ -83,8 +83,6 @@ std::string JuceDeviceBackend::open(const DeviceSettings &settings) {
         if (!midiInput_) return "MIDI input " + settings.midiInputName + " was not found";
     }
     if (!settings.midiOutputName.empty()) {
-        if (settings.midiOutputName == settings.midiInputName)
-            return "MIDI output and input are the same device: a Scene's PC would come back as a preset change";
         for (const auto &device : juce::MidiOutput::getAvailableDevices())
             if (device.name.toStdString() == settings.midiOutputName) {
                 midiOutput_ = juce::MidiOutput::openDevice(device.identifier);
