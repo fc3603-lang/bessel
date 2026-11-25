@@ -31,7 +31,7 @@ class MainContent final : public juce::Component, private juce::Timer {
         midiOutput_.setComponentID("midiOutput");
         midiOutput_.setTextToShowWhenEmpty("MIDI output: none (type its name)", juce::Colours::grey);
         midiOutput_.setTooltip("Scene MIDI goes out here (never what came in); opened on Enable audio. "
-                               "Not the MIDI input device: a Scene's PC would come back as a preset change.");
+                               "If it is the MIDI input's device and that echoes, a Scene's PC comes back as a preset change.");
         midiOutput_.onTextChange = [this] { changed(); };
         settingsPanel_.addAndMakeVisible(midiOutput_);
         clock_.setText("Clock: the interface's own driver sets it; BESSEL cannot read whether it is locked",
