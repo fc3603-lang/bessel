@@ -25,6 +25,9 @@ struct DeviceSettings {
     // MIDI input device opened with the audio device (for the Control Map);
     // empty: none.
     std::string midiInputName;
+    // MIDI output device for Scene MIDI (what the processor sends, never what came in); empty:
+    // none. Never the MIDI input's name (a Scene's PC would come back as a preset change).
+    std::string midiOutputName;
     friend bool operator==(const DeviceSettings &, const DeviceSettings &) = default;
 };
 // Device channels the settings need, for a device with this many channels:

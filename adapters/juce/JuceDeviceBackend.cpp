@@ -82,11 +82,34 @@ std::string JuceDeviceBackend::open(const DeviceSettings &settings) {
             }
         if (!midiInput_) return "MIDI input " + settings.midiInputName + " was not found";
     }
+    if (!settings.midiOutputName.empty()) {
+        if (settings.midiOutputName == settings.midiInputName)
+            return "MIDI output and input are the same device: a Scene's PC would come back as a preset change";
+        for (const auto &device : juce::MidiOutput::getAvailableDevices())
+            if (device.name.toStdString() == settings.midiOutputName) {
+                midiOutput_ = juce::MidiOutput::openDevice(device.identifier);
+                break;
+            }
+        if (!midiOutput_) return "MIDI output " + settings.midiOutputName + " was not found";
+    }
     return {};
 }
 std::string JuceDeviceBackend::start() {
     if (!isOpen())
         return "No audio device is open";
+    // Nothing from before (a message left from an earlier run would be out of date).
+    std::array<std::uint8_t, 3> message{};
+    int size = 0;
+    while (bridge_.takeMidiOut(message, size)) {}
+    if (midiOutput_)
+        midiSender_ = std::jthread([this](std::stop_token stop) {
+            std::array<std::uint8_t, 3> m{};
+            int n = 0;
+            while (!stop.stop_requested()) {
+                while (bridge_.takeMidiOut(m, n)) midiOutput_->sendMessageNow(juce::MidiMessage(m.data(), n));
+                std::this_thread::sleep_for(std::chrono::milliseconds(1));
+            }
+        });
     device_->start(&bridge_);
     if (midiInput_) midiInput_->start();
     if (!bridge_.ready())
@@ -99,6 +122,10 @@ void JuceDeviceBackend::stop() noexcept {
     if (midiInput_) midiInput_->stop(); // No more messages into the bridge's queue.
     if (device_)
         device_->stop(); // joins the native callback before releasing the processor
+    if (midiSender_.joinable()) {
+        midiSender_.request_stop();
+        midiSender_.join();
+    }
     bridge_.stop();
 }
 void JuceDeviceBackend::close() noexcept {
@@ -106,6 +133,7 @@ void JuceDeviceBackend::close() noexcept {
     if (device_)
         device_->close();
     midiInput_.reset();
+    midiOutput_.reset();
     device_.reset();
     type_.reset();
     conflicts_.clear();
@@ -114,6 +142,7 @@ bool JuceDeviceBackend::hasDevice() const noexcept { return device_ != nullptr; 
 bool JuceDeviceBackend::isOpen() const noexcept { return device_ && device_->isOpen(); }
 bool JuceDeviceBackend::isStreaming() const noexcept { return device_ && device_->isPlaying(); }
 StandaloneBridge &JuceDeviceBackend::bridge() noexcept { return bridge_; }
+juce::String JuceDeviceBackend::midiOutputName() const { return midiOutput_ ? midiOutput_->getName() : juce::String{}; }
 juce::String JuceDeviceBackend::midiInputName() const { return midiInput_ ? midiInput_->getName() : juce::String{}; }
 const std::vector<std::string> &JuceDeviceBackend::conflicts() const noexcept { return conflicts_; }
 juce::StringArray JuceDeviceBackend::deviceNames(bool input) {

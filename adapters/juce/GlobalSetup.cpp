@@ -35,6 +35,7 @@ GlobalSettings GlobalSetup::read() const {
         device.inputName = d["input"].toString().toStdString();
         device.outputName = d["output"].toString().toStdString();
         device.midiInputName = d["midiInput"].toString().toStdString();
+        device.midiOutputName = d["midiOutput"].toString().toStdString();
         const auto rate = static_cast<double>(number(d["sampleRate"], 48000, 0, 1e6));
         device.sampleRate = rate == 44100 || rate == 48000 || rate == 96000 ? rate : 48000;
         const auto frames = static_cast<std::uint32_t>(number(d["bufferFrames"], 128, 0, 4096));
@@ -84,6 +85,7 @@ bool GlobalSetup::write(const GlobalSettings &s) const {
         d->setProperty("input", juce::String(s.device->inputName));
         d->setProperty("output", juce::String(s.device->outputName));
         d->setProperty("midiInput", juce::String(s.device->midiInputName));
+        d->setProperty("midiOutput", juce::String(s.device->midiOutputName));
         d->setProperty("sampleRate", s.device->sampleRate);
         d->setProperty("bufferFrames", static_cast<int>(s.device->bufferFrames));
         d->setProperty("inputChannels", static_cast<int>(s.device->inputChannels));

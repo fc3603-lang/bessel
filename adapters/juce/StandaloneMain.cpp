@@ -28,6 +28,28 @@ class MainContent final : public juce::Component, private juce::Timer {
         midiLabel_.setText("MIDI input", juce::dontSendNotification);
         midiInput_.setTextToShowWhenEmpty("None (type the MIDI device's name)", juce::Colours::grey);
         midiInput_.setTooltip("For the Control Map: opened with the audio device on Enable audio");
+        midiOutput_.setComponentID("midiOutput");
+        midiOutput_.setTextToShowWhenEmpty("MIDI output: none (type its name)", juce::Colours::grey);
+        midiOutput_.setTooltip("Scene MIDI goes out here (never what came in); opened on Enable audio. "
+                               "Not the MIDI input device: a Scene's PC would come back as a preset change.");
+        midiOutput_.onTextChange = [this] { changed(); };
+        settingsPanel_.addAndMakeVisible(midiOutput_);
+        clock_.setText("Clock: the interface's own driver sets it; BESSEL cannot read whether it is locked",
+                       juce::dontSendNotification);
+        clock_.setColour(juce::Label::textColourId, juce::Colours::grey);
+        settingsPanel_.addAndMakeVisible(clock_);
+        muteOutput_.setComponentID("muteOutput");
+        muteOutput_.setTooltip("Silence every output now (not kept: BESSEL always opens unmuted)");
+        muteOutput_.onClick = [this] { backend_.bridge().setOutputMuted(muteOutput_.getToggleState()); };
+        clearPeaks_.setComponentID("clearPeaks");
+        clearPeaks_.setTooltip("Start the highest-level readings again (the output stays as it is)");
+        clearPeaks_.onClick = [this] {
+            heldIn_ = {};
+            heldOut_ = {};
+            refresh();
+        };
+        settingsPanel_.addAndMakeVisible(muteOutput_);
+        settingsPanel_.addAndMakeVisible(clearPeaks_);
         output_.setTooltip("The audio interface to play to. System default follows macOS Sound settings.");
         rateLabel_.setText("Sample rate", juce::dontSendNotification);
         blockLabel_.setText("Buffer", juce::dontSendNotification);
@@ -141,6 +163,13 @@ class MainContent final : public juce::Component, private juce::Timer {
             settings.inputName = name(input_);
             settings.outputName = name(output_);
             settings.midiInputName = midiInput_.getText().trim().toStdString();
+            settings.midiOutputName = midiOutput_.getText().trim().toStdString();
+            if (!settings.midiOutputName.empty() && settings.midiOutputName == settings.midiInputName) {
+                uiError_ = "The MIDI output cannot be the MIDI input device (Scene PCs would come back as preset changes)";
+                applied_ = false;
+                refresh();
+                return;
+            }
             settings.sampleRate = rate_.getSelectedId();
             settings.bufferFrames = static_cast<std::uint32_t>(block_.getSelectedId());
             settings.inputChannels = routing_.getSelectedId() == 3 ? 2 : 1;
@@ -194,7 +223,12 @@ class MainContent final : public juce::Component, private juce::Timer {
         };
         row(inputLabel_, input_);
         row(outputLabel_, output_);
-        row(midiLabel_, midiInput_);
+        {
+            auto line = area.removeFromTop(32);
+            midiLabel_.setBounds(line.removeFromLeft(120));
+            midiInput_.setBounds(line.removeFromLeft(line.getWidth() / 2).reduced(0, 3));
+            midiOutput_.setBounds(line.reduced(6, 3));
+        }
         auto line = area.removeFromTop(56);
         auto first = line.removeFromLeft(170), second = line.removeFromLeft(170);
         rateLabel_.setBounds(first.removeFromTop(24));
@@ -229,6 +263,12 @@ class MainContent final : public juce::Component, private juce::Timer {
         for (auto &field : trimFields_) field.setBounds(trims.removeFromLeft(90).reduced(4, 3));
         defaults_.setBounds(trims.removeFromRight(160).reduced(0, 2));
         tunerDisplay_.setBounds(trims.removeFromRight(170).reduced(4, 2));
+        {
+            auto line = global.removeFromBottom(28);
+            muteOutput_.setBounds(line.removeFromLeft(130));
+            clearPeaks_.setBounds(line.removeFromLeft(120).reduced(4, 2));
+            clock_.setBounds(line);
+        }
         eqLabel_.setBounds(global.removeFromTop(22));
         auto eq = global.removeFromTop(30);
         eqOn_.setBounds(eq.removeFromLeft(140));
@@ -253,13 +293,22 @@ class MainContent final : public juce::Component, private juce::Timer {
                           active ? juce::Colours::lightgreen : juce::Colours::white);
         juce::String shared;
         for (const auto &conflict : backend_.conflicts()) shared << "  " << conflict;
+        // Before Apply: the rate and buffer now and after it; once on, the device's own (read back).
+        const auto chosen = juce::String(rate_.getSelectedId()) + " Hz / " + juce::String(block_.getSelectedId()) + " samples";
+        const auto& now = session_.settings();
+        const auto current = session_.state() == DeviceSessionState::closed
+                                 ? juce::String("none applied")
+                                 : juce::String(static_cast<int>(now.sampleRate)) + " Hz / " +
+                                       juce::String(static_cast<int>(now.bufferFrames)) + " samples";
         const auto details =
-            active                  ? backend_.description() +
+            active                  ? "Actual: " + backend_.description() +
                                           (backend_.midiInputName().isNotEmpty()
-                                               ? " | MIDI " + backend_.midiInputName() : juce::String{}) + shared
+                                               ? " | MIDI in " + backend_.midiInputName() : juce::String{}) +
+                                          (backend_.midiOutputName().isNotEmpty()
+                                               ? " | MIDI out " + backend_.midiOutputName() : juce::String{}) + shared
             : uiError_.isNotEmpty() ? uiError_
-            : applied_ ? juce::String("Settings ready. Enable audio when your devices are ready.")
-                       : juce::String("Choose your settings and apply them. Audio stays off.");
+            : applied_ ? "Settings ready (" + chosen + "). Enable audio when your devices are ready."
+                       : "Now: " + current + ". After Apply: " + chosen + ". Audio stays off.";
         detail_.setText(details, juce::dontSendNotification);
         for (auto *component : std::initializer_list<juce::Component *>{
                  &input_, &output_, &midiInput_, &rate_, &block_, &routing_, &apply_})
@@ -280,8 +329,11 @@ class MainContent final : public juce::Component, private juce::Timer {
                 juce::String text;
                 if (active && start >= 0) {
                     const auto peak = (input ? inputPeaks : outputPeaks)[pair];
-                    text = (peak > 0 ? juce::String(juce::Decibels::gainToDecibels(peak), 1) + " dBFS" : "-inf")
-                         + (start < names.size() ? "  " + names[start] : juce::String{});
+                    auto &held = (input ? heldIn_ : heldOut_)[pair];
+                    held = std::max(held, peak);
+                    const auto db = [](float v) { return v > 0 ? juce::String(juce::Decibels::gainToDecibels(v), 1) : juce::String("-inf"); };
+                    text = db(peak) + " (max " + db(held) + ") dBFS" +
+                           (start < names.size() ? "  " + names[start] : juce::String{});
                 }
                 row.level.setText(text, juce::dontSendNotification);
             }
@@ -388,6 +440,7 @@ class MainContent final : public juce::Component, private juce::Timer {
             box.setSelectedId(name.empty() ? 1 : 2, juce::dontSendNotification);
         }
         midiInput_.setText(juce::String(saved->midiInputName), juce::dontSendNotification);
+        midiOutput_.setText(juce::String(saved->midiOutputName), juce::dontSendNotification);
         rate_.setSelectedId(static_cast<int>(saved->sampleRate), juce::dontSendNotification);
         block_.setSelectedId(static_cast<int>(saved->bufferFrames), juce::dontSendNotification);
         routing_.setSelectedId(saved->inputChannels == 2 ? 3 : saved->outputChannels == 2 ? 2 : 1,
@@ -430,7 +483,11 @@ class MainContent final : public juce::Component, private juce::Timer {
     juce::Label status_, detail_, inputLabel_, outputLabel_, midiLabel_, rateLabel_,
         blockLabel_, routingLabel_;
     juce::ComboBox input_, output_;
-    juce::TextEditor midiInput_;
+    juce::TextEditor midiInput_, midiOutput_;
+    juce::Label clock_;
+    juce::ToggleButton muteOutput_{"Mute output"};
+    juce::TextButton clearPeaks_{"Clear peaks"};
+    std::array<float, devicePairs> heldIn_{}, heldOut_{}; // Highest readings since Clear peaks.
     juce::ComboBox rate_, block_, routing_;
     juce::TextButton apply_, enable_, disable_;
     juce::Label mappingLabel_;

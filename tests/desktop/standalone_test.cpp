@@ -5,7 +5,10 @@
 #include "support/allocation_probe.hpp"
 #include "support/test_harness.hpp"
 #include <array>
+#include <algorithm>
+#include <chrono>
 #include <cmath>
+#include <thread>
 #include <limits>
 #include <vector>
 
@@ -346,5 +349,68 @@ BESSEL_TEST(standalone_input_trim_and_monitor_eq, "standalone") {
     const float low = play(100);
     bridge.setMonitorEq(false, bands);
     CHECK_NEAR(low / play(100), 1, .05);
+    bridge.stop();
+}
+
+// The Standalone's MIDI output: what the processor sends (a Scene's MIDI) is queued for the
+// output port, in order, without allocation; MIDI that came in never is. Mute silences every
+// output.
+BESSEL_TEST(standalone_midi_out_and_output_mute, "standalone") {
+    BesselProcessor processor(BesselProcessor::Interfaces::standalone, true);
+    StandaloneBridge bridge(processor);
+    CHECK(bridge.prepare(48000, 64, 2, 2));
+    std::vector<float> left(256, .25f), right(256, .25f), outLeft(256), outRight(256);
+    const auto block = [&] {
+        const float *in[] = {left.data(), right.data()};
+        float *out[] = {outLeft.data(), outRight.data()};
+        AllocationProbe probe;
+        bridge.audioDeviceIOCallbackWithContext(in, 2, out, 2, 256, {});
+    };
+    const auto settle = [&] {
+        for (int i = 0; i < 30; ++i) {
+            block();
+            const auto end = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+            while (processor.readEditorState().editorBusy && std::chrono::steady_clock::now() < end)
+                std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        }
+    };
+    const auto drain = [&] {
+        std::vector<std::array<std::uint8_t, 3>> got;
+        std::array<std::uint8_t, 3> m{};
+        int n = 0;
+        while (bridge.takeMidiOut(m, n)) got.push_back(m);
+        return got;
+    };
+    settle();
+    // Incoming MIDI: never sent out.
+    bridge.handleIncomingMidiMessage(nullptr, juce::MidiMessage::controllerEvent(1, 7, 100));
+    bridge.handleIncomingMidiMessage(nullptr, juce::MidiMessage::programChange(1, 3));
+    block();
+    CHECK(drain().empty());
+    // Scenes on, Scene 2 sends PC 5 on channel 2 and CC 20 = 100.
+    const auto token = [&] { return *processor.readEditorState().editToken; };
+    CHECK(processor.requestEditorScene(1, token())); settle();
+    CHECK(processor.requestEditorSceneMidi(1, {{SceneMidiKind::programChange, 2, 5, 0}, {SceneMidiKind::controlChange, 2, 20, 100}},
+                                           token()));
+    settle();
+    drain();
+    CHECK(processor.requestEditorScene(0, token())); settle();
+    drain();
+    CHECK(processor.requestEditorScene(1, token()));
+    block();
+    const auto sent = drain();
+    CHECK(sent.size() == 2);
+    if (sent.size() == 2) {
+        CHECK(sent[0][0] == 0xc1 && sent[0][1] == 5);
+        CHECK(sent[1][0] == 0xb1 && sent[1][1] == 20 && sent[1][2] == 100);
+    }
+    CHECK(allocationCount == 0);
+    // Mute: silence out, then sound again.
+    bridge.setOutputMuted(true);
+    block();
+    CHECK(std::all_of(outLeft.begin(), outLeft.end(), [](float v) { return v == 0; }));
+    bridge.setOutputMuted(false);
+    block();
+    CHECK(std::any_of(outLeft.begin(), outLeft.end(), [](float v) { return v != 0; }));
     bridge.stop();
 }

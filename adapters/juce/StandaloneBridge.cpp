@@ -142,6 +142,18 @@ void StandaloneBridge::audioDeviceIOCallbackWithContext(
             take(scope.startIndex2, scope.blockSize2);
         }
         processor_.processBlock(view, midi_);
+        // What the processor sent (it clears what came in): to the MIDI output, off this thread.
+        for (const auto metadata : midi_) {
+            if (metadata.numBytes < 1 || metadata.numBytes > 3) continue;
+            const auto scope = midiOutFifo_.write(1);
+            if (scope.blockSize1 + scope.blockSize2 == 0) {
+                droppedMidiOut_.fetch_add(1, std::memory_order_relaxed);
+                continue;
+            }
+            const auto index = static_cast<std::size_t>(scope.blockSize1 ? scope.startIndex1 : scope.startIndex2);
+            std::copy_n(metadata.data, metadata.numBytes, midiOutQueue_[index].data());
+            midiOutSizes_[index] = static_cast<std::uint8_t>(metadata.numBytes);
+        }
         takeMonitorEq();
         if (eqOn_)
             for (int c = 0; c < 2; ++c) {
@@ -183,6 +195,8 @@ void StandaloneBridge::audioDeviceIOCallbackWithContext(
             }
         offset += count;
     }
+    if (outputMuted_.load(std::memory_order_relaxed))
+        for (int c = 0; c < channels; ++c) std::fill_n(out[c], frames, 0.0f);
 }
 void StandaloneBridge::audioDeviceAboutToStart(juce::AudioIODevice *device) {
     if (device)
@@ -238,6 +252,16 @@ void StandaloneBridge::takeMonitorEq() noexcept {
     }
     if (!wasOn) eqState_ = {};
 }
+void StandaloneBridge::setOutputMuted(bool muted) noexcept { outputMuted_.store(muted, std::memory_order_relaxed); }
+bool StandaloneBridge::takeMidiOut(std::array<std::uint8_t, 3> &message, int &size) noexcept {
+    const auto scope = midiOutFifo_.read(1);
+    if (scope.blockSize1 + scope.blockSize2 == 0) return false;
+    const auto index = static_cast<std::size_t>(scope.blockSize1 ? scope.startIndex1 : scope.startIndex2);
+    message = midiOutQueue_[index];
+    size = midiOutSizes_[index];
+    return true;
+}
+std::uint64_t StandaloneBridge::droppedMidiOut() const noexcept { return droppedMidiOut_.load(std::memory_order_relaxed); }
 std::uint64_t StandaloneBridge::droppedMidi() const noexcept {
     return droppedMidi_.load(std::memory_order_relaxed);
 }

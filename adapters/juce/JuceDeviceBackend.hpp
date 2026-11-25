@@ -2,6 +2,7 @@
 
 #include "StandaloneBridge.hpp"
 #include "bessel/desktop/device_session.hpp"
+#include <thread>
 
 namespace bessel::desktop {
 // Construction does not enumerate or open devices. open/start are explicit NRT actions.
@@ -26,6 +27,7 @@ class JuceDeviceBackend final : public DeviceBackend {
     // device is opened (the settings panel asks when it is shown).
     static juce::StringArray deviceNames(bool input);
     juce::String midiInputName() const; // The open MIDI input, or empty.
+    juce::String midiOutputName() const; // The open MIDI output, or empty.
 
   private:
     StandaloneBridge bridge_;
@@ -33,5 +35,7 @@ class JuceDeviceBackend final : public DeviceBackend {
     std::unique_ptr<juce::AudioIODevice> device_;
     std::vector<std::string> conflicts_;
     std::unique_ptr<juce::MidiInput> midiInput_; // Opened with the audio device, when one is named.
+    std::unique_ptr<juce::MidiOutput> midiOutput_;
+    std::jthread midiSender_; // Sends the bridge's MIDI out queue while audio runs; joined on stop.
 };
 } // namespace bessel::desktop

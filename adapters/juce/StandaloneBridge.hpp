@@ -44,6 +44,12 @@ class StandaloneBridge final : public juce::AudioIODeviceCallback, public juce::
     // output meter). The audio thread takes new settings when it can without waiting.
     void setInputTrims(const std::array<float, devicePairs> &db) noexcept;
     void setMonitorEq(bool on, const std::array<MonitorBand, monitorBands> &bands) noexcept;
+    // Global Setup: silence every output (not kept: the app never opens silent).
+    void setOutputMuted(bool muted) noexcept;
+    // MIDI the processor sent (Scene MIDI), in order, short messages only: taken by one
+    // consumer off the audio thread. False when none is waiting.
+    bool takeMidiOut(std::array<std::uint8_t, 3> &message, int &size) noexcept;
+    std::uint64_t droppedMidiOut() const noexcept;
 
   private:
     BesselProcessor &processor_;
@@ -59,6 +65,11 @@ class StandaloneBridge final : public juce::AudioIODeviceCallback, public juce::
     std::array<std::array<std::uint8_t, 3>, midiCapacity> midiQueue_{};
     std::array<std::uint8_t, midiCapacity> midiSizes_{};
     std::atomic<std::uint64_t> droppedMidi_{};
+    std::atomic<bool> outputMuted_{};
+    juce::AbstractFifo midiOutFifo_{midiCapacity};
+    std::array<std::array<std::uint8_t, 3>, midiCapacity> midiOutQueue_{};
+    std::array<std::uint8_t, midiCapacity> midiOutSizes_{};
+    std::atomic<std::uint64_t> droppedMidiOut_{};
     std::array<std::atomic<float>, devicePairs> trims_{1.f, 1.f, 1.f, 1.f}; // Linear.
     // Monitor EQ: settings handed over under eqMutex_ (the audio thread only try-locks it),
     // coefficients and per-channel state owned by the audio thread.
