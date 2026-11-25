@@ -28,6 +28,10 @@ struct GlobalSettings {
     bool monitorEqOn{};
     std::array<MonitorBand, monitorBands> monitorEq{
         MonitorBand{100, 0, 0.7f}, MonitorBand{1000, 0, 0.7f}, MonitorBand{6000, 0, 0.7f}};
+    // Display: the window's size on opening (percent of 1000 x 760: 100, 125 or 150) and the
+    // small tuner reading in the top bar.
+    int displayScale{100};
+    bool smallTuner{};
     friend bool operator==(const GlobalSettings &, const GlobalSettings &) = default;
 };
 inline constexpr float inputTrimLimitDb = 12, monitorGainLimitDb = 12;

@@ -1408,6 +1408,8 @@ BESSEL_TEST(global_setup_file_round_trips_clamps_and_keeps_a_bad_file, "editor_e
     s.inputTrimDb = {3, -2, 0, 12};
     s.monitorEqOn = true;
     s.monitorEq[1] = {2500, -4, 2};
+    s.displayScale = 150;
+    s.smallTuner = true;
     CHECK(setup.write(s));
     CHECK(setup.read() == s);
     // Out of range.
@@ -4862,4 +4864,52 @@ BESSEL_TEST(processor_performance_page_controls_stay_within_limits, "editor_effe
     CHECK(p.requestEditorGraphEdit({Kind::remove, "delay", {}, -1, {}, {}}, token())); step();
     CHECK(p.readEditorState().performanceControls.empty());
     p.releaseResources();
+}
+
+// The plug-in's Global Setup button opens the tuner and display page: A4, Mute / Thru, the window
+// size (the next window opens at it) and the small tuner in the top bar; Restore defaults.
+BESSEL_TEST(editor_global_setup_page_tuner_and_display, "editor_effects") {
+    juce::ScopedJuceInitialiser_GUI gui;
+    GlobalSetup().file().deleteFile();
+    BesselProcessor p;
+    auto editor = std::make_unique<BesselEditor>(p);
+    const auto find = [&](const juce::String &id) -> juce::Component * {
+        std::function<juce::Component *(juce::Component *)> walk = [&](juce::Component *c) -> juce::Component * {
+            if (c->getComponentID() == id) return c;
+            for (auto *child : c->getChildren()) if (auto *f = walk(child)) return f;
+            return nullptr;
+        };
+        auto *found = walk(editor.get());
+        if (!found) throw std::runtime_error("no component " + id.toStdString());
+        return found;
+    };
+    CHECK(editor->getWidth() == 1000 && editor->getHeight() == 760);
+    dynamic_cast<juce::Button *>(find("globalSetup"))->onClick();
+    CHECK(find("globalPanel")->isVisible());
+    dynamic_cast<juce::ComboBox *>(find("globalReference"))->setSelectedId(443, juce::sendNotificationSync);
+    CHECK(p.tunerReference() == 443.0 && GlobalSetup().read().tunerReference == 443.0);
+    auto *mutes = dynamic_cast<juce::ToggleButton *>(find("globalMutes"));
+    mutes->setToggleState(false, juce::dontSendNotification);
+    mutes->onClick();
+    CHECK(!p.tunerMutes() && !GlobalSetup().read().tunerMutes);
+    dynamic_cast<juce::ComboBox *>(find("globalScale"))->setSelectedId(125, juce::sendNotificationSync);
+    CHECK(editor->getWidth() == 1250 && editor->getHeight() == 950);
+    auto *small = dynamic_cast<juce::ToggleButton *>(find("globalSmallTuner"));
+    small->setToggleState(true, juce::dontSendNotification);
+    small->onClick();
+    editor->refreshFromProcessor();
+    CHECK(find("smallTuner")->isVisible());
+    editor.reset();
+    {
+        BesselEditor again(p); // The next window: as chosen.
+        CHECK(again.getWidth() == 1250 && again.getHeight() == 950);
+    }
+    editor = std::make_unique<BesselEditor>(p);
+    dynamic_cast<juce::Button *>(find("globalSetup"))->onClick();
+    dynamic_cast<juce::Button *>(find("globalPanelDefaults"))->onClick();
+    CHECK(GlobalSetup().read() == GlobalSettings{} || GlobalSetup().read().device.has_value());
+    CHECK(p.tunerReference() == 440.0 && p.tunerMutes());
+    CHECK(editor->getWidth() == 1000 && !find("smallTuner")->isVisible());
+    editor.reset();
+    GlobalSetup().file().deleteFile();
 }

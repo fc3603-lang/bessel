@@ -56,6 +56,9 @@ GlobalSettings GlobalSetup::read() const {
         for (std::size_t i = 0; i < devicePairs; ++i)
             s.inputTrimDb[i] = number((*trims)[static_cast<int>(i)], 0, -inputTrimLimitDb, inputTrimLimitDb);
     if (root["monitorEqOn"].isBool()) s.monitorEqOn = root["monitorEqOn"];
+    if (const auto scale = static_cast<int>(number(root["displayScale"], 100, 0, 1000)); scale == 125 || scale == 150)
+        s.displayScale = scale;
+    if (root["smallTuner"].isBool()) s.smallTuner = root["smallTuner"];
     if (const auto *bands = root["monitorEq"].getArray(); bands && bands->size() == static_cast<int>(monitorBands))
         for (std::size_t i = 0; i < monitorBands; ++i) {
             const auto &b = (*bands)[static_cast<int>(i)];
@@ -106,6 +109,8 @@ bool GlobalSetup::write(const GlobalSettings &s) const {
         bands.add(juce::var(o));
     }
     root->setProperty("monitorEq", bands);
+    root->setProperty("displayScale", s.displayScale);
+    root->setProperty("smallTuner", s.smallTuner);
     if (!file_.getParentDirectory().createDirectory()) return false;
     juce::TemporaryFile temporary(file_);
     if (!temporary.getFile().replaceWithText(juce::JSON::toString(keep))) return false;

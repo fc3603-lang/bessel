@@ -170,6 +170,8 @@ BesselEditor::BesselEditor(BesselProcessor &processor)
         const auto global = GlobalSetup().read();
         processor_.setTunerReference(global.tunerReference);
         processor_.setTunerMutes(global.tunerMutes);
+        displayScale_ = global.displayScale;
+        smallTunerOn_ = global.smallTuner;
     }
     look_.setColour(juce::Slider::rotarySliderFillColourId, accent);
     look_.setColour(juce::Slider::rotarySliderOutlineColourId, line);
@@ -247,11 +249,8 @@ BesselEditor::BesselEditor(BesselProcessor &processor)
     setup_.setComponentID("globalSetup");
     setup_.onClick = [this] {
         if (setupCallback_) setupCallback_();
-        else {
-            setupNote_.setText("Audio devices, sample rate and buffer are managed by your host.",
-                               juce::dontSendNotification);
-            setupNote_.setVisible(!setupNote_.isVisible());
-        }
+        else if (globalPanel_.isVisible()) globalPanel_.setVisible(false);
+        else showGlobalPanel();
     };
     tap_.setEnabled(false);
     tap_.setTooltip("Available in a future editor update");
@@ -291,6 +290,11 @@ BesselEditor::BesselEditor(BesselProcessor &processor)
     };
     addAndMakeVisible(live_);
     addChildComponent(livePanel_);
+    addChildComponent(globalPanel_);
+    smallTuner_.setComponentID("smallTuner");
+    smallTuner_.setJustificationType(juce::Justification::centred);
+    smallTuner_.setTooltip("What the tuner hears (Global Setup > Display)");
+    addChildComponent(smallTuner_);
     tuner_.setComponentID("tuner");
     tuner_.setClickingTogglesState(true);
     tuner_.setTooltip("Show the tuner: the pitch of the main input, before any processing");
@@ -460,7 +464,7 @@ BesselEditor::BesselEditor(BesselProcessor &processor)
     setupNote_.setVisible(false);
     setResizable(true, true);
     setResizeLimits(600, 600, 1800, 1300);
-    setSize(1000, 760);
+    setSize(1000 * displayScale_ / 100, 760 * displayScale_ / 100); // Global Setup > Display.
     // An existing snapshot has no timestamp. Only a block observed advancing
     // during this editor's lifetime can establish a fresh meter reading.
     lastSequence_ = processor_.readMeters().sequence;
@@ -2910,6 +2914,14 @@ void BesselEditor::refreshFromProcessor() {
     tunerOverlay_.setVisible(tunerShown);
     if (mapPanel_.isVisible()) mapPanel_.sync();
     if (livePanel_.isVisible()) livePanel_.sync(state_);
+    smallTuner_.setVisible(smallTunerOn_);
+    if (smallTunerOn_) {
+        const auto reading = tunerShown ? tunerReading_ : processor_.readTuner();
+        smallTuner_.setText(reading ? juce::String(reading->note) + juce::String(reading->octave) + "  " +
+                                          (reading->cents >= 0 ? "+" : "") + juce::String(juce::roundToInt(reading->cents)) + " cents"
+                                    : juce::String("-"),
+                            juce::dontSendNotification);
+    }
     // A footswitch asked for the tuner: shown or hidden as its button would.
     const bool toggled = tunerToggles_ && *tunerToggles_ != state_.tunerToggles;
     tunerToggles_ = state_.tunerToggles;
@@ -2945,6 +2957,8 @@ void BesselEditor::resized() {
     savePanel_.setBounds(getLocalBounds());
     mapPanel_.setBounds(getLocalBounds());
     livePanel_.setBounds(getLocalBounds());
+    globalPanel_.setBounds(getLocalBounds());
+    bounds(smallTuner_, 690, 56, 150, 18);
     bounds(tap_, 570, 22, 44, 32);
     bounds(live_, 622, 22, 76, 32);
     bounds(tuner_, 705, 22, 64, 32);
@@ -3239,6 +3253,21 @@ BesselEditor::TunerOverlay::TunerOverlay(BesselEditor &owner) : owner_(owner) {
     lower_.onClick = [step] { step(-1); };
     higher_.onClick = [step] { step(1); };
     for (auto *button : {&mute_, &thru_, &lower_, &higher_}) addAndMakeVisible(button);
+}
+void BesselEditor::showGlobalPanel() {
+    cable_.reset();
+    globalPanel_.sync();
+    globalPanel_.setVisible(true);
+    globalPanel_.toFront(true);
+}
+void BesselEditor::applyDisplay(const GlobalSettings &g) {
+    smallTunerOn_ = g.smallTuner;
+    if (g.displayScale != displayScale_) {
+        displayScale_ = g.displayScale;
+        setSize(1000 * displayScale_ / 100, 760 * displayScale_ / 100);
+    }
+    tunerOverlay_.sync();
+    refreshFromProcessor();
 }
 void BesselEditor::saveTuner() {
     GlobalSetup setup;

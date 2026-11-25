@@ -3,6 +3,7 @@
 #include "AnalyserView.hpp"
 #include "PresetSaveForm.hpp"
 #include "LivePanel.hpp"
+#include "GlobalPanel.hpp"
 #include <array>
 #include <functional>
 
@@ -13,6 +14,8 @@ class BesselEditor final : public juce::AudioProcessorEditor, private juce::Time
     ~BesselEditor() override;
     void refreshFromProcessor();
     void setGlobalSetupCallback(std::function<void()> callback);
+    // Shows Global Setup's tuner and display page (the plug-in's Global Setup button does).
+    void showGlobalPanel();
     void paint(juce::Graphics &) override;
     void paintOverChildren(juce::Graphics &) override;
     void resized() override;
@@ -348,6 +351,11 @@ class BesselEditor final : public juce::AudioProcessorEditor, private juce::Time
     // Live: footswitches, Setlist, Songs and the Performance page.
     LivePanel livePanel_{processor_, [this] { refreshFromProcessor(); }};
     juce::TextButton live_{"Live"};
+    GlobalPanel globalPanel_{processor_, [this](const GlobalSettings &g) { applyDisplay(g); }};
+    void applyDisplay(const GlobalSettings &); // Window size (when it changed) and the small tuner.
+    int displayScale_{100};
+    bool smallTunerOn_{};
+    juce::Label smallTuner_;
     std::optional<std::uint32_t> tunerToggles_; // The processor's count last seen (a switch shows / hides the tuner).
     std::unique_ptr<PresetSaveForm> saveForm_;
     juce::String assetNote_;

@@ -99,6 +99,14 @@ class MainContent final : public juce::Component, private juce::Timer {
             refresh();
         };
         settingsPanel_.addAndMakeVisible(defaults_);
+        tunerDisplay_.setComponentID("tunerAndDisplay");
+        tunerDisplay_.onClick = [this] {
+            settingsVisible_ = false;
+            refresh();
+            resized();
+            editor_.showGlobalPanel();
+        };
+        settingsPanel_.addAndMakeVisible(tunerDisplay_);
         showGlobal(GlobalSetup().read());
         for (std::size_t pair = 0; pair < devicePairs; ++pair) {
             inputRows_[pair].port.setSelectedId(pair == 0 ? 2 : 1, juce::dontSendNotification);
@@ -220,6 +228,7 @@ class MainContent final : public juce::Component, private juce::Timer {
         auto trims = global.removeFromTop(30);
         for (auto &field : trimFields_) field.setBounds(trims.removeFromLeft(90).reduced(4, 3));
         defaults_.setBounds(trims.removeFromRight(160).reduced(0, 2));
+        tunerDisplay_.setBounds(trims.removeFromRight(170).reduced(4, 2));
         eqLabel_.setBounds(global.removeFromTop(22));
         auto eq = global.removeFromTop(30);
         eqOn_.setBounds(eq.removeFromLeft(140));
@@ -430,7 +439,7 @@ class MainContent final : public juce::Component, private juce::Timer {
     std::array<juce::TextEditor, devicePairs> trimFields_;
     std::array<std::array<juce::TextEditor, 3>, monitorBands> eqFields_;
     juce::ToggleButton eqOn_{"Monitor EQ on"};
-    juce::TextButton defaults_{"Restore defaults"};
+    juce::TextButton defaults_{"Restore defaults"}, tunerDisplay_{"Tuner and display..."};
     GlobalSettings globalShown_;
     juce::Time globalSeen_; // The Global Setup file's time when last shown.
     bool settingsVisible_{};
