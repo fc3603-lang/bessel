@@ -35,6 +35,7 @@ struct ImportItem {
     bool take{};               // Import it: true at first unless it conflicts, is the same or has a problem.
     PresetSlotToken expected;  // Preset: the position as the preview saw it.
     std::string expectedBytes; // Songs and layouts / Global Setup: the file as the preview saw it.
+    std::string file;          // Preset: its file in the backup, as the preview checked it.
 };
 struct ImportPreview {
     std::vector<ImportItem> items;

@@ -1,6 +1,7 @@
 #include "LibraryBackup.hpp"
 #include "GlobalSetup.hpp"
 #include "PerformanceSet.hpp"
+#include <algorithm>
 #include <fstream>
 
 namespace bessel::desktop {
@@ -117,6 +118,14 @@ ImportPreview previewImport(const juce::File &backup, const std::filesystem::pat
                 continue;
             }
             item.slot = static_cast<std::uint32_t>(slot);
+            item.file = file.toStdString();
+            if (std::any_of(preview.items.begin(), preview.items.end(), [&](const ImportItem &i) {
+                    return i.kind == ImportItem::Kind::preset && i.slot == item.slot && i.problem.empty();
+                })) {
+                item.problem = "a second entry for the same position";
+                preview.items.push_back(std::move(item));
+                continue;
+            }
             const auto bytes = bytesOf(backup.getChildFile(file));
             const auto decoded = decodePreset(bytes);
             if (!decoded) item.problem = "cannot be read: " + firstMessage(decoded.diagnostics);
@@ -165,7 +174,6 @@ BackupReport applyImport(const juce::File &backup, const std::filesystem::path &
     BackupReport report;
     if (!preview.error.empty()) { report.failed.push_back(preview.error); return report; }
     PresetBank bank(library);
-    const auto index = juce::JSON::parse(backup.getChildFile("backup.json"));
     for (const auto &item : preview.items) {
         const auto label = item.kind == ImportItem::Kind::preset
             ? "Preset " + position(item.slot).toStdString() + " " + item.name : item.name;
@@ -175,11 +183,11 @@ BackupReport applyImport(const juce::File &backup, const std::filesystem::path &
         }
         if (!item.problem.empty()) { report.failed.push_back(label + ": " + item.problem); continue; }
         if (item.kind == ImportItem::Kind::preset) {
-            juce::String file;
-            if (const auto *presets = index["presets"].getArray())
-                for (const auto &entry : *presets)
-                    if (entry["slot"].isInt() && static_cast<int>(entry["slot"]) == static_cast<int>(item.slot))
-                        file = entry["file"].toString();
+            const juce::String file(item.file);
+            if (!file.startsWith("presets/") || file.containsChar('\\') || file.contains("..")) {
+                report.failed.push_back(label + ": damaged entry");
+                continue;
+            }
             auto decoded = decodePreset(bytesOf(backup.getChildFile(file)));
             if (!decoded) { report.failed.push_back(label + ": cannot be read"); continue; }
             auto saved = bank.saveSlot({item.slot, item.name, std::move(*decoded.value), item.expected, true});

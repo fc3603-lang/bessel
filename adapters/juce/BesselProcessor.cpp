@@ -827,6 +827,7 @@ struct BesselProcessor::Impl {
     std::shared_ptr<const PresetBankSnapshot> bank;
     std::shared_ptr<const PerformanceSet> performance = std::make_shared<const PerformanceSet>();
     std::string performanceError;
+    std::string performanceBytes; // The set's file as last read or written here (compared before writing).
     std::optional<SetlistPosition> setlistPosition;
     std::optional<std::uint32_t> activePresetSlot;
     PresetSlotToken activePresetToken;
@@ -3832,15 +3833,18 @@ bool BesselProcessor::requestEditorBank(std::string root) {
         if (!refreshed) throw std::runtime_error(diagnostic(refreshed.diagnostics));
         auto snapshot = std::make_shared<const PresetBankSnapshot>(std::move(*refreshed.value));
         // The library's Songs and layouts; one that cannot be read leaves the library usable.
-        std::string why;
+        std::string why, raw;
         std::optional<PerformanceSet> set;
-        if (auto bytes = PresetBank(path).readExtra(performanceSetFile)) set = decodePerformanceSet(*bytes.value, &why);
-        else why = diagnostic(bytes.diagnostics);
+        if (auto bytes = PresetBank(path).readExtra(performanceSetFile)) {
+            raw = *bytes.value;
+            set = decodePerformanceSet(raw, &why);
+        } else why = diagnostic(bytes.diagnostics);
         std::lock_guard commit(x.mutex);
         if (x.bankRoot != path.string()) { x.clearBankBinding(); x.setlistPosition.reset(); }
         x.bankRoot = path.string(); x.bank = std::move(snapshot);
         x.performance = std::make_shared<const PerformanceSet>(set.value_or(PerformanceSet{}));
         x.performanceError = set ? std::string{} : "Songs and layouts: " + why;
+        x.performanceBytes = raw;
         x.armFootswitches();
         x.error.clear(); x.presetStatus = "Preset library ready";
     });
@@ -3971,7 +3975,7 @@ bool BesselProcessor::requestEditorRecall(std::uint32_t slot, std::int32_t scene
 }
 bool BesselProcessor::requestEditorPerformanceSet(PerformanceSet next) {
     auto &x = *impl_;
-    std::string root;
+    std::string root, expected;
     bool unreadable{};
     {
         std::unique_lock lock(x.mutex, std::try_to_lock);
@@ -3982,6 +3986,7 @@ bool BesselProcessor::requestEditorPerformanceSet(PerformanceSet next) {
         if (root.empty()) { x.error = "Choose a library first"; return false; }
         if (auto why = validate(next); !why.empty()) { x.error = why; return false; }
         unreadable = !x.performanceError.empty();
+        expected = x.performanceBytes;
         // A CC the sound's Control Map uses cannot also be a switch (one owner each).
         const auto applied = x.engine ? x.engine->readDawState() : std::nullopt;
         const auto &controls = applied ? applied->applied.document : controlsOf(x.configured);
@@ -4016,9 +4021,27 @@ bool BesselProcessor::requestEditorPerformanceSet(PerformanceSet next) {
         }
     }
     // The file is written without the lock the audio thread may want.
-    const auto diagnostics = library.writeExtra(performanceSetFile, encodePerformanceSet(next));
+    const auto bytes = encodePerformanceSet(next);
+    const auto diagnostics = library.replaceExtra(performanceSetFile, expected, bytes);
+    const bool conflict = !diagnostics.empty() && diagnostics.front().code == "bank.conflict";
+    // Changed by another window (or an import): the file as it is now, the edit not made.
+    std::optional<PerformanceSet> reread;
+    std::string rereadBytes, why;
+    if (conflict)
+        if (auto now = library.readExtra(performanceSetFile)) { rereadBytes = *now.value; reread = decodePerformanceSet(rereadBytes, &why); }
     std::lock_guard lock(x.mutex);
+    if (conflict) {
+        if (reread && x.bankRoot == root) {
+            x.performance = std::make_shared<const PerformanceSet>(std::move(*reread));
+            x.performanceBytes = rereadBytes;
+            x.performanceError.clear();
+            x.armFootswitches();
+        }
+        x.error = "Another window changed the library's Songs and layouts; they are shown again. Make the change again.";
+        return false;
+    }
     if (!diagnostics.empty()) { x.error = "Songs and layouts not saved: " + diagnostic(diagnostics); return false; }
+    x.performanceBytes = bytes;
     if (x.bankRoot != root) return false; // Another library meanwhile: it was saved to the one asked for.
     // The place in the Setlist stays where it still exists.
     if (x.setlistPosition && !sectionAt(next, *x.setlistPosition)) x.setlistPosition.reset();

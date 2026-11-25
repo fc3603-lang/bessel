@@ -72,6 +72,9 @@ class PresetBank {
     // file reads as empty. At most maxPresetBankIndexBytes.
     CodecResult<std::string> readExtra(std::string_view name) const;
     std::vector<Diagnostic> writeExtra(std::string_view name, std::string_view bytes) const;
+    // As writeExtra, only when the file still holds `expected` (empty: missing or empty);
+    // bank.conflict otherwise (another window wrote it meanwhile).
+    std::vector<Diagnostic> replaceExtra(std::string_view name, std::string_view expected, std::string_view bytes) const;
     const std::filesystem::path &root() const noexcept { return root_; }
 
   private:

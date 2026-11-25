@@ -981,3 +981,58 @@ BESSEL_TEST(editor_presets_recall_and_set_refusals_after_review, "editor_presets
     CHECK(kept);
     CHECK(q.readEditorState().performanceError.empty() && q.readEditorState().performance->setlists.size() == 1);
 }
+
+// Two windows on one library: an edit made from an older copy of the Songs and layouts is
+// refused and that window shows the file as it is now, so nothing another window (or an
+// import) wrote is lost.
+BESSEL_TEST(editor_presets_two_windows_never_overwrite_each_others_set, "editor_presets") {
+    PresetDirectory directory;
+    store(directory.bank(), 4, scenedRig(2, "first"), "First");
+    BesselProcessor a, b;
+    chooseBank(a, directory.bank());
+    chooseBank(b, directory.bank());
+    auto withSong = *a.readEditorState().performance;
+    withSong.songs.push_back({"s1", "From A", {}});
+    CHECK(a.requestEditorPerformanceSet(withSong));
+    auto fromB = *b.readEditorState().performance; // Read before A's Song.
+    fromB.setlists.push_back({"From B", {}});
+    CHECK(!b.requestEditorPerformanceSet(fromB));
+    CHECK(b.lastError().find("Another window") != std::string::npos);
+    CHECK(*b.readEditorState().performance == withSong); // Shown again as A left it.
+    auto again = *b.readEditorState().performance;
+    again.setlists.push_back({"From B", {}});
+    CHECK(b.requestEditorPerformanceSet(again)); // Made again on the current one.
+    const auto stored = decodePerformanceSet(*PresetBank(directory.bank()).readExtra(performanceSetFile).value);
+    CHECK(stored && stored->songs.size() == 1 && stored->setlists.size() == 1);
+    // A file written outside (an import) is not overwritten from the old copy either.
+    PerformanceSet imported;
+    imported.songs = {{"s9", "Imported", {}}};
+    CHECK(PresetBank(directory.bank()).writeExtra(performanceSetFile, encodePerformanceSet(imported)).empty());
+    auto stale = *a.readEditorState().performance;
+    stale.songs.clear();
+    CHECK(!a.requestEditorPerformanceSet(stale));
+    CHECK(*a.readEditorState().performance == imported);
+}
+
+// A backup naming one position twice, or a file outside its presets folder: those entries are
+// shown as damaged and never imported.
+BESSEL_TEST(editor_presets_import_refuses_duplicate_and_outside_entries, "editor_presets") {
+    PresetDirectory a, b;
+    store(a.bank(), 4, scenedRig(2, "first"), "First");
+    const juce::File folder(juce::String((a.path / "One.besselbackup").string()));
+    CHECK(writeBackup(a.bank(), juce::File(), folder, {0, 119, true, false, false}).failed.empty());
+    CHECK(folder.getChildFile("backup.json").replaceWithText(R"({"format": 1, "presets": [
+        {"slot": 4, "name": "First", "file": "presets/005.preset"},
+        {"slot": 4, "name": "Again", "file": "presets/005.preset"},
+        {"slot": 6, "name": "Out", "file": "presets/../../x.preset"}], "assets": []})"));
+    const juce::File global(juce::String((b.path / "Global Setup.json").string()));
+    auto preview = previewImport(folder, b.bank(), global);
+    CHECK(preview.error.empty() && preview.items.size() == 3);
+    CHECK(preview.items[0].take && preview.items[1].problem.find("second entry") != std::string::npos);
+    CHECK(!preview.items[2].problem.empty() && !preview.items[2].take);
+    preview.items[1].take = preview.items[2].take = true; // Ticked anyway: still refused.
+    const auto report = applyImport(folder, b.bank(), global, preview);
+    CHECK(report.done.size() == 1 && report.failed.size() == 2);
+    const auto library = PresetBank(b.bank()).refresh();
+    CHECK(library.value->slots[4]->name == "First" && !library.value->slots[6]);
+}

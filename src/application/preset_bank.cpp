@@ -331,6 +331,19 @@ std::vector<Diagnostic> PresetBank::writeExtra(std::string_view name, std::strin
         return atomicSave(path, bytes);
     } catch (const std::exception &e) { return failure<std::string>(e).diagnostics; }
 }
+std::vector<Diagnostic> PresetBank::replaceExtra(std::string_view name, std::string_view expected,
+                                                 std::string_view bytes) const {
+    try {
+        const auto path = extraPath(root_, name);
+        require(bytes.size() <= maxPresetBankIndexBytes, "bank.extra", "library file is too large");
+        LibraryLock lock(root_);
+        readIndex(root_);
+        const bool missing = std::filesystem::symlink_status(path).type() == std::filesystem::file_type::not_found;
+        const auto current = missing ? std::string{} : readBounded(path, maxPresetBankIndexBytes, "bank.extra");
+        require(current == expected, "bank.conflict", "library file changed; read it again");
+        return atomicSave(path, bytes);
+    } catch (const std::exception &e) { return failure<std::string>(e).diagnostics; }
+}
 SaveSlotResult PresetBank::saveSlot(const SaveSlotRequest &request) const {
     bool indexCommitted = false;
     try {
