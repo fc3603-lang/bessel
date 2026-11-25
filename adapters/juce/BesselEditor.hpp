@@ -289,6 +289,7 @@ class BesselEditor final : public juce::AudioProcessorEditor, private juce::Time
             std::unique_ptr<juce::TextButton> learn, remove;
             std::vector<MacroTarget> targets;
             std::unique_ptr<juce::ComboBox> add; // Adds one of `candidates`.
+            std::unique_ptr<juce::ComboBox> takeover; // Of its MIDI map: Immediate, Pickup, Hold.
         };
         // Parameters a macro can take: not a button or curve, not mapped on their own, in no macro.
         std::vector<std::pair<ParameterAddress, juce::String>> candidates_;

@@ -1090,7 +1090,8 @@ void BesselEditor::MapPanel::syncMacros() {
     // Rebuilt when a macro, a target, a MIDI map or the parameters it can take change.
     juce::String key;
     for (const auto &macro : state.macros) {
-        key << macro.id << "|" << macro.midiChannel << ":" << macro.midiController << "|";
+        key << macro.id << "|" << macro.midiChannel << ":" << macro.midiController << ":"
+            << static_cast<int>(macro.midiTakeover) << "|";
         for (const auto &t : macro.targets) key << t.address.instanceId << "." << t.address.parameterId << ",";
         key << ";";
     }
@@ -1126,6 +1127,25 @@ void BesselEditor::MapPanel::syncMacros() {
                     owner_.assetNote_ = "The macro cannot move now: one of its parameters is automated by the "
                                         "host or held by its MIDI control";
             };
+            row.takeover = std::make_unique<juce::ComboBox>();
+            row.takeover->setComponentID("macroTakeover:" + id);
+            row.takeover->addItem("Immediate", static_cast<int>(TakeoverPolicy::immediate) + 1);
+            row.takeover->addItem("Pickup", static_cast<int>(TakeoverPolicy::pickup) + 1);
+            row.takeover->addItem("Hold", static_cast<int>(TakeoverPolicy::hold) + 1);
+            row.takeover->setSelectedId(static_cast<int>(macro.midiTakeover) + 1, juce::dontSendNotification);
+            row.takeover->setEnabled(macro.midiChannel >= 0);
+            row.takeover->setTooltip("How the macro's MIDI control takes the macro over: Pickup once it reaches the "
+                                     "macro's position, Immediate at once, Hold once it moves");
+            row.takeover->onChange = [this, id = macro.id, channel = macro.midiChannel, controller = macro.midiController,
+                                      box = row.takeover.get()] {
+                const auto current = owner_.processor_.readEditorState();
+                if (current.editToken && channel >= 0)
+                    owner_.processor_.requestEditorMacroMidi(id, static_cast<std::uint32_t>(channel),
+                                                             static_cast<std::uint32_t>(controller), *current.editToken,
+                                                             static_cast<TakeoverPolicy>(box->getSelectedId() - 1));
+                owner_.refreshFromProcessor();
+            };
+            content_.addAndMakeVisible(*row.takeover);
             row.learn->setComponentID("macroLearn:" + id);
             row.learn->setClickingTogglesState(false);
             row.learn->setToggleState(macro.midiChannel >= 0, juce::dontSendNotification);
@@ -1673,6 +1693,7 @@ void BesselEditor::MapPanel::resized() {
         auto line = lines.removeFromTop(30);
         row.remove->setBounds(line.removeFromRight(90).reduced(0, 3));
         row.learn->setBounds(line.removeFromRight(56).reduced(4, 3));
+        row.takeover->setBounds(line.removeFromRight(110).reduced(4, 3));
         row.knob->setBounds(line.removeFromRight(juce::jmax(120, width / 3)).reduced(4, 3));
         row.name->setBounds(line);
         for (auto &target : row.targets) {

@@ -3548,6 +3548,12 @@ BESSEL_TEST(editor_control_map_macros, "editor_effects") {
     sendCc(p, 2, 21, 0); editor.refreshFromProcessor(); step();
     CHECK(macro().midiChannel == 2 && macro().midiController == 21);
     CHECK(dynamic_cast<juce::TextButton *>(find("macroLearn:macro1"))->getButtonText() == "M21");
+    // Its takeover, chosen in the row (learned as Pickup).
+    CHECK(macro().midiTakeover == TakeoverPolicy::pickup);
+    dynamic_cast<juce::ComboBox *>(find("macroTakeover:macro1"))
+        ->setSelectedId(static_cast<int>(TakeoverPolicy::hold) + 1, juce::sendNotificationSync);
+    step();
+    CHECK(macro().midiTakeover == TakeoverPolicy::hold && macro().midiController == 21);
     // Remove one target, then the macro.
     dynamic_cast<juce::Button *>(find("macroTargetRemove:macro1:delay:mix"))->onClick(); step();
     CHECK(macro().targets.size() == 1 && macro().targets[0].address.parameterId == "feedback");
