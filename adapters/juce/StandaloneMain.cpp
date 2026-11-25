@@ -2,6 +2,7 @@
 #include "BesselEditor.hpp"
 #include "GlobalSetup.hpp"
 #include <iostream>
+#include <regex>
 #include <string_view>
 
 namespace bessel::desktop {
@@ -279,6 +280,15 @@ class MainContent final : public juce::Component, private juce::Timer {
         disable_.setEnabled(active || backend_.hasDevice());
     }
     void timerCallback() override {
+        // Global Setup changed elsewhere (an import, another BESSEL): shown and applied here,
+        // so a later edit here does not put the old values back.
+        const auto *focused = juce::Component::getCurrentlyFocusedComponent();
+        if (!(focused && settingsPanel_.isParentOf(focused)) && GlobalSetup().file().getLastModificationTime() != globalSeen_) {
+            const auto global = GlobalSetup().read();
+            processor_.setTunerReference(global.tunerReference);
+            processor_.setTunerMutes(global.tunerMutes);
+            showGlobal(global);
+        }
         if (session_.state() == DeviceSessionState::active && !backend_.isStreaming()) {
             session_.disable();
             uiError_ = "Audio device stopped. Enable audio to retry.";
@@ -311,6 +321,7 @@ class MainContent final : public juce::Component, private juce::Timer {
     // Global Setup's trims and monitor EQ: shown, and handed to the audio callback.
     void showGlobal(const GlobalSettings &global) {
         globalShown_ = global;
+        globalSeen_ = GlobalSetup().file().getLastModificationTime();
         for (std::size_t pair = 0; pair < devicePairs; ++pair)
             trimFields_[pair].setText(juce::String(global.inputTrimDb[pair], 1), juce::dontSendNotification);
         for (std::size_t b = 0; b < monitorBands; ++b) {
@@ -327,7 +338,7 @@ class MainContent final : public juce::Component, private juce::Timer {
         auto next = globalShown_;
         const auto number = [](const juce::TextEditor &field, float low, float high) -> std::optional<float> {
             const auto text = field.getText().trim();
-            if (!text.containsOnly("-0123456789.") || text.isEmpty()) return std::nullopt;
+            if (!std::regex_match(text.toStdString(), std::regex("-?[0-9]+(\\.[0-9]+)?"))) return std::nullopt;
             const auto v = text.getFloatValue();
             return std::isfinite(v) && v >= low && v <= high ? std::optional{v} : std::nullopt;
         };
@@ -345,6 +356,7 @@ class MainContent final : public juce::Component, private juce::Timer {
         }
         next.monitorEqOn = eqOn_.getToggleState();
         if (!ok) uiError_ = "Trims are -12 to 12 dB; EQ bands 20-20000 Hz, -12 to 12 dB, Q 0.1-10";
+        if (next == globalShown_) { showGlobal(next); refresh(); return; } // Nothing changed.
         GlobalSetup setup;
         auto stored = setup.read();
         stored.inputTrimDb = next.inputTrimDb;
@@ -420,6 +432,7 @@ class MainContent final : public juce::Component, private juce::Timer {
     juce::ToggleButton eqOn_{"Monitor EQ on"};
     juce::TextButton defaults_{"Restore defaults"};
     GlobalSettings globalShown_;
+    juce::Time globalSeen_; // The Global Setup file's time when last shown.
     bool settingsVisible_{};
     bool applied_{};
     juce::String uiError_;

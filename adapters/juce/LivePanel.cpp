@@ -37,8 +37,12 @@ std::optional<float> typedNumber(const juce::String &text) {
     if (!std::regex_match(t, std::regex("-?[0-9]+(\\.[0-9]+)?"))) return std::nullopt;
     return juce::String(t).getFloatValue();
 }
+// Return commits and leaves the field (so the rows follow the state again); so does leaving it.
 void commitOn(juce::TextEditor &field, std::function<void()> commit) {
-    field.onReturnKey = commit;
+    field.onReturnKey = [commit] {
+        commit();
+        juce::Component::unfocusAllComponents();
+    };
     field.onFocusLost = commit;
 }
 } // namespace
@@ -166,6 +170,7 @@ LivePanel::LivePanel(BesselProcessor &processor, std::function<void()> refresh)
         label.setComponentID("footswitchLabel" + juce::String(static_cast<int>(k) + 1));
         label.setTextToShowWhenEmpty("Label", juce::Colours::grey);
         commitOn(label, [this, k] {
+            if (!current()) return stale();
             const auto text = labels_[k].getText();
             if (text == labelShown_[k] || state_.footLayout >= set_.layouts.size()) return;
             auto next = set_;
@@ -362,6 +367,7 @@ void LivePanel::startImport() {
 }
 void LivePanel::previewFrom(const juce::File &folder) {
     importing_ = folder;
+    importRoot_ = state_.bankRoot;
     preview_ = previewImport(folder, std::filesystem::path(state_.bankRoot), GlobalSetup().file());
     report_.setText({}, juce::dontSendNotification);
     if (!preview_.error.empty()) {
@@ -405,14 +411,19 @@ void LivePanel::showPreview() {
 }
 void LivePanel::applyImport() {
     if (importing_ == juce::File{}) return;
-    const auto report = bessel::desktop::applyImport(importing_, std::filesystem::path(state_.bankRoot), GlobalSetup().file(), preview_);
+    if (importRoot_ != state_.bankRoot) { // Another library was opened since the preview.
+        say("Another library is open now: preview the import again");
+        return;
+    }
+    const auto report = bessel::desktop::applyImport(importing_, std::filesystem::path(importRoot_), GlobalSetup().file(), preview_);
     preview_ = {};
     const auto from = importing_.getFileName();
     importing_ = juce::File();
     showPreview();
     showReport(report, "Import " + from);
     // The library and Global Setup as they are now.
-    processor_.requestEditorBank(state_.bankRoot);
+    if (!processor_.requestEditorBank(state_.bankRoot))
+        say("Imported. The library is busy: choose it again to see the imported presets");
     const auto global = GlobalSetup().read();
     processor_.setTunerReference(global.tunerReference);
     processor_.setTunerMutes(global.tunerMutes);
@@ -447,6 +458,13 @@ void LivePanel::say(const juce::String &text) {
     statusLabel_.setText(text, juce::dontSendNotification);
 }
 juce::String LivePanel::status() const { return status_; }
+bool LivePanel::current() const { return key() == key_; }
+void LivePanel::stale() {
+    say("The list changed meanwhile; it is shown again. Make the change again.");
+    key_.clear();
+    juce::Component::unfocusAllComponents();
+    refreshSoon();
+}
 void LivePanel::refreshSoon() {
     juce::MessageManager::callAsync([safe = juce::Component::SafePointer<LivePanel>(this)] {
         if (safe) safe->refresh_();
@@ -454,6 +472,11 @@ void LivePanel::refreshSoon() {
 }
 
 bool LivePanel::send(PerformanceSet next) {
+    // next was made from set_: refused when the processor's set is not that one any more.
+    if (const auto now = processor_.readEditorState(); now.performance && *now.performance != set_) {
+        stale();
+        return false;
+    }
     if (!processor_.requestEditorPerformanceSet(std::move(next))) {
         say(processor_.lastError().empty() ? juce::String("Busy: try again") : juce::String(processor_.lastError()));
         return false;
@@ -670,6 +693,7 @@ void LivePanel::rebuild() {
                 refreshSoon();
             };
             const auto move = [this, e](int by) {
+                if (!current()) return stale();
                 auto next = set_;
                 auto &songs = next.setlists[shownSetlist_].songs;
                 const auto to = static_cast<std::ptrdiff_t>(e) + by;
@@ -680,6 +704,7 @@ void LivePanel::rebuild() {
             row->up.onClick = [move] { move(-1); };
             row->down.onClick = [move] { move(1); };
             row->remove.onClick = [this, e] {
+                if (!current()) return stale();
                 auto next = set_;
                 auto &songs = next.setlists[shownSetlist_].songs;
                 songs.erase(songs.begin() + static_cast<std::ptrdiff_t>(e));
@@ -709,6 +734,7 @@ void LivePanel::rebuild() {
             auto row = std::make_unique<SectionRow>();
             const auto &section = song.sections[i];
             const auto change = [this, i](const std::function<void(SongSection &)> &f) {
+                if (!current()) return stale();
                 auto next = set_;
                 f(next.songs[shownSong_].sections[i]);
                 send(std::move(next));
@@ -745,6 +771,7 @@ void LivePanel::rebuild() {
                 refreshSoon();
             };
             const auto move = [this, i](int by) {
+                if (!current()) return stale();
                 auto next = set_;
                 auto &list = next.songs[shownSong_].sections;
                 const auto to = static_cast<std::ptrdiff_t>(i) + by;
@@ -755,6 +782,7 @@ void LivePanel::rebuild() {
             row->up.onClick = [move] { move(-1); };
             row->down.onClick = [move] { move(1); };
             row->remove.onClick = [this, i] {
+                if (!current()) return stale();
                 auto next = set_;
                 auto &list = next.songs[shownSong_].sections;
                 list.erase(list.begin() + static_cast<std::ptrdiff_t>(i));
@@ -775,6 +803,7 @@ void LivePanel::rebuild() {
         const auto &c = page_[i];
         const auto *p = parameterOf(state_, c.address);
         const auto send_ = [this, i](const std::function<void(PerformanceControl &)> &f) {
+            if (!current()) { stale(); return false; }
             if (!state_.editToken || i >= state_.performanceControls.size()) return false;
             auto controls = state_.performanceControls;
             f(controls[i]);
@@ -814,6 +843,7 @@ void LivePanel::rebuild() {
             processor_.requestEditorPerformanceValue(i, static_cast<float>(r->value.getValue()));
         };
         row->remove.onClick = [this, i] {
+            if (!current()) return stale();
             if (!state_.editToken) return;
             auto controls = state_.performanceControls;
             controls.erase(controls.begin() + static_cast<std::ptrdiff_t>(i));

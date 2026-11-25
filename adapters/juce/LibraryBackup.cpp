@@ -127,6 +127,7 @@ ImportPreview previewImport(const juce::File &backup, const std::filesystem::pat
                 continue;
             }
             const auto bytes = bytesOf(backup.getChildFile(file));
+            item.sourceHash = sha256(bytes);
             const auto decoded = decodePreset(bytes);
             if (!decoded) item.problem = "cannot be read: " + firstMessage(decoded.diagnostics);
             else
@@ -147,6 +148,7 @@ ImportPreview previewImport(const juce::File &backup, const std::filesystem::pat
         item.kind = kind;
         item.name = name;
         const auto bytes = bytesOf(from);
+        item.sourceHash = sha256(bytes);
         item.expectedBytes = now;
         if (kind == ImportItem::Kind::performance) {
             std::string why;
@@ -188,19 +190,28 @@ BackupReport applyImport(const juce::File &backup, const std::filesystem::path &
                 report.failed.push_back(label + ": damaged entry");
                 continue;
             }
-            auto decoded = decodePreset(bytesOf(backup.getChildFile(file)));
+            const auto bytes = bytesOf(backup.getChildFile(file));
+            if (sha256(bytes) != item.sourceHash) { report.failed.push_back(label + ": the backup changed since the preview"); continue; }
+            auto decoded = decodePreset(bytes);
             if (!decoded) { report.failed.push_back(label + ": cannot be read"); continue; }
             auto saved = bank.saveSlot({item.slot, item.name, std::move(*decoded.value), item.expected, true});
             if (!saved) report.failed.push_back(label + ": " + firstMessage(saved.diagnostics) + " (preview again)");
             else report.done.push_back(label);
         } else if (item.kind == ImportItem::Kind::performance) {
-            const auto now = bank.readExtra(performanceSetFile);
-            if (!now || *now.value != item.expectedBytes) { report.failed.push_back(label + ": changed since the preview"); continue; }
-            const auto diagnostics = bank.writeExtra(performanceSetFile, bytesOf(backup.getChildFile(performanceSetFile)));
-            if (!diagnostics.empty()) report.failed.push_back(label + ": " + firstMessage(diagnostics));
+            const auto bytes = bytesOf(backup.getChildFile(performanceSetFile));
+            if (sha256(bytes) != item.sourceHash) { report.failed.push_back(label + ": the backup changed since the preview"); continue; }
+            // Written only if the library's file is still as the preview saw it (under the library's lock).
+            const auto diagnostics = bank.replaceExtra(performanceSetFile, item.expectedBytes, bytes);
+            if (!diagnostics.empty())
+                report.failed.push_back(label + ": " + (diagnostics.front().code == "bank.conflict" ? std::string{"changed since the preview"}
+                                                                                                    : firstMessage(diagnostics)));
             else report.done.push_back(label);
         } else {
             if (bytesOf(globalSetup) != item.expectedBytes) { report.failed.push_back(label + ": changed since the preview"); continue; }
+            if (sha256(bytesOf(backup.getChildFile("Global Setup.json"))) != item.sourceHash) {
+                report.failed.push_back(label + ": the backup changed since the preview");
+                continue;
+            }
             // Read and written as settings: values out of range are brought into range.
             const auto settings = GlobalSetup(backup.getChildFile("Global Setup.json")).read();
             if (!GlobalSetup(globalSetup).write(settings)) report.failed.push_back(label + ": cannot be written");

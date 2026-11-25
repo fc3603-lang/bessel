@@ -890,11 +890,20 @@ struct BesselProcessor::Impl {
     std::atomic<std::uint32_t> tunerToggles{};    // Switches asking the editor to show / hide the tuner.
     // Caller holds mutex: the set's foot controller for the audio thread.
     void armFootswitches() {
+        // Only a changed foot controller starts the switches' states again (a switch held down
+        // through an unrelated edit still has its release heard).
+        bool changed = footChannel.load(std::memory_order_relaxed) != performance->switchChannel;
+        for (std::size_t k = 0; k < switchesPerPage; ++k)
+            changed |= footControllers[k].load(std::memory_order_relaxed) != performance->switchControllers[k];
+        if (!changed) return;
         footChannel.store(0, std::memory_order_release);
         footGeneration.fetch_add(1, std::memory_order_release);
         for (std::size_t k = 0; k < switchesPerPage; ++k)
             footControllers[k].store(performance->switchControllers[k], std::memory_order_relaxed);
         footChannel.store(performance->switchChannel, std::memory_order_release);
+    }
+    // Caller holds mutex: a library opened: its startup layout, first page.
+    void showStartupLayout() {
         footLayout = performance->layouts.empty() ? 0 : performance->startupLayout;
         footPage = 0;
     }
@@ -3846,6 +3855,7 @@ bool BesselProcessor::requestEditorBank(std::string root) {
         x.performanceError = set ? std::string{} : "Songs and layouts: " + why;
         x.performanceBytes = raw;
         x.armFootswitches();
+        x.showStartupLayout();
         x.error.clear(); x.presetStatus = "Preset library ready";
     });
 }
@@ -4031,18 +4041,22 @@ bool BesselProcessor::requestEditorPerformanceSet(PerformanceSet next) {
         if (auto now = library.readExtra(performanceSetFile)) { rereadBytes = *now.value; reread = decodePerformanceSet(rereadBytes, &why); }
     std::lock_guard lock(x.mutex);
     if (conflict) {
-        if (reread && x.bankRoot == root) {
-            x.performance = std::make_shared<const PerformanceSet>(std::move(*reread));
+        if (x.bankRoot == root) {
+            // What is there now; one this window cannot read is kept aside by the next edit.
+            x.performance = std::make_shared<const PerformanceSet>(reread ? std::move(*reread) : PerformanceSet{});
             x.performanceBytes = rereadBytes;
-            x.performanceError.clear();
+            x.performanceError = reread ? std::string{} : "Songs and layouts: " + why;
             x.armFootswitches();
+            if (x.footLayout >= x.performance->layouts.size() ||
+                x.footPage >= x.performance->layouts[x.footLayout].pages.size())
+                x.showStartupLayout();
         }
         x.error = "Another window changed the library's Songs and layouts; they are shown again. Make the change again.";
         return false;
     }
     if (!diagnostics.empty()) { x.error = "Songs and layouts not saved: " + diagnostic(diagnostics); return false; }
-    x.performanceBytes = bytes;
     if (x.bankRoot != root) return false; // Another library meanwhile: it was saved to the one asked for.
+    x.performanceBytes = bytes;
     // The place in the Setlist stays where it still exists.
     if (x.setlistPosition && !sectionAt(next, *x.setlistPosition)) x.setlistPosition.reset();
     const auto layout = x.footLayout, page = x.footPage;
@@ -4053,7 +4067,7 @@ bool BesselProcessor::requestEditorPerformanceSet(PerformanceSet next) {
     // The page shown stays while it is still there.
     if (layout < x.performance->layouts.size() && page < x.performance->layouts[layout].pages.size()) {
         x.footLayout = layout; x.footPage = page;
-    }
+    } else x.showStartupLayout();
     return true;
 }
 bool BesselProcessor::requestEditorSetlistPosition(SetlistPosition position, std::string *refusal) {

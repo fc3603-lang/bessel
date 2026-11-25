@@ -36,6 +36,7 @@ struct ImportItem {
     PresetSlotToken expected;  // Preset: the position as the preview saw it.
     std::string expectedBytes; // Songs and layouts / Global Setup: the file as the preview saw it.
     std::string file;          // Preset: its file in the backup, as the preview checked it.
+    std::string sourceHash;    // SHA-256 of the backup's file as the preview read it.
 };
 struct ImportPreview {
     std::vector<ImportItem> items;

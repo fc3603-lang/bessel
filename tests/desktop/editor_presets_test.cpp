@@ -1036,3 +1036,79 @@ BESSEL_TEST(editor_presets_import_refuses_duplicate_and_outside_entries, "editor
     const auto library = PresetBank(b.bank()).refresh();
     CHECK(library.value->slots[4]->name == "First" && !library.value->slots[6]);
 }
+
+// Second review fixes: a row edit made on rows built from an older set is refused (its index may
+// name another item); a backup changed after the preview is not imported; a switch held down
+// through an unrelated edit of the set still has its release heard.
+BESSEL_TEST(editor_presets_stale_rows_changed_backups_and_held_switches, "editor_presets") {
+    juce::ScopedJuceInitialiser_GUI gui;
+    PresetDirectory directory;
+    store(directory.bank(), 4, scenedRig(2, "first"), "First");
+    BesselProcessor p(BesselProcessor::Interfaces::plugin, true);
+    chooseBank(p, directory.bank());
+    p.prepareToPlay(48000, 64);
+    juce::AudioBuffer<float> audio(2, 64);
+    settle(p, audio);
+    auto set = songsFor(4, 4);
+    CHECK(p.requestEditorPerformanceSet(set));
+    auto editor = std::make_unique<BesselEditor>(p);
+    LivePanel *panel = nullptr;
+    for (auto *child : editor->getChildren()) if (auto *l = dynamic_cast<LivePanel *>(child)) panel = l;
+    CHECK(panel);
+    panel->setVisible(true);
+    editor->refreshFromProcessor();
+    // Rows for the Opener's three sections; another window removes two of them.
+    std::function<juce::Component *(juce::Component *, const juce::String &)> walk =
+        [&](juce::Component *c, const juce::String &id) -> juce::Component * {
+        if (c->getComponentID() == id) return c;
+        for (auto *child : c->getChildren()) if (auto *f = walk(child, id)) return f;
+        return nullptr;
+    };
+    auto *third = dynamic_cast<juce::TextEditor *>(walk(editor.get(), "liveSectionName3"));
+    CHECK(third);
+    BesselProcessor other; chooseBank(other, directory.bank());
+    auto shorter = *other.readEditorState().performance;
+    shorter.songs[0].sections.resize(1);
+    CHECK(other.requestEditorPerformanceSet(shorter));
+    CHECK(!p.requestEditorPerformanceSet(set)); // p now holds the shorter set; the rows are still the old ones.
+    third->setText("Bridge", juce::dontSendNotification);
+    third->onFocusLost(); // Refused, not written past the end.
+    CHECK(panel->status().contains("changed meanwhile"));
+    CHECK(*p.readEditorState().performance == shorter);
+    editor.reset();
+    // A held switch, then an edit that leaves the foot controller as it was.
+    auto pedal = shorter;
+    FootswitchLayout layout{"Main", {FootswitchPage{}}};
+    layout.pages[0].switches[0] = {"Next", 0xff336699, {SwitchAction::nextSection, 0, {}}, {SwitchAction::songStart, 0, {}}};
+    pedal.layouts = {layout};
+    pedal.switchControllers[0] = 20;
+    CHECK(p.requestEditorPerformanceSet(pedal));
+    CHECK(p.requestEditorSetlistPosition({0, 0, 0}));
+    for (int i = 0; i < 20; ++i) { waitEditor(p); settle(p, audio); } // Loaded and applied.
+    const auto cc = [&](int value) {
+        juce::MidiBuffer midi;
+        midi.addEvent(juce::MidiMessage::controllerEvent(1, 20, value), 0);
+        p.processBlock(audio, midi);
+    };
+    cc(127);
+    auto renamed = pedal;
+    renamed.songs[0].name = "Renamed";
+    CHECK(p.requestEditorPerformanceSet(renamed));
+    cc(0); // Released within the hold time: the press (next section), not the hold.
+    for (int i = 0; i < 30; ++i) { waitEditor(p); settle(p, audio); std::this_thread::sleep_for(std::chrono::milliseconds(10)); }
+    CHECK(p.readEditorState().setlistPosition == SetlistPosition{0, 2, 0}); // Past the one-section Opener.
+    p.releaseResources();
+    // A backup changed after its preview: not imported.
+    PresetDirectory target;
+    const juce::File folder(juce::String((directory.path / "B.besselbackup").string()));
+    CHECK(writeBackup(directory.bank(), juce::File(), folder, {0, 119, true, true, false}).failed.empty());
+    const juce::File global(juce::String((target.path / "Global Setup.json").string()));
+    auto preview = previewImport(folder, target.bank(), global);
+    CHECK(preview.error.empty() && preview.items.size() == 2);
+    store(target.bank(), 30, scenedRig(5, "x"), "X"); // Unrelated: the library itself is fine.
+    const auto bytes = folder.getChildFile("presets").getChildFile("005.preset");
+    CHECK(bytes.replaceWithText("changed"));
+    const auto report = applyImport(folder, target.bank(), global, preview);
+    CHECK(report.failed.size() == 1 && report.failed[0].find("backup changed") != std::string::npos);
+    CHECK(!PresetBank(target.bank()).refresh().value->slots[4]);
+}

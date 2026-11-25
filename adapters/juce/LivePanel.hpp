@@ -38,6 +38,10 @@ class LivePanel final : public juce::Component {
     bool send(PerformanceSet next);
     void say(const juce::String &text);
     void refreshSoon(); // The editor's refresh, after the callback that asks for it.
+    // Whether the rows were built from the state shown now; a row edit made on older rows is
+    // refused (its index may mean another item) and the rows are rebuilt.
+    bool current() const;
+    void stale();
     void rebuild();
     void syncLive();
     void showSwitchMenu(std::size_t k);
@@ -88,6 +92,7 @@ class LivePanel final : public juce::Component {
         importCancel_{"Cancel"};
     std::unique_ptr<juce::FileChooser> chooser_;
     juce::File importing_;
+    std::string importRoot_; // The library the preview was made against.
     ImportPreview preview_;
     std::vector<std::unique_ptr<juce::ToggleButton>> importRows_;
     juce::Label report_;

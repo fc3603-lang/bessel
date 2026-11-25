@@ -157,6 +157,11 @@ void StandaloneBridge::audioDeviceIOCallbackWithContext(
                         z[1] = q.b2 * x - q.a2 * y;
                         data[f] = static_cast<float>(y);
                     }
+                    // A bad sample (NaN, infinity) never stays in the filter: it starts again.
+                    if (!std::isfinite(z[0]) || !std::isfinite(z[1])) {
+                        z = {};
+                        std::fill_n(data, count, 0.0f);
+                    }
                 }
             }
         for (int c = 0; c < channels; ++c)
