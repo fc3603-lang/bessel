@@ -51,6 +51,8 @@ enum class SwitchAction {
     nextPage,
     previousPage,
     tuner,           // Shows or hides the tuner.
+    alias,           // number: page * switchesPerPage + switch of the same layout; does what that
+                     // switch does (its press for a press, its hold for a hold). Never another alias.
 };
 struct SwitchBinding {
     SwitchAction action{SwitchAction::none};
@@ -86,6 +88,16 @@ struct PerformanceSet {
     // Value 64 or more is down, less is up.
     std::uint32_t switchChannel{1};
     std::array<std::int32_t, switchesPerPage> switchControllers{-1, -1, -1, -1, -1, -1, -1, -1};
+    // Latching switches (each press of the pedal sends the other value, no release): every change
+    // is a press; they have no hold.
+    std::array<bool, switchesPerPage> switchLatching{};
+    // Per-preset layouts: loading position `slot` shows layout `layout`; other positions show the
+    // startup layout.
+    struct PresetLayout {
+        std::uint32_t slot{}, layout{};
+        friend bool operator==(const PresetLayout &, const PresetLayout &) = default;
+    };
+    std::vector<PresetLayout> presetLayouts;
     friend bool operator==(const PerformanceSet &, const PerformanceSet &) = default;
 };
 
@@ -109,6 +121,10 @@ const SongSection *sectionAt(const PerformanceSet &, const SetlistPosition &);
 std::optional<SetlistPosition> navigate(const PerformanceSet &, SetlistPosition, SwitchAction);
 // "Song: section" for each section that plays preset position slot.
 std::vector<std::string> sectionsUsing(const PerformanceSet &, std::uint32_t slot);
+// The layout to show once preset position `slot` is loaded.
+std::uint32_t layoutForSlot(const PerformanceSet &, std::uint32_t slot);
+// What switch k of `page` does for a press or a hold, an alias followed to its switch.
+SwitchBinding switchBinding(const FootswitchLayout &, std::size_t page, std::size_t k, bool hold);
 // Switch k's index for a MIDI CC (channel 1..16), if the foot controller sends it.
 std::optional<std::size_t> switchForController(const PerformanceSet &, std::uint32_t channel,
                                                std::uint32_t controller);

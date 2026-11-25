@@ -1112,3 +1112,69 @@ BESSEL_TEST(editor_presets_stale_rows_changed_backups_and_held_switches, "editor
     CHECK(report.failed.size() == 1 && report.failed[0].find("backup changed") != std::string::npos);
     CHECK(!PresetBank(target.bank()).refresh().value->slots[4]);
 }
+
+// Latching pedals (every change is a press), alias switches (doing what another switch does) and
+// per-preset layouts (loading a position shows its own layout, others the startup one); the set
+// file keeps them, and a file written before them reads as none.
+BESSEL_TEST(editor_presets_latching_alias_and_per_preset_layouts, "editor_presets") {
+    PresetDirectory directory;
+    store(directory.bank(), 4, scenedRig(2, "first"), "First");
+    store(directory.bank(), 9, scenedRig(4, "second"), "Second");
+    BesselProcessor p(BesselProcessor::Interfaces::plugin, true);
+    chooseBank(p, directory.bank());
+    p.prepareToPlay(48000, 64);
+    juce::AudioBuffer<float> audio(2, 64);
+    settle(p, audio);
+    auto set = songsFor(4, 9);
+    FootswitchLayout main{"Main", {FootswitchPage{}, FootswitchPage{}}}, solo{"Solo", {FootswitchPage{}}};
+    main.pages[0].switches[0] = {"Next", 0xff336699, {SwitchAction::nextSection, 0, {}}, {SwitchAction::songStart, 0, {}}};
+    main.pages[1].switches[2] = {"Alias", 0xff336699, {SwitchAction::alias, 0, {}}, {SwitchAction::alias, 0, {}}};
+    main.pages[0].switches[3] = {"Page", 0xff336699, {SwitchAction::nextPage, 0, {}}, {}};
+    set.layouts = {main, solo};
+    set.switchControllers = {20, -1, 22, 23, -1, -1, -1, -1};
+    set.switchLatching[0] = true;
+    set.presetLayouts = {{9, 1}};
+    CHECK(validate(set).empty());
+    auto back = decodePerformanceSet(encodePerformanceSet(set));
+    CHECK(back && *back == set);
+    CHECK(switchBinding(main, 1, 2, false).action == SwitchAction::nextSection); // The alias followed.
+    CHECK(switchBinding(main, 1, 2, true).action == SwitchAction::songStart);
+    auto bad = set;
+    bad.layouts[0].pages[0].switches[1].press = {SwitchAction::alias, 1 * switchesPerPage + 2, {}}; // To an alias.
+    CHECK(!validate(bad).empty());
+    bad = set;
+    bad.presetLayouts = {{9, 5}};
+    CHECK(!validate(bad).empty());
+    CHECK(decodePerformanceSet(R"({"format": 1, "switchControllers": [20, -1, -1, -1, -1, -1, -1, -1]})")->switchLatching ==
+          std::array<bool, switchesPerPage>{}); // Written before latching: none.
+    CHECK(p.requestEditorPerformanceSet(set));
+    const auto pump = [&](int ms) {
+        const auto end = std::chrono::steady_clock::now() + std::chrono::milliseconds(ms);
+        do { waitEditor(p); settle(p, audio); std::this_thread::sleep_for(std::chrono::milliseconds(5)); }
+        while (std::chrono::steady_clock::now() < end);
+    };
+    const auto cc = [&](int controller, int value) {
+        juce::MidiBuffer midi;
+        midi.addEvent(juce::MidiMessage::controllerEvent(1, controller, value), 0);
+        p.processBlock(audio, midi);
+    };
+    // Latching: on, then off, each a press (next section); never a hold however long.
+    cc(20, 127); pump(holdMilliseconds + 300);
+    CHECK(p.readEditorState().setlistPosition == SetlistPosition{0, 0, 0});
+    cc(20, 0); pump(300);
+    CHECK(p.readEditorState().setlistPosition == SetlistPosition{0, 0, 1});
+    // Position 9 has its own layout: the next section loads it and shows "Solo".
+    cc(20, 127); pump(400);
+    CHECK(p.readEditorState().activePresetSlot == 9u && p.readEditorState().footLayout == 1);
+    // The Opener's first section (position 5, no layout of its own): back to the startup layout.
+    CHECK(p.requestEditorSetlistPosition({0, 0, 0})); pump(300);
+    CHECK(p.readEditorState().footLayout == 0 && p.readEditorState().footPage == 0);
+    // Page 2's alias does what switch 1 does.
+    cc(23, 127); cc(23, 0); pump(100);
+    CHECK(p.readEditorState().footPage == 1);
+    CHECK(p.requestEditorSwitch(2, false)); pump(300);
+    CHECK(p.readEditorState().setlistPosition == SetlistPosition{0, 0, 1});
+    std::string why;
+    CHECK(!p.requestEditorSwitchAction({SwitchAction::alias, 0, {}}, &why));
+    p.releaseResources();
+}

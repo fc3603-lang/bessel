@@ -3251,11 +3251,10 @@ void BesselProcessor::startProgramChanges() {
         while (!stop.stop_requested()) {
             std::this_thread::sleep_for(std::chrono::milliseconds(10));
             const auto now = std::chrono::steady_clock::now();
-            const auto bindingOf = [&](std::size_t k, bool hold) -> std::optional<SwitchBinding> {
-                const auto shown = readEditorState();
-                const auto *page = footPageOf(shown);
-                if (!page) return std::nullopt;
-                return hold ? page->switches[k].hold : page->switches[k].press;
+            const auto current = [&] { return readEditorState(); };
+            const auto bindingOf = [&](const EditorState &s, std::size_t k, bool hold) -> std::optional<SwitchBinding> {
+                if (!footPageOf(s)) return std::nullopt;
+                return switchBinding(s.performance->layouts[s.footLayout], s.footPage, k, hold);
             };
             const auto take = [&](std::optional<SwitchBinding> b) {
                 if (b && b->action != SwitchAction::none) { action = std::move(b); actionAttempts = 0; }
@@ -3266,18 +3265,22 @@ void BesselProcessor::startProgramChanges() {
                 x.edgeRead.store(read + 1, std::memory_order_release);
                 const std::size_t k = edge & 0x7fu;
                 if (k >= switchesPerPage) continue;
-                if (edge & 0x80u) {
+                const auto s = current();
+                if (s.performance && s.performance->switchLatching[k]) { // Each change is a press.
+                    take(bindingOf(s, k, false));
+                    held[k] = false;
+                } else if (edge & 0x80u) {
                     held[k] = true; fired[k] = false; downAt[k] = now;
-                    const auto hold = bindingOf(k, true);
-                    if (!hold || hold->action == SwitchAction::none) { take(bindingOf(k, false)); fired[k] = true; }
+                    const auto hold = bindingOf(s, k, true);
+                    if (!hold || hold->action == SwitchAction::none) { take(bindingOf(s, k, false)); fired[k] = true; }
                 } else {
-                    if (held[k] && !fired[k]) take(bindingOf(k, false));
+                    if (held[k] && !fired[k]) take(bindingOf(s, k, false));
                     held[k] = false;
                 }
             }
             for (std::size_t k = 0; k < switchesPerPage; ++k)
                 if (held[k] && !fired[k] && now - downAt[k] >= std::chrono::milliseconds(holdMilliseconds)) {
-                    take(bindingOf(k, true));
+                    take(bindingOf(current(), k, true));
                     fired[k] = true;
                 }
             if (action) {
@@ -3902,6 +3905,12 @@ bool BesselProcessor::requestEditorLoadPreset(std::uint32_t slot, PresetSlotToke
     const auto baseline = x.parameterWords();
     const auto root = x.bankRoot;
     x.presetStatus = "Loading preset " + std::to_string(slot + 1);
+    // The preset's own footswitch layout, or the startup one.
+    if (const auto layout = layoutForSlot(*x.performance, slot); layout < x.performance->layouts.size() &&
+                                                                  layout != x.footLayout) {
+        x.footLayout = layout;
+        x.footPage = 0;
+    }
     return x.startEditorJob(Impl::EditorJob::load,
         [&x, root, slot, scene, expected = std::move(expected), buses, baseline](std::uint64_t epoch) {
             PresetBank library(root);
@@ -4123,7 +4132,16 @@ bool BesselProcessor::requestEditorSwitchAction(const SwitchBinding &b, std::str
         const auto bypass = std::find_if(node->parameters.begin(), node->parameters.end(),
                                          [](const EditorParameter &p) { return p.id == "bypass"; });
         if (bypass == node->parameters.end()) return refuse("The module cannot be bypassed");
-        return requestEditorParameter(b.instanceId, "bypass", bypass->value >= .5f ? 0.f : 1.f) || refuse(busy);
+        const float value = bypass->value >= .5f ? 0.f : 1.f;
+        // Automated by the host: the host is told on the message thread, as for a knob.
+        if (bypass->hostSlot >= 0 && !juce::MessageManager::existsAndIsCurrentThread()) {
+            if (!juce::MessageManager::getInstanceWithoutCreating()) return refuse(busy);
+            juce::MessageManager::callAsync([self = this, alive = impl_->alive, id = b.instanceId, value] {
+                if (alive->load()) self->requestEditorParameter(id, "bypass", value);
+            });
+            return true;
+        }
+        return requestEditorParameter(b.instanceId, "bypass", value) || refuse(busy);
     }
     case SwitchAction::nextSection:
     case SwitchAction::previousSection:
@@ -4140,14 +4158,15 @@ bool BesselProcessor::requestEditorSwitchAction(const SwitchBinding &b, std::str
         return true;
     }
     case SwitchAction::tuner: impl_->tunerToggles.fetch_add(1); return true;
+    case SwitchAction::alias: return refuse("An alias acts through its switch");
     }
     return refuse("Unknown action");
 }
 bool BesselProcessor::requestEditorSwitch(std::size_t index, bool hold, std::string *refusal) {
     const auto shown = readEditorState();
-    const auto *page = footPageOf(shown);
-    if (!page || index >= switchesPerPage) { if (refusal) *refusal = "No such switch"; return false; }
-    return requestEditorSwitchAction(hold ? page->switches[index].hold : page->switches[index].press, refusal);
+    if (!footPageOf(shown) || index >= switchesPerPage) { if (refusal) *refusal = "No such switch"; return false; }
+    return requestEditorSwitchAction(
+        switchBinding(shown.performance->layouts[shown.footLayout], shown.footPage, index, hold), refusal);
 }
 bool BesselProcessor::requestEditorFootLayout(std::uint32_t layout, std::uint32_t page) {
     auto &x = *impl_;

@@ -62,6 +62,8 @@ class LivePanel final : public juce::Component {
     juce::TextButton pagePrev_{"<"}, pageNext_{">"}, addPage_{"Add page"}, removePage_{"Remove page"};
     std::array<std::unique_ptr<SwitchButton>, switchesPerPage> switches_;
     std::array<juce::TextEditor, switchesPerPage> labels_, footCc_;
+    std::array<juce::ToggleButton, switchesPerPage> latching_;
+    juce::ComboBox startupLayout_, presetLayout_; // The startup layout; the playing preset's own one.
     std::array<juce::String, switchesPerPage> labelShown_, ccShown_;
     // Setlist.
     juce::Label setlistTitle_, position_;

@@ -149,10 +149,26 @@ LivePanel::LivePanel(BesselProcessor &processor, std::function<void()> refresh)
         auto next = set_;
         auto &layouts = next.layouts;
         auto &pages = layouts[state_.footLayout].pages;
-        if (pages.size() > 1) pages.erase(pages.begin() + state_.footPage);
-        else { // The last page: the layout goes.
-            layouts.erase(layouts.begin() + state_.footLayout);
-            if (next.startupLayout >= layouts.size()) next.startupLayout = 0;
+        const auto removedPage = state_.footPage;
+        if (pages.size() > 1) {
+            pages.erase(pages.begin() + removedPage);
+            // Aliases on this layout: to the removed page gone, to later pages moved up.
+            for (auto &page : pages)
+                for (auto &sw : page.switches)
+                    for (auto *b : {&sw.press, &sw.hold})
+                        if (b->action == SwitchAction::alias) {
+                            const auto p = b->number / switchesPerPage;
+                            if (p == removedPage) *b = {};
+                            else if (p > removedPage) b->number -= static_cast<std::uint32_t>(switchesPerPage);
+                        }
+        } else { // The last page: the layout goes, and the presets that showed it show the startup one.
+            const auto gone = state_.footLayout;
+            layouts.erase(layouts.begin() + gone);
+            std::erase_if(next.presetLayouts, [gone](const PerformanceSet::PresetLayout &o) { return o.layout == gone; });
+            for (auto &o : next.presetLayouts)
+                if (o.layout > gone) --o.layout;
+            if (next.startupLayout == gone || next.startupLayout >= layouts.size()) next.startupLayout = 0;
+            else if (next.startupLayout > gone) --next.startupLayout;
         }
         send(std::move(next));
         refreshSoon();
@@ -161,6 +177,29 @@ LivePanel::LivePanel(BesselProcessor &processor, std::function<void()> refresh)
                                                             &removePage_, &footChannel_})
         content_.addAndMakeVisible(c);
     for (int ch = 1; ch <= 16; ++ch) footChannel_.addItem("Channel " + juce::String(ch), ch);
+    startupLayout_.setComponentID("liveStartupLayout");
+    startupLayout_.setTooltip("The layout a window opens with, and the one presets without their own show");
+    startupLayout_.onChange = [this] {
+        const auto id = startupLayout_.getSelectedId();
+        if (id <= 0 || static_cast<std::size_t>(id - 1) >= set_.layouts.size()) return;
+        auto next = set_;
+        next.startupLayout = static_cast<std::uint32_t>(id - 1);
+        send(std::move(next));
+    };
+    presetLayout_.setComponentID("livePresetLayout");
+    presetLayout_.setTooltip("The layout shown whenever this preset position is loaded");
+    presetLayout_.onChange = [this] {
+        if (!state_.activePresetSlot) return;
+        const auto slot = *state_.activePresetSlot;
+        const auto id = presetLayout_.getSelectedId();
+        auto next = set_;
+        std::erase_if(next.presetLayouts, [slot](const PerformanceSet::PresetLayout &o) { return o.slot == slot; });
+        if (id > 1 && static_cast<std::size_t>(id - 2) < set_.layouts.size())
+            next.presetLayouts.push_back({slot, static_cast<std::uint32_t>(id - 2)});
+        send(std::move(next));
+    };
+    content_.addAndMakeVisible(startupLayout_);
+    content_.addAndMakeVisible(presetLayout_);
     footChannel_.setComponentID("liveFootChannel");
     footChannel_.onChange = [this] { commitFootControllers(); };
     for (std::size_t k = 0; k < switchesPerPage; ++k) {
@@ -185,6 +224,16 @@ LivePanel::LivePanel(BesselProcessor &processor, std::function<void()> refresh)
         cc.setInputRestrictions(3, "0123456789");
         commitOn(cc, [this] { commitFootControllers(); });
         content_.addAndMakeVisible(cc);
+        auto &latch = latching_[k];
+        latch.setButtonText("Latch");
+        latch.setComponentID("footswitchLatch" + juce::String(static_cast<int>(k) + 1));
+        latch.setTooltip("A latching pedal (sends on, then off, on each press): every press acts; no hold");
+        latch.onClick = [this, k] {
+            auto next = set_;
+            next.switchLatching[k] = latching_[k].getToggleState();
+            if (!send(std::move(next))) latching_[k].setToggleState(set_.switchLatching[k], juce::dontSendNotification);
+        };
+        content_.addAndMakeVisible(latch);
     }
     // Setlist.
     setlist_.setComponentID("liveSetlist");
@@ -500,6 +549,17 @@ std::vector<std::pair<SwitchBinding, juce::String>> LivePanel::switchChoices() c
             list.push_back({{SwitchAction::bypass, 0, node.instanceId}, {}});
         for (std::uint32_t c = 0; c < node.channels; ++c) list.push_back({{SwitchAction::channel, c, node.instanceId}, {}});
     }
+    // The other switches of the layout shown, as aliases (not those that are aliases themselves).
+    if (state_.performance && state_.footLayout < state_.performance->layouts.size()) {
+        const auto &layout = state_.performance->layouts[state_.footLayout];
+        for (std::size_t p = 0; p < layout.pages.size(); ++p)
+            for (std::size_t k = 0; k < switchesPerPage; ++k) {
+                const auto &sw = layout.pages[p].switches[k];
+                if (sw.press.action == SwitchAction::alias || sw.hold.action == SwitchAction::alias) continue;
+                if (sw.press.action == SwitchAction::none && sw.hold.action == SwitchAction::none) continue;
+                list.push_back({{SwitchAction::alias, static_cast<std::uint32_t>(p * switchesPerPage + k), {}}, {}});
+            }
+    }
     for (auto &[binding, name] : list) name = describe(binding);
     return list;
 }
@@ -519,6 +579,9 @@ juce::String LivePanel::describe(const SwitchBinding &b) const {
     case SwitchAction::nextPage: return "Next page";
     case SwitchAction::previousPage: return "Previous page";
     case SwitchAction::tuner: return "Tuner";
+    case SwitchAction::alias:
+        return "Same as page " + juce::String(static_cast<int>(b.number / switchesPerPage) + 1) + " switch " +
+               juce::String(static_cast<int>(b.number % switchesPerPage) + 1);
     }
     return {};
 }
@@ -662,6 +725,24 @@ void LivePanel::rebuild() {
         if (!footCc_[k].hasKeyboardFocus(true)) footCc_[k].setText(ccShown_[k], juce::dontSendNotification);
     }
     footChannel_.setSelectedId(static_cast<int>(set_.switchChannel), juce::dontSendNotification);
+    for (std::size_t k = 0; k < switchesPerPage; ++k)
+        latching_[k].setToggleState(set_.switchLatching[k], juce::dontSendNotification);
+    startupLayout_.clear(juce::dontSendNotification);
+    presetLayout_.clear(juce::dontSendNotification);
+    presetLayout_.addItem("This preset: the startup layout", 1);
+    for (std::size_t i = 0; i < set_.layouts.size(); ++i) {
+        startupLayout_.addItem("Startup: " + juce::String(set_.layouts[i].name), static_cast<int>(i) + 1);
+        presetLayout_.addItem("This preset: " + juce::String(set_.layouts[i].name), static_cast<int>(i) + 2);
+    }
+    if (!set_.layouts.empty()) startupLayout_.setSelectedId(static_cast<int>(set_.startupLayout) + 1, juce::dontSendNotification);
+    startupLayout_.setEnabled(!set_.layouts.empty());
+    presetLayout_.setEnabled(!set_.layouts.empty() && state_.activePresetSlot.has_value());
+    if (state_.activePresetSlot) {
+        const auto own = std::find_if(set_.presetLayouts.begin(), set_.presetLayouts.end(),
+                                      [&](const PerformanceSet::PresetLayout &o) { return o.slot == *state_.activePresetSlot; });
+        presetLayout_.setSelectedId(own == set_.presetLayouts.end() ? 1 : static_cast<int>(own->layout) + 2,
+                                    juce::dontSendNotification);
+    }
     // Setlist.
     if (shownSetlist_ >= set_.setlists.size()) shownSetlist_ = 0;
     setlist_.clear(juce::dontSendNotification);
@@ -925,15 +1006,21 @@ void LivePanel::resized() {
         addPage_.setBounds(line.removeFromLeft(100).reduced(2, 3));
         removePage_.setBounds(line.removeFromLeft(120).reduced(2, 3));
     }
+    {
+        auto line = lines.removeFromTop(30);
+        startupLayout_.setBounds(line.removeFromLeft(260).reduced(2, 3));
+        presetLayout_.setBounds(line.removeFromLeft(300).reduced(2, 3));
+    }
     const int cell = width / static_cast<int>(switchesPerPage);
     auto buttons = lines.removeFromTop(60), names = lines.removeFromTop(28);
     lines.removeFromTop(4);
     footTitle_.setBounds(lines.removeFromTop(22));
-    auto ccs = lines.removeFromTop(28);
+    auto ccs = lines.removeFromTop(28), latches = lines.removeFromTop(24);
     for (std::size_t k = 0; k < switchesPerPage; ++k) {
         switches_[k]->setBounds(buttons.removeFromLeft(cell).reduced(4));
         labels_[k].setBounds(names.removeFromLeft(cell).reduced(4, 2));
         footCc_[k].setBounds(ccs.removeFromLeft(cell).reduced(4, 2));
+        latching_[k].setBounds(latches.removeFromLeft(cell).reduced(4, 1));
     }
     footChannel_.setBounds(lines.removeFromTop(30).removeFromLeft(160).reduced(2, 3));
     lines.removeFromTop(10);

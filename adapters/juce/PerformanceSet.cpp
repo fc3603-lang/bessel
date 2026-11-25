@@ -7,9 +7,9 @@
 namespace bessel::desktop {
 namespace {
 constexpr int format = 1;
-constexpr std::array<const char *, 13> actionNames{
+constexpr std::array<const char *, 14> actionNames{
     "none", "preset", "scene", "bypass", "channel", "nextSection", "previousSection",
-    "songStart", "nextSong", "previousSong", "nextPage", "previousPage", "tuner"};
+    "songStart", "nextSong", "previousSong", "nextPage", "previousPage", "tuner", "alias"};
 bool nameOk(const std::string &name) {
     if (name.size() > maxPerformanceName) return false;
     return std::none_of(name.begin(), name.end(), [](char c) { return static_cast<unsigned char>(c) < 0x20; });
@@ -21,6 +21,8 @@ std::string bindingProblem(const SwitchBinding &b) {
     case SwitchAction::bypass: return b.instanceId.empty() ? "a bypass switch names no module" : "";
     case SwitchAction::channel:
         return b.instanceId.empty() || b.number >= 4 ? "a Channel switch needs a module and Channel A-D" : "";
+    case SwitchAction::alias:
+        return b.number < maxLayoutPages * switchesPerPage && b.instanceId.empty() ? "" : "an alias names no switch";
     default: return b.number == 0 && b.instanceId.empty() ? "" : "a switch action has settings it does not use";
     }
 }
@@ -66,13 +68,25 @@ std::string validate(const PerformanceSet &s) {
         for (const auto &page : layout.pages)
             for (const auto &sw : page.switches) {
                 if (!nameOk(sw.label)) return "a switch label is too long or has control characters";
-                for (const auto *b : {&sw.press, &sw.hold})
+                for (const auto *b : {&sw.press, &sw.hold}) {
                     if (auto why = bindingProblem(*b); !why.empty()) return why;
+                    if (b->action != SwitchAction::alias) continue;
+                    const auto p = b->number / switchesPerPage, k = b->number % switchesPerPage;
+                    if (p >= layout.pages.size()) return "an alias names a page that is not there";
+                    const auto &target = layout.pages[p].switches[k];
+                    if (&target == &sw || target.press.action == SwitchAction::alias ||
+                        target.hold.action == SwitchAction::alias)
+                        return "an alias must name another switch that is not an alias";
+                }
             }
     }
     if (!s.layouts.empty() && s.startupLayout >= s.layouts.size()) return "the startup layout is not there";
     if (s.layouts.empty() && s.startupLayout != 0) return "the startup layout is not there";
     if (s.switchChannel < 1 || s.switchChannel > 16) return "the foot controller's channel is 1 to 16";
+    std::set<std::uint32_t> overridden;
+    for (const auto &o : s.presetLayouts)
+        if (o.slot >= presetBankSlotCount || o.layout >= s.layouts.size() || !overridden.insert(o.slot).second)
+            return "a preset's own layout names no layout, or a position twice";
     std::set<std::int32_t> controllers;
     for (auto cc : s.switchControllers) {
         // Bank Select and the channel-mode messages a host's stop button sends are not switches.
@@ -136,9 +150,18 @@ std::string encodePerformanceSet(const PerformanceSet &s) {
     root->setProperty("layouts", layouts);
     root->setProperty("startupLayout", static_cast<int>(s.startupLayout));
     root->setProperty("switchChannel", static_cast<int>(s.switchChannel));
-    juce::Array<juce::var> controllers;
+    juce::Array<juce::var> controllers, latching, presetLayouts;
     for (auto cc : s.switchControllers) controllers.add(cc);
     root->setProperty("switchControllers", controllers);
+    for (auto l : s.switchLatching) latching.add(l);
+    root->setProperty("switchLatching", latching);
+    for (const auto &o : s.presetLayouts) {
+        auto *x = new juce::DynamicObject;
+        x->setProperty("slot", static_cast<int>(o.slot));
+        x->setProperty("layout", static_cast<int>(o.layout));
+        presetLayouts.add(juce::var(x));
+    }
+    root->setProperty("presetLayouts", presetLayouts);
     return juce::JSON::toString(keep).toStdString();
 }
 
@@ -223,6 +246,22 @@ std::optional<PerformanceSet> decodePerformanceSet(const std::string &bytes, std
             s.switchControllers[k] = static_cast<std::int32_t>(cc);
         }
     }
+    // Added to format 1 later (read as none when missing).
+    if (const auto *latching = root["switchLatching"].getArray()) {
+        if (latching->size() != static_cast<int>(switchesPerPage)) return fail("the foot controller's switches are damaged");
+        for (std::size_t k = 0; k < switchesPerPage; ++k) {
+            const auto &v = (*latching)[static_cast<int>(k)];
+            if (!v.isBool()) return fail("the foot controller's switches are damaged");
+            s.switchLatching[k] = v;
+        }
+    }
+    if (const auto *list = root["presetLayouts"].getArray())
+        for (const auto &o : *list) {
+            std::int64_t slot{}, layout{};
+            if (!integer(o["slot"], 0, presetBankSlotCount - 1, slot) || !integer(o["layout"], 0, maxLayouts, layout))
+                return fail("a preset's own layout is damaged");
+            s.presetLayouts.push_back({static_cast<std::uint32_t>(slot), static_cast<std::uint32_t>(layout)});
+        }
     if (auto problem = validate(s); !problem.empty()) {
         if (why) *why = problem;
         return std::nullopt;
@@ -288,6 +327,22 @@ std::vector<std::string> sectionsUsing(const PerformanceSet &s, std::uint32_t sl
     return result;
 }
 
+std::uint32_t layoutForSlot(const PerformanceSet &s, std::uint32_t slot) {
+    for (const auto &o : s.presetLayouts)
+        if (o.slot == slot) return o.layout;
+    return s.layouts.empty() ? 0 : s.startupLayout;
+}
+SwitchBinding switchBinding(const FootswitchLayout &layout, std::size_t page, std::size_t k, bool hold) {
+    if (page >= layout.pages.size() || k >= switchesPerPage) return {};
+    auto b = hold ? layout.pages[page].switches[k].hold : layout.pages[page].switches[k].press;
+    if (b.action == SwitchAction::alias) {
+        const auto p = b.number / switchesPerPage, j = b.number % switchesPerPage;
+        if (p >= layout.pages.size()) return {};
+        b = hold ? layout.pages[p].switches[j].hold : layout.pages[p].switches[j].press;
+        if (b.action == SwitchAction::alias) return {}; // Never followed twice (validate refuses it).
+    }
+    return b;
+}
 std::optional<std::size_t> switchForController(const PerformanceSet &s, std::uint32_t channel,
                                                std::uint32_t controller) {
     if (channel != s.switchChannel) return std::nullopt;
