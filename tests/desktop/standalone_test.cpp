@@ -9,6 +9,7 @@
 #include <chrono>
 #include <cmath>
 #include <thread>
+#include <functional>
 #include <limits>
 #include <vector>
 
@@ -388,15 +389,25 @@ BESSEL_TEST(standalone_midi_out_and_output_mute, "standalone") {
     block();
     CHECK(drain().empty());
     // Scenes on, Scene 2 sends PC 5 on channel 2 and CC 20 = 100.
-    const auto token = [&] { return *processor.readEditorState().editToken; };
-    CHECK(processor.requestEditorScene(1, token())); settle();
-    CHECK(processor.requestEditorSceneMidi(1, {{SceneMidiKind::programChange, 2, 5, 0}, {SceneMidiKind::controlChange, 2, 20, 100}},
-                                           token()));
+    // A request refused while the processor is busy (as a click would be) is made again.
+    const auto accepted = [&](const std::function<bool(NativeEditToken)> &request) {
+        for (int attempt = 0; attempt < 500; ++attempt) {
+            const auto state = processor.readEditorState();
+            if (state.editToken && !state.editorBusy && request(*state.editToken)) return true;
+            block();
+            std::this_thread::sleep_for(std::chrono::milliseconds(2));
+        }
+        return false;
+    };
+    CHECK(accepted([&](NativeEditToken t) { return processor.requestEditorScene(1, t); })); settle();
+    CHECK(accepted([&](NativeEditToken t) {
+        return processor.requestEditorSceneMidi(1, {{SceneMidiKind::programChange, 2, 5, 0}, {SceneMidiKind::controlChange, 2, 20, 100}}, t);
+    }));
     settle();
     drain();
-    CHECK(processor.requestEditorScene(0, token())); settle();
+    CHECK(accepted([&](NativeEditToken t) { return processor.requestEditorScene(0, t); })); settle();
     drain();
-    CHECK(processor.requestEditorScene(1, token()));
+    CHECK(accepted([&](NativeEditToken t) { return processor.requestEditorScene(1, t); }));
     block();
     const auto sent = drain();
     CHECK(sent.size() == 2);
