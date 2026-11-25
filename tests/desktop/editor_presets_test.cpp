@@ -526,6 +526,19 @@ BESSEL_TEST(editor_presets_exported_payload_mutation_cannot_change_opaque_captur
 }
 
 namespace {
+// Keeps audio and the editor going until `ready` (an action of the footswitch thread has landed),
+// for at most five seconds; slow builds (TSan) take longer than a fixed wait would allow.
+template <class Ready> bool until(BesselProcessor &p, juce::AudioBuffer<float> &audio, Ready ready) {
+    const auto end = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+    while (std::chrono::steady_clock::now() < end) {
+        waitEditor(p);
+        juce::MidiBuffer none;
+        p.processBlock(audio, none);
+        if (ready(p.readEditorState())) return true;
+        std::this_thread::sleep_for(std::chrono::milliseconds(5));
+    }
+    return false;
+}
 RigPreset scenedRig(float gain, std::string id) {
     auto p = nativeRig(gain, std::move(id));
     for (int i = 1; i <= 4; ++i) p.controls.scenes.push_back({"scene" + std::to_string(i), {}, {}});
@@ -693,28 +706,33 @@ BESSEL_TEST(editor_presets_footswitches_press_hold_and_page, "editor_presets") {
     // Next (has a hold): nothing on the down, the first section on the up.
     cc(20, 127); pump(60);
     CHECK(!p.readEditorState().setlistPosition);
-    cc(20, 0); pump(400);
-    CHECK(p.readEditorState().setlistPosition == SetlistPosition{0, 0, 0});
+    cc(20, 0);
+    const auto position = [&](SetlistPosition want) {
+        return until(p, audio, [want](const EditorState &s) { return s.setlistPosition == want; });
+    };
+    CHECK(position({0, 0, 0}));
+    pump(100);
     CHECK(at() == std::pair<std::uint32_t, std::int32_t>{4, 1});
-    cc(20, 127); cc(20, 0); pump(300); // A quick press: the next section.
-    CHECK(p.readEditorState().setlistPosition == SetlistPosition{0, 0, 1});
+    cc(20, 127); cc(20, 0); // A quick press: the next section.
+    CHECK(position({0, 0, 1}));
     // Held past holdMilliseconds: the Song's start, and the up does nothing more.
-    cc(20, 127); pump(holdMilliseconds + 200);
-    CHECK(p.readEditorState().setlistPosition == SetlistPosition{0, 0, 0});
+    cc(20, 127);
+    CHECK(position({0, 0, 0}));
     cc(20, 0); pump(200);
     CHECK(p.readEditorState().setlistPosition == SetlistPosition{0, 0, 0});
     // No hold action: acts on the down; repeats of the same value do nothing.
-    cc(21, 127); cc(21, 127); pump(300);
+    cc(21, 127); cc(21, 127);
+    CHECK(until(p, audio, [](const EditorState &s) { return s.scenesEnabled && s.scene == 2; }));
     CHECK(at() == std::pair<std::uint32_t, std::int32_t>{4, 2});
     cc(21, 0);
     // Pages: switch 4 moves to page 2, where it moves back; switch 1 there shows the tuner.
-    cc(23, 127); pump(100); cc(23, 0); pump(100);
-    CHECK(p.readEditorState().footPage == 1);
+    cc(23, 127); cc(23, 0);
+    CHECK(until(p, audio, [](const EditorState &s) { return s.footPage == 1; }));
     const auto toggles = p.readEditorState().tunerToggles;
-    cc(20, 127); pump(100); cc(20, 0); pump(100);
-    CHECK(p.readEditorState().tunerToggles == toggles + 1);
-    cc(23, 127); pump(100); cc(23, 0); pump(100);
-    CHECK(p.readEditorState().footPage == 0);
+    cc(20, 127); cc(20, 0);
+    CHECK(until(p, audio, [toggles](const EditorState &s) { return s.tunerToggles == toggles + 1; }));
+    cc(23, 127); cc(23, 0);
+    CHECK(until(p, audio, [](const EditorState &s) { return s.footPage == 0; }));
     // On screen: the same switches.
     std::string why;
     CHECK(p.requestEditorSwitch(0, false, &why)); pump(300);
@@ -1160,19 +1178,21 @@ BESSEL_TEST(editor_presets_latching_alias_and_per_preset_layouts, "editor_preset
         p.processBlock(audio, midi);
     };
     // Latching: on, then off, each a press (next section); never a hold however long.
-    cc(20, 127); pump(holdMilliseconds + 300);
-    CHECK(p.readEditorState().setlistPosition == SetlistPosition{0, 0, 0});
-    cc(20, 0); pump(300);
-    CHECK(p.readEditorState().setlistPosition == SetlistPosition{0, 0, 1});
+    cc(20, 127);
+    CHECK(until(p, audio, [](const EditorState &s) { return s.setlistPosition == SetlistPosition{0, 0, 0}; }));
+    pump(holdMilliseconds + 100);
+    CHECK(p.readEditorState().setlistPosition == SetlistPosition{0, 0, 0}); // Never a hold.
+    cc(20, 0);
+    CHECK(until(p, audio, [](const EditorState &s) { return s.setlistPosition == SetlistPosition{0, 0, 1}; }));
     // Position 9 has its own layout: the next section loads it and shows "Solo".
-    cc(20, 127); pump(400);
-    CHECK(p.readEditorState().activePresetSlot == 9u && p.readEditorState().footLayout == 1);
+    cc(20, 127);
+    CHECK(until(p, audio, [](const EditorState &s) { return s.activePresetSlot == 9u && s.footLayout == 1; }));
     // The Opener's first section (position 5, no layout of its own): back to the startup layout.
     CHECK(p.requestEditorSetlistPosition({0, 0, 0})); pump(300);
     CHECK(p.readEditorState().footLayout == 0 && p.readEditorState().footPage == 0);
     // Page 2's alias does what switch 1 does.
-    cc(23, 127); cc(23, 0); pump(100);
-    CHECK(p.readEditorState().footPage == 1);
+    cc(23, 127); cc(23, 0);
+    CHECK(until(p, audio, [](const EditorState &s) { return s.footPage == 1; }));
     CHECK(p.requestEditorSwitch(2, false)); pump(300);
     CHECK(p.readEditorState().setlistPosition == SetlistPosition{0, 0, 1});
     std::string why;
@@ -1225,8 +1245,7 @@ BESSEL_TEST(editor_presets_layout_follows_only_own_layouts_and_latching_starts_a
     juce::MidiBuffer midi;
     midi.addEvent(juce::MidiMessage::controllerEvent(1, 20, 0), 0);
     p.processBlock(audio, midi);
-    pump(200);
-    CHECK(p.readEditorState().footPage == 1);
+    CHECK(until(p, audio, [](const EditorState &s) { return s.footPage == 1; }));
     // A hold on a latching switch is refused.
     auto held = set;
     held.layouts[0].pages[0].switches[0].hold = {SwitchAction::tuner, 0, {}};
@@ -1270,5 +1289,67 @@ BESSEL_TEST(editor_presets_latching_file_page_kept_and_hand_choice_kept, "editor
     CHECK(p.requestEditorFootLayout(1, 0)); // Chosen by hand...
     CHECK(p.requestEditorRecall(12, -1)); pump(); // ...and kept by a preset without a layout of its own.
     CHECK(p.readEditorState().footLayout == 1);
+    p.releaseResources();
+}
+
+// The Live window's layout controls: Latch (refused while the switch has a hold), the startup
+// layout, this preset's own layout, and removing a layout renumbers what pointed past it.
+BESSEL_TEST(editor_presets_live_window_latch_and_layout_controls, "editor_presets") {
+    juce::ScopedJuceInitialiser_GUI gui;
+    PresetDirectory directory;
+    store(directory.bank(), 4, scenedRig(2, "first"), "First");
+    BesselProcessor p;
+    chooseBank(p, directory.bank());
+    p.prepareToPlay(48000, 64);
+    juce::AudioBuffer<float> audio(2, 64);
+    settle(p, audio);
+    CHECK(p.requestEditorRecall(4, -1));
+    for (int i = 0; i < 20; ++i) { waitEditor(p); settle(p, audio); }
+    PerformanceSet set;
+    FootswitchLayout a{"A", {FootswitchPage{}}}, b{"B", {FootswitchPage{}}}, c{"C", {FootswitchPage{}}};
+    a.pages[0].switches[0] = {"X", 0xff336699, {SwitchAction::nextPage, 0, {}}, {SwitchAction::tuner, 0, {}}};
+    set.layouts = {a, b, c};
+    set.startupLayout = 2;
+    set.presetLayouts = {{4, 2}};
+    CHECK(p.requestEditorPerformanceSet(set));
+    auto editor = std::make_unique<BesselEditor>(p);
+    LivePanel *panel = nullptr;
+    for (auto *child : editor->getChildren()) if (auto *l = dynamic_cast<LivePanel *>(child)) panel = l;
+    panel->setVisible(true);
+    const auto find = [&](const juce::String &id) -> juce::Component * {
+        std::function<juce::Component *(juce::Component *)> walk = [&](juce::Component *x) -> juce::Component * {
+            if (x->getComponentID() == id) return x;
+            for (auto *child : x->getChildren()) if (auto *f = walk(child)) return f;
+            return nullptr;
+        };
+        auto *found = walk(editor.get());
+        if (!found) throw std::runtime_error("no component " + id.toStdString());
+        return found;
+    };
+    const auto pump = [&] { for (int i = 0; i < 5; ++i) { waitEditor(p); settle(p, audio); } editor->refreshFromProcessor(); };
+    CHECK(p.requestEditorFootLayout(0, 0)); pump();
+    // Latch on switch 1: refused (it has a hold), nothing removed.
+    auto *latch = dynamic_cast<juce::ToggleButton *>(find("footswitchLatch1"));
+    latch->setToggleState(true, juce::dontSendNotification);
+    latch->onClick(); pump();
+    CHECK(!p.readEditorState().performance->switchLatching[0] && !latch->getToggleState());
+    CHECK(p.readEditorState().performance->layouts[0].pages[0].switches[0].hold.action == SwitchAction::tuner);
+    CHECK(panel->status().contains("hold"));
+    // Latch on switch 2 (no hold): taken.
+    auto *latch2 = dynamic_cast<juce::ToggleButton *>(find("footswitchLatch2"));
+    latch2->setToggleState(true, juce::dontSendNotification);
+    latch2->onClick(); pump();
+    CHECK(p.readEditorState().performance->switchLatching[1]);
+    // Startup layout B; this preset's own layout A.
+    dynamic_cast<juce::ComboBox *>(find("liveStartupLayout"))->setSelectedId(2, juce::sendNotificationSync); pump();
+    CHECK(p.readEditorState().performance->startupLayout == 1);
+    dynamic_cast<juce::ComboBox *>(find("livePresetLayout"))->setSelectedId(2, juce::sendNotificationSync); pump();
+    CHECK(p.readEditorState().performance->presetLayouts == std::vector<PerformanceSet::PresetLayout>{{4, 0}});
+    // Remove layout A (its only page): position 5's own layout goes; the startup layout B becomes 1.
+    dynamic_cast<juce::Button *>(find("liveRemovePage"))->onClick(); pump();
+    const auto after = *p.readEditorState().performance;
+    CHECK(after.layouts.size() == 2 && after.layouts[0].name == "B" && after.startupLayout == 0);
+    CHECK(after.presetLayouts.empty());
+    editor.reset();
     p.releaseResources();
 }

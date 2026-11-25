@@ -1398,6 +1398,7 @@ BESSEL_TEST(global_setup_file_round_trips_clamps_and_keeps_a_bad_file, "editor_e
     d.inputName = "Interface A";
     d.outputName = "Interface B";
     d.midiInputName = "Pedal";
+    d.midiOutputName = "Synth";
     d.sampleRate = 96000;
     d.bufferFrames = 64;
     d.inputChannels = 1;
@@ -4894,6 +4895,9 @@ BESSEL_TEST(editor_global_setup_page_tuner_and_display, "editor_effects") {
     CHECK(!p.tunerMutes() && !GlobalSetup().read().tunerMutes);
     dynamic_cast<juce::ComboBox *>(find("globalScale"))->setSelectedId(125, juce::sendNotificationSync);
     CHECK(editor->getWidth() == 1250 && editor->getHeight() == 950);
+    editor->setSize(1100, 800); // Resized by hand: another setting leaves that size.
+    dynamic_cast<juce::ComboBox *>(find("globalReference"))->setSelectedId(441, juce::sendNotificationSync);
+    CHECK(editor->getWidth() == 1100 && editor->getHeight() == 800);
     auto *small = dynamic_cast<juce::ToggleButton *>(find("globalSmallTuner"));
     small->setToggleState(true, juce::dontSendNotification);
     small->onClick();

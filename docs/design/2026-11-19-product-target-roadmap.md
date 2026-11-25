@@ -38,7 +38,7 @@
 | 9 ✅ | **路由与工具**：分频（06，从第 5 步移来）、Mixer（19）、Multiplexer（21）、Send／Return（34）、RTA（28）、Looper（17），以及按端口画线。循环录音的内容在图编辑后会丢失，见验收记录 | 实琴、原生窗口 |
 | 10 ✅ | **音高类**：Pitch（26）、Synth（35）、Vocoder（39）、Tone Match（37）。Tone Match 只有 1/3 和 1 八度两档平滑，见验收记录 | 听音 |
 | 11 ✅ | **演奏控制**：Channel、Scene Ignore／Revert、Modifier（LFO、包络、序列器）、宏、踏板接管、场景 MIDI（33）。Scene Revert 默认关（11-25 本人决定按现状采用）；独立版 MIDI 输出端口、宏映射接管方式和 Modifier CPU 测量已补做；见验收记录 | Logic |
-| 12 ✅ | **演出与全局**：Setlist／Song、脚踏布局、Performance 页、Global Setup（独立版的设备恢复、输入校准、监听 EQ；调音表）、备份与导入。时钟源、替身开关、预设专用布局、显示偏好未做；见验收记录 | 本人 |
+| 12 ✅ | **演出与全局**：Setlist／Song、脚踏布局、Performance 页、Global Setup（插件版页面；独立版的设备恢复、输入校准、监听 EQ、MIDI 输出、静音与清峰值；调音表与显示）、备份与导入；替身开关、锁定式脚踏、预设专用布局已补做。时钟源（JUCE 读不到）和配色未做；见验收记录 | 本人 |
 
 已知问题：TSan 版的界面防闪烁测试 `editor_busy_moments_do_not_flicker_controls_off` 偶发失败（第 1a、1b 步都出现过），需要单独诊断，不要靠重跑碰运气。
 

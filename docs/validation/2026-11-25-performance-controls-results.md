@@ -140,7 +140,7 @@ schema 7 在本步内新增、尚未发布，本步中途直接扩充过（加�
   - Global Setup 填 MIDI 输出设备名，Enable 时打开；
   - 音频线程把 `processBlock` 留在 MIDI 缓冲里的消息（只有场景 MIDI，收到的 MIDI 已被清掉）写进固定大小的队列，由后端自己的线程发出；
   - 停止时先停设备，再停并 join 发送线程；开始时丢掉上次剩下的消息；
-  - 输出与输入是同一设备时拒绝（场景的 PC 会回来变成换预设）。
+  - 输出与输入同名时（同一接口的两个口很常见）不拒绝，详情行提示：设备若回送输入，场景的 PC 会回来变成换预设。
 - **宏映射的接管方式**（`33ac896`）：Control Map 窗口每个宏一行有 Immediate／Pickup／Hold 选择；学习时先用 Pickup。
 - **Modifier 的 CPU**（`eaf02db`，工具 `bessel_modifier_bench`）：
   - 测法：Release 构建，Apple M1 Max，16 个 Gain 串联，48 kHz、128 帧一块、60 秒；

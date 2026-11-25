@@ -144,6 +144,7 @@ LivePanel::LivePanel(BesselProcessor &processor, std::function<void()> refresh)
             processor_.requestEditorFootLayout(layout, static_cast<std::uint32_t>(set_.layouts[layout].pages.size() - 1));
         refreshSoon();
     };
+    removePage_.setComponentID("liveRemovePage");
     removePage_.onClick = [this] {
         if (state_.footLayout >= set_.layouts.size()) return;
         auto next = set_;
@@ -390,7 +391,12 @@ LivePanel::LivePanel(BesselProcessor &processor, std::function<void()> refresh)
     content_.addChildComponent(importApply_);
     content_.addChildComponent(importCancel_);
 }
-LivePanel::~LivePanel() = default;
+LivePanel::~LivePanel() { endDrag(); }
+void LivePanel::endDrag() {
+    if (!dragging_) return;
+    dragging_ = false;
+    processor_.editorParameterGesture({}, {}, false);
+}
 
 void LivePanel::startBackup() {
     if (state_.bankRoot.empty()) { say("Choose a preset library first"); return; }
@@ -898,7 +904,8 @@ void LivePanel::rebuild() {
             sections_.push_back(std::move(row));
         }
     }
-    // Performance page.
+    // Performance page (a drag on a row that goes ends its gesture first).
+    endDrag();
     controls_.clear();
     candidates_.clear();
     const auto &page_ = state_.performanceControls;
@@ -946,10 +953,9 @@ void LivePanel::rebuild() {
         // A drag is one gesture for the host, as on the knobs (it records automation that way).
         row->value.onDragStart = [this, address = c.address] {
             processor_.editorParameterGesture(address.instanceId, address.parameterId, true);
+            dragging_ = true;
         };
-        row->value.onDragEnd = [this, address = c.address] {
-            processor_.editorParameterGesture(address.instanceId, address.parameterId, false);
-        };
+        row->value.onDragEnd = [this] { endDrag(); };
         row->value.onValueChange = [this, i, r] {
             processor_.requestEditorPerformanceValue(i, static_cast<float>(r->value.getValue()));
         };

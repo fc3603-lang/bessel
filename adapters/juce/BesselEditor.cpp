@@ -3264,9 +3264,11 @@ void BesselEditor::showGlobalPanel() {
 }
 void BesselEditor::applyDisplay(const GlobalSettings &g) {
     smallTunerOn_ = g.smallTuner;
-    displayScale_ = g.displayScale;
-    if (getWidth() != 1000 * displayScale_ / 100 || getHeight() != 760 * displayScale_ / 100)
-        setSize(1000 * displayScale_ / 100, 760 * displayScale_ / 100); // Also back to it after a resize.
+    // Only a new size resizes: another Global Setup change leaves a window the user resized.
+    if (g.displayScale != displayScale_) {
+        displayScale_ = g.displayScale;
+        setSize(1000 * displayScale_ / 100, 760 * displayScale_ / 100);
+    }
     tunerOverlay_.sync();
     refreshFromProcessor();
 }
