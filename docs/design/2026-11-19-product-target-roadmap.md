@@ -38,11 +38,11 @@
 | 9 ✅ | **路由与工具**：分频（06，从第 5 步移来）、Mixer（19）、Multiplexer（21）、Send／Return（34）、RTA（28）、Looper（17），以及按端口画线。循环录音的内容在图编辑后会丢失，见验收记录 | 实琴、原生窗口 |
 | 10 ✅ | **音高类**：Pitch（26）、Synth（35）、Vocoder（39）、Tone Match（37）。Tone Match 只有 1/3 和 1 八度两档平滑，见验收记录 | 听音 |
 | 11 ✅ | **演奏控制**：Channel、Scene Ignore／Revert、Modifier（LFO、包络、序列器）、宏、踏板接管、场景 MIDI（33）。Scene Revert 默认关（11-25 本人决定按现状采用）；独立版的 MIDI 输出端口未接；见验收记录 | Logic |
-| 12 | **演出与全局**：Setlist／Song、脚踏布局、Performance 页、Global Setup 全部分页、备份与导入 | 本人 |
+| 12 ✅ | **演出与全局**：Setlist／Song、脚踏布局、Performance 页、Global Setup（独立版的设备恢复、输入校准、监听 EQ；调音表）、备份与导入。时钟源、替身开关、预设专用布局、显示偏好未做；见验收记录 | 本人 |
 
 已知问题：TSan 版的界面防闪烁测试 `editor_busy_moments_do_not_flicker_controls_off` 偶发失败（第 1a、1b 步都出现过），需要单独诊断，不要靠重跑碰运气。
 
-预设 schema 记录：1→2 Compressor（a0b8ee8 安装过）；2→3 其余现有模块（1b）；3→4 加 Control Map（`ControlDocument::bindings`，第 3 步，旧文件读作空映射；样本在 `tests/fixtures/v3-state`）；4→5 三段 EQ 转为参数均衡，并加 `BindingTarget::linear`（第 4 步；样本在 `tests/fixtures/v4-state`）；5→6 加 `AssetReference::role`，用于 Cab 第二支话筒（第 8 步，旧文件读作主文件；样本在 `tests/fixtures/v5-state`、`v5-assets`、`v5-panels`）。以后再改参数（例如第 7 步 Reverb 的四种空间类型、第 4 步三段 EQ 迁移到参数均衡）都要再加一步。
+预设 schema 记录：1→2 Compressor（a0b8ee8 安装过）；2→3 其余现有模块（1b）；3→4 加 Control Map（`ControlDocument::bindings`，第 3 步，旧文件读作空映射；样本在 `tests/fixtures/v3-state`）；4→5 三段 EQ 转为参数均衡，并加 `BindingTarget::linear`（第 4 步；样本在 `tests/fixtures/v4-state`）；5→6 加 `AssetReference::role`，用于 Cab 第二支话筒（第 8 步，旧文件读作主文件；样本在 `tests/fixtures/v5-state`、`v5-assets`、`v5-panels`）；6→7 演奏控制（第 11 步）；7→8 加 Performance 页（第 12 步，旧文件读作没有；样本在 `tests/fixtures/v7-controls`）。以后再改参数（例如第 7 步 Reverb 的四种空间类型、第 4 步三段 EQ 迁移到参数均衡）都要再加一步。
 
 不加 Merge 节点意味着并联每一路的电平、声像、极性要靠“音量与声像”（第 5 步）或 Mixer（第 9 步）放在该路上；在此之前双箱头并联只能用各模块自己的输出电平配平。
 
