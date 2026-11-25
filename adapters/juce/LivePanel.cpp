@@ -936,6 +936,13 @@ void LivePanel::rebuild() {
         row->value.setTextBoxStyle(juce::Slider::TextBoxRight, false, 70, 22);
         if (c.maximum > c.minimum) row->value.setRange(c.minimum, c.maximum, p && p->discrete ? 1 : 0);
         else row->value.setEnabled(false);
+        // A drag is one gesture for the host, as on the knobs (it records automation that way).
+        row->value.onDragStart = [this, address = c.address] {
+            processor_.editorParameterGesture(address.instanceId, address.parameterId, true);
+        };
+        row->value.onDragEnd = [this, address = c.address] {
+            processor_.editorParameterGesture(address.instanceId, address.parameterId, false);
+        };
         row->value.onValueChange = [this, i, r] {
             processor_.requestEditorPerformanceValue(i, static_cast<float>(r->value.getValue()));
         };
