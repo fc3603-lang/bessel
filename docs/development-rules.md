@@ -259,3 +259,11 @@ Scene 见 `docs/validation/2026-11-13-scenes-results.md`：每个 Scene 对每�
 ## 电平与型号选择
 
 电平与型号选择见 `docs/validation/2026-11-14-levels-drive-models-replace-results.md`：输入电平 `g` 与输出电平 `level` 是不上网格的模块（`offGridSlot`），显示在 IN／OUT 圆圈里，不可移动、交换、替换或删除；界面一律用分贝，宿主参数 001 的线性映射与文字往返约定不变。同一类别下的多个型号（目前只有 Drive）在检查器的 MODEL 下拉框里切换，走 `replace` 图编辑。暂不用嵌套子菜单：右键 Replace 在 Logic 中无反应，原因推断为嵌套子菜单不回传选择，改为平铺菜单后尚未得到本人确认。检查器标题等纯文字组件不接收鼠标点击（`setInterceptsMouseClicks(false, false)`），并由 `editor_every_visible_control_is_reachable_by_the_pointer` 守住“看得见的控件点得到”。Drive 型号的输出按参考电平自动补偿，见 `docs/validation/2026-11-17-model-menu-and-drive-calibration-results.md`。
+
+## 外观（Night／Day／跟随系统／自定义）
+
+结果见 `docs/validation/2026-11-26-appearance-results.md`。颜色一律按角色取自 `Appearance.hpp` 的 `currentPalette()`（背景、面板、输入框、按钮、线、正文、说明、强调色及其上的文字、旁通、错误、调准），不要再写死颜色；新组件若显式 `setColour`，须在 `BesselEditor::applyTheme` 里随主题重设。外观存在 `Global Setup.json`（本机设置，不进预设），在 Global Setup 的 Display 里选；默认 Night。自定义只改强调色色相与背景色调，正文／说明／错误色与强调色由 `customPalette` 自动调亮或调暗到 WCAG 4.5:1（调准绿 3:1），由 `appearance_palettes_keep_text_readable` 守住。切换主题会重建滑杆与下拉框的文字框（JUCE 行为），已输入的 TextEditor 文字由 `applyTheme` 统一改色。强调色取色器开在面板内，弱引用面板，面板销毁时关闭。
+
+## 菜单栏与布局
+
+结果见 `docs/validation/2026-11-26-menu-bar-layout-results.md`。编辑器顶部是页头（品牌、预设与保存、Scene、IN／OUT 电平）和工具栏（Preset、Block、Tools、Settings 四个菜单，及 Undo／Redo、Tap、Library、MIDI、Live、Tuner），底部状态行显示预设状态与当前外观。菜单一律平铺（分组标题＋分隔线，不用嵌套子菜单），每一项只调用已有命令；没有现成入口的功能（Help、Tap、素材库、清峰值、Scene Revert 菜单项等）不放占位项。菜单项由 `menuEntries` 每次打开时现建，执行前 `runMenuCommand` 再按当时状态校验一次（打开期间模块可能已删或已改）；Block 菜单复用模块右键菜单的 `moduleMenuEntries`／`runModuleCommand`，不要另写一份旁通、替换、删除。Settings 里的外观和窗口大小与 Global Setup 面板走同一条写入路径（`storeGlobal` → `applyDisplay`）。设计坐标仍是 1000×760；网格几何只在 `BesselEditor::gridLeft／gridStepX／gridTop／gridStepY` 定义一次，绘制、命中、连线和测试都从这里取，不要再写死行高。

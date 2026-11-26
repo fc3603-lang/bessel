@@ -1,5 +1,6 @@
 #include "BesselProcessor.hpp"
 #include "GlobalSetup.hpp"
+#include "Appearance.hpp"
 #include "BesselEditor.hpp"
 #include "HostState.hpp"
 #include "AssetLibrary.hpp"
@@ -8,6 +9,7 @@
 #include "bessel/modules/effects.hpp"
 #include "bessel/engine/pitch.hpp"
 #include "support/test_harness.hpp"
+#include <CoreFoundation/CoreFoundation.h>
 #include <set>
 #include <bit>
 #include <chrono>
@@ -33,8 +35,8 @@ struct OwnLibraryIndex {
 const bool ownLibraryIndex = ownLibraryIndexFolder.set;
 using Kind = EditorGraphEdit::Kind;
 // The editor's grid in design units: column centres from x = 112, 70 apart.
-constexpr float cellLeft = 112, cellStep = 70, cellTop = 252;
-constexpr float rowStep = 72;
+constexpr float cellLeft = BesselEditor::gridLeft, cellStep = BesselEditor::gridStepX, cellTop = BesselEditor::gridTop;
+constexpr float rowStep = BesselEditor::gridStepY;
 juce::Point<float> cellPoint(std::int32_t slot) {
     return {cellLeft + static_cast<float>(gridColumn(slot)) * cellStep,
             cellTop + static_cast<float>(gridRow(slot)) * rowStep};
@@ -973,7 +975,7 @@ BESSEL_TEST(editor_levels_sit_in_the_markers_in_decibels, "editor_effects") {
     knob->setValue(halfDb, juce::sendNotificationSync); step();
     // OUT: clicking the marker adds the output level, without an undo step.
     CHECK(find("module:level") == nullptr || !find("module:level")->isVisible());
-    const juce::Point<float> out(954 * editor.getWidth() / 1000.f, 252 * editor.getHeight() / 760.f);
+    const juce::Point<float> out(954 * editor.getWidth() / 1000.f, BesselEditor::gridTop * editor.getHeight() / 760.f);
     const auto now = juce::Time::getCurrentTime();
     editor.mouseUp(juce::MouseEvent(juce::Desktop::getInstance().getMainMouseSource(), out, juce::ModifierKeys::leftButtonModifier,
                                     0, 0, 0, 0, 0, &editor, &editor, now, out, now, 1, false));
@@ -2908,7 +2910,7 @@ BESSEL_TEST(editor_extra_inputs_and_outputs_follow_the_rows, "editor_effects") {
         for (std::size_t i = 1; i < points.size(); ++i)
             CHECK(points[i - 1].x == points[i].x || points[i - 1].y == points[i].y);
         if (wire.sourceId == "level_in2")
-            CHECK(!points.empty() && points.front() == juce::Point<float>(46, 252 + 72));
+            CHECK(!points.empty() && points.front() == juce::Point<float>(46, BesselEditor::gridTop + BesselEditor::gridStepY));
     }
     // Saved and restored with the project.
     {
@@ -4867,7 +4869,7 @@ BESSEL_TEST(processor_performance_page_controls_stay_within_limits, "editor_effe
     p.releaseResources();
 }
 
-// The plug-in's Global Setup button opens the tuner and display page: A4, Mute / Thru, the window
+// Settings > Global Setup... opens the tuner and display page: A4, Mute / Thru, the window
 // size (the next window opens at it) and the small tuner in the top bar; Restore defaults.
 BESSEL_TEST(editor_global_setup_page_tuner_and_display, "editor_effects") {
     juce::ScopedJuceInitialiser_GUI gui;
@@ -4885,7 +4887,7 @@ BESSEL_TEST(editor_global_setup_page_tuner_and_display, "editor_effects") {
         return found;
     };
     CHECK(editor->getWidth() == 1000 && editor->getHeight() == 760);
-    dynamic_cast<juce::Button *>(find("globalSetup"))->onClick();
+    CHECK(editor->runMenuCommand(BesselEditor::menuGlobalSetup));
     CHECK(find("globalPanel")->isVisible());
     dynamic_cast<juce::ComboBox *>(find("globalReference"))->setSelectedId(443, juce::sendNotificationSync);
     CHECK(p.tunerReference() == 443.0 && GlobalSetup().read().tunerReference == 443.0);
@@ -4909,11 +4911,274 @@ BESSEL_TEST(editor_global_setup_page_tuner_and_display, "editor_effects") {
         CHECK(again.getWidth() == 1250 && again.getHeight() == 950);
     }
     editor = std::make_unique<BesselEditor>(p);
-    dynamic_cast<juce::Button *>(find("globalSetup"))->onClick();
+    CHECK(editor->runMenuCommand(BesselEditor::menuGlobalSetup));
     dynamic_cast<juce::Button *>(find("globalPanelDefaults"))->onClick();
     CHECK(GlobalSetup().read() == GlobalSettings{} || GlobalSetup().read().device.has_value());
     CHECK(p.tunerReference() == 440.0 && p.tunerMutes());
     CHECK(editor->getWidth() == 1000 && !find("smallTuner")->isVisible());
     editor.reset();
     GlobalSetup().file().deleteFile();
+}
+
+// Appearance in Global Setup's file: read back as written; unknown or out-of-range values read
+// as the defaults or brought into range.
+BESSEL_TEST(global_setup_appearance_round_trips_and_clamps, "editor_effects") {
+    const auto folder = juce::File::getSpecialLocation(juce::File::tempDirectory)
+        .getChildFile("bessel-appearance-" + juce::String(getpid()));
+    folder.deleteRecursively();
+    GlobalSetup setup(folder.getChildFile("Global Setup.json"));
+    GlobalSettings s;
+    s.appearance = Appearance::custom;
+    s.customLight = true;
+    s.customAccent = 0xff8e7ce0;
+    s.customTintHue = 30;
+    s.customTint = 45;
+    CHECK(setup.write(s));
+    CHECK(setup.read() == s);
+    for (const auto a : {Appearance::night, Appearance::day, Appearance::system}) {
+        s.appearance = a;
+        CHECK(setup.write(s) && setup.read().appearance == a);
+    }
+    CHECK(setup.file().replaceWithText(R"({"appearance": "sepia",
+        "customAppearance": {"base": "pink", "accent": "#12345", "tintHue": 900, "tint": -5}})"));
+    const auto read = setup.read();
+    CHECK(read.appearance == Appearance::night && !read.customLight && read.customAccent == GlobalSettings{}.customAccent);
+    CHECK(read.customTintHue == 359 && read.customTint == 0);
+    CHECK(setup.file().replaceWithText(R"({"customAppearance": {"accent": "#ff00AA"}})"));
+    CHECK(setup.read().customAccent == 0xffff00aau);
+    folder.deleteRecursively();
+}
+
+// Every palette reads: body text and labels on the window and panels, the accent on the panels,
+// text on the accent and on a bypassed module, errors and the tuner's green. Night, Day and
+// custom ones over the whole hue circle, both bases and every tint (WCAG AA for text: 4.5:1;
+// the green is a shape and a large note: 3:1).
+BESSEL_TEST(appearance_palettes_keep_text_readable, "editor_effects") {
+    std::vector<Palette> palettes{nightPalette(), dayPalette()};
+    for (const bool light : {false, true})
+        for (int hue = 0; hue < 360; hue += 15)
+            for (const float l : {0.15f, 0.5f, 0.85f})
+                for (const int tint : {0, 50, 100}) {
+                    GlobalSettings g;
+                    g.appearance = Appearance::custom;
+                    g.customLight = light;
+                    g.customAccent = juce::Colour::fromHSL(static_cast<float>(hue) / 360.0f, 0.75f, l, 1.0f).getARGB();
+                    g.customTintHue = (hue * 7) % 360;
+                    g.customTint = tint;
+                    palettes.push_back(customPalette(g));
+                }
+    for (const auto &p : palettes) {
+        for (const auto back : {p.background, p.panel, p.field}) {
+            CHECK(contrastRatio(p.text, back) >= 7.0f);
+            CHECK(contrastRatio(p.muted, back) >= 4.5f);
+        }
+        CHECK(contrastRatio(p.accent, p.panel) >= 4.5f && contrastRatio(p.accent, p.background) >= 4.5f);
+        CHECK(contrastRatio(p.onAccent, p.accent) >= 4.5f);
+        // Typing: caret and selected text (text on the accent's tint over a field).
+        juce::LookAndFeel_V4 look;
+        applyPalette(look, p);
+        const auto selection = p.field.overlaidWith(look.findColour(juce::TextEditor::highlightColourId));
+        CHECK(contrastRatio(look.findColour(juce::CaretComponent::caretColourId), p.field) >= 4.5f);
+        CHECK(contrastRatio(look.findColour(juce::TextEditor::highlightedTextColourId), selection) >= 4.5f);
+        CHECK(look.findColour(juce::TextEditor::focusedOutlineColourId) == p.accent);
+        CHECK(contrastRatio(p.onBypassed, p.bypassed) >= 4.5f);
+        CHECK(contrastRatio(p.danger, p.panel) >= 4.5f);
+        CHECK(contrastRatio(p.ok, p.panel) >= 3.0f);
+    }
+    // Follow system: Night when the system is dark, else Day.
+    GlobalSettings system;
+    system.appearance = Appearance::system;
+    CHECK(paletteFor(system, true) == nightPalette() && paletteFor(system, false) == dayPalette());
+}
+
+// Global Setup > Display > Appearance: the editor and its menus take the palette at once; Custom
+// shows its own controls; the next window opens as chosen; Restore defaults goes back to Night.
+BESSEL_TEST(editor_global_setup_appearance, "editor_effects") {
+    juce::ScopedJuceInitialiser_GUI gui;
+    GlobalSetup().file().deleteFile();
+    useAppearance(GlobalSettings{});
+    BesselProcessor p;
+    auto editor = std::make_unique<BesselEditor>(p);
+    const auto find = [&](const juce::String &id) -> juce::Component * {
+        std::function<juce::Component *(juce::Component *)> walk = [&](juce::Component *c) -> juce::Component * {
+            if (c->getComponentID() == id) return c;
+            for (auto *child : c->getChildren()) if (auto *f = walk(child)) return f;
+            return nullptr;
+        };
+        auto *found = walk(editor.get());
+        if (!found) throw std::runtime_error("no component " + id.toStdString());
+        return found;
+    };
+    const auto shows = [&](const Palette &palette) {
+        auto &look = editor->getLookAndFeel();
+        return currentPalette() == palette && look.findColour(juce::TextButton::buttonColourId) == palette.raised &&
+               look.findColour(juce::PopupMenu::backgroundColourId) == palette.panel &&
+               find("gain")->findColour(juce::Slider::textBoxBackgroundColourId) == palette.field;
+    };
+    CHECK(shows(nightPalette()));
+    CHECK(editor->runMenuCommand(BesselEditor::menuGlobalSetup));
+    auto *appearance = dynamic_cast<juce::ComboBox *>(find("globalAppearance"));
+    CHECK(appearance->getSelectedId() == 1 && !find("globalCustomBase")->isVisible());
+    appearance->setSelectedId(2, juce::sendNotificationSync);
+    CHECK(GlobalSetup().read().appearance == Appearance::day && shows(dayPalette()));
+    appearance->setSelectedId(4, juce::sendNotificationSync);
+    CHECK(find("globalCustomBase")->isVisible() && find("globalAccent3")->isVisible());
+    dynamic_cast<juce::Button *>(find("globalAccent1"))->onClick(); // Blue.
+    dynamic_cast<juce::ComboBox *>(find("globalCustomTint"))->setSelectedId(2, juce::sendNotificationSync); // Warm.
+    const auto custom = GlobalSetup().read();
+    CHECK(custom.appearance == Appearance::custom && custom.customAccent == 0xff4f9de0u && custom.customTintHue == 30 &&
+          custom.customTint == 45);
+    CHECK(shows(customPalette(custom)));
+    editor.reset();
+    useAppearance(GlobalSettings{});
+    editor = std::make_unique<BesselEditor>(p); // The next window: as chosen.
+    CHECK(shows(customPalette(custom)));
+    CHECK(editor->runMenuCommand(BesselEditor::menuGlobalSetup));
+    dynamic_cast<juce::Button *>(find("globalPanelDefaults"))->onClick();
+    CHECK(GlobalSetup().read().appearance == Appearance::night && shows(nightPalette()));
+    appearance = dynamic_cast<juce::ComboBox *>(find("globalAppearance")); // This window's.
+    // Text typed before a switch takes the new colour (a text field keeps the colour text was typed in).
+    juce::TextEditor typed;
+    editor->addAndMakeVisible(typed);
+    typed.setBounds(0, 0, 220, 30);
+    typed.setText("WWWWWWWWWW", false); // Light text on Night.
+    appearance->setSelectedId(2, juce::sendNotificationSync); // Day: a white field.
+    const auto image = typed.createComponentSnapshot(typed.getLocalBounds());
+    int dark = 0;
+    for (int y = 0; y < image.getHeight(); ++y)
+        for (int x = 0; x < image.getWidth(); ++x)
+            if (image.getPixelAt(x, y).getPerceivedBrightness() < .35f) ++dark;
+    CHECK(dark > 100);
+    editor->removeChildComponent(&typed);
+    editor.reset();
+    GlobalSetup().file().deleteFile();
+    useAppearance(GlobalSettings{});
+}
+
+// The accent picker is a window of its own: closing the editor while it is open, then moving the
+// colour, must not reach the closed editor (it is closed with the panel).
+BESSEL_TEST(editor_accent_picker_outlives_nothing, "editor_effects") {
+    juce::ScopedJuceInitialiser_GUI gui;
+    GlobalSetup().file().deleteFile();
+    GlobalSettings custom;
+    custom.appearance = Appearance::custom;
+    CHECK(GlobalSetup().write(custom));
+    BesselProcessor p;
+    auto editor = std::make_unique<BesselEditor>(p);
+    std::function<juce::Component *(juce::Component *, const juce::String &)> walk =
+        [&](juce::Component *c, const juce::String &id) -> juce::Component * {
+        if (c->getComponentID() == id) return c;
+        for (auto *child : c->getChildren()) if (auto *f = walk(child, id)) return f;
+        return nullptr;
+    };
+    // Inside the editor (a host need not serve a window of the plug-in's own), on the panel.
+    const auto picker = [&] {
+        std::function<juce::CallOutBox *(juce::Component *)> box = [&](juce::Component *c) -> juce::CallOutBox * {
+            if (auto *b = dynamic_cast<juce::CallOutBox *>(c)) return b;
+            for (auto *child : c->getChildren()) if (auto *f = box(child)) return f;
+            return nullptr;
+        };
+        return box(editor.get());
+    };
+    CHECK(editor->runMenuCommand(BesselEditor::menuGlobalSetup));
+    dynamic_cast<juce::Button *>(walk(editor.get(), "globalAccentMore"))->onClick();
+    juce::Component::SafePointer<juce::CallOutBox> box = picker();
+    CHECK(box != nullptr);
+    juce::ColourSelector *selector = nullptr;
+    for (auto *child : box->getChildren())
+        if (auto *s = dynamic_cast<juce::ColourSelector *>(child)) selector = s;
+    CHECK(selector != nullptr);
+    selector->setCurrentColour(juce::Colour(0xffd46fa8)); // Previewed, not yet saved.
+    selector->dispatchPendingMessages();
+    CHECK(currentPalette() == customPalette([] { GlobalSettings g; g.appearance = Appearance::custom; g.customAccent = 0xffd46fa8; return g; }()));
+    CHECK(GlobalSetup().read().customAccent == GlobalSettings{}.customAccent);
+    editor.reset(); // The picker is asked to close; until it does, moving it reaches nothing.
+    if (box != nullptr) {
+        selector->setCurrentColour(juce::Colour(0xff7dbf5a));
+        selector->dispatchPendingMessages();
+    }
+    // Let JUCE's messages run: the box closes (and saves nothing, its panel being gone).
+    for (int i = 0; i < 20 && box != nullptr; ++i) CFRunLoopRunInMode(kCFRunLoopDefaultMode, 0.01, false);
+    CHECK(box == nullptr);
+    CHECK(GlobalSetup().read().customAccent == GlobalSettings{}.customAccent);
+    GlobalSetup().file().deleteFile();
+    useAppearance(GlobalSettings{});
+}
+BESSEL_TEST(editor_menu_bar, "editor_effects") {
+    juce::ScopedJuceInitialiser_GUI gui;
+    GlobalSetup().file().deleteFile();
+    useAppearance(GlobalSettings{});
+    BesselProcessor p;
+    BesselEditor editor(p);
+    editor.setSize(1000, 760);
+    const auto find = [&](const juce::String &id) -> juce::Component * {
+        std::function<juce::Component *(juce::Component *)> walk = [&](juce::Component *c) -> juce::Component * {
+            if (c->getComponentID() == id) return c;
+            for (auto *child : c->getChildren()) if (auto *f = walk(child)) return f;
+            return nullptr;
+        };
+        return walk(&editor);
+    };
+    const auto entry = [&](std::size_t menu, int id) {
+        for (const auto &e : editor.menuEntries(menu))
+            if (e.kind == BesselEditor::MenuEntry::Kind::item && e.id == id) return std::optional(e);
+        return std::optional<BesselEditor::MenuEntry>{};
+    };
+    const auto step = [&] { waitEffects(p); settle(p); settle(p); editor.refreshFromProcessor(); };
+    editor.refreshFromProcessor();
+    // The four menus, flat: no item opens a submenu (Logic did not deliver one's choice).
+    for (const auto *name : BesselEditor::menuNames) CHECK(find("menu" + juce::String(name)) && find("menu" + juce::String(name))->isVisible());
+    // Settings: appearance and window size, ticked as Global Setup has them, written the same way.
+    CHECK(entry(3, BesselEditor::menuNight)->ticked && !entry(3, BesselEditor::menuDay)->ticked);
+    CHECK(entry(3, BesselEditor::menuSize100)->ticked);
+    CHECK(editor.runMenuCommand(BesselEditor::menuDay));
+    CHECK(GlobalSetup().read().appearance == Appearance::day && currentPalette() == dayPalette());
+    CHECK(entry(3, BesselEditor::menuDay)->ticked && !entry(3, BesselEditor::menuNight)->ticked);
+    CHECK(editor.runMenuCommand(BesselEditor::menuSize125));
+    CHECK(GlobalSetup().read().displayScale == 125 && editor.getWidth() == 1250 && editor.getHeight() == 950);
+    CHECK(editor.runMenuCommand(BesselEditor::menuSize100) && editor.getWidth() == 1000);
+    // Custom: chosen, and its colours are picked in the editor's Global Setup panel,
+    // even where Global Setup itself opens another page (the Standalone's).
+    int callbacks = 0;
+    editor.setGlobalSetupCallback([&] { ++callbacks; });
+    CHECK(editor.runMenuCommand(BesselEditor::menuCustom) && callbacks == 0);
+    CHECK(editor.runMenuCommand(BesselEditor::menuGlobalSetup) && callbacks == 1);
+    editor.setGlobalSetupCallback({});
+    CHECK(GlobalSetup().read().appearance == Appearance::custom && find("globalCustomBase")->isVisible());
+    find("globalPanel")->setVisible(false);
+    // Tools: the tuner and the two panels, ticked while shown.
+    CHECK(editor.runMenuCommand(BesselEditor::menuTuner) && entry(2, BesselEditor::menuTuner)->ticked);
+    CHECK(editor.runMenuCommand(BesselEditor::menuTuner) && !entry(2, BesselEditor::menuTuner)->ticked);
+    CHECK(editor.runMenuCommand(BesselEditor::menuControlMap) && entry(2, BesselEditor::menuControlMap)->ticked);
+    CHECK(editor.runMenuCommand(BesselEditor::menuControlMap) && !entry(2, BesselEditor::menuControlMap)->ticked);
+    // Block: the selected module's own menu, plus Undo / Redo and Move.
+    CHECK(editor.requestAddModule(4, "delay.digital")); step();
+    CHECK(editor.requestAddModule(5, "dynamics.gate")); step();
+    dynamic_cast<juce::Button *>(find("module:delay"))->onClick(); editor.refreshFromProcessor();
+    CHECK(editor.menuEntries(1)[3].kind == BesselEditor::MenuEntry::Kind::header);
+    CHECK(entry(1, BesselEditor::menuUndo)->enabled && entry(1, 1000)->enabled && !entry(1, 1000)->ticked);
+    CHECK(editor.runMenuCommand(1000)); step(); // Bypass.
+    CHECK(shownValue(p, "delay", "bypass") == 1 && entry(1, 1000)->ticked);
+    CHECK(editor.runMenuCommand(1000)); step();
+    CHECK(shownValue(p, "delay", "bypass") == 0);
+    CHECK(entry(1, BesselEditor::menuMoveLeft)->enabled || entry(1, BesselEditor::menuMoveRight)->enabled);
+    // The menu was opened for the delay; it is gone when the item is picked:
+    // nothing is run, on it or on another module.
+    CHECK(editor.runMenuCommand(1001, "delay")); step(); // Remove.
+    CHECK(find("module:delay") == nullptr);
+    CHECK(!editor.runMenuCommand(1001, "delay") && !editor.runMenuCommand(1000, "delay"));
+    CHECK(find("module:gate") != nullptr && dynamic_cast<juce::Label *>(find("assetState"))->getText().contains("rig changed"));
+    // Nothing selected: the module items are not there, Move is disabled.
+    CHECK(!editor.runMenuCommand(BesselEditor::menuMoveLeft, "nothing"));
+    // Header and toolbar controls do not overlap one another or the grid caption.
+    std::vector<juce::Component *> top;
+    for (auto *c : editor.getChildren())
+        if (c->isVisible() && c->getBottom() <= 124 && c->getWidth() < editor.getWidth()) top.push_back(c);
+    CHECK(top.size() >= 14);
+    for (std::size_t a = 0; a < top.size(); ++a)
+        for (std::size_t b = a + 1; b < top.size(); ++b)
+            if (top[a]->getBounds().intersects(top[b]->getBounds()))
+                throw std::runtime_error("overlap: " + top[a]->getComponentID().toStdString() + " / " + top[b]->getComponentID().toStdString());
+    GlobalSetup().file().deleteFile();
+    useAppearance(GlobalSettings{});
 }

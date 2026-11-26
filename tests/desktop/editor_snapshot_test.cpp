@@ -155,4 +155,6 @@ BESSEL_TEST(editor_snapshot_writes_review_images, "editor_snapshot") {
     cableEditor.refreshFromProcessor();
     CHECK(cableEditor.startCable(true));
     save(cableEditor, directory, "13-drawing-a-cable");
+    cableEditor.showGlobalPanel(); // Shown as this account's Global Setup reads; nothing is written.
+    save(cableEditor, directory, "14-global-setup");
 }

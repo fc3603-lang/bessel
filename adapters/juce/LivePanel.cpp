@@ -1,5 +1,6 @@
 #include "LivePanel.hpp"
 #include "GlobalSetup.hpp"
+#include "Appearance.hpp"
 #include <algorithm>
 #include <cmath>
 #include <regex>
@@ -102,7 +103,7 @@ LivePanel::LivePanel(BesselProcessor &processor, std::function<void()> refresh)
     viewport_.setViewedComponent(&content_, false);
     viewport_.setScrollBarsShown(true, false);
     statusLabel_.setComponentID("liveStatus");
-    statusLabel_.setColour(juce::Label::textColourId, juce::Colour(0xffb5552b));
+    lookAndFeelChanged();
     addAndMakeVisible(statusLabel_);
     const auto title = [this](juce::Label &label, const char *text) {
         label.setText(text, juce::dontSendNotification);
@@ -208,7 +209,7 @@ LivePanel::LivePanel(BesselProcessor &processor, std::function<void()> refresh)
         content_.addAndMakeVisible(*switches_[k]);
         auto &label = labels_[k];
         label.setComponentID("footswitchLabel" + juce::String(static_cast<int>(k) + 1));
-        label.setTextToShowWhenEmpty("Label", juce::Colours::grey);
+        label.setTextToShowWhenEmpty("Label", currentPalette().muted);
         commitOn(label, [this, k] {
             if (!current()) return stale();
             const auto text = labels_[k].getText();
@@ -505,15 +506,20 @@ void LivePanel::showReport(const BackupReport &report, const juce::String &what)
     resized();
 }
 
+void LivePanel::lookAndFeelChanged() {
+    statusLabel_.setColour(juce::Label::textColourId, currentPalette().danger);
+}
 juce::Rectangle<int> LivePanel::panel() const {
     return getLocalBounds().withSizeKeepingCentre(juce::jmin(getWidth() - 20, 900), juce::jmin(getHeight() - 20, 680));
 }
 void LivePanel::paint(juce::Graphics &g) {
     g.fillAll(juce::Colours::black.withAlpha(.45f));
     const auto area = panel().toFloat();
-    g.setColour(juce::Colour(0xfffaf8f3));
+    g.setColour(currentPalette().panel);
     g.fillRoundedRectangle(area, 8);
-    g.setColour(juce::Colour(0xff2b2b2b));
+    g.setColour(currentPalette().line);
+    g.drawRoundedRectangle(area, 8, 1);
+    g.setColour(currentPalette().text);
     g.setFont(juce::FontOptions(18.0f, juce::Font::bold));
     g.drawText("Live", area.reduced(20, 14).removeFromTop(26), juce::Justification::centredLeft);
 }
@@ -1009,7 +1015,7 @@ void LivePanel::syncLive() {
         const bool here = state_.setlistPosition && state_.setlistPosition->setlist == shownSetlist_ &&
                           state_.setlistPosition->entry == e;
         entries_[e]->text.setColour(juce::Label::backgroundColourId,
-                                    here ? juce::Colour(0xffd8e6f0) : juce::Colours::transparentBlack);
+                                    here ? currentPalette().accent.withAlpha(.3f) : juce::Colours::transparentBlack);
     }
     for (std::size_t i = 0; i < controls_.size() && i < state_.performanceControls.size(); ++i) {
         auto &slider = controls_[i]->value;

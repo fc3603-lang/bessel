@@ -60,6 +60,18 @@ GlobalSettings GlobalSetup::read() const {
     if (const auto scale = static_cast<int>(number(root["displayScale"], 100, 0, 1000)); scale == 125 || scale == 150)
         s.displayScale = scale;
     if (root["smallTuner"].isBool()) s.smallTuner = root["smallTuner"];
+    const auto appearance = root["appearance"].toString();
+    if (appearance == "day") s.appearance = Appearance::day;
+    else if (appearance == "system") s.appearance = Appearance::system;
+    else if (appearance == "custom") s.appearance = Appearance::custom;
+    if (const auto &c = root["customAppearance"]; c.isObject()) {
+        s.customLight = c["base"].toString() == "light";
+        if (const auto accent = c["accent"].toString(); accent.length() == 7 && accent.startsWithChar('#') &&
+                                                        accent.substring(1).containsOnly("0123456789abcdefABCDEF"))
+            s.customAccent = 0xff000000u | static_cast<std::uint32_t>(accent.substring(1).getHexValue32());
+        s.customTintHue = static_cast<int>(number(c["tintHue"], 210, 0, 359));
+        s.customTint = static_cast<int>(number(c["tint"], 0, 0, 100));
+    }
     if (const auto *bands = root["monitorEq"].getArray(); bands && bands->size() == static_cast<int>(monitorBands))
         for (std::size_t i = 0; i < monitorBands; ++i) {
             const auto &b = (*bands)[static_cast<int>(i)];
@@ -113,6 +125,16 @@ bool GlobalSetup::write(const GlobalSettings &s) const {
     root->setProperty("monitorEq", bands);
     root->setProperty("displayScale", s.displayScale);
     root->setProperty("smallTuner", s.smallTuner);
+    root->setProperty("appearance", s.appearance == Appearance::day      ? "day"
+                                    : s.appearance == Appearance::system ? "system"
+                                    : s.appearance == Appearance::custom ? "custom"
+                                                                         : "night");
+    auto *custom = new juce::DynamicObject;
+    root->setProperty("customAppearance", juce::var(custom));
+    custom->setProperty("base", s.customLight ? "light" : "dark");
+    custom->setProperty("accent", "#" + juce::String::toHexString(static_cast<int>(s.customAccent & 0xffffffu)).paddedLeft('0', 6));
+    custom->setProperty("tintHue", juce::jlimit(0, 359, s.customTintHue));
+    custom->setProperty("tint", juce::jlimit(0, 100, s.customTint));
     if (!file_.getParentDirectory().createDirectory()) return false;
     juce::TemporaryFile temporary(file_);
     if (!temporary.getFile().replaceWithText(juce::JSON::toString(keep))) return false;

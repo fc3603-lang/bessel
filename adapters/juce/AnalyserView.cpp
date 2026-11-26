@@ -1,4 +1,5 @@
 #include "AnalyserView.hpp"
+#include "Appearance.hpp"
 #include "BesselProcessor.hpp"
 
 #include <algorithm>
@@ -30,7 +31,9 @@ void fft(std::vector<std::complex<double>> &a) {
         }
     }
 }
-const juce::Colour ink(0xff23262b), paper(0xfffaf8f3), grid(0x3323262b), leftColour(0xff2f6fb0), rightColour(0xffc0562f);
+// Colours by role from the appearance in use.
+const Palette &pal = currentPalette();
+const juce::Colour &ink = pal.text, &paper = pal.field;
 } // namespace
 
 std::vector<float> spectrumDb(const std::vector<float> &block) {
@@ -117,14 +120,14 @@ void AnalyserView::paint(juce::Graphics &g) {
     };
     g.setFont(12.0f);
     for (float db = 0; db >= s.floorDb; db -= 12) {
-        g.setColour(grid);
+        g.setColour(ink.withAlpha(.2f));
         g.drawHorizontalLine(static_cast<int>(y(db)), area.getX(), area.getRight());
         g.setColour(ink);
         g.drawText(juce::String(static_cast<int>(db)), juce::Rectangle<float>(4, y(db) - 7, 32, 14), juce::Justification::right);
     }
     for (const double hz : {50.0, 100.0, 200.0, 500.0, 1000.0, 2000.0, 5000.0, 10000.0, 20000.0}) {
         if (hz >= nyquist) continue;
-        g.setColour(grid);
+        g.setColour(ink.withAlpha(.2f));
         g.drawVerticalLine(static_cast<int>(x(hz)), area.getY(), area.getBottom());
         g.setColour(ink);
         g.drawText(hz >= 1000 ? juce::String(hz / 1000, 0) + "k" : juce::String(hz, 0),
@@ -147,7 +150,7 @@ void AnalyserView::paint(juce::Graphics &g) {
     };
     for (std::size_t c = 0; c < 2; ++c) {
         if (s.channel != 2 && static_cast<int>(c) != s.channel) continue;
-        const auto colour = c == 0 ? leftColour : rightColour;
+        const auto colour = c == 0 ? juce::Colour(pal.dark ? 0xff6fa8dc : 0xff2f6fb0) : juce::Colour(pal.dark ? 0xffe08a4f : 0xffc0562f);
         curve(peak_[c], colour.withAlpha(0.35f), 1.0f);
         curve(average_[c], colour, 1.5f);
     }

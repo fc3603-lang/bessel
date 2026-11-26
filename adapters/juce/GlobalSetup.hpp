@@ -3,6 +3,7 @@
 #include "bessel/desktop/device_session.hpp"
 #include <juce_core/juce_core.h>
 #include <array>
+#include <cstdint>
 #include <optional>
 
 namespace bessel::desktop {
@@ -15,6 +16,9 @@ struct MonitorBand {
     friend bool operator==(const MonitorBand &, const MonitorBand &) = default;
 };
 inline constexpr std::size_t monitorBands = 3;
+// The editor's colours: the dark (Night) or light (Day) preset, the system's choice, or the
+// user's own accent and background tint on one of the two (Custom).
+enum class Appearance { night, day, system, custom };
 struct GlobalSettings {
     // Tuner (every window): A4 and whether the output is silenced while shown.
     double tunerReference{440};
@@ -32,6 +36,12 @@ struct GlobalSettings {
     // small tuner reading in the top bar.
     int displayScale{100};
     bool smallTuner{};
+    Appearance appearance{Appearance::night};
+    // Custom: its base (Day when light), accent (0xffRRGGBB), and background tint hue
+    // (0-359 degrees) and strength (0-100).
+    bool customLight{};
+    std::uint32_t customAccent{0xff5fb3a5};
+    int customTintHue{210}, customTint{};
     friend bool operator==(const GlobalSettings &, const GlobalSettings &) = default;
 };
 inline constexpr float inputTrimLimitDb = 12, monitorGainLimitDb = 12;

@@ -14,7 +14,7 @@ class BesselEditor final : public juce::AudioProcessorEditor, private juce::Time
     ~BesselEditor() override;
     void refreshFromProcessor();
     void setGlobalSetupCallback(std::function<void()> callback);
-    // Shows Global Setup's tuner and display page (the plug-in's Global Setup button does).
+    // Shows Global Setup's tuner and display page (Settings > Global Setup... does in the plug-in).
     void showGlobalPanel();
     void paint(juce::Graphics &) override;
     void paintOverChildren(juce::Graphics &) override;
@@ -58,6 +58,32 @@ class BesselEditor final : public juce::AudioProcessorEditor, private juce::Time
     // Where a module, endpoint or junction is drawn (design space); empty
     // when it is not drawn.
     std::optional<juce::Point<float>> pointOf(const std::string &id, bool source, int depth = 0) const;
+    // The grid in the 1000 x 760 design space: cell (column, row) is centred at
+    // (gridLeft + column * gridStepX, gridTop + row * gridStepY).
+    static constexpr float gridLeft = 112, gridStepX = 70, gridTop = 186, gridStepY = 92;
+    // The menu bar: flat menus (Logic did not deliver a nested submenu's
+    // choice), each item an existing command. Built fresh when opened, and
+    // checked again when an item is run: the rig may have changed meanwhile.
+    struct MenuEntry {
+        enum class Kind { item, header, separator } kind{Kind::item};
+        int id{};
+        juce::String label, shortcut;
+        bool enabled{true}, ticked{};
+    };
+    static constexpr std::array<const char *, 4> menuNames{"Preset", "Block", "Tools", "Settings"};
+    enum MenuCommand : int {
+        menuPresets = 1, menuSave, menuSaveAs, menuChooseLibrary,
+        menuUndo = 10, menuRedo, menuMoveLeft, menuMoveRight,
+        menuTuner = 20, menuControlMap, menuLive,
+        menuGlobalSetup = 30, menuNight, menuDay, menuSystem, menuCustom,
+        menuSize100 = 40, menuSize125, menuSize150,
+    };
+    // blockId: the module the Block menu was opened for (the selected one).
+    std::vector<MenuEntry> menuEntries(std::size_t menu, const std::string &blockId) const;
+    std::vector<MenuEntry> menuEntries(std::size_t menu) const { return menuEntries(menu, selected_); }
+    // False when the item is no longer there or enabled.
+    bool runMenuCommand(int id, const std::string &blockId);
+    bool runMenuCommand(int id) { return runMenuCommand(id, selected_); }
 
   private:
     // One button per module of the shown rig, identified by instance ID.
@@ -77,7 +103,11 @@ class BesselEditor final : public juce::AudioProcessorEditor, private juce::Time
         BesselEditor &owner_;
         bool menuClick_{};
     };
-    void timerCallback() override { refreshFromProcessor(); }
+    void timerCallback() override;
+    // Colours from the appearance in use: the look-and-feel and the colours set on components.
+    void applyTheme();
+    std::uint64_t paletteSeen_{};
+    Appearance shownAppearance_{Appearance::night}; // For the status line.
     void selectModule(const std::string &instanceId);
     void selectOutputLevel(); // Adds the output level to the rig on first use.
     std::string pendingSelect_;
@@ -220,7 +250,16 @@ class BesselEditor final : public juce::AudioProcessorEditor, private juce::Time
     std::vector<std::string> modelTypes_;
     // Calls then with a chosen file, or at once with "" for types that need none.
     void withModuleFile(const EditorModuleType &, std::function<void(std::string)> then);
-    juce::TextButton setup_{"Global Setup"}, tap_{"Tap"}, tuner_{"Tuner"}, midi_{"MIDI"},
+    std::array<juce::TextButton, menuNames.size()> menus_;
+    void showMenu(std::size_t menu);
+    // The module's own menu (right-click), also the middle of the Block menu.
+    std::vector<MenuEntry> moduleMenuEntries(const std::string &instanceId) const;
+    void runModuleCommand(const std::string &instanceId, int command);
+    void toggleMapPanel();
+    void toggleLivePanel();
+    void openGlobalSetup();
+    void storeGlobal(const std::function<void(GlobalSettings &)> &change);
+    juce::TextButton tap_{"Tap"}, tuner_{"Tuner"}, midi_{"MIDI"},
         save_{"Save"}, saveAs_{"Save As"}, library_{"Library..."}, preset_{"Choose library..."};
     juce::TextButton spectrum_{"Spectrum"}; // The selected analyser module's display.
     // The selected looper's transport: a click sends its button 1, the next refresh 0 (the

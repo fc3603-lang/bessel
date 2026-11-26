@@ -262,7 +262,7 @@ BESSEL_TEST(editor_routing_drag_and_move_buttons_use_the_graph_command, "editor_
     // Dropping on an empty cell (row C) moves the layout only.
     const auto cellBefore = shownSlot(p.readEditorState(), "gain");
     drag(*find(gainId), {find(gainId)->getBounds().toFloat().getCentreX(),
-                         editor.getHeight() * (252.f + 2 * 72) / 760});
+                         editor.getHeight() * (BesselEditor::gridTop + 2 * BesselEditor::gridStepY) / 760});
     waitRouting(p); editor.refreshFromProcessor();
     CHECK(shownSlot(p.readEditorState(), "gain") == cellBefore + 16);
     CHECK(shownIds(p.readEditorState()) == std::vector<std::string>({"g", "cab", "gain"}));

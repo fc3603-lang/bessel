@@ -18,6 +18,7 @@ class LivePanel final : public juce::Component {
     ~LivePanel() override;
     void sync(const EditorState &); // From the shown state; rows rebuilt only when they change.
     void paint(juce::Graphics &) override;
+    void lookAndFeelChanged() override; // Status colour from the appearance in use.
     void resized() override;
     void mouseDown(const juce::MouseEvent &) override {} // Nothing behind it takes the click.
     juce::Rectangle<int> panel() const;

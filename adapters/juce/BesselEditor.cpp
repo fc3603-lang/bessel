@@ -1,6 +1,7 @@
 #include "BesselEditor.hpp"
 #include "AssetLibrary.hpp"
 #include "GlobalSetup.hpp"
+#include "Appearance.hpp"
 #include "bessel/application/graph_edit.hpp"
 #include "bessel/modules/effects.hpp"
 #include <cctype>
@@ -11,7 +12,9 @@
 
 namespace bessel::desktop {
 namespace {
-const juce::Colour paper(0xffeeeae3), ink(0xff34332f), line(0xffc9c3b9), accent(0xff4e7770);
+// Colours by role from the appearance in use (they follow its changes: Global Setup > Display).
+const Palette &pal = currentPalette();
+const juce::Colour &paper = pal.background, &ink = pal.text, &line = pal.line, &accent = pal.accent;
 // Levels are linear gains in the rig and decibels on screen. The bottom of
 // the knob is silence.
 const double levelFloorDb = -60, levelCeilingDb = 24;
@@ -51,7 +54,8 @@ juce::String moduleCaption(const std::string &type) {
 juce::String moduleTitle(const EditorNode &node) { return editorModuleTitle(node.instanceId, node.typeId); }
 juce::String parameterCaption(const std::string &id) { return editorParameterCaption(id); }
 // Twelve columns between the IN and OUT markers.
-const float gridLeft = 112, gridStepX = 70, gridTop = 252, gridStepY = 72;
+constexpr float gridLeft = BesselEditor::gridLeft, gridStepX = BesselEditor::gridStepX,
+                gridTop = BesselEditor::gridTop, gridStepY = BesselEditor::gridStepY;
 // IN n / OUT n beside grid row n - 1; IN1 and OUT1 are the main bus.
 constexpr float inputX = 46, outputX = 954;
 juce::Point<float> markerPoint(bool input, std::int32_t pair) {
@@ -152,7 +156,7 @@ void BesselEditor::ModuleButton::paintButton(juce::Graphics &g, bool over, bool 
         return;
     }
     // A bypassed module is dimmed: the signal passes it unchanged.
-    const auto body = bypassed ? juce::Colour(0xffb9b4aa) : accent;
+    const auto body = bypassed ? pal.bypassed : accent;
     g.setColour(isEnabled() ? down ? body.darker(.15f) : over ? body.brighter(.12f) : body
                             : body.withAlpha(.45f));
     g.fillEllipse(area.reduced(6));
@@ -160,7 +164,7 @@ void BesselEditor::ModuleButton::paintButton(juce::Graphics &g, bool over, bool 
         g.setColour(getToggleState() ? ink : accent);
         g.drawEllipse(area.reduced(2), hasKeyboardFocus(true) ? 3.f : 2.f);
     }
-    g.setColour(bypassed ? juce::Colour(0xfff3f0ea) : juce::Colours::white);
+    g.setColour((bypassed ? pal.onBypassed : pal.onAccent).withAlpha(isEnabled() ? 1.0f : .6f));
     g.setFont(juce::FontOptions(juce::jlimit(9.f, 12.f, getWidth() * .18f), juce::Font::bold));
     g.drawText(getButtonText(), area.reduced(5), juce::Justification::centred);
 }
@@ -172,20 +176,16 @@ BesselEditor::BesselEditor(BesselProcessor &processor)
         processor_.setTunerMutes(global.tunerMutes);
         displayScale_ = global.displayScale;
         smallTunerOn_ = global.smallTuner;
+        useAppearance(global);
+        shownAppearance_ = global.appearance;
     }
-    look_.setColour(juce::Slider::rotarySliderFillColourId, accent);
-    look_.setColour(juce::Slider::rotarySliderOutlineColourId, line);
-    look_.setColour(juce::Slider::thumbColourId, ink);
-    look_.setColour(juce::Slider::textBoxTextColourId, ink);
-    look_.setColour(juce::Slider::textBoxBackgroundColourId, juce::Colour(0xfffaf8f3));
-    look_.setColour(juce::Slider::textBoxOutlineColourId, line);
-    look_.setColour(juce::TextButton::buttonColourId, juce::Colour(0xfff7f4ef));
-    look_.setColour(juce::TextButton::textColourOffId, ink);
+    applyPalette(look_, pal);
+    paletteSeen_ = appearanceGeneration();
     setLookAndFeel(&look_);
     // JUCE V2::createSliderTextBox copies explicit slider colours into its Label
     // and TextEditor. Set them on the slider before creating its text box.
     gain_.setColour(juce::Slider::textBoxTextColourId, ink);
-    gain_.setColour(juce::Slider::textBoxBackgroundColourId, juce::Colour(0xfffaf8f3));
+    gain_.setColour(juce::Slider::textBoxBackgroundColourId, pal.field);
     gain_.setColour(juce::Slider::textBoxOutlineColourId, line);
     gain_.setComponentID("gain");
     gain_.setName("Level");
@@ -201,7 +201,7 @@ BesselEditor::BesselEditor(BesselProcessor &processor)
             label->setColour(juce::Label::textColourId, ink);
             label->setColour(juce::Label::textWhenEditingColourId, ink);
             label->setColour(juce::TextEditor::textColourId, ink);
-            label->setColour(juce::TextEditor::backgroundColourId, juce::Colour(0xfffaf8f3));
+            label->setColour(juce::TextEditor::backgroundColourId, pal.field);
         }
     gain_.setDoubleClickReturnValue(true, 0);
     gain_.setTooltip("Level in dB: 0 dB leaves the signal as it is, the bottom is silence. "
@@ -238,7 +238,6 @@ BesselEditor::BesselEditor(BesselProcessor &processor)
         button.setComponentID("scene" + juce::String(static_cast<int>(i) + 1));
         button.setTooltip("Scene " + juce::String(static_cast<int>(i) + 1) +
                           ": its own setting of every switch and knob. Changes belong to the Scene they are made in.");
-        button.setColour(juce::TextButton::buttonOnColourId, accent);
         button.onClick = [this, i] { requestScene(static_cast<std::uint32_t>(i)); };
         addAndMakeVisible(button);
     }
@@ -246,12 +245,12 @@ BesselEditor::BesselEditor(BesselProcessor &processor)
     redo_.onClick = [this] { requestUndo(true); };
     swapPrev_.onClick = [this] { swapSelected(-1); };
     swapNext_.onClick = [this] { swapSelected(1); };
-    setup_.setComponentID("globalSetup");
-    setup_.onClick = [this] {
-        if (setupCallback_) setupCallback_();
-        else if (globalPanel_.isVisible()) globalPanel_.setVisible(false);
-        else showGlobalPanel();
-    };
+    for (std::size_t m = 0; m < menus_.size(); ++m) {
+        menus_[m].setButtonText(menuNames[m]);
+        menus_[m].setComponentID("menu" + juce::String(menuNames[m]));
+        menus_[m].onClick = [this, m] { showMenu(m); };
+        addAndMakeVisible(menus_[m]);
+    }
     tap_.setEnabled(false);
     tap_.setTooltip("Available in a future editor update");
     pagePrev_.setComponentID("pagePrev");
@@ -270,24 +269,10 @@ BesselEditor::BesselEditor(BesselProcessor &processor)
     for (auto *c : std::initializer_list<juce::Component *>{&pagePrev_, &pageLabel_, &pageNext_}) addChildComponent(c);
     midi_.setComponentID("midi");
     midi_.setTooltip("Control Map: the MIDI controls mapped to this rig's knobs");
-    midi_.onClick = [this] {
-        cable_.reset();
-        mapPanel_.setVisible(!mapPanel_.isVisible());
-        if (mapPanel_.isVisible()) {
-            mapPanel_.sync();
-            mapPanel_.toFront(true);
-        }
-    };
+    midi_.onClick = [this] { toggleMapPanel(); };
     live_.setComponentID("live");
     live_.setTooltip("Live: footswitches, Setlists and Songs, and the Performance page");
-    live_.onClick = [this] {
-        cable_.reset();
-        livePanel_.setVisible(!livePanel_.isVisible());
-        if (livePanel_.isVisible()) {
-            livePanel_.sync(state_);
-            livePanel_.toFront(true);
-        }
-    };
+    live_.onClick = [this] { toggleLivePanel(); };
     addAndMakeVisible(live_);
     addChildComponent(livePanel_);
     addChildComponent(globalPanel_);
@@ -374,10 +359,6 @@ BesselEditor::BesselEditor(BesselProcessor &processor)
     };
     addChildComponent(analyser_);
     model_.setComponentID("moduleModel");
-    model_.setColour(juce::ComboBox::backgroundColourId, juce::Colour(0xfffaf8f3));
-    model_.setColour(juce::ComboBox::textColourId, ink);
-    model_.setColour(juce::ComboBox::outlineColourId, line);
-    model_.setColour(juce::ComboBox::arrowColourId, ink);
     model_.setTooltip("The model of this module. Choosing another replaces it in place; "
                       "the new model starts from its own default settings.");
     model_.onChange = [this] {
@@ -389,9 +370,6 @@ BesselEditor::BesselEditor(BesselProcessor &processor)
     };
     addChildComponent(model_);
     bypass_.setComponentID("moduleBypass");
-    bypass_.setColour(juce::ToggleButton::textColourId, ink);
-    bypass_.setColour(juce::ToggleButton::tickColourId, ink);
-    bypass_.setColour(juce::ToggleButton::tickDisabledColourId, line);
     bypass_.onClick = [this] {
         processor_.requestEditorParameter(selected_, "bypass", bypass_.getToggleState() ? 1.f : 0.f);
         refreshFromProcessor();
@@ -408,7 +386,7 @@ BesselEditor::BesselEditor(BesselProcessor &processor)
         knob.setSliderStyle(juce::Slider::RotaryVerticalDrag);
         knob.setTextBoxStyle(juce::Slider::TextBoxBelow, false, 96, 20);
         knob.setColour(juce::Slider::textBoxTextColourId, ink);
-        knob.setColour(juce::Slider::textBoxBackgroundColourId, juce::Colour(0xfffaf8f3));
+        knob.setColour(juce::Slider::textBoxBackgroundColourId, pal.field);
         knob.setColour(juce::Slider::textBoxOutlineColourId, line);
         knob.onValueChange = [this, i] {
             // Sent as a request; the shown value follows the processor readback.
@@ -422,8 +400,6 @@ BesselEditor::BesselEditor(BesselProcessor &processor)
         knob.onDragEnd = [this, i] { processor_.editorParameterGesture(knobsTarget_, knobIds_[i], false); };
         addChildComponent(knob);
         auto &automate = automate_[i];
-        automate.setColour(juce::TextButton::buttonOnColourId, juce::Colour(0xff4f7a73));
-        automate.setColour(juce::TextButton::textColourOnId, juce::Colours::white);
         automate.onClick = [this, i] {
             if (knobIds_[i].empty()) return;
             processor_.requestEditorAutomation(knobsTarget_, knobIds_[i], !automate_[i].getToggleState());
@@ -432,7 +408,7 @@ BesselEditor::BesselEditor(BesselProcessor &processor)
         addChildComponent(automate);
         auto &learn = learn_[i];
         learn.setColour(juce::TextButton::buttonOnColourId, juce::Colour(0xff7a5a2f));
-        learn.setColour(juce::TextButton::textColourOnId, juce::Colours::white);
+        learn.setColour(juce::TextButton::textColourOnId, juce::Colour(0xffffffff));
         learn.onClick = [this, i] { learnClicked(i); };
         addChildComponent(learn);
     }
@@ -444,23 +420,23 @@ BesselEditor::BesselEditor(BesselProcessor &processor)
     cabFile_.setComponentID("cabFile");
     assetState_.setComponentID("assetState");
     for (auto *component : std::initializer_list<juce::Component *>{
-             &gain_, &setup_, &tap_, &tuner_, &midi_, &save_, &saveAs_,
+             &gain_, &tap_, &tuner_, &midi_, &save_, &saveAs_,
              &stateLabel_, &meterIn_, &meterOut_, &setupNote_,
              &selectAmp_, &selectCab_, &removeAmp_, &removeCab_, &micB_, &spectrum_, &ampFile_, &cabFile_, &assetState_,
              &library_, &preset_, &presetState_, &inspectorTitle_, &swapPrev_, &swapNext_,
              &undo_, &redo_})
         addAndMakeVisible(component);
     for (auto *label : {&stateLabel_, &meterIn_, &meterOut_, &setupNote_, &ampFile_, &cabFile_, &assetState_, &presetState_}) {
-        label->setColour(juce::Label::textColourId, ink);
         label->setFont(juce::FontOptions(13.0f));
     }
     presetState_.setFont(juce::FontOptions(11.0f));
+    meterIn_.setFont(juce::FontOptions(11.0f));
+    meterOut_.setFont(juce::FontOptions(11.0f));
     inspectorTitle_.setFont(juce::FontOptions(17.0f, juce::Font::bold));
-    inspectorTitle_.setColour(juce::Label::textColourId, ink);
     stateLabel_.setComponentID("gainState");
     meterIn_.setComponentID("inputMeter");
     meterOut_.setComponentID("outputMeter");
-    setupNote_.setColour(juce::Label::backgroundColourId, juce::Colour(0xfffaf8f3));
+    setupNote_.setColour(juce::Label::backgroundColourId, pal.field);
     setupNote_.setVisible(false);
     setResizable(true, true);
     setResizeLimits(600, 600, 1800, 1300);
@@ -1422,7 +1398,7 @@ void BesselEditor::MapPanel::syncModifiers() {
                 Setting setting{std::make_unique<juce::TextEditor>(), {}, which};
                 setting.field->setComponentID(juce::String("modifierSetting") + juce::String(which) + ":" + id);
                 setting.field->setTooltip(juce::String(modifierSettingNames[which]) + ": " + modifierSettingTips[which]);
-                setting.field->setTextToShowWhenEmpty(modifierSettingNames[which], juce::Colours::grey);
+                setting.field->setTextToShowWhenEmpty(modifierSettingNames[which], pal.muted);
                 setting.field->setJustification(juce::Justification::centredRight);
                 setting.field->setSelectAllWhenFocused(true);
                 content_.addAndMakeVisible(*setting.field);
@@ -1599,7 +1575,7 @@ void BesselEditor::MapPanel::syncSceneMidi() {
                 auto field = std::make_unique<juce::TextEditor>();
                 field->setComponentID(juce::String("sceneMidi") + names[k] + ":" + index);
                 field->setTooltip(tips[k]);
-                field->setTextToShowWhenEmpty(names[k], juce::Colours::grey);
+                field->setTextToShowWhenEmpty(names[k], pal.muted);
                 field->setJustification(juce::Justification::centredRight);
                 field->setSelectAllWhenFocused(true);
                 content_.addAndMakeVisible(*field);
@@ -1667,9 +1643,11 @@ juce::Rectangle<int> BesselEditor::MapPanel::panel() const {
 void BesselEditor::MapPanel::paint(juce::Graphics &g) {
     g.fillAll(juce::Colours::black.withAlpha(.45f));
     const auto area = panel().toFloat();
-    g.setColour(juce::Colour(0xfffaf8f3));
+    g.setColour(pal.panel);
     g.fillRoundedRectangle(area, 8);
-    g.setColour(juce::Colour(0xff2b2b2b));
+    g.setColour(line);
+    g.drawRoundedRectangle(area, 8, 1);
+    g.setColour(ink);
     g.setFont(juce::FontOptions(18.0f, juce::Font::bold));
     g.drawText("Control Map", area.reduced(20, 14).removeFromTop(26), juce::Justification::centredLeft);
 }
@@ -1795,9 +1773,11 @@ juce::Rectangle<int> BesselEditor::SavePanel::panel() const {
 void BesselEditor::SavePanel::paint(juce::Graphics &g) {
     g.fillAll(juce::Colours::black.withAlpha(.45f));
     const auto area = panel().toFloat();
-    g.setColour(juce::Colour(0xfffaf8f3));
+    g.setColour(pal.panel);
     g.fillRoundedRectangle(area, 8);
-    g.setColour(juce::Colour(0xff2b2b2b));
+    g.setColour(line);
+    g.drawRoundedRectangle(area, 8, 1);
+    g.setColour(ink);
     g.setFont(juce::FontOptions(18.0f, juce::Font::bold));
     g.drawText("Save Preset As", area.reduced(20, 14).removeFromTop(26), juce::Justification::centredLeft);
 }
@@ -2319,61 +2299,208 @@ bool BesselEditor::keyPressed(const juce::KeyPress &key) {
     }
     return false;
 }
-void BesselEditor::showModuleMenu(const std::string &id) {
-    cable_.reset();
-    selectModule(id);
+namespace {
+juce::PopupMenu popupOf(const std::vector<BesselEditor::MenuEntry> &entries) {
+    using Kind = BesselEditor::MenuEntry::Kind;
+    juce::PopupMenu menu;
+    for (const auto &entry : entries) {
+        if (entry.kind == Kind::header) menu.addSectionHeader(entry.label);
+        else if (entry.kind == Kind::separator) menu.addSeparator();
+        else {
+            juce::PopupMenu::Item item(entry.label);
+            item.itemID = entry.id;
+            item.isEnabled = entry.enabled;
+            item.isTicked = entry.ticked;
+            item.shortcutKeyDescription = entry.shortcut;
+            menu.addItem(std::move(item));
+        }
+    }
+    return menu;
+}
+BesselEditor::MenuEntry header(juce::String label) { return {BesselEditor::MenuEntry::Kind::header, 0, std::move(label), {}, false, false}; }
+BesselEditor::MenuEntry separator() { return {BesselEditor::MenuEntry::Kind::separator, 0, {}, {}, false, false}; }
+BesselEditor::MenuEntry item(int id, juce::String label, bool enabled = true, bool ticked = false, juce::String shortcut = {}) {
+    return {BesselEditor::MenuEntry::Kind::item, id, std::move(label), std::move(shortcut), enabled, ticked};
+}
+} // namespace
+std::vector<BesselEditor::MenuEntry> BesselEditor::moduleMenuEntries(const std::string &id) const {
     const auto *node = shownNode(id);
-    if (!node || !state_.editToken || chooserActive_ || presetDialogOpen_) return;
-    const auto types = BesselProcessor::editorModuleTypes();
+    if (!node) return {};
+    // The rig takes no edits now: every item is shown disabled.
+    const bool ready = state_.editToken && !chooserActive_ && !presetDialogOpen_;
     const EditorParameter *bypass = nullptr;
     for (const auto &parameter : node->parameters)
         if (parameter.id == "bypass") bypass = &parameter;
-    const int bypassItem = 1000, removeItem = 1001;
-    juce::PopupMenu menu;
-    menu.addSectionHeader(moduleTitle(*node));
-    // Modules without a bypass of their own show the item disabled.
-    menu.addItem(bypassItem, "Bypass", bypass != nullptr, bypass && bypass->value != 0);
-    // Opens a second, flat menu: a nested submenu did not deliver its choice
-    // in Logic (reported by the user; the flat add menu does work there).
-    menu.addItem(1004, "Replace with...", id != "g");
-    menu.addSeparator();
-    // A second path beside this module; modules are then added on it by
-    // clicking a cell on its wire.
-    // Parallel paths are drawn with the + handles; an older Split / Merge
-    // path can still be removed.
-    if (!state_.junctions.empty()) menu.addItem(1003, "Remove parallel path");
-    menu.addSeparator();
     // Channels and Scene Ignore: effect modules (not Gain, the levels or the junctions).
     const bool performance = id != "g" && !isLevel(id) && node->typeId.rfind("utility.", 0) != 0;
-    menu.addItem(1005, "Channels A-D", performance, node->channels != 0);
-    menu.addItem(1006, "Ignore Scenes", performance, node->sceneIgnore);
-    menu.addSeparator();
-    menu.addItem(removeItem, "Remove", id != "g");
-    auto &button = moduleButton(id);
-    menu.showMenuAsync(juce::PopupMenu::Options().withTargetComponent(&button),
-        [safe = juce::Component::SafePointer<BesselEditor>(this), id, types](int result) {
-            if (!safe || safe->closing_ || result < 1) return;
-            if (result == 1000) { safe->toggleBypass(id); return; }
-            if (result == 1004) { safe->showReplaceMenu(id); return; }
-            if (result == 1005 || result == 1006) {
-                const auto *shown = safe->shownNode(id);
-                if (!shown || !safe->state_.editToken) return;
-                const bool accepted = result == 1005
-                    ? safe->processor_.requestEditorChannels(id, shown->channels == 0, *safe->state_.editToken)
-                    : safe->processor_.requestEditorSceneIgnore(id, !shown->sceneIgnore, *safe->state_.editToken);
-                safe->assetNote_ = accepted ? juce::String{} : juce::String("Edit was not accepted. Current rig preserved.");
-                safe->refreshFromProcessor();
-                return;
-            }
-            if (result == 1003) { safe->requestGraphEdit({EditorGraphEdit::Kind::unbranch, id, {}, -1, {}, {}}); return; }
-            if (result == 1001) {
-                // "amp" / "cab" keep their file-picker contract.
-                if (id == "amp") safe->requestAssets({}, safe->state_.cabPath);
-                else if (id == "cab") safe->requestAssets(safe->state_.ampPath, {});
-                else safe->requestGraphEdit({EditorGraphEdit::Kind::remove, id, {}, -1, {}, {}});
-                return;
-            }
+    std::vector<MenuEntry> entries{header(moduleTitle(*node)),
+        // Modules without a bypass of their own show the item disabled.
+        item(1000, "Bypass", ready && bypass != nullptr, bypass && bypass->value != 0),
+        // Opens a second, flat menu: a nested submenu did not deliver its choice
+        // in Logic (reported by the user; the flat add menu does work there).
+        item(1004, "Replace with...", ready && id != "g"), separator()};
+    // Parallel paths are drawn with the + handles; an older Split / Merge
+    // path can still be removed.
+    if (!state_.junctions.empty()) entries.push_back(item(1003, "Remove parallel path", ready));
+    entries.push_back(separator());
+    entries.push_back(item(1005, "Channels A-D", ready && performance, node->channels != 0));
+    entries.push_back(item(1006, "Ignore Scenes", ready && performance, node->sceneIgnore));
+    entries.push_back(separator());
+    entries.push_back(item(1001, "Remove", ready && id != "g"));
+    return entries;
+}
+void BesselEditor::showModuleMenu(const std::string &id) {
+    cable_.reset();
+    selectModule(id);
+    if (!shownNode(id) || !state_.editToken || chooserActive_ || presetDialogOpen_) return;
+    popupOf(moduleMenuEntries(id)).showMenuAsync(juce::PopupMenu::Options().withTargetComponent(&moduleButton(id)),
+        [safe = juce::Component::SafePointer<BesselEditor>(this), id](int result) {
+            if (safe && !safe->closing_ && result > 0) safe->runModuleCommand(id, result);
         });
+}
+void BesselEditor::runModuleCommand(const std::string &id, int result) {
+    // Checked again: the rig may have changed while the menu was open.
+    const auto entries = moduleMenuEntries(id);
+    if (std::none_of(entries.begin(), entries.end(), [&](const MenuEntry &e) {
+            return e.kind == MenuEntry::Kind::item && e.id == result && e.enabled;
+        })) {
+        assetNote_ = "Processor busy or rig changed. Try again when ready."; // A refusal is never silent.
+        refreshFromProcessor();
+        return;
+    }
+    if (result == 1000) { toggleBypass(id); return; }
+    if (result == 1004) { showReplaceMenu(id); return; }
+    if (result == 1005 || result == 1006) {
+        const auto *shown = shownNode(id);
+        const bool accepted = result == 1005
+            ? processor_.requestEditorChannels(id, shown->channels == 0, *state_.editToken)
+            : processor_.requestEditorSceneIgnore(id, !shown->sceneIgnore, *state_.editToken);
+        assetNote_ = accepted ? juce::String{} : juce::String("Edit was not accepted. Current rig preserved.");
+        refreshFromProcessor();
+        return;
+    }
+    if (result == 1003) { requestGraphEdit({EditorGraphEdit::Kind::unbranch, id, {}, -1, {}, {}}); return; }
+    if (result == 1001) {
+        // "amp" / "cab" keep their file-picker contract.
+        if (id == "amp") requestAssets({}, state_.cabPath);
+        else if (id == "cab") requestAssets(state_.ampPath, {});
+        else requestGraphEdit({EditorGraphEdit::Kind::remove, id, {}, -1, {}, {}});
+    }
+}
+std::vector<BesselEditor::MenuEntry> BesselEditor::menuEntries(std::size_t menu, const std::string &blockId) const {
+    const bool panelsFree = !chooserActive_ && !presetDialogOpen_;
+    if (menu == 0)
+        return {item(menuPresets, "Presets...", preset_.isEnabled()),
+                item(menuSave, "Save", save_.isEnabled()),
+                item(menuSaveAs, "Save As...", saveAs_.isEnabled()), separator(),
+                item(menuChooseLibrary, "Choose library...", library_.isEnabled())};
+    if (menu == 1) {
+        std::vector<MenuEntry> entries{item(menuUndo, "Undo", undo_.isEnabled(), false, "Cmd+Z"),
+                                       item(menuRedo, "Redo", redo_.isEnabled(), false, "Shift+Cmd+Z"), separator()};
+        auto module = moduleMenuEntries(blockId);
+        if (module.empty()) entries.push_back(header("No module selected"));
+        entries.insert(entries.end(), module.begin(), module.end());
+        // Moving acts on the selected module, as the inspector's Move buttons.
+        const bool selected = !module.empty() && blockId == selected_;
+        entries.push_back(separator());
+        entries.push_back(item(menuMoveLeft, "Move left", selected && swapPrev_.isVisible() && swapPrev_.isEnabled()));
+        entries.push_back(item(menuMoveRight, "Move right", selected && swapNext_.isVisible() && swapNext_.isEnabled()));
+        return entries;
+    }
+    if (menu == 2)
+        return {item(menuTuner, "Tuner", tuner_.isEnabled(), tuner_.getToggleState()), separator(),
+                item(menuControlMap, "Control Map: MIDI, macros, Modifiers, Scene MIDI...", midi_.isEnabled(), mapPanel_.isVisible()),
+                item(menuLive, "Live: footswitches, Setlists, Songs, backup...", live_.isEnabled(), livePanel_.isVisible())};
+    if (menu == 3) {
+        const auto global = GlobalSetup().read();
+        return {item(menuGlobalSetup, "Global Setup...", panelsFree), separator(), header("Appearance"),
+                item(menuNight, "Night", true, global.appearance == Appearance::night),
+                item(menuDay, "Day", true, global.appearance == Appearance::day),
+                item(menuSystem, "Follow system", true, global.appearance == Appearance::system),
+                item(menuCustom, "Custom...", panelsFree, global.appearance == Appearance::custom), separator(),
+                header("Window size"),
+                item(menuSize100, "100%", true, global.displayScale == 100),
+                item(menuSize125, "125%", true, global.displayScale == 125),
+                item(menuSize150, "150%", true, global.displayScale == 150)};
+    }
+    return {};
+}
+void BesselEditor::showMenu(std::size_t menu) {
+    cable_.reset();
+    const auto blockId = selected_;
+    popupOf(menuEntries(menu, blockId)).showMenuAsync(juce::PopupMenu::Options().withTargetComponent(&menus_[menu]),
+        [safe = juce::Component::SafePointer<BesselEditor>(this), blockId](int result) {
+            if (safe && !safe->closing_ && result > 0) safe->runMenuCommand(result, blockId);
+        });
+}
+bool BesselEditor::runMenuCommand(int id, const std::string &blockId) {
+    // Checked again when run: the rig may have changed while the menu was open.
+    bool found = false;
+    for (std::size_t m = 0; m < menuNames.size() && !found; ++m)
+        for (const auto &entry : menuEntries(m, blockId))
+            if (entry.kind == MenuEntry::Kind::item && entry.id == id && entry.enabled) found = true;
+    if (!found) {
+        assetNote_ = "Processor busy or rig changed. Try again when ready."; // A refusal is never silent.
+        refreshFromProcessor();
+        return false;
+    }
+    if (id >= 1000) { runModuleCommand(blockId, id); return true; }
+    switch (id) {
+    case menuPresets: showPresets(); break;
+    case menuSave: savePreset(); break;
+    case menuSaveAs: showSaveAs(); break;
+    case menuChooseLibrary: chooseLibrary(); break;
+    case menuUndo: requestUndo(false); break;
+    case menuRedo: requestUndo(true); break;
+    case menuMoveLeft: swapSelected(-1); break;
+    case menuMoveRight: swapSelected(1); break;
+    case menuTuner: tuner_.setToggleState(!tuner_.getToggleState(), juce::dontSendNotification); showTuner(tuner_.getToggleState()); break;
+    case menuControlMap: toggleMapPanel(); break;
+    case menuLive: toggleLivePanel(); break;
+    case menuGlobalSetup: openGlobalSetup(); break;
+    case menuNight: storeGlobal([](GlobalSettings &g) { g.appearance = Appearance::night; }); break;
+    case menuDay: storeGlobal([](GlobalSettings &g) { g.appearance = Appearance::day; }); break;
+    case menuSystem: storeGlobal([](GlobalSettings &g) { g.appearance = Appearance::system; }); break;
+    case menuCustom: // Its colours are chosen in Global Setup.
+        storeGlobal([](GlobalSettings &g) { g.appearance = Appearance::custom; });
+        // The editor's own panel, also in the Standalone (whose Global Setup callback opens its device page).
+        if (!globalPanel_.isVisible()) showGlobalPanel();
+        break;
+    case menuSize100: case menuSize125: case menuSize150:
+        storeGlobal([id](GlobalSettings &g) { g.displayScale = id == menuSize100 ? 100 : id == menuSize125 ? 125 : 150; });
+        break;
+    default: return false;
+    }
+    return true;
+}
+void BesselEditor::toggleMapPanel() {
+    cable_.reset();
+    mapPanel_.setVisible(!mapPanel_.isVisible());
+    if (mapPanel_.isVisible()) {
+        mapPanel_.sync();
+        mapPanel_.toFront(true);
+    }
+}
+void BesselEditor::toggleLivePanel() {
+    cable_.reset();
+    livePanel_.setVisible(!livePanel_.isVisible());
+    if (livePanel_.isVisible()) {
+        livePanel_.sync(state_);
+        livePanel_.toFront(true);
+    }
+}
+void BesselEditor::openGlobalSetup() {
+    if (setupCallback_) setupCallback_();
+    else if (!globalPanel_.isVisible()) showGlobalPanel();
+}
+void BesselEditor::storeGlobal(const std::function<void(GlobalSettings &)> &change) {
+    // The same path as Global Setup's own controls.
+    GlobalSetup setup;
+    auto global = setup.read();
+    change(global);
+    setup.write(global);
+    applyDisplay(global);
+    if (globalPanel_.isVisible()) globalPanel_.sync();
 }
 void BesselEditor::showReplaceMenu(const std::string &id) {
     const auto *node = shownNode(id);
@@ -2883,7 +3010,7 @@ void BesselEditor::refreshFromProcessor() {
     // A failed request must not pass unnoticed.
     const bool failed = !state_.assetLoading && !state_.editorBusy && !state_.pending &&
         (!state_.error.empty() || assetNote_.isNotEmpty());
-    assetState_.setColour(juce::Label::textColourId, failed ? juce::Colour(0xffb3261e) : ink);
+    assetState_.setColour(juce::Label::textColourId, failed ? pal.danger : ink);
     assetState_.setFont(juce::FontOptions(failed ? 15.f : 13.f, failed ? juce::Font::bold : juce::Font::plain));
     assetState_.setText(assetStatus, juce::dontSendNotification);
     assetState_.setTooltip(state_.assetLoading || state_.pending
@@ -2960,19 +3087,24 @@ void BesselEditor::resized() {
     mapPanel_.setBounds(getLocalBounds());
     livePanel_.setBounds(getLocalBounds());
     globalPanel_.setBounds(getLocalBounds());
-    bounds(smallTuner_, 690, 56, 150, 18);
-    bounds(tap_, 570, 22, 44, 32);
-    bounds(live_, 622, 22, 76, 32);
-    bounds(tuner_, 705, 22, 64, 32);
-    bounds(midi_, 777, 22, 56, 32);
-    bounds(setup_, 841, 22, 137, 32);
-    bounds(save_, 275, 100, 65, 34);
-    bounds(saveAs_, 350, 100, 82, 34);
-    bounds(library_, 443, 100, 111, 34);
-    bounds(preset_, 24, 94, 235, 56);
-    bounds(presetState_, 24, 151, 530, 18);
-    bounds(meterIn_, 575, 112, 188, 42);
-    bounds(meterOut_, 792, 112, 188, 42);
+    // Header (0-64): brand, preset, Scenes, meters. Toolbar (64-96): the
+    // menus and the quick buttons. Status line at the foot (738-760).
+    bounds(preset_, 190, 24, 220, 32);
+    bounds(save_, 416, 24, 60, 32);
+    bounds(saveAs_, 480, 24, 76, 32);
+    bounds(meterIn_, 724, 20, 116, 38);
+    bounds(meterOut_, 860, 20, 116, 38);
+    for (std::size_t m = 0; m < menus_.size(); ++m)
+        bounds(menus_[m], 18 + static_cast<int>(m) * 64, 68, m + 1 == menus_.size() ? 68 : 60, 24);
+    bounds(undo_, 294, 68, 52, 24);
+    bounds(redo_, 350, 68, 52, 24);
+    bounds(tap_, 416, 68, 46, 24);
+    bounds(library_, 532, 68, 76, 24);
+    bounds(midi_, 612, 68, 50, 24);
+    bounds(live_, 666, 68, 50, 24);
+    bounds(tuner_, 720, 68, 58, 24);
+    bounds(smallTuner_, 826, 70, 150, 20);
+    bounds(presetState_, 24, 740, 700, 18);
     bounds(gain_, 38, 575, 144, 142);
     bounds(inspectorTitle_, 24, 536, 700, 32);
     bounds(stateLabel_, 212, 660, 758, 28);
@@ -2983,16 +3115,16 @@ void BesselEditor::resized() {
     // bar, to add the rig's own one.
     const auto *shownSelected = shownNode(selected_);
     if (shownSelected && isAmp(shownSelected->typeId)) bounds(selectAmp_, 757, 590, 131, 28);
-    else bounds(selectAmp_, 700, 178, 132, 28);
+    else bounds(selectAmp_, 700, 99, 132, 24);
     if (shownSelected && isCab(shownSelected->typeId)) bounds(selectCab_, 757, 590, 131, 28);
-    else bounds(selectCab_, 844, 178, 132, 28);
+    else bounds(selectCab_, 844, 99, 132, 24);
     bounds(removeAmp_, 899, 590, 77, 28);
     bounds(removeCab_, 899, 590, 77, 28);
     bounds(micB_, 870, 626, 106, 28);
     bounds(spectrum_, 870, 626, 106, 28);
     for (std::size_t b = 0; b < looper_.size(); ++b) bounds(looper_[b], 430 + static_cast<int>(b) * 64, 538, 60, 26);
     for (std::size_t b = 0; b < toneMatch_.size(); ++b) bounds(toneMatch_[b], 430 + static_cast<int>(b) * 104, 538, 100, 26);
-    bounds(analyser_, 24, 190, 952, 336); // Over the grid, below the top bar.
+    bounds(analyser_, 24, 126, 952, 396); // Over the grid, below its caption.
     for (std::size_t i = 0; i < knobCount; ++i) {
         const auto column = static_cast<int>(i) + knobShift_;
         bounds(knobs_[i], 30 + column * 118, 580, 108, 108);
@@ -3009,9 +3141,7 @@ void BesselEditor::resized() {
     bounds(pageNext_, 869, pageY, 30, 26);
     bounds(model_, 420, 538, 240, 28);
     for (std::size_t i = 0; i < scenes_.size(); ++i)
-        bounds(scenes_[i], 520 + static_cast<int>(i) * 44, 178, 40, 26);
-    bounds(undo_, 440, 22, 56, 32);
-    bounds(redo_, 502, 22, 56, 32);
+        bounds(scenes_[i], 572 + static_cast<int>(i) * 34, 24, 30, 32);
     bounds(swapPrev_, 757, 540, 106, 26);
     bounds(swapNext_, 870, 540, 106, 26);
     const int side = juce::jmax(34, juce::roundToInt(48 * juce::jmin(sx, sy)));
@@ -3025,7 +3155,6 @@ void BesselEditor::resized() {
     }
     bounds(assetState_, 212, 693, 540, 36);
     for (std::size_t b = 0; b < channels_.size(); ++b) bounds(channels_[b], 757 + static_cast<int>(b) * 55, 698, 51, 26);
-    bounds(setupNote_, 500, 66, 478, 40);
     syncCableHandles();
 }
 void BesselEditor::paint(juce::Graphics &g) {
@@ -3036,37 +3165,43 @@ void BesselEditor::paint(juce::Graphics &g) {
         g.setFont(juce::FontOptions(juce::jmax(size, 10.0f * 1000 / getWidth()), bold ? juce::Font::bold : juce::Font::plain));
         g.drawText(s, juce::Rectangle<float>(x, y, w, h), juce::Justification::centredLeft, true);
     };
-    g.setColour(juce::Colour(0xfff8f6f0));
+    const auto caption = [&](juce::String s, float x, float y, float w) {
+        g.setColour(pal.muted);
+        g.setFont(juce::FontOptions(juce::jmax(10.0f, 10.0f * 1000 / getWidth()), juce::Font::bold));
+        g.drawText(s, juce::Rectangle<float>(x, y, w, 16), juce::Justification::centredLeft, true);
+    };
+    g.setColour(pal.panel);
+    g.fillRect(0, 0, 1000, 96);
     g.fillRect(0, 525, 1000, 235);
     g.setColour(line);
-    for (int y : {76, 171, 211, 525, 738}) g.drawHorizontalLine(y, 0, 1000);
-    g.drawVerticalLine(176, 22, 55);
-    text("B E S S E L .", 24, 22, 142, 34, 22, true);
-    text("H A N K E L  D S P", 194, 21, 260, 20, 10, true);
-    text("AMP MODELING & MULTI-EFFECTS", 194, 40, 300, 18, 9);
-    text("--", 627, 22, 35, 32, 21, true);
-    text("BPM", 666, 22, 34, 32, 10);
-    g.setColour(juce::Colour(0xfffaf8f3));
-    g.fillRoundedRectangle(24, 94, 235, 56, 7);
-    g.setColour(line);
-    g.drawRoundedRectangle(24, 94, 235, 56, 7, 1);
-    text("MAIN INPUT", 580, 85, 180, 18, 10);
-    text("MAIN OUTPUT", 797, 85, 180, 18, 10);
-    const auto meter = [&](float x, float value) {
-        g.setColour(line); g.fillRoundedRectangle(x, 104, 174, 5, 2);
-        g.setColour(accent); g.fillRoundedRectangle(x, 104, 174 * juce::jlimit(0.0f, 1.0f, value), 5, 2);
+    for (int y : {64, 96, 525, 738}) g.drawHorizontalLine(y, 0, 1000);
+    for (float x : {286.f, 409.f, 524.f}) g.drawVerticalLine(juce::roundToInt(x), 72, 88);
+    text("B E S S E L", 24, 10, 150, 30, 22, true);
+    g.setColour(accent);
+    g.fillEllipse(126, 31, 5, 5);
+    caption("HANKEL DSP", 24, 38, 160);
+    g.setColour(pal.muted);
+    g.setFont(juce::FontOptions(juce::jmax(8.0f, 8.0f * 1000 / getWidth())));
+    g.drawText("AMP MODELING & MULTI-EFFECTS", juce::Rectangle<float>(24, 50, 160, 12), juce::Justification::centredLeft, true);
+    caption("PRESET", 190, 6, 100);
+    caption("SCENE", 572, 6, 100);
+    text("--", 468, 68, 22, 24, 13, true); // The tempo: Tap comes later.
+    caption("BPM", 490, 72, 32);
+    const auto meter = [&](float x, juce::String name, float value) {
+        caption(name, x, 4, 40);
+        g.setColour(line); g.fillRoundedRectangle(x + 36, 10, 80, 5, 2);
+        g.setColour(accent); g.fillRoundedRectangle(x + 36, 10, 80 * juce::jlimit(0.0f, 1.0f, value), 5, 2);
     };
-    meter(580, meters_.inputPeak); meter(797, meters_.outputPeak);
+    meter(724, "IN", meters_.inputPeak); meter(860, "OUT", meters_.outputPeak);
     // A rig waiting for the host's next audio block is drawn too, dimmed.
     const bool waiting = !state_.supportedGain && (state_.pending || state_.assetLoading) &&
                          !state_.connections.empty();
-    text("SIGNAL ROUTING", 24, 181, 190, 20, 10, true);
+    caption("SIGNAL GRID", 24, 102, 110);
     text(state_.supportedGain ? cable_ ? "Click a module, empty cell, IN or OUT to end the cable  |  Esc: cancel"
                               : "Click: add  |  +: draw a cable  |  double-click: bypass / fill a shunt  |  drag: move"
          : waiting ? "Waiting for audio from the host to finish loading"
                    : "Rig controls unavailable while loading or unsupported",
-         150, 181, 310, 20, 10);
-    text("SCENE", 470, 181, 46, 20, 10, true);
+         136, 100, 560, 20, 10);
     // Four rows are spatial cells, never simulated physical input/output buses.
     // A cell's position never implies a connection: wires come from the rig.
     for (std::int32_t slot = 0; slot < gridSlots; ++slot) {
@@ -3112,7 +3247,7 @@ void BesselEditor::paint(juce::Graphics &g) {
                     });
                 };
                 const float r = node.typeId == "utility.shunt" ? 9.f : 27.f;
-                g.setColour(juce::Colour(0xffc0392b));
+                g.setColour(pal.danger);
                 for (const bool in : {true, false})
                     if (!has(in)) {
                         const auto x = c.x + (in ? -r : r);
@@ -3142,7 +3277,7 @@ void BesselEditor::paint(juce::Graphics &g) {
                     const auto x = c.x + (cable_->outgoing ? -31.f : 31.f);
                     g.setColour(accent.withAlpha(.85f));
                     g.fillEllipse(x - 6, c.y - 6, 12, 12);
-                    g.setColour(juce::Colours::black);
+                    g.setColour(pal.onAccent);
                     g.drawLine(x - 3.5f, c.y, x + 3.5f, c.y, 1.5f);
                     g.drawLine(x, c.y - 3.5f, x, c.y + 3.5f, 1.5f);
                     g.setColour(accent.withAlpha(.3f));
@@ -3174,9 +3309,10 @@ void BesselEditor::paint(juce::Graphics &g) {
                     g.drawText(levelText(toDb(level)), juce::Rectangle<float>(point.x - 40, point.y + 22, 80, 12),
                                juce::Justification::centred);
                     g.setColour(colour); g.fillEllipse(point.x - 20, point.y - 20, 40, 40);
-                    g.setColour(juce::Colours::white);
+                    g.setColour(marker.shown.available ? pal.onAccent : pal.muted);
                 } else {
                     g.setColour(colour); g.drawEllipse(point.x - 19, point.y - 19, 38, 38, 1.5f);
+                    g.setColour(marker.shown.available ? accent : pal.muted);
                 }
                 g.setFont(juce::FontOptions(10, juce::Font::bold));
                 g.drawText(marker.title(), juce::Rectangle<float>(point.x - 20, point.y - 20, 40, 40),
@@ -3210,7 +3346,13 @@ void BesselEditor::paint(juce::Graphics &g) {
                        juce::Justification::centred, true);
     if (ampFile_.isVisible()) text("File", 380, 538, 48, 28, 13);
     if (cabFile_.isVisible()) text("File", 380, 538, 48, 28, 13);
-    text("Preset library: 120 positions     |     Tap and MIDI coming later", 24, 740, 950, 18, 10);
+    {
+        static constexpr std::array<const char *, 4> names{"Night", "Day", "Follow system", "Custom"};
+        g.setColour(pal.muted);
+        g.setFont(juce::FontOptions(juce::jmax(10.0f, 10.0f * 1000 / getWidth())));
+        g.drawText("Appearance: " + juce::String(names[static_cast<std::size_t>(shownAppearance_)]),
+                   juce::Rectangle<float>(760, 740, 216, 18), juce::Justification::centredRight, true);
+    }
 }
 void BesselEditor::paintOverChildren(juce::Graphics &g) {
     if (!dragging_) return;
@@ -3242,7 +3384,6 @@ BesselEditor::TunerOverlay::TunerOverlay(BesselEditor &owner) : owner_(owner) {
     for (auto *button : {&mute_, &thru_}) {
         button->setClickingTogglesState(true);
         button->setRadioGroupId(1);
-        button->setColour(juce::TextButton::buttonOnColourId, accent);
     }
     mute_.onClick = [this] { owner_.processor_.setTunerMutes(true); owner_.saveTuner(); sync(); };
     thru_.onClick = [this] { owner_.processor_.setTunerMutes(false); owner_.saveTuner(); sync(); };
@@ -3262,7 +3403,48 @@ void BesselEditor::showGlobalPanel() {
     globalPanel_.setVisible(true);
     globalPanel_.toFront(true);
 }
+void BesselEditor::timerCallback() {
+    followSystemAppearance();
+    if (paletteSeen_ != appearanceGeneration()) applyTheme();
+    refreshFromProcessor();
+}
+void BesselEditor::applyTheme() {
+    paletteSeen_ = appearanceGeneration();
+    applyPalette(look_, pal);
+    // Explicit slider colours are copied into a text box when it is made: set them first, as
+    // the look-and-feel change below makes the text boxes again.
+    std::vector<juce::Slider *> sliders{&gain_};
+    for (auto &knob : knobs_) sliders.push_back(&knob);
+    for (auto *slider : sliders) {
+        slider->setColour(juce::Slider::textBoxTextColourId, ink);
+        slider->setColour(juce::Slider::textBoxBackgroundColourId, pal.field);
+        slider->setColour(juce::Slider::textBoxOutlineColourId, line);
+    }
+    setupNote_.setColour(juce::Label::backgroundColourId, pal.field);
+    sendLookAndFeelChange();
+    // A text field keeps the colour its text was typed in, and its placeholder's: recolour both.
+    std::function<void(juce::Component &)> recolour = [&](juce::Component &c) {
+        if (auto *field = dynamic_cast<juce::TextEditor *>(&c)) {
+            field->applyColourToAllText(field->findColour(juce::TextEditor::textColourId), true);
+            if (field->getTextToShowWhenEmpty().isNotEmpty())
+                field->setTextToShowWhenEmpty(field->getTextToShowWhenEmpty(), pal.muted);
+        }
+        for (auto *child : c.getChildren()) recolour(*child);
+    };
+    recolour(*this);
+    for (auto *child : gain_.getChildren())
+        if (auto *label = dynamic_cast<juce::Label *>(child)) {
+            label->setColour(juce::Label::textColourId, ink);
+            label->setColour(juce::Label::textWhenEditingColourId, ink);
+            label->setColour(juce::TextEditor::textColourId, ink);
+            label->setColour(juce::TextEditor::backgroundColourId, pal.field);
+        }
+    repaint();
+}
 void BesselEditor::applyDisplay(const GlobalSettings &g) {
+    useAppearance(g);
+    if (shownAppearance_ != g.appearance) { shownAppearance_ = g.appearance; repaint(); }
+    if (paletteSeen_ != appearanceGeneration()) applyTheme();
     smallTunerOn_ = g.smallTuner;
     // Only a new size resizes: another Global Setup change leaves a window the user resized.
     if (g.displayScale != displayScale_) {
@@ -3289,7 +3471,7 @@ void BesselEditor::TunerOverlay::sync() {
 }
 juce::Rectangle<float> BesselEditor::TunerOverlay::panel() const {
     const auto sx = getWidth() / 1000.0f, sy = getHeight() / 760.0f;
-    return {250 * sx, 212 * sy, 500 * sx, 320 * sy};
+    return {250 * sx, 154 * sy, 500 * sx, 320 * sy}; // In the grid band.
 }
 void BesselEditor::TunerOverlay::resized() {
     const auto sx = getWidth() / 1000.0f, sy = getHeight() / 760.0f;
@@ -3308,10 +3490,10 @@ void BesselEditor::TunerOverlay::mouseDown(const juce::MouseEvent &event) {
 }
 void BesselEditor::TunerOverlay::paint(juce::Graphics &g) {
     const auto sx = getWidth() / 1000.0f, sy = getHeight() / 760.0f;
-    const juce::Colour green(0xff2f9e52);
+    const auto green = pal.ok;
     g.fillAll(juce::Colours::black.withAlpha(.12f)); // The editor beneath is not live.
     const auto area = panel();
-    g.setColour(juce::Colour(0xfff8f6f0));
+    g.setColour(pal.panel);
     g.fillRoundedRectangle(area, 10);
     g.setColour(line);
     g.drawRoundedRectangle(area, 10, 1);
@@ -3345,7 +3527,7 @@ void BesselEditor::TunerOverlay::paint(juce::Graphics &g) {
     }
     if (heard) {
         const float x = centre + half * static_cast<float>(juce::jlimit(-50.0, 50.0, cents) / 50);
-        g.setColour(inTune ? green : juce::Colour(0xffb3261e));
+        g.setColour(inTune ? green : pal.danger);
         g.fillRoundedRectangle(x - 4 * sx, scaleY - 22 * sy, 8 * sx, 46 * sy, 3);
     }
     g.setColour(ink);
