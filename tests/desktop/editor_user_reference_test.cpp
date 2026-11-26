@@ -1,5 +1,6 @@
 #include "BesselProcessor.hpp"
 #include "support/test_modules.hpp"
+#include "support/test_files.hpp"
 #include "wav.hpp"
 #include <chrono>
 #include <cmath>
@@ -75,14 +76,8 @@ void waitEditor(BesselProcessor &processor) {
     CHECK(processor.lastError().empty());
 }
 struct TemporaryBank {
-    std::filesystem::path root;
-    TemporaryBank() {
-        auto pattern = (std::filesystem::temp_directory_path() / "bessel-bank-audio-XXXXXX").string();
-        std::vector<char> bytes(pattern.begin(), pattern.end()); bytes.push_back(0);
-        CHECK(::mkdtemp(bytes.data()));
-        root = bytes.data();
-    }
-    ~TemporaryBank() { std::error_code ignored; std::filesystem::remove_all(root, ignored); }
+    TemporaryDirectory folder{"bessel-bank-audio"};
+    std::filesystem::path root{folder.path};
 };
 }
 BESSEL_TEST(editor_selected_actual_assets_match_independent_audio_reference, "editor_assets") {

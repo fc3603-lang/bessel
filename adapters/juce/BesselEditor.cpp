@@ -563,8 +563,8 @@ void BesselEditor::pickAsset(bool amp, juce::Component &near, const std::string 
         ? juce::File::getSpecialLocation(juce::File::userDocumentsDirectory)
         : juce::File(juce::String(current)).getParentDirectory();
     menu.showMenuAsync(juce::PopupMenu::Options().withTargetComponent(&near),
-        [safe = juce::Component::SafePointer<BesselEditor>(this), amp, kind, entries, currentNumber, addItem, removeItem, noneItem,
-         start, then = std::move(then)](int result) mutable {
+        [safe = juce::Component::SafePointer<BesselEditor>(this), amp, kind, entries, currentNumber, start,
+         then = std::move(then)](int result) mutable {
             if (!safe || safe->closing_ || result < 1) return;
             if (result == noneItem) { then(""); return; }
             if (result == removeItem) {

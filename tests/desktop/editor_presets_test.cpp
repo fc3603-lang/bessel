@@ -5,7 +5,7 @@
 #include "HostState.hpp"
 #include "bessel/application/preset_bank.hpp"
 #include "support/test_modules.hpp"
-#include <atomic>
+#include "support/test_files.hpp"
 #include <bit>
 #include <chrono>
 #include <filesystem>
@@ -31,14 +31,8 @@ static_assert(!PublicSnapshotIdentity<EditorPresetSaveSnapshot>);
 static_assert(!PublicSnapshotConstructor<EditorPresetSaveSnapshot>);
 static_assert(!PublicSnapshotCopy<EditorPresetSaveSnapshot>);
 namespace {
-struct PresetDirectory {
-    std::filesystem::path path;
-    PresetDirectory() {
-        auto name = (std::filesystem::temp_directory_path() / "bessel-editor-presets-XXXXXX").string();
-        std::vector<char> buffer(name.begin(), name.end()); buffer.push_back(0);
-        CHECK(::mkdtemp(buffer.data())); path = buffer.data();
-    }
-    ~PresetDirectory() { std::error_code ec; std::filesystem::remove_all(path, ec); }
+struct PresetDirectory : TemporaryDirectory {
+    PresetDirectory() : TemporaryDirectory("bessel-editor-presets") {}
     std::filesystem::path bank() const { return path / "library"; }
 };
 float normalized(float gain) { return (gain + 16.f) / 32.f; }
@@ -85,20 +79,7 @@ PresetSlotToken store(const std::filesystem::path &root, std::uint32_t slot,
     auto result = PresetBank(root).saveSlot({slot, std::move(name), std::move(p), {}, false});
     CHECK(result); return result.value->token;
 }
-void little(std::string &bytes, std::uint32_t value, unsigned width) {
-    for (unsigned n = 0; n < width; ++n) bytes.push_back(static_cast<char>(value >> (8 * n)));
-}
-// Three taps of unit energy (0.5, sqrt 0.375, -sqrt 0.375): played exactly
-// as written; the first output sample and a steady level are both halved.
-std::string halfCab(PresetDirectory &d) {
-    std::string bytes = "RIFF"; little(bytes, 48, 4); bytes += "WAVEfmt "; little(bytes, 16, 4);
-    little(bytes, 3, 2); little(bytes, 1, 2); little(bytes, 48000, 4); little(bytes, 192000, 4);
-    little(bytes, 4, 2); little(bytes, 32, 2); bytes += "data"; little(bytes, 12, 4);
-    little(bytes, std::bit_cast<std::uint32_t>(.5f), 4); little(bytes, std::bit_cast<std::uint32_t>(0.61237244f), 4);
-    little(bytes, std::bit_cast<std::uint32_t>(-0.61237244f), 4);
-    auto path = d.path / "half.wav"; std::ofstream file(path, std::ios::binary);
-    file.write(bytes.data(), static_cast<std::streamsize>(bytes.size())); CHECK(file); return path.string();
-}
+std::string halfCab(PresetDirectory &d) { return writeTestFile(d.path / "half.wav", halfCabWavBytes()); }
 struct BankLock {
     int fd{-1};
     explicit BankLock(const std::filesystem::path &root) {

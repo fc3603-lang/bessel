@@ -2,7 +2,6 @@
 #include "get_dsp.h"
 #include "wav.hpp"
 #include <algorithm>
-#include <fstream>
 #include <iostream>
 #include <memory>
 #include <stdexcept>

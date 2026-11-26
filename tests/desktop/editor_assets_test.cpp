@@ -1,12 +1,12 @@
 #include "BesselProcessor.hpp"
 #include "HostState.hpp"
 #include "support/test_modules.hpp"
+#include "support/test_files.hpp"
 #include <chrono>
 #include <cmath>
 #include <filesystem>
 #include <fstream>
 #include <thread>
-#include <atomic>
 #include <bit>
 #include <fcntl.h>
 #include <sys/stat.h>
@@ -18,34 +18,13 @@ using namespace bessel;
 using namespace bessel::desktop;
 using namespace bessel::test;
 namespace {
-struct AssetsDirectory {
-    std::filesystem::path path;
-    AssetsDirectory() {
-        std::string name=(std::filesystem::temp_directory_path()/"bessel-editor-assets-XXXXXX").string();
-        std::vector<char> chars(name.begin(),name.end());chars.push_back(0);
-        CHECK(mkdtemp(chars.data()));path=chars.data();
-    }
-    ~AssetsDirectory(){std::error_code ec;std::filesystem::remove_all(path,ec);}
-};
-void little(std::string &bytes,std::uint32_t v,unsigned n){for(unsigned i=0;i<n;++i)bytes.push_back(static_cast<char>(v>>(8*i)));}
-// Three taps of unit energy (0.5, sqrt 0.375, -sqrt 0.375): played exactly
-// as written; the first output sample and a steady level are both halved.
-std::string impulseBytes(unsigned rate=48000) {
-    std::string bytes="RIFF";little(bytes,48,4);bytes+="WAVEfmt ";little(bytes,16,4);
-    little(bytes,3,2);little(bytes,1,2);little(bytes,rate,4);little(bytes,rate*4,4);little(bytes,4,2);little(bytes,32,2);
-    bytes+="data";little(bytes,12,4);little(bytes,std::bit_cast<std::uint32_t>(.5f),4);
-    little(bytes,std::bit_cast<std::uint32_t>(0.61237244f),4);little(bytes,std::bit_cast<std::uint32_t>(-0.61237244f),4);return bytes;
-}
+struct AssetsDirectory : TemporaryDirectory { AssetsDirectory() : TemporaryDirectory("bessel-editor-assets") {} };
 // A mono float WAV holding exactly these samples.
 std::string makeIrOf(AssetsDirectory &d,std::string name,const std::vector<float> &samples,unsigned rate=48000) {
-    const auto size=static_cast<std::uint32_t>(samples.size()*4);
-    std::string bytes="RIFF";little(bytes,36+size,4);bytes+="WAVEfmt ";little(bytes,16,4);
-    little(bytes,3,2);little(bytes,1,2);little(bytes,rate,4);little(bytes,rate*4,4);little(bytes,4,2);little(bytes,32,2);
-    bytes+="data";little(bytes,size,4);for(float v:samples)little(bytes,std::bit_cast<std::uint32_t>(v),4);
-    auto path=d.path/name;std::ofstream f(path,std::ios::binary);f.write(bytes.data(),static_cast<std::streamsize>(bytes.size()));CHECK(f);return path.string();
+    return writeTestFile(d.path/name,floatWavBytes(samples,rate));
 }
 std::string makeIr(AssetsDirectory &d,std::string name="half.wav",unsigned rate=48000) {
-    auto path=d.path/name;std::ofstream f(path,std::ios::binary);auto data=impulseBytes(rate);f.write(data.data(),data.size());CHECK(f);return path.string();
+    return writeTestFile(d.path/name,halfCabWavBytes(rate));
 }
 void waitLoader(BesselProcessor &p) {
     auto until=std::chrono::steady_clock::now()+std::chrono::seconds(25);

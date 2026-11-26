@@ -146,10 +146,7 @@ void StandaloneBridge::audioDeviceIOCallbackWithContext(
         for (const auto metadata : midi_) {
             if (metadata.numBytes < 1 || metadata.numBytes > 3) continue;
             const auto scope = midiOutFifo_.write(1);
-            if (scope.blockSize1 + scope.blockSize2 == 0) {
-                droppedMidiOut_.fetch_add(1, std::memory_order_relaxed);
-                continue;
-            }
+            if (scope.blockSize1 + scope.blockSize2 == 0) continue; // Queue full: dropped.
             const auto index = static_cast<std::size_t>(scope.blockSize1 ? scope.startIndex1 : scope.startIndex2);
             std::copy_n(metadata.data, metadata.numBytes, midiOutQueue_[index].data());
             midiOutSizes_[index] = static_cast<std::uint8_t>(metadata.numBytes);
@@ -261,7 +258,6 @@ bool StandaloneBridge::takeMidiOut(std::array<std::uint8_t, 3> &message, int &si
     size = midiOutSizes_[index];
     return true;
 }
-std::uint64_t StandaloneBridge::droppedMidiOut() const noexcept { return droppedMidiOut_.load(std::memory_order_relaxed); }
 std::uint64_t StandaloneBridge::droppedMidi() const noexcept {
     return droppedMidi_.load(std::memory_order_relaxed);
 }

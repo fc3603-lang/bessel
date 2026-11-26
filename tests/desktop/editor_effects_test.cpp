@@ -9,6 +9,7 @@
 #include "bessel/modules/effects.hpp"
 #include "bessel/engine/pitch.hpp"
 #include "support/test_harness.hpp"
+#include "support/test_files.hpp"
 #include <CoreFoundation/CoreFoundation.h>
 #include <set>
 #include <bit>
@@ -22,6 +23,7 @@
 #include <unistd.h>
 using namespace bessel;
 using namespace bessel::desktop;
+using bessel::test::TemporaryDirectory, bessel::test::halfCabWavBytes, bessel::test::writeTestFile;
 namespace {
 // Every editor in this program uses its own NAM / IR / preset-library index,
 // never this account's one; removed when the program ends.
@@ -66,29 +68,11 @@ bool chainAt(BesselProcessor &p, const char *type, std::int32_t slot) {
             return insert(p, type, c.sourceId.c_str(), slot, c.destinationId.c_str());
     return false;
 }
-// A one-sample 0.5 impulse response WAV (mono float) in a private directory.
+// The reference three-tap cabinet IR (mono float WAV) in a private directory.
 struct IrFile {
-    std::filesystem::path directory, path;
-    explicit IrFile(unsigned rate = 48000) {
-        std::string name = (std::filesystem::temp_directory_path() / "bessel-editor-add-XXXXXX").string();
-        CHECK(mkdtemp(name.data()));
-        directory = name;
-        path = directory / "half.wav";
-        std::string bytes;
-        const auto little = [&](std::uint32_t v, unsigned n) {
-            for (unsigned i = 0; i < n; ++i) bytes.push_back(static_cast<char>(v >> (8 * i)));
-        };
-        const float half = .5f;
-        std::uint32_t sample;
-        std::memcpy(&sample, &half, 4);
-        // Three taps of unit energy (0.5, sqrt 0.375, -sqrt 0.375): played as
-        // written; the first output sample and a steady level are both halved.
-        bytes += "RIFF"; little(48, 4); bytes += "WAVEfmt "; little(16, 4);
-        little(3, 2); little(1, 2); little(rate, 4); little(rate * 4, 4); little(4, 2); little(32, 2);
-        bytes += "data"; little(12, 4); little(sample, 4); little(std::bit_cast<std::uint32_t>(0.61237244f), 4); little(std::bit_cast<std::uint32_t>(-0.61237244f), 4);
-        std::ofstream(path, std::ios::binary).write(bytes.data(), static_cast<std::streamsize>(bytes.size()));
-    }
-    ~IrFile() { std::error_code ignored; std::filesystem::remove_all(directory, ignored); }
+    TemporaryDirectory folder{"bessel-editor-add"};
+    std::filesystem::path directory{folder.path}, path;
+    explicit IrFile(unsigned rate = 48000) : path(writeTestFile(directory / "half.wav", halfCabWavBytes(rate))) {}
 };
 const EditorNode &shownNode(const EditorState &state, std::string_view id) {
     for (const auto &node : state.nodes) if (node.instanceId == id) return node;

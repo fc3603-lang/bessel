@@ -2,6 +2,7 @@
 #include "BesselEditor.hpp"
 #include "HostState.hpp"
 #include "support/test_modules.hpp"
+#include "support/test_files.hpp"
 #include <chrono>
 #include <bit>
 #include <filesystem>
@@ -79,24 +80,8 @@ BESSEL_TEST(editor_routing_off_swap_preserves_graph_identity_host_values_and_pos
 // the editor_routing_reference group.
 namespace {
 struct RoutingIr {
-    std::filesystem::path directory, file;
-    RoutingIr() {
-        auto pattern = (std::filesystem::temp_directory_path() / "bessel-routing-XXXXXX").string();
-        std::vector<char> chars(pattern.begin(), pattern.end()); chars.push_back(0);
-        CHECK(::mkdtemp(chars.data())); directory = chars.data(); file = directory / "half.wav";
-        std::string bytes = "RIFF";
-        const auto little = [&](std::uint32_t v, unsigned n) {
-            for (unsigned i = 0; i < n; ++i) bytes.push_back(static_cast<char>(v >> (8 * i)));
-        };
-        // Three taps of unit energy (0.5, sqrt 0.375, -sqrt 0.375): played as written.
-        little(48, 4); bytes += "WAVEfmt "; little(16, 4); little(3, 2); little(1, 2);
-        little(48000, 4); little(48000 * 4, 4); little(4, 2); little(32, 2);
-        bytes += "data"; little(12, 4); little(std::bit_cast<std::uint32_t>(.5f), 4);
-        little(std::bit_cast<std::uint32_t>(0.61237244f), 4); little(std::bit_cast<std::uint32_t>(-0.61237244f), 4);
-        std::ofstream out(file, std::ios::binary); out.write(bytes.data(), static_cast<std::streamsize>(bytes.size()));
-        CHECK(out);
-    }
-    ~RoutingIr() { std::error_code ignored; std::filesystem::remove_all(directory, ignored); }
+    TemporaryDirectory folder{"bessel-routing"};
+    std::filesystem::path directory{folder.path}, file{writeTestFile(directory / "half.wav", halfCabWavBytes())};
 };
 std::vector<std::string> shownIds(const EditorState &state) {
     std::vector<std::string> ids;

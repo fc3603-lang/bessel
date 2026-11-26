@@ -2,7 +2,6 @@
 #include "GlobalSetup.hpp"
 #include "PerformanceSet.hpp"
 #include <algorithm>
-#include <fstream>
 
 namespace bessel::desktop {
 namespace {
