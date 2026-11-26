@@ -225,7 +225,7 @@ BESSEL_TEST(state_checked_payload_rejects_hostile_decode_before_allocation, "sta
         return bytes;
     };
     auto bad = *encoded.value;
-    bad[74] = 2;
+    bad[74] = static_cast<char>(currentPresetSchema + 1); // a future schema
     CHECK(!decodePreset(resign(bad)));
     bad = *encoded.value;
     bad[82] = static_cast<char>(0xff);

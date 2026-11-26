@@ -1,0 +1,532 @@
+--- baseline/adapters/juce/BesselEditor.hpp
++++ current/adapters/juce/BesselEditor.hpp
+@@ -14,7 +14,17 @@
+     void resized() override;
+ 
+   private:
++    enum class Module { gain, amp, cab };
++    class ModuleButton final : public juce::Button {
++      public:
++        explicit ModuleButton(const juce::String &title);
++        bool hitTest(int x, int y) override;
++      private:
++        void paintButton(juce::Graphics &, bool over, bool down) override;
++        bool keyPressed(const juce::KeyPress &) override;
++    };
+     void timerCallback() override { refreshFromProcessor(); }
++    void selectModule(Module);
+     void sendGain();
+     void chooseAsset(bool amp);
+     void requestAssets(std::string amp, std::string cab);
+@@ -25,11 +35,13 @@
+     BesselProcessor &processor_;
+     juce::LookAndFeel_V4 look_;
+     juce::Slider gain_;
++    ModuleButton moduleGain_{"GAIN"}, moduleAmp_{"AMP"}, moduleCab_{"CAB"};
++    Module selectedModule_{Module::gain};
+     juce::TextButton setup_{"Global Setup"}, tap_{"Tap"}, tuner_{"Tuner"}, midi_{"MIDI"},
+         save_{"Save"}, saveAs_{"Save As"}, library_{"Library..."}, preset_{"Choose library..."};
+     juce::TextButton selectAmp_{"Choose NAM..."}, selectCab_{"Choose IR..."},
+         removeAmp_{"Remove"}, removeCab_{"Remove"};
+-    juce::Label stateLabel_, meterIn_, meterOut_, setupNote_, ampFile_, cabFile_, assetState_, presetState_;
++    juce::Label stateLabel_, meterIn_, meterOut_, setupNote_, ampFile_, cabFile_, assetState_, presetState_, inspectorTitle_;
+     std::unique_ptr<juce::FileChooser> chooser_;
+     std::unique_ptr<juce::AlertWindow> presetDialog_;
+     std::unique_ptr<PresetSaveForm> saveForm_;
+--- baseline/adapters/juce/BesselEditor.cpp
++++ current/adapters/juce/BesselEditor.cpp
+@@ -10,6 +10,41 @@
+     return value > 0 ? juce::String(juce::Decibels::gainToDecibels(value), 1) + " dBFS"
+                      : juce::String("-inf dBFS");
+ }
++}
++BesselEditor::ModuleButton::ModuleButton(const juce::String &title) : juce::Button(title) {
++    setName(title + " module");
++    setWantsKeyboardFocus(true);
++    setMouseClickGrabsKeyboardFocus(true);
++}
++bool BesselEditor::ModuleButton::hitTest(int x, int y) {
++    const auto area = getLocalBounds().toFloat().reduced(2);
++    if (area.isEmpty()) return false;
++    const auto dx = (x - area.getCentreX()) / (area.getWidth() * .5f);
++    const auto dy = (y - area.getCentreY()) / (area.getHeight() * .5f);
++    return dx * dx + dy * dy <= 1;
++}
++bool BesselEditor::ModuleButton::keyPressed(const juce::KeyPress &key) {
++    // Handle a key routed to this focused component, never a global shortcut
++    // shared by all modules (which could activate several or reach transport).
++    if (isEnabled() && key.isKeyCode(juce::KeyPress::spaceKey) &&
++        !key.getModifiers().isAnyModifierKeyDown()) {
++        triggerClick();
++        return true;
++    }
++    return juce::Button::keyPressed(key);
++}
++void BesselEditor::ModuleButton::paintButton(juce::Graphics &g, bool over, bool down) {
++    const auto area = getLocalBounds().toFloat();
++    g.setColour(isEnabled() ? down ? accent.darker(.15f) : over ? accent.brighter(.12f) : accent
++                            : accent.withAlpha(.45f));
++    g.fillEllipse(area.reduced(6));
++    if (getToggleState() || hasKeyboardFocus(true) || over) {
++        g.setColour(getToggleState() ? ink : accent);
++        g.drawEllipse(area.reduced(2), hasKeyboardFocus(true) ? 3.f : 2.f);
++    }
++    g.setColour(juce::Colours::white);
++    g.setFont(juce::FontOptions(juce::jlimit(9.f, 12.f, getWidth() * .18f), juce::Font::bold));
++    g.drawText(getButtonText(), area.reduced(5), juce::Justification::centred);
+ }
+ BesselEditor::BesselEditor(BesselProcessor &processor)
+     : AudioProcessorEditor(processor), processor_(processor) {
+@@ -56,6 +91,16 @@
+         }
+     };
+     gain_.onValueChange = [this] { sendGain(); };
++    moduleGain_.setComponentID("moduleGain");
++    moduleAmp_.setComponentID("moduleAmp");
++    moduleCab_.setComponentID("moduleCab");
++    inspectorTitle_.setComponentID("moduleInspectorTitle");
++    moduleGain_.onClick = [this] { selectModule(Module::gain); };
++    moduleAmp_.onClick = [this] { selectModule(Module::amp); };
++    moduleCab_.onClick = [this] { selectModule(Module::cab); };
++    moduleGain_.setTooltip("Select Utility Gain details");
++    moduleAmp_.setTooltip("Select NAM amp details");
++    moduleCab_.setTooltip("Select Cab impulse response details");
+     setup_.setComponentID("globalSetup");
+     setup_.onClick = [this] {
+         if (setupCallback_) setupCallback_();
+@@ -93,13 +138,15 @@
+              &gain_, &setup_, &tap_, &tuner_, &midi_, &save_, &saveAs_,
+              &stateLabel_, &meterIn_, &meterOut_, &setupNote_,
+              &selectAmp_, &selectCab_, &removeAmp_, &removeCab_, &ampFile_, &cabFile_, &assetState_,
+-             &library_, &preset_, &presetState_})
++             &library_, &preset_, &presetState_, &moduleGain_, &moduleAmp_, &moduleCab_, &inspectorTitle_})
+         addAndMakeVisible(component);
+     for (auto *label : {&stateLabel_, &meterIn_, &meterOut_, &setupNote_, &ampFile_, &cabFile_, &assetState_, &presetState_}) {
+         label->setColour(juce::Label::textColourId, ink);
+         label->setFont(juce::FontOptions(13.0f));
+     }
+     presetState_.setFont(juce::FontOptions(11.0f));
++    inspectorTitle_.setFont(juce::FontOptions(17.0f, juce::Font::bold));
++    inspectorTitle_.setColour(juce::Label::textColourId, ink);
+     stateLabel_.setComponentID("gainState");
+     meterIn_.setComponentID("inputMeter");
+     meterOut_.setComponentID("outputMeter");
+@@ -295,6 +342,14 @@
+     if (!gesture_) parameter->endChangeGesture();
+     refreshFromProcessor();
+ }
++void BesselEditor::selectModule(Module module) {
++    const auto current = processor_.readEditorState();
++    if (!current.supportedGain || current.editorBusy || current.pending || chooserActive_ || presetDialogOpen_ ||
++        (module == Module::amp && current.ampPath.empty()) ||
++        (module == Module::cab && current.cabPath.empty())) return;
++    selectedModule_ = module;
++    refreshFromProcessor();
++}
+ void BesselEditor::refreshFromProcessor() {
+     state_ = processor_.readEditorState();
+     const bool canUsePresets = !state_.editorBusy && !state_.pending && !chooserActive_ && !presetDialogOpen_;
+@@ -313,7 +368,7 @@
+                       juce::String(state_.activePresetName) + "\nRig: " + juce::String(state_.rigName));
+     presetState_.setText(presetNote_.isNotEmpty() ? presetNote_ : juce::String(state_.presetStatus), juce::dontSendNotification);
+     presetState_.setTooltip(presetState_.getText());
+-    const auto canChoose = state_.assetEditingAvailable && !chooserActive_;
++    const auto canChoose = state_.assetEditingAvailable && !chooserActive_ && !presetDialogOpen_;
+     selectAmp_.setEnabled(canChoose && state_.namAvailable);
+     selectCab_.setEnabled(canChoose);
+     removeAmp_.setEnabled(canChoose && !state_.ampPath.empty());
+@@ -326,6 +381,31 @@
+     };
+     fileLabel(ampFile_, state_.ampPath);
+     fileLabel(cabFile_, state_.cabPath);
++    const bool changing = state_.pending || state_.assetLoading;
++    const bool showChain = state_.supportedGain || changing;
++    if (!changing && ((selectedModule_ == Module::amp && state_.ampPath.empty()) ||
++                      (selectedModule_ == Module::cab && state_.cabPath.empty()) || !showChain))
++        selectedModule_ = Module::gain;
++    const bool canSelect = state_.supportedGain && !state_.editorBusy && !chooserActive_ && !presetDialogOpen_;
++    moduleGain_.setVisible(showChain);
++    moduleAmp_.setVisible(showChain && !state_.ampPath.empty());
++    moduleCab_.setVisible(showChain && !state_.cabPath.empty());
++    moduleGain_.setEnabled(canSelect);
++    moduleAmp_.setEnabled(canSelect);
++    moduleCab_.setEnabled(canSelect);
++    moduleGain_.setToggleState(selectedModule_ == Module::gain, juce::dontSendNotification);
++    moduleAmp_.setToggleState(selectedModule_ == Module::amp, juce::dontSendNotification);
++    moduleCab_.setToggleState(selectedModule_ == Module::cab, juce::dontSendNotification);
++    gain_.setVisible(showChain && selectedModule_ == Module::gain);
++    ampFile_.setVisible(showChain && selectedModule_ == Module::amp);
++    cabFile_.setVisible(showChain && selectedModule_ == Module::cab);
++    selectAmp_.setVisible(state_.ampPath.empty() || ampFile_.isVisible());
++    selectCab_.setVisible(state_.cabPath.empty() || cabFile_.isVisible());
++    removeAmp_.setVisible(ampFile_.isVisible() && !state_.ampPath.empty());
++    removeCab_.setVisible(cabFile_.isVisible() && !state_.cabPath.empty());
++    inspectorTitle_.setText(!showChain ? "Rig controls unavailable" :
++        selectedModule_ == Module::gain ? "Utility Gain" :
++        selectedModule_ == Module::amp ? "NAM Amp" : "Cab IR", juce::dontSendNotification);
+     juce::String assetStatus;
+     if (state_.assetLoading) assetStatus = "Preparing assets... Current chain preserved.";
+     else if (state_.editorBusy) assetStatus = juce::String(state_.presetStatus);
+@@ -365,6 +445,7 @@
+                                   : "No audio callback", juce::dontSendNotification);
+     meterOut_.setText(callbackFresh_ ? "Peak " + db(meters_.outputPeak) + "\nRMS " + db(meters_.outputRms)
+                                    : "No audio callback", juce::dontSendNotification);
++    resized();
+     repaint();
+ }
+ void BesselEditor::resized() {
+@@ -385,13 +466,24 @@
+     bounds(meterIn_, 575, 112, 188, 42);
+     bounds(meterOut_, 792, 112, 188, 42);
+     bounds(gain_, 38, 575, 144, 142);
++    bounds(inspectorTitle_, 24, 536, 700, 32);
+     bounds(stateLabel_, 212, 660, 758, 28);
+-    bounds(ampFile_, 278, 578, 470, 28);
+-    bounds(cabFile_, 278, 616, 470, 28);
+-    bounds(selectAmp_, 757, 578, 131, 28);
+-    bounds(selectCab_, 757, 616, 131, 28);
+-    bounds(removeAmp_, 899, 578, 77, 28);
+-    bounds(removeCab_, 899, 616, 77, 28);
++    bounds(ampFile_, 212, 586, 536, 40);
++    bounds(cabFile_, 212, 586, 536, 40);
++    if (state_.ampPath.empty()) bounds(selectAmp_, 700, 178, 132, 28);
++    else bounds(selectAmp_, 757, 590, 131, 28);
++    if (state_.cabPath.empty()) bounds(selectCab_, 844, 178, 132, 28);
++    else bounds(selectCab_, 757, 590, 131, 28);
++    bounds(removeAmp_, 899, 590, 77, 28);
++    bounds(removeCab_, 899, 590, 77, 28);
++    const auto moduleBounds = [=](juce::Component &button, int x) {
++        const int side = juce::jmax(36, juce::roundToInt(56 * juce::jmin(sx, sy)));
++        button.setBounds(juce::roundToInt(x * sx) - side / 2,
++                         juce::roundToInt(252 * sy) - side / 2, side, side);
++    };
++    moduleBounds(moduleGain_, 193);
++    moduleBounds(moduleAmp_, 439);
++    moduleBounds(moduleCab_, 685);
+     bounds(assetState_, 212, 693, 764, 36);
+     bounds(setupNote_, 500, 66, 478, 40);
+ }
+@@ -426,7 +518,7 @@
+     meter(580, meters_.inputPeak); meter(797, meters_.outputPeak);
+     text("SIGNAL ROUTING", 24, 181, 190, 20, 10, true);
+     text(state_.supportedGain ? "Gain / NAM / Cab" : "Rig controls unavailable while loading or unsupported",
+-         500, 181, 478, 20, 12);
++         240, 181, 440, 20, 12);
+     // Four rows remain spatial slots, never simulated physical input/output buses.
+     for (int row = 0; row < 4; ++row) {
+         for (int col = 0; col < 8; ++col) {
+@@ -439,10 +531,7 @@
+     }
+     if (state_.supportedGain) {
+         g.setColour(accent); g.drawLine(70, 252, 931, 252, 2);
+-        std::vector<std::pair<float, juce::String>> nodes{{70, "INPUT"}, {193, "GAIN"}};
+-        if (!state_.ampPath.empty()) nodes.emplace_back(439, "AMP");
+-        if (!state_.cabPath.empty()) nodes.emplace_back(685, "CAB");
+-        nodes.emplace_back(931, "OUTPUT");
++        std::vector<std::pair<float, juce::String>> nodes{{70, "INPUT"}, {931, "OUTPUT"}};
+         for (const auto &[x, title] : nodes) {
+             g.setColour(accent); g.fillEllipse(x - 24, 228, 48, 48);
+             g.setColour(juce::Colours::white); g.setFont(juce::FontOptions(10, juce::Font::bold));
+@@ -452,10 +541,9 @@
+         if (!state_.ampPath.empty()) text("NAM Amp", 395, 281, 100, 20, 11);
+         if (!state_.cabPath.empty()) text("Cab IR", 650, 281, 100, 20, 11);
+     } else text("The loaded rig cannot be edited here yet.", 30, 301, 700, 30, 16);
+-    text("GAIN / AMP MODEL / CAB IR", 26, 540, 800, 24, 17, true);
+-    text("Gain", 82, 568, 80, 22, 13);
+-    text("NAM", 216, 579, 60, 27, 13, true);
+-    text("CAB IR", 216, 617, 60, 27, 13, true);
++    if (gain_.isVisible()) text("Gain", 82, 568, 80, 22, 13);
++    if (ampFile_.isVisible()) text("Model file", 26, 590, 180, 28, 13);
++    if (cabFile_.isVisible()) text("Impulse response", 26, 590, 180, 28, 13);
+     text("Preset library: 120 positions     |     Tap, Tuner and MIDI coming later", 24, 740, 950, 18, 10);
+ }
+ }
+--- baseline/tests/desktop/editor_test.cpp
++++ current/tests/desktop/editor_test.cpp
+@@ -263,3 +263,286 @@
+     editor.reset(); // Cancel owned modal callbacks before the processor/library go away.
+     CHECK(!processor.readEditorState().editorBusy);
+ }
++
++namespace {
++juce::Button &moduleButton(BesselEditor &editor, const char *id) {
++    auto *button = dynamic_cast<juce::Button *>(findComponent(editor, id));
++    CHECK(button);
++    return *button;
++}
++// Exercise JUCE's real Button pointer-event path, including disabled/hidden and
++// toggle handling, without opening a native peer or invoking onClick directly.
++// Native-window pointer/keyboard acceptance remains a separate manual UI check.
++void activateEditorButton(juce::Button &button) {
++    const auto point = button.getLocalBounds().toFloat().getCentre();
++    const auto time = juce::Time::getCurrentTime();
++    const auto source = juce::Desktop::getInstance().getMainMouseSource();
++    const juce::MouseEvent down(source, point, juce::ModifierKeys::leftButtonModifier,
++        1.f, 0.f, 0.f, 0.f, 0.f, &button, &button, time, point, time, 1, false);
++    const juce::MouseEvent up(source, point, juce::ModifierKeys{},
++        1.f, 0.f, 0.f, 0.f, 0.f, &button, &button, time, point, time, 1, false);
++    static_cast<juce::Component &>(button).mouseDown(down);
++    static_cast<juce::Component &>(button).mouseUp(up);
++}
++struct InspectorCab {
++    juce::TemporaryFile file{".wav"};
++    InspectorCab() {
++        juce::MemoryOutputStream wav;
++        wav.write("RIFF", 4); wav.writeInt(38); wav.write("WAVEfmt ", 8); wav.writeInt(16);
++        wav.writeShort(1); wav.writeShort(1); wav.writeInt(48000); wav.writeInt(96000);
++        wav.writeShort(2); wav.writeShort(16); wav.write("data", 4); wav.writeInt(2); wav.writeShort(16384);
++        CHECK(file.getFile().replaceWithData(wav.getData(), wav.getDataSize()));
++    }
++    std::string path() const { return file.getFile().getFullPathName().toStdString(); }
++};
++struct InspectorParameterEvents final : ParameterEvents {
++    juce::AudioProcessorParameter &parameter;
++    explicit InspectorParameterEvents(juce::AudioProcessorParameter &p) : parameter(p) {
++        parameter.addListener(this);
++    }
++    ~InspectorParameterEvents() override { parameter.removeListener(this); }
++    auto counts() const { return std::array{values, begins, ends}; }
++};
++void settleInspectorAudio(BesselProcessor &processor, juce::AudioBuffer<float> &audio, float expected) {
++    tick(processor, audio); tick(processor, audio); tick(processor, audio);
++    for (int c = 0; c < audio.getNumChannels(); ++c)
++        for (int n = 0; n < audio.getNumSamples(); ++n)
++            CHECK_NEAR(audio.getSample(c, n), expected, 1e-6);
++}
++std::uint64_t inspectorGeneration(BesselProcessor &processor) {
++    const auto frame = processor.readAppliedState();
++    CHECK(frame);
++    return frame->applied.generation;
++}
++void visibleInspectorBounds(BesselEditor &editor, juce::Component &parent) {
++    for (auto *child : parent.getChildren()) {
++        if (!child->isVisible()) continue;
++        CHECK(!child->getLocalBounds().isEmpty());
++        CHECK(editor.getLocalBounds().contains(editor.getLocalArea(child, child->getLocalBounds())));
++        visibleInspectorBounds(editor, *child);
++    }
++}
++}
++
++BESSEL_TEST(editor_module_inspector_defaults_to_real_gain_and_keeps_add_actions, "editor") {
++    juce::ScopedJuceInitialiser_GUI gui;
++    BesselProcessor processor;
++    BesselEditor editor(processor);
++    auto &gain = moduleButton(editor, "moduleGain");
++    CHECK(gain.isVisible() && gain.isEnabled());
++    CHECK(gain.getWantsKeyboardFocus());
++    CHECK(gain.getName().isNotEmpty() || gain.getButtonText().isNotEmpty());
++    CHECK(!moduleButton(editor, "moduleAmp").isVisible());
++    CHECK(!moduleButton(editor, "moduleCab").isVisible());
++    CHECK(label(editor, "moduleInspectorTitle").isVisible());
++    CHECK(label(editor, "moduleInspectorTitle").getText().containsIgnoreCase("Gain"));
++    CHECK(findGain(editor)->isVisible());
++    CHECK(!label(editor, "ampFile").isVisible());
++    CHECK(!label(editor, "cabFile").isVisible());
++    CHECK(assetButton(editor, "selectAmp").isVisible());
++    CHECK(assetButton(editor, "selectAmp").isEnabled() == processor.readEditorState().namAvailable);
++    CHECK(assetButton(editor, "selectCab").isVisible() && assetButton(editor, "selectCab").isEnabled());
++    CHECK(!assetButton(editor, "removeAmp").isVisible());
++    CHECK(!assetButton(editor, "removeCab").isVisible());
++    InspectorParameterEvents events(*processor.getParameters()[0]);
++    const auto before = events.counts();
++    activateEditorButton(gain);
++    CHECK(label(editor, "moduleInspectorTitle").getText().containsIgnoreCase("Gain"));
++    CHECK(events.counts() == before);
++    CHECK(!processor.readEditorState().editorBusy && !processor.readEditorState().pending);
++}
++
++BESSEL_TEST(editor_module_space_key_is_consumed_without_a_global_shortcut, "editor") {
++    juce::ScopedJuceInitialiser_GUI gui;
++    BesselProcessor processor;
++    BesselEditor editor(processor);
++    auto &button = moduleButton(editor, "moduleGain");
++    auto &component = static_cast<juce::Component &>(button);
++    // Key routing to a component is synchronous; triggerClick activation is
++    // asynchronous. Real focused Space selection is checked in the native UI.
++    CHECK(component.keyPressed(juce::KeyPress(juce::KeyPress::spaceKey)));
++    CHECK(!component.keyPressed(juce::KeyPress('x')));
++    for (const auto modifiers : {juce::ModifierKeys::shiftModifier, juce::ModifierKeys::ctrlModifier,
++                                 juce::ModifierKeys::commandModifier})
++        CHECK(!component.keyPressed(juce::KeyPress(juce::KeyPress::spaceKey, modifiers, 0)));
++    for (const auto *id : {"moduleGain", "moduleAmp", "moduleCab"})
++        CHECK(!moduleButton(editor, id).isRegisteredForShortcut(juce::KeyPress(juce::KeyPress::spaceKey)));
++    button.setEnabled(false);
++    CHECK(!component.keyPressed(juce::KeyPress(juce::KeyPress::spaceKey)));
++}
++
++BESSEL_TEST(editor_module_cab_selection_reopen_and_removal_preserve_real_gain_audio, "editor") {
++    juce::ScopedJuceInitialiser_GUI gui;
++    InspectorCab cab;
++    BesselProcessor processor;
++    processor.prepareToPlay(48000, 128);
++    auto editor = std::make_unique<BesselEditor>(processor);
++    findGain(*editor)->setValue(2, juce::sendNotificationSync);
++    juce::AudioBuffer<float> audio(2, 128);
++    settleInspectorAudio(processor, audio, .5f);
++    InspectorParameterEvents events(*processor.getParameters()[0]);
++    CHECK(processor.requestEditorAssets({}, cab.path()));
++    finishAssetLoad(processor);
++    CHECK(processor.readEditorState().pending); // Deterministic wait for an audio block, not a sleep race.
++    editor->refreshFromProcessor();
++    CHECK(!moduleButton(*editor, "moduleGain").isEnabled());
++    CHECK(!assetButton(*editor, "selectCab").isEnabled());
++    const auto pendingEvents = events.counts();
++    activateEditorButton(moduleButton(*editor, "moduleGain"));
++    CHECK(events.counts() == pendingEvents);
++    settleInspectorAudio(processor, audio, .25f); // .25 input * Gain 2 * actual .5 IR.
++    editor->refreshFromProcessor();
++    auto &cabButton = moduleButton(*editor, "moduleCab");
++    CHECK(cabButton.isVisible() && cabButton.isEnabled() && cabButton.getWantsKeyboardFocus());
++    CHECK(cabButton.getName().isNotEmpty() || cabButton.getButtonText().isNotEmpty());
++    const auto generation = inspectorGeneration(processor);
++    const auto selectionEvents = events.counts();
++    const auto hostValue = processor.getParameters()[0]->getValue();
++    activateEditorButton(cabButton);
++    CHECK(label(*editor, "moduleInspectorTitle").getText().containsIgnoreCase("Cab"));
++    CHECK(label(*editor, "cabFile").isVisible());
++    CHECK(label(*editor, "cabFile").getText().contains(cab.file.getFile().getFileName()));
++    CHECK(label(*editor, "cabFile").getTooltip() == cab.file.getFile().getFullPathName());
++    CHECK(!findGain(*editor)->isVisible() && !label(*editor, "ampFile").isVisible());
++    CHECK(assetButton(*editor, "selectCab").isVisible() && assetButton(*editor, "removeCab").isVisible());
++    CHECK(assetButton(*editor, "removeCab").isEnabled());
++    settleInspectorAudio(processor, audio, .25f);
++    CHECK(inspectorGeneration(processor) == generation && events.counts() == selectionEvents);
++    CHECK_NEAR(processor.getParameters()[0]->getValue(), hostValue, 1e-7);
++    activateEditorButton(moduleButton(*editor, "moduleGain"));
++    CHECK(findGain(*editor)->isVisible() && !label(*editor, "cabFile").isVisible());
++    CHECK(!assetButton(*editor, "removeCab").isVisible());
++    activateEditorButton(moduleButton(*editor, "moduleCab"));
++    editor.reset();
++    settleInspectorAudio(processor, audio, .25f);
++    editor = std::make_unique<BesselEditor>(processor);
++    CHECK(label(*editor, "moduleInspectorTitle").getText().containsIgnoreCase("Gain"));
++    CHECK(moduleButton(*editor, "moduleCab").isVisible());
++    CHECK(inspectorGeneration(processor) == generation && events.counts() == selectionEvents);
++    activateEditorButton(moduleButton(*editor, "moduleCab"));
++    activateEditorButton(assetButton(*editor, "removeCab"));
++    finishAssetLoad(processor);
++    settleInspectorAudio(processor, audio, .5f);
++    editor->refreshFromProcessor();
++    CHECK(processor.readEditorState().cabPath.empty());
++    CHECK(!moduleButton(*editor, "moduleCab").isVisible());
++    CHECK(label(*editor, "moduleInspectorTitle").getText().containsIgnoreCase("Gain"));
++    CHECK(findGain(*editor)->isVisible());
++    CHECK(!assetButton(*editor, "removeCab").isVisible());
++    CHECK(assetButton(*editor, "selectCab").isVisible() && assetButton(*editor, "selectCab").isEnabled());
++    CHECK_NEAR(findGain(*editor)->getValue(), 2, 1e-6);
++}
++
++BESSEL_TEST(editor_module_inspector_external_graph_cannot_keep_a_stale_editable_cab, "editor") {
++    juce::ScopedJuceInitialiser_GUI gui;
++    InspectorCab cab;
++    BesselProcessor processor;
++    CHECK(processor.requestEditorAssets({}, cab.path()));
++    finishAssetLoad(processor);
++    processor.prepareToPlay(48000, 128);
++    juce::AudioBuffer<float> audio(2, 128);
++    settleInspectorAudio(processor, audio, .125f);
++    BesselEditor editor(processor);
++    activateEditorButton(moduleButton(editor, "moduleCab"));
++    const auto oldTitle = label(editor, "moduleInspectorTitle").getText();
++    CHECK(oldTitle.containsIgnoreCase("Cab"));
++    bessel::RigPreset external;
++    external.graph = {"external-inspector", {{"in", "utility.input", 2},
++        {"foreign", "utility.gain", 2}, {"out", "utility.output", 2}},
++        {{"in", "out", "foreign", "in"}, {"foreign", "out", "out", "in"}}};
++    external.controls.baseValues = {{{"foreign", "gain"}, 3}};
++    external.controls.hostSlots = {{0, {"foreign", "gain"}, .59375f}};
++    auto encoded = encodeHostState(HostState{external});
++    CHECK(encoded);
++    processor.setStateInformation(encoded.value->data(), static_cast<int>(encoded.value->size()));
++    CHECK(processor.lastError().empty());
++    editor.refreshFromProcessor();
++    CHECK(!moduleButton(editor, "moduleGain").isEnabled());
++    settleInspectorAudio(processor, audio, .75f);
++    editor.refreshFromProcessor();
++    CHECK(!processor.readEditorState().supportedGain);
++    CHECK(label(editor, "moduleInspectorTitle").isVisible());
++    CHECK(label(editor, "moduleInspectorTitle").getText().isNotEmpty());
++    CHECK(label(editor, "moduleInspectorTitle").getText() != oldTitle);
++    CHECK(!label(editor, "cabFile").isVisible());
++    CHECK(!findGain(editor)->isEnabled());
++    CHECK(!assetButton(editor, "selectCab").isEnabled());
++    CHECK(!assetButton(editor, "removeCab").isEnabled());
++    InspectorParameterEvents events(*processor.getParameters()[0]);
++    const auto before = events.counts();
++    const auto generation = inspectorGeneration(processor);
++    for (const auto *id : {"moduleGain", "moduleAmp", "moduleCab"}) {
++        auto &button = moduleButton(editor, id);
++        CHECK(!(button.isVisible() && button.isEnabled()));
++        activateEditorButton(button);
++    }
++    settleInspectorAudio(processor, audio, .75f);
++    CHECK(events.counts() == before && inspectorGeneration(processor) == generation);
++    CHECK(processor.readEditorState().rigName == "external-inspector");
++}
++
++BESSEL_TEST(editor_module_inspector_minimum_window_contains_visible_controls_and_hit_regions, "editor") {
++    juce::ScopedJuceInitialiser_GUI gui;
++    InspectorCab cab;
++    BesselProcessor processor;
++    BesselEditor editor(processor);
++    editor.setSize(600, 600);
++    visibleInspectorBounds(editor, editor);
++    CHECK(assetButton(editor, "selectCab").isVisible());
++    CHECK(processor.requestEditorAssets({}, cab.path()));
++    finishAssetLoad(processor);
++    editor.refreshFromProcessor();
++    activateEditorButton(moduleButton(editor, "moduleCab"));
++    for (const auto side : {600, 1000}) {
++        editor.setSize(side, side);
++        visibleInspectorBounds(editor, editor);
++        auto &title = label(editor, "moduleInspectorTitle");
++        CHECK(title.isVisible() && title.getText().containsIgnoreCase("Cab"));
++        for (const auto *id : {"moduleGain", "moduleCab"}) {
++            auto &button = moduleButton(editor, id);
++            CHECK(button.isVisible() && button.isEnabled());
++            const auto centre = button.getLocalBounds().getCentre();
++            CHECK(button.hitTest(centre.x, centre.y));
++            CHECK(!editor.getLocalArea(&button, button.getLocalBounds()).intersects(
++                editor.getLocalArea(&title, title.getLocalBounds())));
++        }
++        CHECK(!moduleButton(editor, "moduleGain").getBounds().intersects(
++            moduleButton(editor, "moduleCab").getBounds()));
++        CHECK(label(editor, "cabFile").isVisible());
++        CHECK(assetButton(editor, "selectCab").isVisible());
++        CHECK(assetButton(editor, "removeCab").isVisible());
++        CHECK(!findGain(editor)->isVisible());
++    }
++}
++
++#if BESSEL_TEST_EDITOR_USER_ASSETS
++BESSEL_TEST(editor_module_amp_and_cab_details_use_their_own_assets, "editor") {
++    juce::ScopedJuceInitialiser_GUI gui;
++    BesselProcessor processor;
++    CHECK(processor.requestEditorAssets(BESSEL_USER_NAM_FIXTURE_PATH, BESSEL_USER_IR_FIXTURE_PATH));
++    finishAssetLoad(processor);
++    CHECK(processor.lastError().empty());
++    BesselEditor editor(processor);
++    activateEditorButton(moduleButton(editor, "moduleAmp"));
++    CHECK(label(editor, "moduleInspectorTitle").getText().containsIgnoreCase("Amp"));
++    CHECK(label(editor, "ampFile").isVisible());
++    CHECK(label(editor, "ampFile").getTooltip() == BESSEL_USER_NAM_FIXTURE_PATH);
++    CHECK(!label(editor, "cabFile").isVisible() && !findGain(editor)->isVisible());
++    CHECK(assetButton(editor, "removeAmp").isVisible() && assetButton(editor, "removeAmp").isEnabled());
++    CHECK(!assetButton(editor, "removeCab").isVisible());
++    activateEditorButton(moduleButton(editor, "moduleCab"));
++    CHECK(label(editor, "moduleInspectorTitle").getText().containsIgnoreCase("Cab"));
++    CHECK(label(editor, "cabFile").isVisible());
++    CHECK(label(editor, "cabFile").getTooltip() == BESSEL_USER_IR_FIXTURE_PATH);
++    CHECK(!label(editor, "ampFile").isVisible());
++    activateEditorButton(moduleButton(editor, "moduleAmp"));
++    activateEditorButton(assetButton(editor, "removeAmp"));
++    finishAssetLoad(processor);
++    editor.refreshFromProcessor();
++    CHECK(processor.readEditorState().ampPath.empty());
++    CHECK(processor.readEditorState().cabPath == BESSEL_USER_IR_FIXTURE_PATH);
++    CHECK(!moduleButton(editor, "moduleAmp").isVisible());
++    CHECK(moduleButton(editor, "moduleCab").isVisible());
++    CHECK(label(editor, "moduleInspectorTitle").getText().containsIgnoreCase("Gain"));
++}
++#endif

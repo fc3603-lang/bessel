@@ -41,7 +41,8 @@ struct Backend final : DeviceBackend {
 bool same(const DeviceSettings &a, const DeviceSettings &b) {
     return a.inputName == b.inputName && a.outputName == b.outputName &&
            a.sampleRate == b.sampleRate && a.bufferFrames == b.bufferFrames &&
-           a.inputChannels == b.inputChannels && a.outputChannels == b.outputChannels;
+           a.inputChannels == b.inputChannels && a.outputChannels == b.outputChannels &&
+           a.inputStarts == b.inputStarts && a.outputStarts == b.outputStarts;
 }
 } // namespace
 
@@ -102,6 +103,12 @@ BESSEL_TEST(device_session_configuration_boundaries, "device_session") {
             auto bad = saved;
             bad.inputChannels = in;
             bad.outputChannels = out;
+            reject(bad);
+        }
+    for (bool input : {false, true})
+        for (const auto start : {-2, deviceChannelLimit + 1}) {
+            auto bad = saved;
+            (input ? bad.inputStarts : bad.outputStarts)[1] = start;
             reject(bad);
         }
     for (bool input : {false, true})

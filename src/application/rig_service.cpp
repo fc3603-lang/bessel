@@ -2,6 +2,7 @@
 #include "bessel/engine/realtime_guard.hpp"
 #include "bessel/control/control_runtime.hpp"
 #include "bessel/persistence/state_codec.hpp"
+#include "bessel/assets/prepared_assets.hpp"
 #include <algorithm>
 
 #include <atomic>
@@ -125,10 +126,10 @@ BeginResult RigService::beginPreset(RigPreset preset, DeviceProfile profile, std
         std::lock_guard lock(state_->mutex);
         if (state_->closed)
             return {RequestOutcome::stopped, {}};
-        std::optional<std::uint64_t> expected;
-        if (mode == RigLoadMode::sameRigEdit)
-            expected = state_->control.readApplied().generation;
-        result = state_->control.beginRequest({revision, expected, document->graph.rigId});
+        // The engine pins the applied generation while accepting. Reading it here
+        // first let audio apply a queued edit in between and reject this one.
+        result = state_->control.beginRequest(
+            {revision, {}, document->graph.rigId, mode == RigLoadMode::sameRigEdit});
         if (result.outcome != RequestOutcome::accepted)
             return result;
         state_->tickets[result.ticket.slot] = result.ticket;
@@ -139,7 +140,7 @@ BeginResult RigService::beginPreset(RigPreset preset, DeviceProfile profile, std
     try {
         auto reservation = std::make_shared<PendingTask>(state->control, ticket);
         Task task = [state, ticket, reservation, document, profile, mode,
-                     restore = std::move(restore), adopt] {
+                     restore = std::move(restore), adopt, extend = extend_] {
             reservation->started.store(true, std::memory_order_relaxed);
             {
                 std::lock_guard lock(state->mutex);
@@ -158,10 +159,9 @@ BeginResult RigService::beginPreset(RigPreset preset, DeviceProfile profile, std
                 if (!validated)
                     diagnostics = std::move(validated.diagnostics);
                 else {
-                    diagnostics = validateAssets(*validated.value);
-                    if (diagnostics.empty()) {
-                        compiled = compileRig(validated.value->graph, profile,
-                                              state->control.processSpec());
+                    {
+                        compiled = compilePreset(*validated.value, profile,
+                                                 state->control.processSpec(), extend);
                         if (!compiled)
                             diagnostics = std::move(compiled.diagnostics);
                         else {

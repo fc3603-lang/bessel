@@ -30,4 +30,6 @@ string(REPLACE "${_bessel_au_restore_needle}"
 set(_bessel_au_generated "${CMAKE_CURRENT_BINARY_DIR}/bessel_au_client.mm")
 file(GENERATE OUTPUT "${_bessel_au_generated}" CONTENT "${_bessel_au_text}")
 set_source_files_properties("${_bessel_au_original}" PROPERTIES HEADER_FILE_ONLY TRUE)
+# Both AU targets (the aufx and the aumf trial) compile the same patched wrapper.
 target_sources(bessel_plugin_AU PRIVATE "${_bessel_au_generated}")
+target_sources(bessel_midi_au_AU PRIVATE "${_bessel_au_generated}")

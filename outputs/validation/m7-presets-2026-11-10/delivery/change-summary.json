@@ -1,0 +1,36 @@
+{
+  "git": null,
+  "baselineManifestSha256": "d5db0059c3a58c645425c231d5fbd2dd661e1c418c7c19ea4dc3986081325150",
+  "changedBuildInputs": [
+    "CMakeLists.txt",
+    "adapters/juce/BesselEditor.cpp",
+    "adapters/juce/BesselEditor.hpp",
+    "adapters/juce/BesselProcessor.cpp",
+    "adapters/juce/BesselProcessor.hpp",
+    "adapters/juce/CMakeLists.txt",
+    "tests/desktop/editor_test.cpp",
+    "tests/desktop/editor_user_reference_test.cpp"
+  ],
+  "addedBuildInputs": [
+    "adapters/juce/PresetSaveForm.cpp",
+    "adapters/juce/PresetSaveForm.hpp",
+    "include/bessel/application/preset_bank.hpp",
+    "src/application/preset_bank.cpp",
+    "tests/desktop/editor_presets_test.cpp",
+    "tests/desktop/preset_save_form_test.cpp",
+    "tests/integration/preset_bank_test.cpp"
+  ],
+  "removedBuildInputs": [],
+  "exactPreimages": {
+    "CMakeLists.txt": ".superpowers/m7-preset-bank/baseline/CMakeLists.txt",
+    "adapters/juce/BesselEditor.cpp": ".superpowers/m7-preset-bank/baseline/adapters/juce/BesselEditor.cpp",
+    "adapters/juce/BesselEditor.hpp": ".superpowers/m7-preset-bank/baseline/adapters/juce/BesselEditor.hpp",
+    "adapters/juce/BesselProcessor.cpp": ".superpowers/m7-preset-bank/baseline/adapters/juce/BesselProcessor.cpp",
+    "adapters/juce/BesselProcessor.hpp": ".superpowers/m7-preset-bank/baseline/adapters/juce/BesselProcessor.hpp",
+    "adapters/juce/CMakeLists.txt": ".superpowers/m7-preset-bank/baseline/adapters/juce/CMakeLists.txt",
+    "tests/desktop/editor_test.cpp": "outputs/validation/m7-assets-2026-11-10/delivery/source/tests/desktop/editor_test.cpp",
+    "tests/desktop/editor_user_reference_test.cpp": "outputs/validation/m7-assets-2026-11-10/delivery/source/tests/desktop/editor_user_reference_test.cpp"
+  },
+  "diffSha256": "61ac19a9b84acc81476cdd521984633e3a5973587d6c346e87dc6ad23d3362b7",
+  "scope": "all changed build inputs; docs kept separately; private assets referenced by manifest hash only"
+}

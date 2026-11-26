@@ -1,5 +1,7 @@
 # M4 AU 布局恢复与 Logic 单声道／自动化
 
+> 后续 host06 已完成实际辅助输入首次与保存重开，两次全样本 maxAbsError=0。最新现场与仍待验的非零补偿见 [Logic 真实侧链续验](2026-11-09-m4-logic-aux-results.md)。本页 aux pending／当前现场段落保留为 host05 结束时记录。
+
 2026-11-09，Asia/Shanghai。此记录接续 [此前 Logic 实测](2026-11-09-m4-logic-results.md)，以本文件的安装身份为当前身份。**M4 整阶段仍未放行。**
 
 ## 修复与可观察结果

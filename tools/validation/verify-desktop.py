@@ -14,10 +14,16 @@ ROOT = Path(__file__).resolve().parents[2]
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--output", type=Path, required=True)
+    parser.add_argument("--user-assets", action="store_true",
+                        help="Require authorized local model/IR tests in desktop-amp presets")
     parser.add_argument("--presets", nargs="+", default=["desktop-macos-debug", "desktop-macos-release"],
                         choices=["desktop-macos-debug", "desktop-macos-release",
-                                 "desktop-macos-asan", "desktop-macos-tsan"])
+                                 "desktop-macos-asan", "desktop-macos-tsan",
+                                 "desktop-amp-debug", "desktop-amp-release",
+                                 "desktop-amp-asan", "desktop-amp-tsan"])
     args = parser.parse_args()
+    if args.user_assets and not any(p.startswith("desktop-amp-") for p in args.presets):
+        parser.error("--user-assets requires a desktop-amp-* preset")
     if sys.platform != "darwin":
         parser.error("these desktop presets require macOS")
     output = args.output.resolve()
@@ -36,8 +42,14 @@ def main():
     status, completed = 0, []
     try:
         for preset in args.presets:
+            configure = ["cmake", "--preset", preset]
+            if preset.startswith("desktop-amp-"):
+                configure += ["-DBESSEL_TEST_USER_ASSETS=" + ("ON" if args.user_assets else "OFF")]
+                if args.user_assets:
+                    configure += ["-DBESSEL_USER_NAM_FIXTURE=" + str(ROOT / "assets/local/2026-11-10/Deluxe Reverb.nam"),
+                                  "-DBESSEL_USER_IR_FIXTURE=" + str(ROOT / "assets/local/2026-11-10/Mesa_OS_4x12_57_m160.wav")]
             for label, command in [
-                ("configure", ["cmake", "--preset", preset]),
+                ("configure", configure),
                 ("build", ["cmake", "--build", "--preset", preset]),
                 ("test", ["ctest", "--preset", preset, "--no-tests=error", "--output-on-failure"]),
             ]:
@@ -56,14 +68,14 @@ def main():
         end = snapshot()
         def build_input(name):
             return name.startswith(("include/", "src/", "adapters/", "tests/", "tools/", "cmake/",
-                                    "third_party/")) or name in ("CMakeLists.txt", "CMakePresets.json")
+                                    "third_party/", "assets/")) or name in ("CMakeLists.txt", "CMakePresets.json")
         drift = sorted(name for name in start.keys() | end.keys()
                        if build_input(name) and start.get(name) != end.get(name))
         status = int(bool(status or drift))
         (output / "verification.json").write_text(json.dumps({
             "recordedAt": datetime.now(timezone.utc).isoformat(), "exitCode": status,
             "presets": args.presets, "completedPresets": completed, "sourceDrift": drift,
-            "scope": "isolated Utility adapters and offline native format tests; no DAW/device acceptance",
+            "scope": "isolated desktop adapters, editor and offline native format tests; actual asset tests only when explicitly enabled; no DAW/device acceptance",
         }, indent=2) + "\n")
     print(f"Evidence: {output}")
     return status

@@ -12,6 +12,143 @@
 using namespace bessel;
 using namespace bessel::desktop;
 using namespace bessel::test;
+
+BESSEL_TEST(juce_processor_editor_real_main_bus_meters, "juce_processor") {
+    BesselProcessor p;
+    CHECK(p.readMeters().sequence == 0);
+    CHECK(p.readEditorState().supportedGain);
+    CHECK(!p.readEditorState().prepared);
+    CHECK(!p.readEditorState().appliedGain);
+    p.getParameters()[0]->setValue(.5625f); // +2 x, independent normalized reference
+    p.prepareToPlay(48000, 128);
+    CHECK(p.readMeters().sequence == 0); // internal pre-roll is not input audio
+    juce::AudioBuffer<float> b(2, 128);
+    for (int f = 0; f < 128; ++f) {
+        b.setSample(0, f, .25f);
+        b.setSample(1, f, -.5f);
+    }
+    juce::MidiBuffer midi;
+    {
+        AllocationProbe probe;
+        p.processBlock(b, midi);
+    }
+    CHECK(allocationCount == 0);
+    CHECK(deallocationCount == 0);
+    const auto m = p.readMeters();
+    CHECK(m.sequence > 0);
+    CHECK_NEAR(m.inputPeak, .5f, 1e-6);
+    CHECK_NEAR(m.inputRms, .3952847075f, 1e-6);
+    CHECK_NEAR(m.outputPeak, 1.f, 1e-6);
+    CHECK_NEAR(m.outputRms, .790569415f, 1e-6);
+    const auto e = p.readEditorState();
+    CHECK(e.prepared && e.supportedGain && e.appliedGain);
+    CHECK_NEAR(e.requestedGain, 2.f, 1e-6);
+    CHECK_NEAR(*e.appliedGain, 2.f, 1e-6);
+    b.clear();
+    p.processBlock(b, midi);
+    CHECK(p.readMeters().inputPeak == 0);
+    CHECK(p.readMeters().outputRms == 0);
+    const auto sequence = p.readMeters().sequence;
+    juce::AudioBuffer<float> empty(2, 0);
+    p.processBlock(empty, midi);
+    CHECK(p.readMeters().sequence == sequence);
+    p.releaseResources();
+    CHECK(p.readMeters().sequence == 0);
+    CHECK(!p.readEditorState().appliedGain);
+}
+
+BESSEL_TEST(juce_processor_meters_ignore_aux_and_nonfinite, "juce_processor") {
+    BesselProcessor p;
+    auto buses = p.getBusesLayout();
+    buses.inputBuses.set(1, juce::AudioChannelSet::stereo());
+    CHECK(p.setBusesLayout(buses));
+    p.prepareToPlay(48000, 128);
+    juce::AudioBuffer<float> b(4, 128);
+    for (int c = 0; c < 4; ++c)
+        std::fill_n(b.getWritePointer(c), 128, c < 2 ? .25f : 8.f);
+    b.setSample(0, 0, std::numeric_limits<float>::quiet_NaN());
+    b.setSample(1, 0, std::numeric_limits<float>::infinity());
+    juce::MidiBuffer midi;
+    p.processBlock(b, midi);
+    auto m = p.readMeters();
+    CHECK_NEAR(m.inputPeak, .25f, 1e-6);
+    CHECK_NEAR(m.inputRms, .2490215227f, 1e-6); // sqrt(254 * .0625 / 256)
+    CHECK_NEAR(m.outputPeak, .25f, 1e-6);
+    CHECK_NEAR(m.outputRms, .2490215227f, 1e-6);
+}
+
+BESSEL_TEST(juce_processor_meter_snapshot_coherent_during_audio, "juce_processor") {
+    BesselProcessor p;
+    p.getParameters()[0]->setValue(.5625f);
+    p.prepareToPlay(48000, 128);
+    std::atomic<bool> ready{}, done{};
+    std::thread audio([&] {
+        juce::AudioBuffer<float> b(2, 128);
+        juce::MidiBuffer midi;
+        ready.store(true);
+        for (int i = 0; i < 5000; ++i) {
+            for (int c = 0; c < 2; ++c)
+                std::fill_n(b.getWritePointer(c), 128, i % 2 ? .25f : .5f);
+            p.processBlock(b, midi);
+        }
+        done.store(true);
+    });
+    bool coherent = true;
+    std::uint64_t observed = 0;
+    while (!ready.load()) std::this_thread::yield();
+    do {
+        const auto m = p.readMeters();
+        if (m.sequence) {
+            ++observed;
+            coherent = coherent && m.sequence % 2 == 0 &&
+                (m.inputPeak == .25f || m.inputPeak == .5f) &&
+                m.inputPeak == m.inputRms && m.outputPeak == m.inputPeak * 2 &&
+                m.outputPeak == m.outputRms;
+        }
+    } while (!done.load());
+    audio.join();
+    CHECK(coherent);
+    CHECK(observed > 0);
+}
+
+BESSEL_TEST(juce_processor_editor_rejects_wrong_host_mapping, "juce_processor") {
+    BesselProcessor p;
+    p.prepareToPlay(48000, 128);
+    auto state = p.readAppliedState();
+    CHECK(state);
+    auto rig = state->committed;
+    rig.controls.hostSlots[0].address.parameterId = "bypass";
+    rig.controls.hostSlots[0].normalizedValue = 0;
+    HostState host{rig};
+    auto bytes = encodeHostState(host);
+    CHECK(bytes);
+    p.releaseResources();
+    p.setStateInformation(bytes.value->data(), static_cast<int>(bytes.value->size()));
+    CHECK(p.lastError().empty());
+    CHECK(!p.readEditorState().supportedGain);
+    p.prepareToPlay(48000, 128);
+    CHECK(!p.readEditorState().supportedGain);
+    CHECK(!p.readEditorState().appliedGain);
+}
+
+BESSEL_TEST(juce_processor_editor_disables_gain_during_pending_mapping_restore, "juce_processor") {
+    BesselProcessor p;
+    p.prepareToPlay(48000, 128);
+    auto state = p.readAppliedState();
+    CHECK(state && p.readEditorState().supportedGain);
+    auto rig = state->committed;
+    rig.controls.hostSlots[0] = {0, {"g", "bypass"}, 0};
+    auto bytes = encodeHostState(HostState{rig});
+    CHECK(bytes);
+    p.setStateInformation(bytes.value->data(), static_cast<int>(bytes.value->size()));
+    CHECK(p.lastError().empty());
+    CHECK(!p.readEditorState().supportedGain);
+    CHECK(!p.readEditorState().appliedGain);
+}
+
+// These tests step audio blocks themselves and assert what waits for one.
+[[maybe_unused]] const int idleApplyOff =
+    (bessel::desktop::BesselProcessor::idleApplyMilliseconds.store(-1), 0);
 namespace {
 void fill(juce::AudioBuffer<float> &b, float value = .25f) {
     for (int c = 0; c < b.getNumChannels(); ++c)
@@ -222,7 +359,7 @@ BESSEL_TEST(juce_processor_scene_macro_stomp_and_recovery_are_exact, "juce_proce
         CHECK(std::get<DawState>(saved.core).committed.graph.rigId != "unapplied-recovery");
     }
 }
-BESSEL_TEST(juce_processor_latency_and_runtime_change_rejection, "juce_processor") {
+BESSEL_TEST(juce_processor_latency_follows_a_rig_changed_while_running, "juce_processor") {
     auto rig = desktopRig();
     rig.graph.nodes.push_back({"lat", "utility.latency", 2});
     rig.graph.nodes.back().algorithmLatencyFrames = 17;
@@ -242,12 +379,27 @@ BESSEL_TEST(juce_processor_latency_and_runtime_change_rejection, "juce_processor
     for (int c = 0; c < 2; ++c)
         for (int f = 0; f < 128; ++f)
             CHECK_NEAR(b.getSample(c, f), f == 17 ? 1 : 0, 1e-6);
+    // A rig with another latency is accepted while running. The host keeps
+    // the old figure until the audio thread has applied the new rig and a
+    // non-realtime read reports it.
     auto result = p.loadPreset(desktopRig());
-    CHECK(result.outcome != RequestOutcome::accepted);
-    CHECK(!p.lastError().empty());
+    CHECK(result.outcome == RequestOutcome::accepted);
+    CHECK(p.lastError().empty());
     CHECK(p.getLatencySamples() == 17);
     tick(p, b);
-    CHECK_NEAR(b.getSample(0, 127), .25f, 1e-6);
+    tick(p, b);
+    (void)p.readEditorState();
+    CHECK(p.getLatencySamples() == 0);
+    b.clear();
+    b.setSample(0, 0, 1);
+    p.processBlock(b, midi);
+    CHECK_NEAR(b.getSample(0, 0), 1, 1e-6); // No delay any more.
+    // And back to a rig with latency.
+    CHECK(p.loadPreset(rig).outcome == RequestOutcome::accepted);
+    tick(p, b);
+    tick(p, b);
+    (void)p.readEditorState();
+    CHECK(p.getLatencySamples() == 17);
 }
 BESSEL_TEST(juce_processor_live_tail_tracks_actual_applied_plan, "juce_processor") {
     BesselProcessor p;
@@ -314,8 +466,6 @@ void output(const juce::AudioBuffer<float> &b, float value) {
 BESSEL_TEST(juce_processor_identity_and_default_audio, "juce_processor") {
     BesselProcessor p;
     CHECK(p.getParameters().size() == 128);
-    CHECK(!p.hasEditor());
-    CHECK(p.createEditor() == nullptr);
     for (int i = 0; i < 128; ++i) {
         auto *parameter = dynamic_cast<juce::AudioProcessorParameterWithID *>(p.getParameters()[i]);
         CHECK(parameter);
@@ -418,26 +568,30 @@ BESSEL_TEST(juce_processor_adopted_slot_cache_matches_core_and_new_host_wins, "j
 }
 BESSEL_TEST(juce_processor_default_layout_change_preserves_gain_and_explicit_rig_rejects,
             "juce_processor") {
-    BesselProcessor p;
+    // The Standalone processor: every pair is a bus; the main pair is what
+    // changes width, and the unused extra outputs stay silent.
+    BesselProcessor p(BesselProcessor::Interfaces::standalone);
     StandaloneBridge bridge(p);
+    const auto run = [&](float expected, bool check) {
+        juce::AudioBuffer<float> b(std::max(p.getTotalNumInputChannels(), p.getTotalNumOutputChannels()), 128);
+        tick(p, b);
+        if (!check) return;
+        for (int bus = 0; bus < p.getBusCount(false); ++bus)
+            output(p.getBusBuffer(b, false, bus), bus == 0 ? expected : 0.f);
+    };
     CHECK(bridge.prepare(48000, 16, 2, 2));
     p.getParameters()[0]->setValue(.515625f);
-    juce::AudioBuffer<float> b(2, 128);
-    tick(p, b);
-    tick(p, b);
+    run(0, false);
+    run(0, false);
     bridge.stop();
     CHECK(bridge.prepare(48000, 16, 1, 1));
-    juce::AudioBuffer<float> mono(1, 128);
-    tick(p, mono);
-    output(mono, .125f);
+    run(.125f, true);
     bridge.stop();
     CHECK(bridge.prepare(96000, 31, 1, 2));
-    tick(p, b);
-    output(b, .125f);
+    run(.125f, true);
     bridge.stop();
     CHECK(bridge.prepare(48000, 16, 2, 2));
-    tick(p, b);
-    output(b, .125f);
+    run(.125f, true);
     bridge.stop();
     BesselProcessor custom;
     restore(custom, HostState{desktopRig()});
@@ -612,4 +766,21 @@ BESSEL_TEST(juce_processor_callback_is_realtime_safe, "juce_processor") {
     CHECK(counts.files == 0);
     CHECK(counts.planDestructions == 0);
     CHECK_NEAR(b.getSample(0, 128), 0, 1e-6);
+}
+
+// A rig saved on a narrower main bus (mono in) still loads and plays on a
+// stereo one; only the editor may decline it.
+BESSEL_TEST(juce_processor_narrower_main_bus_rig_still_plays, "juce_processor") {
+    BesselProcessor p;
+    p.prepareToPlay(48000, 16);
+    auto bytes = encodeHostState(HostState{desktopRig(1, 2)});
+    CHECK(bytes);
+    p.releaseResources();
+    p.setStateInformation(bytes.value->data(), static_cast<int>(bytes.value->size()));
+    p.prepareToPlay(48000, 16);
+    CHECK(p.lastError().empty());
+    juce::AudioBuffer<float> b(2, 257);
+    tick(p, b);
+    output(b, .25f);
+    p.releaseResources();
 }

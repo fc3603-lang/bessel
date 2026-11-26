@@ -1,16 +1,25 @@
 #include "JuceDeviceBackend.hpp"
+#include "HostState.hpp"
+#include "bessel/desktop/host_contract.hpp"
 #include "StandaloneBridge.hpp"
 #include "support/allocation_probe.hpp"
 #include "support/test_harness.hpp"
 #include <array>
+#include <algorithm>
+#include <chrono>
+#include <cmath>
+#include <thread>
+#include <functional>
 #include <limits>
+#include <vector>
 
 using namespace bessel::desktop;
 using namespace bessel::test;
+using namespace bessel;
 
 BESSEL_TEST(standalone_real_backend_construction_and_configuration_leave_device_closed,
             "standalone") {
-    BesselProcessor processor;
+    BesselProcessor processor(BesselProcessor::Interfaces::standalone);
     JuceDeviceBackend backend(processor);
     {
         DeviceSession session(backend);
@@ -30,7 +39,7 @@ BESSEL_TEST(standalone_real_backend_construction_and_configuration_leave_device_
 
 BESSEL_TEST(standalone_callback_actual_audio_permuted_inplace_and_oversize_without_allocation,
             "standalone") {
-    BesselProcessor processor;
+    BesselProcessor processor(BesselProcessor::Interfaces::standalone);
     StandaloneBridge bridge(processor);
     CHECK(bridge.prepare(48000, 16, 2, 2));
     CHECK(bridge.ready());
@@ -63,7 +72,7 @@ BESSEL_TEST(standalone_callback_actual_audio_permuted_inplace_and_oversize_witho
 }
 
 BESSEL_TEST(standalone_callback_mono_stereo_missing_input_and_zero_frame, "standalone") {
-    BesselProcessor processor;
+    BesselProcessor processor(BesselProcessor::Interfaces::standalone);
     StandaloneBridge bridge(processor);
     CHECK(bridge.prepare(96000, 31, 1, 2));
     std::array<float, 129> mono{}, right{};
@@ -94,7 +103,7 @@ BESSEL_TEST(standalone_callback_mono_stereo_missing_input_and_zero_frame, "stand
 }
 
 BESSEL_TEST(standalone_bridge_invalid_prepare_and_wrong_channel_callback_are_safe, "standalone") {
-    BesselProcessor processor;
+    BesselProcessor processor(BesselProcessor::Interfaces::standalone);
     StandaloneBridge bridge(processor);
     CHECK(!bridge.prepare(std::numeric_limits<double>::quiet_NaN(), 128, 2, 2));
     CHECK(!bridge.prepare(48000, 0, 2, 2));
@@ -109,4 +118,310 @@ BESSEL_TEST(standalone_bridge_invalid_prepare_and_wrong_channel_callback_are_saf
     bridge.stop();
     bridge.stop();
     CHECK(!bridge.ready());
+}
+
+BESSEL_TEST(standalone_bridge_needs_the_standalone_processor, "standalone") {
+    BesselProcessor plugin;
+    StandaloneBridge bridge(plugin);
+    CHECK(!bridge.prepare(48000, 16, 2, 2));
+    CHECK(!bridge.ready());
+}
+
+namespace {
+// IN1 -> Gain -> OUT1, IN2 -> OUT2, IN3 -> OUT3: every pair stereo.
+HostState routedRig() {
+    RigPreset p;
+    p.graph.rigId = "routed";
+    NodeSpec in2{"in2", "utility.input", 2}, out2{"out2", "utility.output", 2};
+    NodeSpec in3{"in3", "utility.input", 2}, out3{"out3", "utility.output", 2};
+    in2.interfaceChannel = out2.interfaceChannel = 2;
+    in3.interfaceChannel = out3.interfaceChannel = 4;
+    p.graph.nodes = {{"in", "utility.input", 2}, {"g", "utility.gain", 2}, {"out", "utility.output", 2},
+                     in2, out2, in3, out3};
+    p.graph.connections = {{"in", "out", "g", "in"}, {"g", "out", "out", "in"},
+                           {"in2", "out", "out2", "in"}, {"in3", "out", "out3", "in"}};
+    p.controls.baseValues = {{{"g", "gain"}, 1}};
+    p.controls.hostSlots = {{0, {"g", "gain"}, .53125f}};
+    return HostState{p};
+}
+void restore(BesselProcessor &p, const HostState &state) {
+    auto bytes = encodeHostState(state);
+    CHECK(bytes);
+    p.setStateInformation(bytes.value->data(), static_cast<int>(bytes.value->size()));
+    CHECK(p.lastError().empty());
+}
+// A six-channel device: IN1 on inputs 5+6, IN2 and IN3 on inputs 1+2, OUT1
+// and OUT2 both on outputs 1+2 (summed), OUT3 on outputs 5+6.
+DeviceSettings routedSettings() {
+    DeviceSettings settings;
+    settings.inputStarts = {4, 0, 0, -1};
+    settings.outputStarts = {0, 0, 4, -1};
+    return settings;
+}
+} // namespace
+
+BESSEL_TEST(standalone_routing_opens_only_the_channels_the_pairs_use, "standalone") {
+    const auto settings = routedSettings();
+    const auto required = requiredChannels(settings, 6, 6);
+    CHECK(required.error.empty());
+    CHECK(required.inputs == std::vector<bool>({true, true, false, false, true, true}));
+    CHECK(required.outputs == std::vector<bool>({true, true, false, false, true, true}));
+    const auto routing = routeChannels(settings, required.inputs, required.outputs);
+    CHECK(routing.error.empty());
+    CHECK(routing.activeInputs == 4 && routing.activeOutputs == 4);
+    // The callback lists active channels only: device input 5 is index 2.
+    CHECK((routing.inputs[0] == std::array<std::int32_t, 2>{2, 3}));
+    CHECK((routing.inputs[1] == std::array<std::int32_t, 2>{0, 1}));
+    CHECK((routing.inputs[2] == std::array<std::int32_t, 2>{0, 1}));
+    CHECK((routing.inputs[3] == std::array<std::int32_t, 2>{-1, -1}));
+    CHECK((routing.outputs[2] == std::array<std::int32_t, 2>{2, 3}));
+    CHECK(routing.conflicts.size() == 2);
+    CHECK(routing.conflicts[0] == "OUT1 and OUT2 share device output 1 (summed)");
+    // A mono main pair takes one channel.
+    auto mono = settings;
+    mono.inputChannels = 1;
+    mono.outputChannels = 1;
+    mono.inputStarts = {5, -1, -1, -1};
+    mono.outputStarts = {1, -1, -1, -1};
+    const auto narrow = requiredChannels(mono, 6, 6);
+    CHECK(narrow.inputs == std::vector<bool>({false, false, false, false, false, true}));
+    CHECK(narrow.outputs == std::vector<bool>({false, true, false, false, false, false}));
+    // A stereo pair on the last channel keeps the first; the second is silent.
+    auto last = settings;
+    last.inputStarts = {5, -1, -1, -1};
+    const auto edge = requiredChannels(last, 6, 6);
+    CHECK(edge.error.empty() && edge.inputs[5]);
+    CHECK((routeChannels(last, edge.inputs, edge.outputs).inputs[0] == std::array<std::int32_t, 2>{0, -1}));
+    // Past the device, or a channel the device did not open: refused, by name.
+    auto past = settings;
+    past.outputStarts[2] = 6;
+    CHECK(requiredChannels(past, 6, 6).error == "OUT3 is set to device output 7, which this device does not have");
+    auto opened = required;
+    opened.outputs[4] = false;
+    CHECK(routeChannels(settings, opened.inputs, opened.outputs).error == "OUT3: device output 5 did not open");
+}
+
+BESSEL_TEST(standalone_routed_pairs_play_through_the_processor_without_allocation, "standalone") {
+    for (const bool inPlace : {false, true}) {
+        BesselProcessor processor(BesselProcessor::Interfaces::standalone);
+        restore(processor, routedRig());
+        StandaloneBridge bridge(processor);
+        const auto settings = routedSettings();
+        const auto required = requiredChannels(settings, 6, 6);
+        CHECK(bridge.prepare(48000, 16, routeChannels(settings, required.inputs, required.outputs)));
+        CHECK(bridge.error().empty());
+        // Active device inputs 1, 2, 5, 6 and outputs 1, 2, 5, 6.
+        std::array<std::array<float, 129>, 4> device{}, played{};
+        const std::array<float, 4> levels{.1f, .2f, .3f, .4f};
+        for (std::size_t c = 0; c < 4; ++c) device[c].fill(levels[c]);
+        const float *in[] = {device[0].data(), device[1].data(), device[2].data(), device[3].data()};
+        // In place: each output is one of the inputs' own memory, permuted.
+        float *out[] = {inPlace ? device[2].data() : played[0].data(), inPlace ? device[3].data() : played[1].data(),
+                        inPlace ? device[0].data() : played[2].data(), inPlace ? device[1].data() : played[3].data()};
+        {
+            AllocationProbe probe;
+            bridge.audioDeviceIOCallbackWithContext(in, 4, out, 4, 129, {});
+        }
+        CHECK(allocationCount == 0);
+        CHECK(deallocationCount == 0);
+        // Device outputs 1+2: OUT1 (IN1 = inputs 5+6) plus OUT2 (IN2 = inputs 1+2).
+        // Device outputs 5+6: OUT3 (IN3 = inputs 1+2).
+        const std::array<float, 4> expected{.3f + .1f, .4f + .2f, .1f, .2f};
+        for (std::size_t c = 0; c < 4; ++c)
+            for (std::size_t f = 0; f < 129; ++f) CHECK_NEAR(out[c][f], expected[c], 1e-6);
+        const auto inputs = bridge.takeInputPeaks(), outputs = bridge.takeOutputPeaks();
+        CHECK_NEAR(inputs[0], .4f, 1e-6);
+        CHECK_NEAR(inputs[2], .2f, 1e-6);
+        CHECK(inputs[3] == 0);
+        CHECK_NEAR(outputs[1], .2f, 1e-6);
+        CHECK(outputs[3] == 0);
+        CHECK(bridge.takeInputPeaks()[0] == 0);
+        bridge.stop();
+    }
+}
+
+BESSEL_TEST(standalone_processor_has_every_pair_and_the_plugin_keeps_its_buses, "standalone") {
+    BesselProcessor plugin, standalone(BesselProcessor::Interfaces::standalone);
+    CHECK(plugin.getBusCount(true) == 2 && plugin.getBusCount(false) == 1);
+    CHECK(!plugin.isStandalone());
+    CHECK(standalone.getBusCount(true) == 4 && standalone.getBusCount(false) == 4);
+    const auto pluginState = plugin.readEditorState(), standaloneState = standalone.readEditorState();
+    for (std::size_t pair = 0; pair < 4; ++pair) {
+        CHECK(pluginState.inputs[pair].available == (pair < 2));
+        CHECK(pluginState.outputs[pair].available == (pair == 0));
+        CHECK(standaloneState.inputs[pair].available);
+        CHECK(standaloneState.outputs[pair].available);
+    }
+    // The Standalone accepts only its fixed set of buses, the main pair's width aside.
+    auto layout = standalone.getBusesLayout();
+    layout.outputBuses.set(2, juce::AudioChannelSet::mono());
+    CHECK(!standalone.checkBusesLayoutSupported(layout));
+    CHECK(!interfaceAvailable(false, 1, {2, 2, 2}));
+    CHECK(interfaceAvailable(false, 3, {2, 2, 2, 2, 3}));
+    CHECK(!interfaceAvailable(true, 4, {2, 2, 2, 2, 3}));
+}
+
+// MIDI from the input device reaches the Control Map on the next audio
+// callback: CC 7 on channel 1 drives g gain 0..2 (immediate), so the output is
+// the input times 2 x value / 127. (g itself belongs to Host Slot 001, the
+// input level, so a second gain h is mapped.)
+BESSEL_TEST(standalone_midi_input_reaches_the_control_map_without_allocation, "standalone") {
+    RigPreset p;
+    p.graph.rigId = "midi";
+    p.graph.nodes = {{"in", "utility.input", 2}, {"g", "utility.gain", 2}, {"out", "utility.output", 2}};
+    p.graph.connections = {{"in", "out", "g", "in"}, {"g", "out", "out", "in"}};
+    p.controls.baseValues = {{{"g", "gain"}, 1}};
+    p.controls.hostSlots = {{0, {"g", "gain"}, .53125f}};
+    std::array<float, 64> left{}, right{}, outL{}, outR{};
+    const float *in[] = {left.data(), right.data()};
+    float *out[] = {outL.data(), outR.data()};
+    BesselProcessor second(BesselProcessor::Interfaces::standalone, true);
+    p.graph.nodes.push_back({"h", "utility.gain", 2});
+    p.graph.connections = {{"in", "out", "g", "in"}, {"g", "out", "h", "in"}, {"h", "out", "out", "in"}};
+    p.controls.baseValues.push_back({{"h", "gain"}, 1});
+    p.controls.bindings = {{"m", midiCcSourceId(1, 7), {{"h", "gain"}, 0, 2, 1}, "", TakeoverPolicy::immediate}};
+    restore(second, HostState{p});
+    StandaloneBridge routed(second);
+    CHECK(routed.prepare(48000, 64, 2, 2));
+    const auto run = [&] {
+        for (int block = 0; block < 4; ++block) {
+            left.fill(.5f);
+            right.fill(.5f);
+            routed.audioDeviceIOCallbackWithContext(in, 2, out, 2, 64, {});
+        }
+        return outL[63];
+    };
+    CHECK_NEAR(run(), .5f, 1e-5);
+    routed.handleIncomingMidiMessage(nullptr, juce::MidiMessage::controllerEvent(1, 7, 127));
+    {
+        AllocationProbe probe;
+        left.fill(.5f);
+        right.fill(.5f);
+        routed.audioDeviceIOCallbackWithContext(in, 2, out, 2, 64, {});
+    }
+    CHECK(allocationCount == 0 && deallocationCount == 0);
+    CHECK_NEAR(run(), 1.f, 1e-5); // .5 x 2.
+    routed.handleIncomingMidiMessage(nullptr, juce::MidiMessage::controllerEvent(2, 7, 0)); // Other channel.
+    CHECK_NEAR(run(), 1.f, 1e-5);
+    // A full queue drops (and counts) instead of waiting.
+    for (int i = 0; i < 1100; ++i)
+        routed.handleIncomingMidiMessage(nullptr, juce::MidiMessage::controllerEvent(1, 7, 64));
+    CHECK(routed.droppedMidi() > 0);
+    CHECK_NEAR(run(), 2 * 64.f / 127 * .5f, 1e-5);
+    routed.stop();
+}
+
+// Global Setup in the Standalone: a trim per input pair before the processor, and the monitor
+// EQ on OUT1 after it; both without allocation, the EQ only once it is turned on.
+BESSEL_TEST(standalone_input_trim_and_monitor_eq, "standalone") {
+    BesselProcessor processor(BesselProcessor::Interfaces::standalone);
+    StandaloneBridge bridge(processor);
+    CHECK(bridge.prepare(48000, 64, 2, 2));
+    constexpr int frames = 4800;
+    std::vector<float> left(frames), right(frames), outLeft(frames), outRight(frames);
+    const auto play = [&](double hz) {
+        for (int i = 0; i < frames; ++i)
+            left[static_cast<std::size_t>(i)] = right[static_cast<std::size_t>(i)] =
+                static_cast<float>(.1 * std::sin(2 * 3.14159265358979323846 * hz * i / 48000));
+        const float *in[] = {left.data(), right.data()};
+        float *out[] = {outLeft.data(), outRight.data()};
+        for (int at = 0; at < frames; at += 480) {
+            const float *i2[] = {in[0] + at, in[1] + at};
+            float *o2[] = {out[0] + at, out[1] + at};
+            AllocationProbe probe;
+            bridge.audioDeviceIOCallbackWithContext(i2, 2, o2, 2, 480, {});
+        }
+        CHECK(allocationCount == 0);
+        float peak = 0;
+        for (int i = frames / 2; i < frames; ++i) peak = std::max(peak, std::abs(outLeft[static_cast<std::size_t>(i)]));
+        return peak;
+    };
+    const float plain = play(1000);
+    CHECK(plain > .05f);
+    bridge.setInputTrims({6, 0, 0, 0});
+    CHECK_NEAR(play(1000) / plain, std::pow(10.f, 6.f / 20), .01);
+    bridge.setInputTrims({});
+    // +12 dB at 1 kHz: 1 kHz four times as loud, 100 Hz about as it was.
+    std::array<MonitorBand, monitorBands> bands{MonitorBand{100, 0, .7f}, MonitorBand{1000, 12, 2}, MonitorBand{6000, 0, .7f}};
+    bridge.setMonitorEq(false, bands);
+    CHECK_NEAR(play(1000) / plain, 1, .01); // Off: no change.
+    bridge.setMonitorEq(true, bands);
+    CHECK_NEAR(play(1000) / plain, std::pow(10.f, 12.f / 20), .1);
+    const float low = play(100);
+    bridge.setMonitorEq(false, bands);
+    CHECK_NEAR(low / play(100), 1, .05);
+    bridge.stop();
+}
+
+// The Standalone's MIDI output: what the processor sends (a Scene's MIDI) is queued for the
+// output port, in order, without allocation; MIDI that came in never is. Mute silences every
+// output.
+BESSEL_TEST(standalone_midi_out_and_output_mute, "standalone") {
+    BesselProcessor processor(BesselProcessor::Interfaces::standalone, true);
+    StandaloneBridge bridge(processor);
+    CHECK(bridge.prepare(48000, 64, 2, 2));
+    std::vector<float> left(256, .25f), right(256, .25f), outLeft(256), outRight(256);
+    const auto block = [&] {
+        const float *in[] = {left.data(), right.data()};
+        float *out[] = {outLeft.data(), outRight.data()};
+        AllocationProbe probe;
+        bridge.audioDeviceIOCallbackWithContext(in, 2, out, 2, 256, {});
+    };
+    const auto settle = [&] {
+        for (int i = 0; i < 30; ++i) {
+            block();
+            const auto end = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+            while (processor.readEditorState().editorBusy && std::chrono::steady_clock::now() < end)
+                std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        }
+    };
+    const auto drain = [&] {
+        std::vector<std::array<std::uint8_t, 3>> got;
+        std::array<std::uint8_t, 3> m{};
+        int n = 0;
+        while (bridge.takeMidiOut(m, n)) got.push_back(m);
+        return got;
+    };
+    settle();
+    // Incoming MIDI: never sent out.
+    bridge.handleIncomingMidiMessage(nullptr, juce::MidiMessage::controllerEvent(1, 7, 100));
+    bridge.handleIncomingMidiMessage(nullptr, juce::MidiMessage::programChange(1, 3));
+    block();
+    CHECK(drain().empty());
+    // Scenes on, Scene 2 sends PC 5 on channel 2 and CC 20 = 100.
+    // A request refused while the processor is busy (as a click would be) is made again.
+    const auto accepted = [&](const std::function<bool(NativeEditToken)> &request) {
+        for (int attempt = 0; attempt < 500; ++attempt) {
+            const auto state = processor.readEditorState();
+            if (state.editToken && !state.editorBusy && request(*state.editToken)) return true;
+            block();
+            std::this_thread::sleep_for(std::chrono::milliseconds(2));
+        }
+        return false;
+    };
+    CHECK(accepted([&](NativeEditToken t) { return processor.requestEditorScene(1, t); })); settle();
+    CHECK(accepted([&](NativeEditToken t) {
+        return processor.requestEditorSceneMidi(1, {{SceneMidiKind::programChange, 2, 5, 0}, {SceneMidiKind::controlChange, 2, 20, 100}}, t);
+    }));
+    settle();
+    drain();
+    CHECK(accepted([&](NativeEditToken t) { return processor.requestEditorScene(0, t); })); settle();
+    drain();
+    CHECK(accepted([&](NativeEditToken t) { return processor.requestEditorScene(1, t); }));
+    block();
+    const auto sent = drain();
+    CHECK(sent.size() == 2);
+    if (sent.size() == 2) {
+        CHECK(sent[0][0] == 0xc1 && sent[0][1] == 5);
+        CHECK(sent[1][0] == 0xb1 && sent[1][1] == 20 && sent[1][2] == 100);
+    }
+    CHECK(allocationCount == 0);
+    // Mute: silence out, then sound again.
+    bridge.setOutputMuted(true);
+    block();
+    CHECK(std::all_of(outLeft.begin(), outLeft.end(), [](float v) { return v == 0; }));
+    bridge.setOutputMuted(false);
+    block();
+    CHECK(std::any_of(outLeft.begin(), outLeft.end(), [](float v) { return v != 0; }));
+    bridge.stop();
 }

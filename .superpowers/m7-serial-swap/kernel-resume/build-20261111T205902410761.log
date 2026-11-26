@@ -1,0 +1,39 @@
+STDOUT
+[  2%] Building CXX object CMakeFiles/bessel_core.dir/src/application/serial_asset_order.cpp.o
+[  4%] Linking CXX static library libbessel_core.a
+[ 29%] Built target bessel_core
+[ 31%] Building CXX object CMakeFiles/bessel_core_tests.dir/tests/unit/serial_asset_order_test.cpp.o
+
+STDERR
+/Users/fc/Documents/bessel audio/bessel-main/tests/unit/serial_asset_order_test.cpp:137:28: error: no matching function for call to 'node'
+  137 |         CHECK(once); CHECK(node(*once.value, "amp").layoutSlot == 0);
+      |                            ^~~~
+/Users/fc/Documents/bessel audio/bessel-main/tests/support/test_harness.hpp:36:61: note: expanded from macro 'CHECK'
+   36 | #define CHECK(...) ::bessel::test::check(static_cast<bool>((__VA_ARGS__)), #__VA_ARGS__, __FILE__, __LINE__)
+      |                                                             ^~~~~~~~~~~
+/Users/fc/Documents/bessel audio/bessel-main/tests/unit/serial_asset_order_test.cpp:54:11: note: candidate function not viable: 1st argument ('const value_type' (aka 'const bessel::RigPreset')) would lose const qualifier
+   54 | NodeSpec &node(RigPreset &p, std::string_view id) {
+      |           ^    ~~~~~~~~~~~~
+/Users/fc/Documents/bessel audio/bessel-main/tests/unit/serial_asset_order_test.cpp:138:15: error: no matching function for call to 'node'
+  138 |         CHECK(node(*once.value, "cab").layoutSlot == 0);
+      |               ^~~~
+/Users/fc/Documents/bessel audio/bessel-main/tests/support/test_harness.hpp:36:61: note: expanded from macro 'CHECK'
+   36 | #define CHECK(...) ::bessel::test::check(static_cast<bool>((__VA_ARGS__)), #__VA_ARGS__, __FILE__, __LINE__)
+      |                                                             ^~~~~~~~~~~
+/Users/fc/Documents/bessel audio/bessel-main/tests/unit/serial_asset_order_test.cpp:54:11: note: candidate function not viable: 1st argument ('const value_type' (aka 'const bessel::RigPreset')) would lose const qualifier
+   54 | NodeSpec &node(RigPreset &p, std::string_view id) {
+      |           ^    ~~~~~~~~~~~~
+/Users/fc/Documents/bessel audio/bessel-main/tests/unit/serial_asset_order_test.cpp:164:11: error: no matching function for call to 'node'
+  164 |     CHECK(node(*swapped.value, "amp").channels == 47);
+      |           ^~~~
+/Users/fc/Documents/bessel audio/bessel-main/tests/support/test_harness.hpp:36:61: note: expanded from macro 'CHECK'
+   36 | #define CHECK(...) ::bessel::test::check(static_cast<bool>((__VA_ARGS__)), #__VA_ARGS__, __FILE__, __LINE__)
+      |                                                             ^~~~~~~~~~~
+/Users/fc/Documents/bessel audio/bessel-main/tests/unit/serial_asset_order_test.cpp:54:11: note: candidate function not viable: 1st argument ('const value_type' (aka 'const bessel::RigPreset')) would lose const qualifier
+   54 | NodeSpec &node(RigPreset &p, std::string_view id) {
+      |           ^    ~~~~~~~~~~~~
+3 errors generated.
+make[3]: *** [CMakeFiles/bessel_core_tests.dir/tests/unit/serial_asset_order_test.cpp.o] Error 1
+make[2]: *** [CMakeFiles/bessel_core_tests.dir/all] Error 2
+make[1]: *** [CMakeFiles/bessel_core_tests.dir/rule] Error 2
+make: *** [bessel_core_tests] Error 2

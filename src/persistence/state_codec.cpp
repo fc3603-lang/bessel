@@ -1,4 +1,6 @@
+#include "bessel/modules/effects.hpp"
 #include "bessel/persistence/state_codec.hpp"
+#include "parameter_migration.hpp"
 #include <algorithm>
 #include <array>
 #include <atomic>
@@ -155,16 +157,26 @@ class Sha {
     }
 FIELDS(ParameterAddress, x.instanceId, x.parameterId)
 FIELDS(ParameterValue, x.address, x.value)
-FIELDS(BindingTarget, x.address, x.minimum, x.maximum, x.curveExponent)
+FIELDS(BindingTarget, x.address, x.minimum, x.maximum, x.curveExponent,
+       x.linear) // Reader / Writer: linear only from schema 5.
 FIELDS(MacroDefinition, x.id, x.targets)
 FIELDS(ControlBinding, x.id, x.sourceId, x.target, x.macroId, x.takeover)
-FIELDS(SceneDefinition, x.id, x.values, x.bindings)
+FIELDS(ChannelChoice, x.instanceId, x.channel)
+FIELDS(SceneMidiMessage, x.kind, x.channel, x.number, x.value)
+FIELDS(SceneDefinition, x.id, x.values, x.bindings, x.channels, x.midi) // Reader / Writer: channels, midi from 7.
+FIELDS(ChannelSet, x.instanceId, x.channel, x.values)
+FIELDS(ModifierDefinition, x.id, x.kind, x.shape, x.rateHz, x.division, x.phaseDegrees, x.attackMs, x.releaseMs,
+       x.sensitivityDb, x.steps, x.dampingMs, x.targets)
+FIELDS(PerformanceControl, x.address, x.label, x.minimum, x.maximum)
 FIELDS(HostSlot, x.slot, x.address, x.normalizedValue, x.occupied, x.targetValid)
 FIELDS(StompDefinition, x.id, x.onValues, x.momentary)
-FIELDS(ControlDocument, x.baseValues, x.scenes, x.defaultScene, x.macros, x.hostSlots, x.stomps)
+FIELDS(ControlDocument, x.baseValues, x.scenes, x.defaultScene, x.macros, x.hostSlots, x.stomps,
+       x.bindings, x.channels, x.sceneIgnore, x.sceneRevert,
+       x.modifiers, x.sceneMidiResend, x.performance) // Reader: bindings only from schema 4, the rest from 7,
+                                                   // performance from 8 (Reader::get below).
 FIELDS(ModuleIdentity, x.instanceId, x.typeId, x.algorithmVersion, x.parameterSchemaVersion,
        x.qualityProfile)
-FIELDS(AssetReference, x.nodeId, x.path, x.sha256)
+FIELDS(AssetReference, x.nodeId, x.path, x.sha256, x.role) // Reader / Writer: role only from schema 6.
 FIELDS(NodeSpec, x.instanceId, x.typeId, x.channels, x.interfaceChannel, x.gain, x.mixGains,
        x.delayFrames, x.algorithmLatencyFrames, x.layoutSlot)
 FIELDS(Connection, x.sourceId, x.sourcePort, x.destinationId, x.destinationPort, x.kind)
@@ -186,6 +198,10 @@ template <class T> constexpr unsigned enumMax() {
         return 2;
     if constexpr (std::is_same_v<T, ControlSource>)
         return 4;
+    if constexpr (std::is_same_v<T, ModifierKind>)
+        return 2;
+    if constexpr (std::is_same_v<T, SceneMidiKind>)
+        return 1;
     return 4;
 }
 struct Writer {
@@ -245,6 +261,31 @@ struct Writer {
         requires(!std::is_arithmetic_v<T> && !std::is_enum_v<T>)
     void put(const T &v) {
         fields(*this, v);
+    }
+    // Laid out as the preset schema being written has it (see Reader::get).
+    std::uint32_t schema{currentPresetSchema};
+    void put(const RigPreset &v) {
+        put(v.schemaVersion);
+        schema = v.schemaVersion;
+        (*this)(v.graph, v.modules, v.controls, v.assets);
+    }
+    void put(const ControlDocument &v) {
+        (*this)(v.baseValues, v.scenes, v.defaultScene, v.macros, v.hostSlots, v.stomps);
+        if (schema >= 4) put(v.bindings);
+        if (schema >= 7) (*this)(v.channels, v.sceneIgnore, v.sceneRevert, v.modifiers, v.sceneMidiResend);
+        if (schema >= 8) put(v.performance);
+    }
+    void put(const SceneDefinition &v) {
+        (*this)(v.id, v.values, v.bindings);
+        if (schema >= 7) (*this)(v.channels, v.midi);
+    }
+    void put(const BindingTarget &v) {
+        (*this)(v.address, v.minimum, v.maximum, v.curveExponent);
+        if (schema >= 5) put(v.linear);
+    }
+    void put(const AssetReference &v) {
+        (*this)(v.nodeId, v.path, v.sha256);
+        if (schema >= 6) put(v.role);
     }
 };
 struct Reader {
@@ -321,11 +362,38 @@ struct Reader {
     void get(T &v) {
         fields(*this, v);
     }
+    // The schema of the preset being read: a ControlDocument after it (its
+    // own, or a DAW state's applied document) has the fields of that schema.
+    std::uint32_t schema{currentPresetSchema};
+    void get(RigPreset &v) {
+        get(v.schemaVersion);
+        schema = v.schemaVersion;
+        (*this)(v.graph, v.modules, v.controls, v.assets);
+    }
+    void get(ControlDocument &v) {
+        (*this)(v.baseValues, v.scenes, v.defaultScene, v.macros, v.hostSlots, v.stomps);
+        if (schema >= 4) get(v.bindings);
+        if (schema >= 7) (*this)(v.channels, v.sceneIgnore, v.sceneRevert, v.modifiers, v.sceneMidiResend);
+        if (schema >= 8) get(v.performance);
+    }
+    void get(SceneDefinition &v) {
+        (*this)(v.id, v.values, v.bindings);
+        if (schema >= 7) (*this)(v.channels, v.midi);
+    }
+    void get(BindingTarget &v) {
+        (*this)(v.address, v.minimum, v.maximum, v.curveExponent);
+        if (schema >= 5) get(v.linear);
+    }
+    void get(AssetReference &v) {
+        (*this)(v.nodeId, v.path, v.sha256);
+        if (schema >= 6) get(v.role);
+    }
 };
 const std::set<std::string> builtin = {
     "utility.input",          "utility.output", "utility.gain",
     "utility.split",          "utility.merge",  "utility.mono_to_stereo",
-    "utility.stereo_to_mono", "utility.delay",  "utility.latency"};
+    "utility.stereo_to_mono", "utility.delay",  "utility.latency", "utility.shunt", "cab.ir", "ir.player", "amp.nam.lstm",
+    "amp.nam.wavenet"};
 void id(std::set<std::string> &ids, const std::string &s) {
     require(!s.empty() && s.find('\0') == std::string::npos && ids.insert(s).second,
             "empty, null or duplicate ID");
@@ -347,6 +415,9 @@ void control(const ControlDocument &c) {
     for (auto &s : c.scenes) {
         id(scenes, s.id);
         values(s.values);
+        require(s.midi.size() <= maxSceneMidiMessages, "too many Scene MIDI messages");
+        for (const auto &m : s.midi)
+            require(m.channel >= 1 && m.channel <= 16 && m.number <= 127 && m.value <= 127, "invalid Scene MIDI message");
         for (auto &b : s.bindings)
             binding(b);
         bindingIds.clear();
@@ -391,15 +462,82 @@ void control(const ControlDocument &c) {
             else
                 require(macros.contains(b.macroId), "missing macro");
         }
+    // The Control Map: one parameter, or a macro (schema 7).
+    for (auto &b : c.bindings) {
+        binding(b);
+        if (b.macroId.empty()) {
+            require(1 <= maxStateItems - expanded, "expanded binding budget exceeded");
+            ++expanded;
+            target(b.target);
+        } else {
+            require(macros.contains(b.macroId), "missing macro");
+            const auto count = fanout[b.macroId];
+            require(count <= maxStateItems - expanded, "expanded binding budget exceeded");
+            expanded += count;
+        }
+    }
+    // Channels: one set per module, 2 to 4 Channels of values of that module; a Scene selects
+    // one of them for a module that has them.
+    std::map<std::string, std::size_t> channelCounts;
+    for (auto &set : c.channels) {
+        require(!set.instanceId.empty() && channelCounts.emplace(set.instanceId, set.values.size()).second,
+                "invalid or duplicate module Channels");
+        require(set.values.size() >= 2 && set.values.size() <= maxModuleChannels && set.channel < set.values.size(),
+                "invalid Channel count or selection");
+        for (auto &values_ : set.values) {
+            values(values_);
+            for (auto &v : values_) require(v.address.instanceId == set.instanceId, "a Channel holds its own module's values");
+        }
+    }
+    for (auto &scene : c.scenes) {
+        std::set<std::string> chosen;
+        for (auto &choice : scene.channels) {
+            const auto count = channelCounts.find(choice.instanceId);
+            require(count != channelCounts.end() && choice.channel < count->second && chosen.insert(choice.instanceId).second,
+                    "invalid Scene Channel choice");
+        }
+    }
+    std::set<std::string> ignored;
+    for (auto &instance : c.sceneIgnore)
+        require(!instance.empty() && ignored.insert(instance).second, "invalid or duplicate Scene Ignore");
+    std::set<std::string> modifiers;
+    for (auto &m : c.modifiers) {
+        id(modifiers, m.id);
+        const bool timed = std::isfinite(m.rateHz) && m.rateHz > 0 && m.rateHz <= 100 && m.division <= 64;
+        require(m.shape <= 4 && timed && std::isfinite(m.phaseDegrees) && m.phaseDegrees >= 0 && m.phaseDegrees < 360 &&
+                    std::isfinite(m.attackMs) && m.attackMs >= 0 && m.attackMs <= 5000 && std::isfinite(m.releaseMs) &&
+                    m.releaseMs >= 0 && m.releaseMs <= 5000 && std::isfinite(m.sensitivityDb) &&
+                    std::abs(m.sensitivityDb) <= 48 && std::isfinite(m.dampingMs) && m.dampingMs >= 0 && m.dampingMs <= 5000,
+                "invalid Modifier setting");
+        require(m.kind != ModifierKind::sequencer || (!m.steps.empty() && m.steps.size() <= 16), "invalid sequencer steps");
+        for (const float step : m.steps) require(std::isfinite(step) && step >= 0 && step <= 1, "invalid sequencer step");
+        for (auto &t : m.targets) target(t);
+    }
+    require(c.performance.size() <= maxPerformanceControls, "too many Performance page controls");
+    std::set<std::pair<std::string, std::string>> shown;
+    for (auto &control : c.performance) {
+        require(!control.address.instanceId.empty() && !control.address.parameterId.empty() &&
+                    shown.insert({control.address.instanceId, control.address.parameterId}).second,
+                "invalid or duplicate Performance page control");
+        require(control.label.size() <= maxPerformanceLabel &&
+                    std::none_of(control.label.begin(), control.label.end(),
+                                 [](char ch) { return static_cast<unsigned char>(ch) < 0x20; }),
+                "invalid Performance page label");
+        require(std::isfinite(control.minimum) && std::isfinite(control.maximum) && control.minimum <= control.maximum,
+                "invalid Performance page range");
+    }
 }
 void semantic(RigPreset &p) {
-    require(p.schemaVersion == 1, "unsupported preset schema (only 1; no implicit migration)");
+    require(p.schemaVersion == currentPresetSchema,
+            "unsupported preset schema (older ones are converted on decode only)");
     std::set<std::string> nodes;
     std::map<std::string, std::string_view> nodeTypes;
     for (auto &n : p.graph.nodes) {
         id(nodes, n.instanceId);
         nodeTypes.emplace(n.instanceId, n.typeId);
-        require(builtin.contains(n.typeId), "unsupported module type");
+        // Effects are identified by their own catalog, not a second list here.
+        require(builtin.contains(n.typeId) || !effectParameters(n.typeId).empty(),
+                "unsupported module type");
         require(n.channels == 1 || n.channels == 2, "invalid channels");
     }
     if (p.modules.empty())
@@ -420,14 +558,15 @@ void semantic(RigPreset &p) {
                     !e.sourcePort.empty() && !e.destinationPort.empty(),
                 "invalid connection address");
     control(p.controls);
+    // One file per node and role: the same file may serve both microphones.
     std::set<std::pair<std::string, std::string>> assets;
     for (auto &a : p.assets) {
-        require(nodes.contains(a.nodeId) && !a.path.empty() &&
+        require(nodes.contains(a.nodeId) && !a.path.empty() && (a.role.empty() || a.role == assetRoleMicB) &&
                     a.path.find('\0') == std::string::npos && a.sha256.size() == 64 &&
                     std::all_of(
                         a.sha256.begin(), a.sha256.end(),
                         [](char c) { return (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f'); }) &&
-                    assets.emplace(a.nodeId, a.path).second,
+                    assets.emplace(a.nodeId, a.role).second,
                 "invalid asset manifest");
     }
 }
@@ -487,6 +626,79 @@ template <class T> CodecResult<std::string> encode(const T &input, char kind) {
         return failure<std::string>(e);
     }
 }
+// Bytes as a writer of an older schema laid them out (tests only).
+template <class T> CodecResult<std::string> encodeAs(T input, char kind, std::uint32_t schema) {
+    try {
+        require(schema >= 1 && schema <= currentPresetSchema, "unknown preset schema");
+        if (schema < 4) {
+            const auto clear = [](ControlDocument &c) {
+                require(c.bindings.empty(), "a Control Map needs schema 4");
+            };
+            if constexpr (std::is_same_v<T, RigPreset>) clear(input.controls);
+            else {
+                clear(input.committed.controls);
+                clear(input.applied.document);
+                if (input.recoveryDraft) clear(input.recoveryDraft->controls);
+            }
+        }
+        if (schema < 6) { // A microphone B file cannot be told from the main one before schema 6.
+            const auto mainOnly = [](const RigPreset &r) {
+                for (const auto &a : r.assets) require(a.role.empty(), "a microphone B file needs schema 6");
+            };
+            if constexpr (std::is_same_v<T, RigPreset>) mainOnly(input);
+            else {
+                mainOnly(input.committed);
+                if (input.recoveryDraft) mainOnly(*input.recoveryDraft);
+            }
+        }
+        if (schema < 7) { // Channels, Scene Ignore / Revert and Modifiers need schema 7.
+            const auto none = [](const ControlDocument &c) {
+                bool chosen = false;
+                for (const auto &scene : c.scenes) chosen |= !scene.channels.empty();
+                bool macroMap = c.sceneMidiResend;
+                for (const auto &b : c.bindings) macroMap |= !b.macroId.empty();
+                for (const auto &scene : c.scenes) macroMap |= !scene.midi.empty();
+                require(c.channels.empty() && !chosen && c.sceneIgnore.empty() && !c.sceneRevert && c.modifiers.empty() &&
+                            !macroMap,
+                        "Channels, Scene Ignore / Revert, Modifiers, macro Control Map entries and Scene MIDI need schema 7");
+            };
+            if constexpr (std::is_same_v<T, RigPreset>) none(input.controls);
+            else {
+                none(input.committed.controls);
+                none(input.applied.document);
+                if (input.recoveryDraft) none(input.recoveryDraft->controls);
+            }
+        }
+        if (schema < 8) { // The Performance page needs schema 8.
+            const auto none = [](const ControlDocument &c) {
+                require(c.performance.empty(), "the Performance page needs schema 8");
+            };
+            if constexpr (std::is_same_v<T, RigPreset>) none(input.controls);
+            else {
+                none(input.committed.controls);
+                none(input.applied.document);
+                if (input.recoveryDraft) none(input.recoveryDraft->controls);
+            }
+        }
+        T p = input;
+        semantic(p);
+        if constexpr (std::is_same_v<T, RigPreset>) p.schemaVersion = schema;
+        else {
+            p.committed.schemaVersion = schema;
+            if (p.recoveryDraft) p.recoveryDraft->schemaVersion = schema;
+        }
+        Writer w;
+        w(p);
+        std::string out = "BESSELST";
+        out += kind;
+        out += '\1';
+        out += sha256(w.bytes);
+        out += w.bytes;
+        return {std::move(out), {}};
+    } catch (const std::exception &e) {
+        return failure<std::string>(e);
+    }
+}
 template <class T> CodecResult<T> decode(std::string_view bytes, char kind) {
     try {
         require(bytes.size() <= maxStateBytes && bytes.size() >= 74, "invalid state size");
@@ -498,11 +710,18 @@ template <class T> CodecResult<T> decode(std::string_view bytes, char kind) {
         T out;
         r(out);
         require(r.pos == payload.size(), "trailing payload");
+        bool migrated;
+        if constexpr (std::is_same_v<T, RigPreset>)
+            migrated = migratePreset(out);
+        else
+            migrated = migrateDawState(out);
         semantic(out);
         Writer bounded;
         bounded(out);
         require(bounded.bytes.size() <= maxStateBytes - 74, "byte budget exceeded");
-        return {std::move(out), {}};
+        CodecResult<T> result{std::move(out), {}};
+        result.migrated = migrated;
+        return result;
     } catch (const std::exception &e) {
         return failure<T>(e);
     }
@@ -510,7 +729,7 @@ template <class T> CodecResult<T> decode(std::string_view bytes, char kind) {
 void applyGraph(RigPreset &p, const std::vector<ParameterValue> &values) {
     for (auto &v : values)
         for (auto &n : p.graph.nodes)
-            if (n.instanceId == v.address.instanceId && v.address.parameterId == "gain")
+            if (n.instanceId == v.address.instanceId && n.typeId == "utility.gain" && v.address.parameterId == "gain")
                 n.gain = v.value;
 }
 } // namespace
@@ -522,6 +741,12 @@ std::string sha256(std::string_view v) {
 CodecResult<std::string> encodePreset(const RigPreset &p) { return encode(p, 'P'); }
 CodecResult<RigPreset> decodePreset(std::string_view s) { return decode<RigPreset>(s, 'P'); }
 CodecResult<std::string> encodeDawState(const DawState &d) { return encode(d, 'D'); }
+CodecResult<std::string> encodePresetAsSchema(const RigPreset &p, std::uint32_t schema) {
+    return encodeAs(p, 'P', schema);
+}
+CodecResult<std::string> encodeDawStateAsSchema(const DawState &d, std::uint32_t schema) {
+    return encodeAs(d, 'D', schema);
+}
 CodecResult<DawState> decodeDawState(std::string_view s) { return decode<DawState>(s, 'D'); }
 CodecResult<RigPreset> validatePreset(const RigPreset &p) {
     try {

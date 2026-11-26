@@ -9,9 +9,17 @@ bool validTempo(double bpm) noexcept { return std::isfinite(bpm) && bpm > 0.0 &&
 } // namespace
 
 bool isSupported(BusLayout layout) noexcept {
-    return layout.auxInputs <= 2 &&
+    return layout.auxInputs <= 2 && layout.extraInputPairs <= 2 && layout.extraOutputPairs <= 3 &&
+           (layout.extraInputPairs == 0 || layout.auxInputs == 2) &&
            ((layout.mainInputs == 1 && (layout.mainOutputs == 1 || layout.mainOutputs == 2)) ||
             (layout.mainInputs == 2 && layout.mainOutputs == 2));
+}
+
+bool interfaceAvailable(bool input, std::int32_t pair, BusLayout layout) noexcept {
+    if (pair < 0) return false;
+    if (pair == 0 || (input && pair == 1)) return true;
+    return input ? pair < 2 + static_cast<std::int32_t>(layout.extraInputPairs)
+                 : pair < 1 + static_cast<std::int32_t>(layout.extraOutputPairs);
 }
 
 AudioBlockView MappedBuses::block() const noexcept {
@@ -23,10 +31,23 @@ AudioBlockView MappedBuses::block() const noexcept {
 MappedBuses mapBuses(BusLayout layout, std::span<const float *const> main,
                      std::span<const float *const> aux, std::span<float *const> outputs,
                      std::uint32_t frames) noexcept {
+    if (layout.extraInputPairs || layout.extraOutputPairs) return {};
+    return mapBuses(layout, main, aux, {}, outputs, {}, nullptr, frames);
+}
+
+MappedBuses mapBuses(BusLayout layout, std::span<const float *const> main,
+                     std::span<const float *const> aux, std::span<const float *const> extraInputs,
+                     std::span<float *const> outputs, std::span<float *const> extraOutputs,
+                     float *spare, std::uint32_t frames) noexcept {
     if (!isSupported(layout) || main.size() > layout.mainInputs || aux.size() > layout.auxInputs ||
-        outputs.size() != layout.mainOutputs)
+        extraInputs.size() > 2 * layout.extraInputPairs || outputs.size() != layout.mainOutputs ||
+        extraOutputs.size() != 2 * layout.extraOutputPairs ||
+        (layout.extraOutputPairs && layout.mainOutputs == 1 && !spare))
         return {};
     for (auto *output : outputs)
+        if (output == nullptr)
+            return {};
+    for (auto *output : extraOutputs)
         if (output == nullptr)
             return {};
     MappedBuses mapped;
@@ -34,10 +55,20 @@ MappedBuses mapBuses(BusLayout layout, std::span<const float *const> main,
         mapped.inputs[i] = main[i];
     for (std::size_t i = 0; i < aux.size(); ++i)
         mapped.inputs[i + 2] = aux[i];
+    for (std::size_t i = 0; i < extraInputs.size(); ++i)
+        mapped.inputs[i + 4] = extraInputs[i];
     for (std::size_t i = 0; i < outputs.size(); ++i)
         mapped.outputs[i] = outputs[i];
-    mapped.inputCount = layout.auxInputs ? 4 : 2;
+    mapped.inputCount = layout.extraInputPairs ? 4 + 2 * layout.extraInputPairs
+                        : layout.auxInputs      ? 4
+                                                : 2;
     mapped.outputCount = layout.mainOutputs;
+    if (layout.extraOutputPairs) {
+        if (layout.mainOutputs == 1) mapped.outputs[1] = spare;
+        for (std::size_t i = 0; i < extraOutputs.size(); ++i)
+            mapped.outputs[i + 2] = extraOutputs[i];
+        mapped.outputCount = 2 + 2 * layout.extraOutputPairs;
+    }
     mapped.frames = frames;
     mapped.valid = true;
     return mapped;

@@ -1,0 +1,1 @@
+{"version":"0.5.0","architecture":"LSTM","sample_rate":48000,"config":{"input_size":1,"hidden_size":1,"num_layers":1},"weights":[0.2,0.3,-0.1,0.4,0.7,-0.2,0.5,0.1,0.1,0.2,-0.1,0.3,0.4,-0.6,0.8,0.05]}

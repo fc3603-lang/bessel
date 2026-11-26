@@ -1,4 +1,5 @@
 #include "support/test_modules.hpp"
+#include "bessel/engine/realtime_guard.hpp"
 using namespace bessel;
 using namespace bessel::test;
 BESSEL_TEST(graph_noncommuting_order_and_layout, "graph") {
@@ -212,4 +213,65 @@ BESSEL_TEST(graph_shared_input_endpoints_are_allowed, "graph") {
   auto output = run(engine, {{0.25f, -0.75f}}, 2);
   checkSignal(output[0], {0.25f, -0.75f});
   checkSignal(output[1], output[0]);
+}
+
+// Grid cables: several cables into one audio input are summed (an FM9-style
+// merge needs no Merge node), each aligned to the slowest path; one output
+// may feed several inputs. A shunt carries signal through a cell unchanged.
+BESSEL_TEST(graph_cables_into_one_input_are_summed_and_aligned, "graph") {
+  // Two paths, x2 and x(-0.5), both into the output: 1.5x.
+  auto r = identity();
+  auto a = node("a", "gain"); a.gain = 2;
+  auto b = node("b", "gain"); b.gain = -0.5f;
+  r.nodes.insert(r.nodes.end(), {a, b, node("s", "shunt")});
+  r.connections = {wire("i", "a"), wire("i", "b"), wire("a", "s"), wire("b", "s"), wire("s", "o")};
+  Engine e;
+  e.prepare({});
+  CHECK(e.loadRig(r, {}).empty());
+  checkSignal(run(e, {{1, -0.5f, 0.25f}})[0], {1.5f, -0.75f, 0.375f});
+  // Straight into the output endpoint as well.
+  r.connections = {wire("i", "a"), wire("i", "b"), wire("a", "o"), wire("b", "o")};
+  CHECK(e.loadRig(r, {}).empty());
+  checkSignal(run(e, {{1, -0.5f, 0.25f}})[0], {1.5f, -0.75f, 0.375f});
+  // A path 3 frames late is matched by delaying the other: an impulse arrives
+  // once, at frame 3, from both; an inverted copy cancels it completely.
+  auto late = node("late", "latency"); late.algorithmLatencyFrames = 3;
+  r.nodes.push_back(late);
+  r.connections = {wire("i", "late"), wire("late", "o"), wire("i", "a"), wire("a", "o")};
+  CHECK(e.loadRig(r, {}).empty());
+  CHECK(e.latencyFrames() == 3);
+  checkSignal(run(e, {{1, 0, 0, 0, 0, 0}})[0], {0, 0, 0, 3, 0, 0});
+  r.nodes[2].gain = -1; // "a"
+  CHECK(e.loadRig(r, {}).empty());
+  e.reset();
+  {
+    std::vector<std::vector<float>> out(1, std::vector<float>(6, -99));
+    std::vector<float> in{1, 0.5f, -1, 0, 0, 0};
+    const float *ins[] = {in.data()};
+    float *outs[] = {out[0].data()};
+    realtime::resetCounters();
+    {
+      realtime::Scope audio;
+      e.process({ins, outs, 6}, {});
+    }
+    checkSignal(out[0], {0, 0, 0, 0, 0, 0});
+    CHECK(realtime::snapshot().allocations == 0); // Summing allocates nothing.
+    realtime::resetCounters();
+  }
+  // The same cable twice is refused, and so is a second sidechain cable.
+  r.connections = {wire("i", "a"), wire("i", "a"), wire("a", "o")};
+  CHECK(!e.loadRig(r, {}).empty());
+}
+BESSEL_TEST(graph_a_sidechain_input_takes_one_cable, "graph") {
+  auto reg = testRegistry();
+  auto r = identity();
+  auto c = node("c", "gain"); c.typeId = "test.sidechain";
+  r.nodes.insert(r.nodes.end(), {c, node("x", "gain"), node("y", "gain")});
+  r.connections = {wire("i", "x"), wire("i", "y"), wire("x", "c"), wire("i", "c", "out", "sc", PortKind::sidechain),
+                   wire("c", "o")};
+  Engine e;
+  e.prepare({});
+  CHECK(e.loadRig(r, {}, reg).empty());
+  r.connections.push_back(wire("y", "c", "out", "sc", PortKind::sidechain));
+  CHECK(!e.loadRig(r, {}, reg).empty());
 }

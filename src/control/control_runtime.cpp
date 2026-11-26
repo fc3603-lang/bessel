@@ -1,4 +1,5 @@
 #include "bessel/control/control_runtime.hpp"
+#include "bessel/modules/effects.hpp"
 #include "bessel/engine/realtime_guard.hpp"
 
 #include <algorithm>
@@ -7,6 +8,7 @@
 #include <cmath>
 #include <cstring>
 #include <limits>
+#include <numbers>
 #include <stdexcept>
 
 namespace bessel {
@@ -19,6 +21,7 @@ bool definitionValid(const ParameterDefinition &d) noexcept {
     return idValid(d.id) && idValid(d.unit) && d.schemaVersion == 1 && std::isfinite(d.minimum) &&
            std::isfinite(d.maximum) && d.minimum < d.maximum && std::isfinite(d.defaultValue) &&
            d.defaultValue >= d.minimum && d.defaultValue <= d.maximum &&
+           (!d.logarithmic || (d.minimum > 0 && !d.discrete)) &&
            (!d.discrete ||
             (std::trunc(d.minimum) == d.minimum && std::trunc(d.maximum) == d.maximum &&
              std::trunc(d.defaultValue) == d.defaultValue));
@@ -65,6 +68,13 @@ struct MacroPod {
     float position{};
     bool hasValue{};
 };
+// A Modifier's clock and output: cycles (LFO) or steps (sequencer) since it started, and its
+// output (0-1, after damping); hasOutput once it has ticked.
+struct ModifierPod {
+    double phase{};
+    float output{};
+    bool hasOutput{};
+};
 struct HostPod {
     FixedAddress address;
     float normalized{};
@@ -81,7 +91,16 @@ struct State {
     std::vector<MacroPod> macros;
     std::vector<HostPod> hosts;
     std::vector<unsigned char> stomps;
+    // Channels (schema 7): each parameter's value in each Channel ([channel * parameters + p]),
+    // the Channel each module with Channels has now and with no Scene choice, and each Scene's
+    // choice ([scene * groups + group]; value: the Channel).
+    std::vector<SceneValuePod> channelValues, sceneChannels;
+    std::vector<unsigned char> channel, baseChannel;
+    std::uint64_t frame{}; // Frames since the stream started (the Modifier grid).
+    std::vector<ModifierPod> modifiers;
     void copyFrom(const State &x) noexcept {
+        frame = x.frame;
+        std::copy(x.modifiers.begin(), x.modifiers.end(), modifiers.begin());
         generation = x.generation;
         revision = x.revision;
         sequence = x.sequence;
@@ -93,22 +112,35 @@ struct State {
         std::copy(x.macros.begin(), x.macros.end(), macros.begin());
         std::copy(x.hosts.begin(), x.hosts.end(), hosts.begin());
         std::copy(x.stomps.begin(), x.stomps.end(), stomps.begin());
+        std::copy(x.channelValues.begin(), x.channelValues.end(), channelValues.begin());
+        std::copy(x.sceneChannels.begin(), x.sceneChannels.end(), sceneChannels.begin());
+        std::copy(x.channel.begin(), x.channel.end(), channel.begin());
+        std::copy(x.baseChannel.begin(), x.baseChannel.end(), baseChannel.begin());
     }
+};
+// A module with Channels.
+struct ChannelGroup {
+    std::string instance;
+    std::size_t count{};
+    bool ignored{}; // Scene Ignore: Scenes do not change its Channel.
 };
 struct Leaf {
     std::size_t parameter{};
     float minimum{}, maximum{}, exponent{1};
+    bool linear{}; // BindingTarget::linear.
 };
 struct Binding {
     std::string id;
     std::size_t scene{}, source{};
     Leaf leaf;
     TakeoverPolicy policy{};
+    bool map{}; // From the Control Map (copied into every Scene).
 };
 struct Scene {
     std::string id;
     std::vector<std::size_t> bindings;
     std::vector<std::pair<std::size_t, std::size_t>> macroSources{};
+    std::vector<SceneMidiMessage> midi{}; // Sent when it is entered.
 };
 struct Macro {
     std::string id;
@@ -120,7 +152,19 @@ struct Stomp {
     std::vector<std::pair<std::size_t, float>> values;
 };
 float mapped(const Leaf &l, float position, const ParameterDefinition &d) noexcept {
-    auto v = l.minimum + (l.maximum - l.minimum) * std::pow(position, l.exponent);
+    const auto shaped = std::pow(position, l.exponent);
+    // A log parameter moves on its log scale between the binding's two ends.
+    // A "segment" choice moves in equal segments of the travel: the multiplexer's four inputs
+    // at 0-31, 32-63, 64-95 and 96-127 of a CC (spec 21). Every other choice rounds, as saved
+    // projects expect (a source position is mapped again when a project is restored).
+    if (d.unit == "segment" && l.minimum != l.maximum) {
+        const float low = std::min(l.minimum, l.maximum), high = std::max(l.minimum, l.maximum);
+        const float along = l.maximum > l.minimum ? shaped : 1 - shaped;
+        return std::min(high, low + std::floor(along * (high - low + 1)));
+    }
+    auto v = d.logarithmic && !l.linear && l.minimum > 0 && l.maximum > 0
+        ? static_cast<float>(l.minimum * std::pow(static_cast<double>(l.maximum) / l.minimum, shaped))
+        : l.minimum + (l.maximum - l.minimum) * shaped;
     return d.discrete ? std::round(v) : v;
 }
 bool reachable(const Leaf &l, float v) noexcept {
@@ -139,12 +183,17 @@ bool semantic(const ParameterSpec &a, const ParameterSpec &b) noexcept {
 std::optional<float> normalizeParameter(const ParameterDefinition &d, float v) noexcept {
     if (!definitionValid(d) || !inRange(d, v))
         return {};
+    if (d.logarithmic)
+        return static_cast<float>(std::log(v / d.minimum) / std::log(d.maximum / d.minimum));
     return (v - d.minimum) / (d.maximum - d.minimum);
 }
 std::optional<float> denormalizeParameter(const ParameterDefinition &d, float v) noexcept {
     if (!definitionValid(d) || !std::isfinite(v) || v < 0 || v > 1)
         return {};
-    auto result = d.minimum + v * (d.maximum - d.minimum);
+    auto result = d.logarithmic
+        ? static_cast<float>(d.minimum * std::pow(static_cast<double>(d.maximum) / d.minimum, v))
+        : d.minimum + v * (d.maximum - d.minimum);
+    result = std::clamp(result, d.minimum, d.maximum); // Against rounding at the ends.
     return d.discrete ? std::round(result) : result;
 }
 std::vector<ParameterSpec> makeBuiltinCatalog(const RigPreset &p) {
@@ -161,7 +210,19 @@ std::vector<ParameterSpec> makeBuiltinCatalog(const RigPreset &p) {
                               1,
                               {"bypass", "boolean", 0, 1, 0, 1, 0, true},
                               0});
-        }
+        } else if (n.typeId == "utility.merge") {
+            auto definitions = mergeParameters();
+            for (std::size_t side = 0; side < definitions.size(); ++side) {
+                const auto initial = std::clamp(n.mixGains[side], -mergeLevelMaximum, mergeLevelMaximum);
+                result.push_back({{n.instanceId, definitions[side].id}, n.typeId, 1,
+                                  std::move(definitions[side]), initial});
+            }
+        } else
+            for (auto &definition : effectParameters(n.typeId)) {
+                const auto initial = definition.defaultValue;
+                result.push_back({{n.instanceId, definition.id}, n.typeId, 1, std::move(definition),
+                                  initial});
+            }
     return result;
 }
 
@@ -174,8 +235,45 @@ struct PreparedControl::Impl {
     std::vector<Scene> scenes;
     std::vector<Binding> bindings;
     std::vector<std::string> sourceIds;
+    std::vector<std::uint32_t> sourceKeys; // midiCcKey of each source; 0 = not MIDI CC.
+    // With a Control Map and no Scenes: the one internal Scene (ID "", no
+    // values) that carries it, always selected. none otherwise.
+    std::size_t hidden{none};
     std::vector<Macro> macros;
     std::vector<Stomp> stomps;
+    struct Modifier {
+        ModifierDefinition definition;
+        std::vector<Leaf> leaves;
+    };
+    std::vector<Modifier> modifiers;
+    // Per parameter: the Modifier moving it and which of its targets, or none.
+    std::vector<std::pair<std::size_t, std::size_t>> modulated;
+    std::vector<ChannelGroup> groups;
+    // Audio owner: the Scene whose MIDI messages wait for the audio callback (none: no wait).
+    std::size_t pendingMidi{none};
+    // Scene Revert: the Scene in force as it was entered (its values and Channel choices), put
+    // back when it is left. Audio owner; sized at compile.
+    bool revert{};
+    std::vector<SceneValuePod> entryValues, entryChannels;
+    bool revertable(std::size_t scene) const noexcept { return revert && scene != none && scene != hidden; }
+    void snapshotEntry() noexcept {
+        if (!revertable(state.scene)) return;
+        std::copy_n(state.sceneValues.begin() + static_cast<std::ptrdiff_t>(state.scene * catalog.size()), catalog.size(),
+                    entryValues.begin());
+        std::copy_n(state.sceneChannels.begin() + static_cast<std::ptrdiff_t>(state.scene * groups.size()), groups.size(),
+                    entryChannels.begin());
+    }
+    void revertScene() noexcept {
+        if (!revertable(state.scene)) return;
+        std::copy(entryValues.begin(), entryValues.end(),
+                  state.sceneValues.begin() + static_cast<std::ptrdiff_t>(state.scene * catalog.size()));
+        std::copy(entryChannels.begin(), entryChannels.end(),
+                  state.sceneChannels.begin() + static_cast<std::ptrdiff_t>(state.scene * groups.size()));
+    }
+    // Per parameter: its module's Channel group (none: no Channels, and a bypass, which Scenes
+    // keep); whether its module is Scene Ignore (its values are its base values in every Scene).
+    std::vector<std::size_t> group;
+    std::vector<unsigned char> ignored;
     State state;
     std::vector<unsigned char> dirty;
     std::vector<ParameterEvent> events;
@@ -190,7 +288,7 @@ struct PreparedControl::Impl {
     bool redirectReady{};
     std::vector<unsigned char> macroCompatible, sourceCompatible;
     std::vector<std::size_t> parameterMigration, sceneMigration, bindingMigration, sourceMigration,
-        stompMigration, macroMigration;
+        stompMigration, macroMigration, groupMigration, modifierMigration;
     std::size_t parameter(std::string_view node, std::string_view id) const noexcept {
         for (std::size_t i = 0; i < catalog.size(); ++i)
             if (catalog[i].address.instanceId == node && catalog[i].address.parameterId == id)
@@ -229,23 +327,73 @@ struct PreparedControl::Impl {
     SceneValuePod *sceneValue(std::size_t p) noexcept {
         return state.scene == none ? nullptr : &state.sceneValues[state.scene * catalog.size() + p];
     }
-    float configured(std::size_t p) noexcept {
-        auto *s = sceneValue(p);
-        return s && s->present ? s->value : state.parameters[p].base;
+    // The Scene's own value of p is used unless p's module is Scene Ignore or takes p from its
+    // Channel (a Scene then keeps its stored value, unused).
+    bool usesScene(std::size_t p) const noexcept { return usesSceneIn(state.scene, p); }
+    bool usesSceneIn(std::size_t scene, std::size_t p) const noexcept {
+        return scene != none && !ignored[p] && group[p] == none && state.sceneValues[scene * catalog.size() + p].present;
+    }
+    SceneValuePod *channelValue(std::size_t p) noexcept {
+        if (group[p] == none) return nullptr;
+        auto &v = state.channelValues[state.channel[group[p]] * catalog.size() + p];
+        return v.present ? &v : nullptr;
+    }
+    // The stored value p takes now: the Scene's, else its Channel's, else its base value.
+    float configured(std::size_t p) const noexcept {
+        if (usesScene(p)) return state.sceneValues[state.scene * catalog.size() + p].value;
+        if (group[p] != none) {
+            const auto &c = state.channelValues[state.channel[group[p]] * catalog.size() + p];
+            if (c.present) return c.value;
+        }
+        return state.parameters[p].base;
     }
     ControlSource configuredSource(std::size_t p) noexcept {
-        auto *s = sceneValue(p);
-        return s && s->present ? ControlSource::scene : ControlSource::base;
+        return usesScene(p) ? ControlSource::scene : ControlSource::base;
+    }
+    std::size_t groupOf(std::string_view instance) const noexcept {
+        for (std::size_t g = 0; g < groups.size(); ++g)
+            if (groups[g].instance == instance) return g;
+        return none;
+    }
+    // The Channel a Scene (none: Scenes off) gives module group g.
+    unsigned char channelIn(std::size_t scene, std::size_t g) const noexcept {
+        if (scene != none && !groups[g].ignored) {
+            const auto &choice = state.sceneChannels[scene * groups.size() + g];
+            if (choice.present) return static_cast<unsigned char>(choice.value);
+        }
+        return state.baseChannel[g];
+    }
+    void selectChannel(std::size_t g, unsigned char c) noexcept {
+        if (state.scene != none && state.scene != hidden && !groups[g].ignored)
+            state.sceneChannels[state.scene * groups.size() + g] = {static_cast<float>(c), true};
+        else
+            state.baseChannel[g] = c;
+        state.channel[g] = c;
+        for (std::size_t p = 0; p < catalog.size(); ++p) {
+            if (group[p] != g || host(p) != none) continue;
+            const auto b = activeBinding(p);
+            if (b != none && state.bindings[b].owns) continue; // A control holding it keeps it.
+            target(p, configured(p), configuredSource(p));
+            // A waiting pickup picks up at the Channel's value, as after a Scene change.
+            if (b != none && state.bindings[b].state == TakeoverState::waiting &&
+                bindings[b].policy == TakeoverPolicy::pickup)
+                state.bindings[b].anchor = state.parameters[p].target;
+        }
     }
     void refresh(std::size_t p) noexcept {
         auto &v = state.parameters[p];
         float effective = v.target;
-        if (host(p) == none)
+        if (host(p) == none) {
             for (std::size_t i = 0; i < stomps.size(); ++i)
                 if (state.stomps[i])
                     for (const auto &action : stomps[i].values)
                         if (action.first == p)
                             effective = action.second;
+            // A Modifier moves it over whatever is stored (never written there); a host slot
+            // owns it over the Modifier.
+            if (const auto [m, l] = modulated[p]; m != none && state.modifiers[m].hasOutput)
+                effective = mapped(modifiers[m].leaves[l], state.modifiers[m].output, catalog[p].definition);
+        }
         if (v.effective != effective)
             dirty[p] = 1;
         v.effective = effective;
@@ -283,10 +431,13 @@ struct PreparedControl::Impl {
         }
     }
     void selectScene(std::size_t next) noexcept {
+        revertScene(); // Leaving (or selecting again) a Scene with Revert drops its edits.
         std::fill(state.stomps.begin(), state.stomps.end(), 0);
         for (auto &b : state.bindings)
             b = {};
         state.scene = next;
+        for (std::size_t g = 0; g < groups.size(); ++g)
+            state.channel[g] = channelIn(next, g);
         for (std::size_t p = 0; p < catalog.size(); ++p) {
             auto h = host(p);
             auto b = activeBinding(p);
@@ -298,6 +449,7 @@ struct PreparedControl::Impl {
             else
                 refresh(p);
         }
+        snapshotEntry();
         if (next != none) {
             for (auto b : scenes[next].bindings)
                 engage(b, false);
@@ -309,13 +461,12 @@ struct PreparedControl::Impl {
     bool canManual(std::size_t p, float value, bool release) const noexcept {
         if (p == none || !inRange(catalog[p].definition, value) || host(p) != none)
             return false;
-        const bool editsScene =
-            state.scene != none && state.sceneValues[state.scene * catalog.size() + p].present;
+        // A Scene's own pickup binding must stay reachable from every value its Scene can
+        // store (it could not engage again); a Control Map binding simply waits.
+        const bool editsScene = usesScene(p);
         for (const auto &candidate : bindings)
-            if (candidate.leaf.parameter == p && candidate.policy == TakeoverPolicy::pickup) {
-                const bool affected =
-                    editsScene ? candidate.scene == state.scene
-                               : !state.sceneValues[candidate.scene * catalog.size() + p].present;
+            if (candidate.leaf.parameter == p && candidate.policy == TakeoverPolicy::pickup && !candidate.map) {
+                const bool affected = editsScene ? candidate.scene == state.scene : !usesSceneIn(candidate.scene, p);
                 if (affected && !reachable(candidate.leaf, value))
                     return false;
             }
@@ -323,17 +474,21 @@ struct PreparedControl::Impl {
         if (b == none)
             return true;
         const auto &v = state.bindings[b];
-        if (v.owns && !release)
+        // A pickup or hold Control Map binding gives way (manual, below): it
+        // can take over again on crossing / movement. Immediate cannot.
+        if (v.owns && !release &&
+            (!bindings[b].map || bindings[b].policy == TakeoverPolicy::immediate))
             return false;
-        if (v.state == TakeoverState::waiting && bindings[b].policy == TakeoverPolicy::pickup &&
+        if (v.state == TakeoverState::waiting && bindings[b].policy == TakeoverPolicy::pickup && !bindings[b].map &&
             !reachable(bindings[b].leaf, value))
             return false;
         return true;
     }
     void manual(std::size_t p, float value, bool release) noexcept {
-        auto *s = sceneValue(p);
-        if (s && s->present)
-            s->value = value;
+        if (usesScene(p))
+            sceneValue(p)->value = value;
+        else if (group[p] != none)
+            state.channelValues[state.channel[group[p]] * catalog.size() + p] = {value, true};
         else
             state.parameters[p].base = value;
         target(p, value, configuredSource(p));
@@ -345,6 +500,12 @@ struct PreparedControl::Impl {
                 v.released = true;
                 v.owns = false;
                 v.state = TakeoverState::inactive;
+            } else if (bindings[b].map && bindings[b].policy != TakeoverPolicy::immediate &&
+                       v.state != TakeoverState::offline && v.state != TakeoverState::hostSuspended) {
+                // A knob edit takes the value back from its MIDI control,
+                // which picks it up again once it reaches the new value.
+                v.owns = false;
+                v.state = TakeoverState::waiting;
             }
         }
     }
@@ -396,6 +557,61 @@ struct PreparedControl::Impl {
             v.lastPosition = position;
         }
     }
+    // A Modifier's output (before damping) at `phase`: cycles of an LFO, steps of a sequencer.
+    static float modifierValue(const ModifierDefinition &d, double phase) noexcept {
+        if (d.kind == ModifierKind::sequencer) {
+            const auto step = static_cast<std::uint64_t>(std::floor(phase)) % d.steps.size();
+            return d.steps[static_cast<std::size_t>(step)];
+        }
+        if (d.kind != ModifierKind::lfo) return static_cast<float>(phase); // The envelope: its level.
+        const double x = phase + d.phaseDegrees / 360.0, cycle = std::floor(x), frac = x - cycle;
+        switch (d.shape) {
+        case 0: return static_cast<float>(.5 + .5 * std::sin(2 * std::numbers::pi * frac)); // Sine.
+        case 1: return static_cast<float>(frac < .5 ? 2 * frac : 2 - 2 * frac);              // Triangle.
+        case 2: return frac < .5 ? 1.f : 0.f;                                                // Square.
+        case 3: return static_cast<float>(frac);                                             // Saw up.
+        default: {                                                     // Sample and hold: per cycle.
+            auto z = static_cast<std::uint64_t>(static_cast<std::int64_t>(cycle)) + 0x9e3779b97f4a7c15ull;
+            z = (z ^ (z >> 30)) * 0xbf58476d1ce4e5b9ull;
+            z = (z ^ (z >> 27)) * 0x94d049bb133111ebull;
+            z ^= z >> 31;
+            return static_cast<float>(z >> 40) / static_cast<float>(1u << 24);
+        }
+        }
+    }
+    // A one-pole step toward a target over `ms` (0: at once), one interval long.
+    static double follow(double from, double to, double ms, double sampleRate) noexcept {
+        if (ms <= 0) return to;
+        const double a = std::exp(-static_cast<double>(modifierInterval) / (ms / 1000.0 * sampleRate));
+        return a * from + (1 - a) * to;
+    }
+    void tickModifiers(double sampleRate, double tempo, float inputPeak) noexcept {
+        if (!(tempo > 0) || !std::isfinite(tempo)) tempo = 120;
+        for (std::size_t m = 0; m < modifiers.size(); ++m) {
+            const auto &d = modifiers[m].definition;
+            auto &pod = state.modifiers[m];
+            if (d.kind == ModifierKind::envelope) {
+                // The input's level, raised by the sensitivity, from -60 dB (0) to 0 dB (1); it
+                // rises over the attack and falls over the release. Kept in phase.
+                const double db = inputPeak > 0 ? 20 * std::log10(inputPeak) + d.sensitivityDb : -120;
+                const double level = std::clamp((db + 60) / 60, 0.0, 1.0);
+                pod.phase = follow(pod.phase, level, level > pod.phase ? d.attackMs : d.releaseMs, sampleRate);
+            }
+            const float raw = modifierValue(d, pod.phase);
+            pod.output = pod.hasOutput ? static_cast<float>(follow(pod.output, raw, d.dampingMs, sampleRate)) : raw;
+            pod.hasOutput = true;
+            if (d.kind == ModifierKind::envelope) {
+                for (const auto &leaf : modifiers[m].leaves)
+                    if (leaf.parameter != none) refresh(leaf.parameter);
+                continue;
+            }
+            // Cycles (steps) per second; with a division one lasts that many beats.
+            const double rate = d.division ? tempo / 60.0 / delayDivisionBeats[d.division - 1] : d.rateHz;
+            pod.phase += rate * modifierInterval / sampleRate;
+            for (const auto &leaf : modifiers[m].leaves)
+                if (leaf.parameter != none) refresh(leaf.parameter);
+        }
+    }
     void initializeBuffers() {
         dirty.resize(catalog.size(), 1);
         events.resize(catalog.size());
@@ -436,6 +652,103 @@ HostValueOutcome PreparedControl::applyHostValue(HostValueEvent event) noexcept 
     ++x.state.revision;
     return HostValueOutcome::applied;
 }
+bool PreparedControl::applyPhysical(PhysicalEvent event) noexcept {
+    auto &x = *impl_;
+    if (x.state.revision == std::numeric_limits<std::uint64_t>::max() || event.key == 0 ||
+        !std::isfinite(event.position) || event.position < 0 || event.position > 1)
+        return false;
+    bool used = false;
+    for (std::size_t i = 0; i < x.sourceKeys.size(); ++i)
+        if (x.sourceKeys[i] == event.key) {
+            x.physical(i, event.position);
+            used = true;
+        }
+    if (used)
+        ++x.state.revision;
+    return used;
+}
+bool channelParameter(std::string_view parameterId, std::string_view unit) noexcept {
+    return parameterId != "bypass" && unit != "button" && unit != "curve";
+}
+std::optional<std::uint32_t> selectedChannel(const ControlDocument &c, std::string_view sceneId,
+                                             std::string_view instanceId) {
+    const auto set = std::find_if(c.channels.begin(), c.channels.end(),
+                                  [&](const ChannelSet &s) { return s.instanceId == instanceId; });
+    if (set == c.channels.end()) return std::nullopt;
+    const bool ignored = std::find(c.sceneIgnore.begin(), c.sceneIgnore.end(), instanceId) != c.sceneIgnore.end();
+    if (!ignored)
+        for (const auto &scene : c.scenes)
+            if (scene.id == sceneId)
+                for (const auto &choice : scene.channels)
+                    if (choice.instanceId == instanceId && choice.channel < set->values.size()) return choice.channel;
+    return set->channel;
+}
+namespace {
+// The stored value's place (null: none stored), as storedValue / storeValue describe.
+template <class Document, class Value = std::conditional_t<std::is_const_v<Document>, const ParameterValue, ParameterValue>>
+Value *storedSlot(Document &c, std::string_view sceneId, const ParameterAddress &a, std::string_view unit,
+                  std::vector<ParameterValue> **list = nullptr) {
+    const auto find = [&](auto &values) -> Value * {
+        for (auto &v : values)
+            if (v.address == a) return &v;
+        return nullptr;
+    };
+    const bool ignored = std::find(c.sceneIgnore.begin(), c.sceneIgnore.end(), a.instanceId) != c.sceneIgnore.end();
+    if (channelParameter(a.parameterId, unit))
+        if (const auto chosen = selectedChannel(c, sceneId, a.instanceId))
+            for (auto &set : c.channels)
+                if (set.instanceId == a.instanceId) {
+                    auto &values = set.values[*chosen];
+                    if constexpr (!std::is_const_v<Document>) if (list) *list = &values;
+                    if (auto *v = find(values)) return v;
+                    goto base; // No value in that Channel: the base value.
+                }
+    if (!ignored)
+        for (auto &scene : c.scenes)
+            if (scene.id == sceneId)
+                if (auto *v = find(scene.values)) return v;
+base:
+    if constexpr (!std::is_const_v<Document>) if (list && !*list) *list = &c.baseValues;
+    return find(c.baseValues);
+}
+} // namespace
+float bindingValue(const BindingTarget &t, float position, const ParameterDefinition &d) noexcept {
+    return mapped({0, t.minimum, t.maximum, t.curveExponent, t.linear}, position, d);
+}
+std::optional<float> storedValue(const ControlDocument &c, std::string_view sceneId, const ParameterAddress &a,
+                                 std::string_view unit) {
+    if (const auto *v = storedSlot(c, sceneId, a, unit)) return v->value;
+    return std::nullopt;
+}
+void storeValue(ControlDocument &c, std::string_view sceneId, const ParameterAddress &a, std::string_view unit,
+                float value) {
+    std::vector<ParameterValue> *list = nullptr;
+    if (auto *v = storedSlot(c, sceneId, a, unit, &list)) v->value = value;
+    else list->push_back({a, value});
+}
+std::string midiCcSourceId(std::uint32_t channel, std::uint32_t controller) {
+    return "midi:*:" + std::to_string(channel) + ":cc:" + std::to_string(controller);
+}
+std::uint32_t midiCcKey(std::string_view id) noexcept {
+    constexpr std::string_view prefix = "midi:*:";
+    if (!id.starts_with(prefix)) return 0;
+    id.remove_prefix(prefix.size());
+    const auto number = [&](std::uint32_t limit) -> std::optional<std::uint32_t> {
+        std::uint32_t value = 0;
+        std::size_t digits = 0;
+        while (digits < id.size() && digits < 3 && id[digits] >= '0' && id[digits] <= '9')
+            value = value * 10 + static_cast<std::uint32_t>(id[digits++] - '0');
+        if (digits == 0 || (digits > 1 && id[0] == '0') || value > limit) return std::nullopt;
+        id.remove_prefix(digits);
+        return value;
+    };
+    const auto channel = number(16);
+    if (!channel || !id.starts_with(":cc:")) return 0;
+    id.remove_prefix(4);
+    const auto controller = number(127);
+    if (!controller || !id.empty()) return 0;
+    return midiCcKey(*channel, *controller);
+}
 std::optional<float> PreparedControl::audioHostValue(std::uint32_t slot) const noexcept {
     const auto &hosts = impl_->state.hosts;
     if (slot >= hosts.size() || !hosts[slot].occupied)
@@ -470,6 +783,10 @@ bool PreparedControl::validateCommand(const ControlCommand &c) const noexcept {
         return Impl::named(x.macros, c.id) != none && c.value >= 0 && c.value <= 1;
     case ControlCommandKind::stomp:
         return Impl::named(x.stomps, c.id) != none && (c.value == 0 || c.value == 1);
+    case ControlCommandKind::channel: {
+        const auto g = x.groupOf(c.id);
+        return g != none && c.value >= 0 && c.value < static_cast<float>(x.groups[g].count) && std::trunc(c.value) == c.value;
+    }
     }
     return false;
 }
@@ -485,9 +802,14 @@ ControlOutcome PreparedControl::apply(const ControlCommand &c) noexcept {
         x.manual(p, c.value, c.explicitRelease);
         break;
     }
-    case ControlCommandKind::scene:
-        x.selectScene(Impl::named(x.scenes, c.id));
+    case ControlCommandKind::scene: {
+        // Entering a Scene sends its MIDI messages; selecting the one in force only with resend.
+        const auto next = Impl::named(x.scenes, c.id);
+        if ((next != x.state.scene || x.preset.controls.sceneMidiResend) && !x.scenes[next].midi.empty())
+            x.pendingMidi = next;
+        x.selectScene(next);
         break;
+    }
     case ControlCommandKind::physical:
         x.physical(x.source(c.id), c.value);
         break;
@@ -569,6 +891,9 @@ ControlOutcome PreparedControl::apply(const ControlCommand &c) noexcept {
             x.refresh(a.first);
         break;
     }
+    case ControlCommandKind::channel:
+        x.selectChannel(x.groupOf(c.id), static_cast<unsigned char>(c.value));
+        break;
     }
     ++x.state.revision;
     x.state.sequence = std::max(x.state.sequence, c.sequence);
@@ -602,6 +927,21 @@ std::span<const ParameterEvent> PreparedControl::takeEvents(std::uint32_t offset
         }
     return {x.events.data(), count};
 }
+std::span<const SceneMidiMessage> PreparedControl::takeSceneMidi() noexcept {
+    auto &x = *impl_;
+    const auto scene = std::exchange(x.pendingMidi, none);
+    if (scene == none) return {};
+    return x.scenes[scene].midi;
+}
+bool PreparedControl::hasModifiers() const noexcept { return !impl_->modifiers.empty(); }
+std::uint32_t PreparedControl::framesToModifierTick() const noexcept {
+    return static_cast<std::uint32_t>((modifierInterval - impl_->state.frame % modifierInterval) % modifierInterval);
+}
+void PreparedControl::tickModifiers(double sampleRate, double tempo, float inputPeak) noexcept {
+    if (sampleRate > 0 && std::isfinite(sampleRate))
+        impl_->tickModifiers(sampleRate, tempo, std::isfinite(inputPeak) ? std::max(inputPeak, 0.f) : 0.f);
+}
+void PreparedControl::advanceFrames(std::uint32_t frames) noexcept { impl_->state.frame += frames; }
 void PreparedControl::publish() noexcept {
     auto &x = *impl_;
     const auto current = x.published.load(std::memory_order_acquire);
@@ -645,6 +985,7 @@ std::optional<ControlFrame> PreparedControl::snapshot() const {
         for (std::size_t p = 0; p < x.catalog.size(); ++p)
             result.document.baseValues.push_back({x.catalog[p].address, s.parameters[p].base});
         for (std::size_t scene = 0; scene < x.scenes.size(); ++scene) {
+            if (scene == x.hidden) continue; // Not a Scene of the document.
             auto &values = result.document.scenes[scene].values;
             values.clear();
             for (std::size_t p = 0; p < x.catalog.size(); ++p) {
@@ -653,6 +994,28 @@ std::optional<ControlFrame> PreparedControl::snapshot() const {
                     values.push_back({x.catalog[p].address, v.value});
             }
         }
+        // Channels: the live values and selections of the modules that have them.
+        result.document.channels.clear();
+        for (std::size_t g = 0; g < x.groups.size(); ++g) {
+            ChannelSet set{x.groups[g].instance, s.baseChannel[g], std::vector<std::vector<ParameterValue>>(x.groups[g].count)};
+            for (std::size_t c = 0; c < x.groups[g].count; ++c)
+                for (std::size_t p = 0; p < x.catalog.size(); ++p)
+                    if (x.group[p] == g && s.channelValues[c * x.catalog.size() + p].present)
+                        set.values[c].push_back({x.catalog[p].address, s.channelValues[c * x.catalog.size() + p].value});
+            result.document.channels.push_back(std::move(set));
+        }
+        for (std::size_t scene = 0; scene < x.scenes.size(); ++scene) {
+            if (scene == x.hidden) continue;
+            auto &choices = result.document.scenes[scene].channels;
+            choices.clear();
+            for (std::size_t g = 0; g < x.groups.size(); ++g)
+                if (const auto &choice = s.sceneChannels[scene * x.groups.size() + g]; choice.present)
+                    choices.push_back({x.groups[g].instance, static_cast<std::uint32_t>(choice.value)});
+        }
+        std::erase_if(result.document.sceneIgnore, [&](const std::string &instance) {
+            for (const auto &spec : x.catalog) if (spec.address.instanceId == instance) return false;
+            return true;
+        });
         result.document.hostSlots.clear();
         for (std::size_t h = 0; h < s.hosts.size(); ++h)
             if (s.hosts[h].occupied)
@@ -720,6 +1083,9 @@ std::vector<Diagnostic> PreparedControl::prepareTransition(const PreparedControl
     x.sceneMigration.assign(x.scenes.size(), none);
     for (std::size_t s = 0; s < x.scenes.size(); ++s)
         x.sceneMigration[s] = Impl::named(old.scenes, x.scenes[s].id);
+    x.groupMigration.assign(x.groups.size(), none);
+    for (std::size_t g = 0; g < x.groups.size(); ++g)
+        x.groupMigration[g] = old.groupOf(x.groups[g].instance);
     x.sourceMigration.assign(x.sourceIds.size(), none);
     for (std::size_t s = 0; s < x.sourceIds.size(); ++s)
         x.sourceMigration[s] = old.source(x.sourceIds[s]);
@@ -735,8 +1101,9 @@ std::vector<Diagnostic> PreparedControl::prepareTransition(const PreparedControl
                 continue;
             if (x.sourceIds[n.source] != old.sourceIds[ob.source] || n.policy != ob.policy ||
                 n.leaf.minimum != ob.leaf.minimum || n.leaf.maximum != ob.leaf.maximum ||
-                n.leaf.exponent != ob.leaf.exponent) {
-                if (x.mode == RigLoadMode::sameRigEdit)
+                n.leaf.exponent != ob.leaf.exponent || n.leaf.linear != ob.leaf.linear || n.map != ob.map) {
+                // A Control Map edit may change its bindings (they start afresh).
+                if (x.mode == RigLoadMode::sameRigEdit && !n.map && !ob.map)
                     fail("same-Rig binding semantics changed: " + n.id);
             } else
                 x.bindingMigration[b] = o;
@@ -744,7 +1111,7 @@ std::vector<Diagnostic> PreparedControl::prepareTransition(const PreparedControl
     }
     if (x.mode == RigLoadMode::sameRigEdit)
         for (std::size_t b = 0; b < x.bindings.size(); ++b)
-            if (x.bindingMigration[b] == none &&
+            if (x.bindingMigration[b] == none && !x.bindings[b].map &&
                 x.parameterMigration[x.bindings[b].leaf.parameter] != none)
                 fail("same-Rig edit adds or changes a compatible target's owner: " +
                      x.bindings[b].id);
@@ -766,12 +1133,12 @@ std::vector<Diagnostic> PreparedControl::prepareTransition(const PreparedControl
     }
     if (x.mode == RigLoadMode::sameRigEdit) {
         for (const auto &scene : old.scenes)
-            if (Impl::named(x.scenes, scene.id) == none)
+            if (!scene.id.empty() && Impl::named(x.scenes, scene.id) == none) // "": the hidden one.
                 fail("same-Rig edit removes a potentially active Scene: " + scene.id);
         for (std::size_t o = 0; o < old.bindings.size(); ++o) {
             const auto &b = old.bindings[o];
             auto p = x.parameter(old.catalog[b.leaf.parameter].address);
-            if (p != none && x.parameterMigration[p] != none &&
+            if (!b.map && p != none && x.parameterMigration[p] != none &&
                 std::find(x.bindingMigration.begin(), x.bindingMigration.end(), o) ==
                     x.bindingMigration.end())
                 fail("same-Rig edit changes a compatible target's binding: " + b.id);
@@ -810,13 +1177,26 @@ std::vector<Diagnostic> PreparedControl::prepareTransition(const PreparedControl
         if (compatible)
             x.macroMigration[m] = i;
     }
+    // A Modifier that keeps its timing keeps its clock (an edit does not restart its LFO).
+    x.modifierMigration.assign(x.modifiers.size(), none);
+    for (std::size_t m = 0; m < x.modifiers.size(); ++m)
+        for (std::size_t o = 0; o < old.modifiers.size(); ++o) {
+            const auto &a = x.modifiers[m].definition, &b = old.modifiers[o].definition;
+            if (a.id == b.id && a.kind == b.kind && a.shape == b.shape && a.rateHz == b.rateHz &&
+                a.division == b.division && a.phaseDegrees == b.phaseDegrees && a.steps == b.steps)
+                x.modifierMigration[m] = o;
+        }
     x.transitionFrom = errors.empty() ? &old : nullptr;
     return errors;
 }
 void PreparedControl::activate(std::uint64_t generation, const PreparedControl *previous) noexcept {
     auto &x = *impl_;
     const auto *old = previous ? previous->impl_.get() : nullptr;
-    if (old && x.transitionFrom == old) {
+    // The Modifier grid is the stream's, whatever rig is loaded (a load lands on a block
+    // boundary, which depends on the host's blocks).
+    if (old) x.state.frame = old->state.frame;
+    const bool transition = old && x.transitionFrom == old;
+    if (transition) {
         x.previousGeneration = old->state.generation;
         x.redirectReady = true;
         if (x.mode == RigLoadMode::sameRigEdit) {
@@ -831,7 +1211,62 @@ void PreparedControl::activate(std::uint64_t generation, const PreparedControl *
                             x.state.sceneValues[scene * x.catalog.size() + p] =
                                 s.sceneValues[x.sceneMigration[scene] * old->catalog.size() +
                                               x.parameterMigration[p]];
+            // Channels: a module that had them keeps its live values and selections (each
+            // Channel both have); one given Channels by this edit takes the document's.
+            for (std::size_t g = 0; g < x.groups.size(); ++g) {
+                const auto og = x.groupMigration[g];
+                if (og == none) continue;
+                const auto count = std::min(x.groups[g].count, old->groups[og].count);
+                for (std::size_t p = 0; p < x.catalog.size(); ++p) {
+                    const auto o = x.parameterMigration[p];
+                    if (x.group[p] != g || o == none || old->group[o] != og) continue;
+                    for (std::size_t c = 0; c < count; ++c)
+                        x.state.channelValues[c * x.catalog.size() + p] = s.channelValues[c * old->catalog.size() + o];
+                }
+                if (s.baseChannel[og] < x.groups[g].count) x.state.baseChannel[g] = s.baseChannel[og];
+                for (std::size_t scene = 0; scene < x.scenes.size(); ++scene) {
+                    const auto os = x.sceneMigration[scene];
+                    if (os == none) continue;
+                    const auto &choice = s.sceneChannels[os * old->groups.size() + og];
+                    if (choice.present && choice.value < static_cast<float>(x.groups[g].count))
+                        x.state.sceneChannels[scene * x.groups.size() + g] = choice;
+                }
+            }
+            // A module whose Channels this edit removes keeps its sound: each Scene takes the
+            // values of the Channel it selected, and with no Scene the base takes the base Channel's.
+            for (std::size_t p = 0; p < x.catalog.size(); ++p) {
+                const auto o = x.parameterMigration[p];
+                if (o == none || x.group[p] != none || old->group[o] == none) continue;
+                const auto og = old->group[o];
+                const auto channelValue = [&](std::size_t c) { return s.channelValues[c * old->catalog.size() + o]; };
+                if (const auto v = channelValue(s.baseChannel[og]); v.present) x.state.parameters[p].base = v.value;
+                for (std::size_t scene = 0; scene < x.scenes.size(); ++scene) {
+                    const auto os = x.sceneMigration[scene];
+                    if (os == none || os == old->hidden) continue;
+                    const auto &choice = s.sceneChannels[os * old->groups.size() + og];
+                    const auto v = channelValue(choice.present ? static_cast<std::size_t>(choice.value) : s.baseChannel[og]);
+                    // A Channel without a value played the base value.
+                    x.state.sceneValues[scene * x.catalog.size() + p] = {v.present ? v.value : s.parameters[o].base, true};
+                }
+            }
+            // A module made Scene Ignore by this edit keeps the value it has now as its base, and
+            // with Channels the Channel it plays now as its base Channel.
+            for (std::size_t p = 0; p < x.catalog.size(); ++p) {
+                const auto o = x.parameterMigration[p];
+                // (A parameter taken from a Channel keeps its Channels; its base value is what a
+                // Channel without a value plays, so it stays.)
+                if (o != none && x.ignored[p] && !old->ignored[o] && x.group[p] == none)
+                    x.state.parameters[p].base = old->configured(o);
+            }
+            for (std::size_t g = 0; g < x.groups.size(); ++g) {
+                const auto og = x.groupMigration[g];
+                if (og != none && x.groups[g].ignored && !old->groups[og].ignored &&
+                    s.channel[og] < x.groups[g].count)
+                    x.state.baseChannel[g] = s.channel[og];
+            }
             x.state.scene = s.scene == none ? none : Impl::named(x.scenes, old->scenes[s.scene].id);
+            if (x.state.scene == none) x.state.scene = x.hidden;
+            for (std::size_t g = 0; g < x.groups.size(); ++g) x.state.channel[g] = x.channelIn(x.state.scene, g);
             for (std::size_t b = 0; b < x.bindings.size(); ++b)
                 if (x.bindingMigration[b] != none)
                     x.state.bindings[b] = s.bindings[x.bindingMigration[b]];
@@ -844,10 +1279,45 @@ void PreparedControl::activate(std::uint64_t generation, const PreparedControl *
             for (std::size_t i = 0; i < x.macros.size(); ++i)
                 if (x.macroMigration[i] != none)
                     x.state.macros[i] = s.macros[x.macroMigration[i]];
-            // New targets take the draft value for the now-current Scene.
-            for (std::size_t p = 0; p < x.catalog.size(); ++p)
-                if (x.parameterMigration[p] == none)
+            // New targets take the draft value for the now-current Scene, and so does a parameter
+            // whose module gained or lost Channels or Scene Ignore in this edit, unless a host slot
+            // or a control holding it keeps it.
+            for (std::size_t p = 0; p < x.catalog.size(); ++p) {
+                const auto o = x.parameterMigration[p];
+                if (o == none) {
                     x.target(p, x.configured(p), x.configuredSource(p));
+                    continue;
+                }
+                if ((x.group[p] == none) == (old->group[o] == none) && x.ignored[p] == old->ignored[o]) continue;
+                if (old->host(o) != none) continue;
+                const auto b = x.activeBinding(p);
+                if (b != none && x.state.bindings[b].owns) continue;
+                x.target(p, x.configured(p), x.configuredSource(p));
+            }
+            // A parameter a removed Control Map binding owned goes back to its
+            // stored value; a new Control Map binding of the Scene engages.
+            for (std::size_t o = 0; o < old->bindings.size(); ++o) {
+                if (!old->bindings[o].map || !s.bindings[o].owns) continue;
+                const auto p = x.parameter(old->catalog[old->bindings[o].leaf.parameter].address);
+                if (p == none || x.parameterMigration[p] == none) continue;
+                bool kept = false;
+                for (std::size_t b = 0; b < x.bindings.size(); ++b)
+                    kept |= x.bindingMigration[b] == o;
+                if (!kept && x.host(p) == none) x.target(p, x.configured(p), x.configuredSource(p));
+            }
+            if (x.state.scene != none)
+                for (auto b : x.scenes[x.state.scene].bindings)
+                    if (x.bindingMigration[b] == none && x.bindings[b].map)
+                        x.engage(b, false);
+            for (std::size_t m = 0; m < x.modifiers.size(); ++m)
+                if (x.modifierMigration[m] != none) x.state.modifiers[m] = s.modifiers[x.modifierMigration[m]];
+            // A Scene entered in this block before the edit landed still sends its MIDI.
+            if (old->pendingMidi != none)
+                for (std::size_t scene = 0; scene < x.scenes.size(); ++scene)
+                    if (x.sceneMigration[scene] == old->pendingMidi && !x.scenes[scene].midi.empty())
+                        x.pendingMidi = scene;
+            for (std::size_t p = 0; p < x.catalog.size(); ++p)
+                if (x.modulated[p].first != none) x.refresh(p);
             x.state.revision = s.revision == std::numeric_limits<std::uint64_t>::max()
                                    ? s.revision
                                    : s.revision + 1;
@@ -911,6 +1381,27 @@ void PreparedControl::activate(std::uint64_t generation, const PreparedControl *
         for (auto b : x.scenes[x.state.scene].bindings)
             if (x.bindingMigration[b] == none)
                 x.engage(b, false);
+    // Scene Revert: an edit of the rig keeps the Scene in force as it was entered; otherwise
+    // the Scene is entered now.
+    if (x.revertable(x.state.scene)) {
+        const bool carried = transition && x.mode == RigLoadMode::sameRigEdit &&
+                             old->revertable(old->state.scene) && x.sceneMigration[x.state.scene] == old->state.scene;
+        if (carried) {
+            const auto scene = x.state.scene;
+            // A parameter whose module lost its Channels in this edit was given its Channel's value
+            // as its Scene value (the one it played): that is how the Scene was entered.
+            for (std::size_t p = 0; p < x.catalog.size(); ++p) {
+                const auto o = x.parameterMigration[p];
+                x.entryValues[p] = o != none && !(x.group[p] == none && old->group[o] != none)
+                                       ? old->entryValues[o]
+                                       : x.state.sceneValues[scene * x.catalog.size() + p];
+            }
+            for (std::size_t g = 0; g < x.groups.size(); ++g)
+                x.entryChannels[g] = x.groupMigration[g] != none ? old->entryChannels[x.groupMigration[g]]
+                                                                 : x.state.sceneChannels[scene * x.groups.size() + g];
+        } else
+            x.snapshotEntry();
+    }
     std::fill(x.dirty.begin(), x.dirty.end(), 1);
 }
 bool PreparedControl::acceptsPreviousGeneration(const ControlCommand &c,
@@ -938,6 +1429,8 @@ bool PreparedControl::acceptsPreviousGeneration(const ControlCommand &c,
     case ControlCommandKind::hostValue:
     case ControlCommandKind::releaseHost:
         return !x.adopt;
+    case ControlCommandKind::channel:
+        return x.groupMigration[x.groupOf(c.id)] != none;
     }
     return false;
 }
@@ -962,7 +1455,7 @@ ControlCompileResult compileControl(const RigPreset &input,
         return result;
     }
     const auto &doc = restore ? restore->document : input.controls;
-    if (input.schemaVersion != 1 || !idValid(input.graph.rigId) ||
+    if (input.schemaVersion != currentPresetSchema || !idValid(input.graph.rigId) ||
         catalog.size() > limits.maxParameters || doc.scenes.size() > limits.maxScenes ||
         doc.macros.size() > limits.maxMacros || doc.stomps.size() > limits.maxStomps ||
         doc.hostSlots.size() > limits.maxHostSlots || doc.baseValues.size() > catalog.size() ||
@@ -1006,7 +1499,7 @@ ControlCompileResult compileControl(const RigPreset &input,
     for (const auto &a : input.assets) {
         string(a.nodeId);
         metadata += a.path.size() + a.sha256.size() + 128;
-        if (a.path.size() > 4096 || a.sha256.size() > 64)
+        if (a.path.size() > 4096 || a.sha256.size() > 64 || a.role.size() > 8)
             fail("asset metadata exceeds bound");
     }
     auto x = std::make_unique<PreparedControl::Impl>();
@@ -1066,7 +1559,7 @@ ControlCompileResult compileControl(const RigPreset &input,
             (p != none && (!inRange(catalog[p].definition, target.minimum) ||
                            !inRange(catalog[p].definition, target.maximum))))
             fail("invalid binding range, curve or address");
-        return {p, target.minimum, target.maximum, target.curveExponent};
+        return {p, target.minimum, target.maximum, target.curveExponent, target.linear};
     };
     std::size_t macroLeaves = 0, expanded = 0, stompLeaves = 0, macroRoutes = 0;
     for (const auto &macro : doc.macros) {
@@ -1098,7 +1591,7 @@ ControlCompileResult compileControl(const RigPreset &input,
             fail("too many bindings");
             return result;
         }
-        Scene compiled{scene.id, {}};
+        Scene compiled{scene.id, {}, {}, scene.midi};
         for (std::size_t bi = 0; bi < scene.bindings.size(); ++bi) {
             const auto &b = scene.bindings[bi];
             string(b.id);
@@ -1143,6 +1636,65 @@ ControlCompileResult compileControl(const RigPreset &input,
         }
         x->scenes.push_back(std::move(compiled));
     }
+    // The Control Map: each binding goes into every Scene, or into the hidden
+    // one when there are none, so it is in force whatever the Scene.
+    if (!doc.bindings.empty() && x->scenes.empty()) {
+        x->hidden = 0;
+        x->scenes.push_back({std::string{}, {}});
+    }
+    for (std::size_t bi = 0; bi < doc.bindings.size(); ++bi) {
+        const auto &b = doc.bindings[bi];
+        string(b.id);
+        string(b.sourceId);
+        for (std::size_t j = 0; j < bi; ++j)
+            if (doc.bindings[j].id == b.id)
+                fail("duplicate Control Map binding ID");
+        if (static_cast<unsigned>(b.takeover) > static_cast<unsigned>(TakeoverPolicy::hold))
+            fail("invalid takeover policy");
+        auto s = x->source(b.sourceId);
+        if (s == none) {
+            s = x->sourceIds.size();
+            x->sourceIds.push_back(b.sourceId);
+        }
+        // Its parameter, or with a macro (schema 7) each of the macro's (as a Scene's macro
+        // binding: the control moves the macro).
+        std::vector<Leaf> leaves;
+        auto m = none;
+        if (b.macroId.empty()) {
+            const auto l = leaf(b.target);
+            if (l.parameter != none) leaves.push_back(l);
+        } else {
+            string(b.target.address.instanceId, false);
+            string(b.target.address.parameterId, false);
+            m = PreparedControl::Impl::named(x->macros, b.macroId);
+            if (m == none) fail("unknown macro ID");
+            else
+                for (const auto &l : x->macros[m].leaves)
+                    if (l.parameter != none) leaves.push_back(l);
+        }
+        for (std::size_t i = 0; i < x->scenes.size(); ++i) {
+            auto &scene = x->scenes[i];
+            for (auto existing : scene.bindings)
+                if (x->bindings[existing].id == b.id)
+                    fail("duplicate binding ID in Scene");
+            if (m != none) {
+                scene.macroSources.emplace_back(s, m);
+                ++macroRoutes;
+            }
+            const auto first = scene.bindings.size();
+            for (const auto &l : leaves) {
+                if (++expanded > limits.maxBindings)
+                    break;
+                for (std::size_t k = 0; k < scene.bindings.size(); ++k)
+                    if (x->bindings[scene.bindings[k]].leaf.parameter == l.parameter)
+                        fail(k < first ? "conflicting expanded continuous owners" : "duplicate final macro target");
+                scene.bindings.push_back(x->bindings.size());
+                x->bindings.push_back({b.id, i, s, l, b.takeover, true});
+            }
+        }
+    }
+    for (const auto &id : x->sourceIds)
+        x->sourceKeys.push_back(midiCcKey(id));
     if (expanded > limits.maxBindings || x->sourceIds.size() > limits.maxSources)
         fail("expanded bindings or source capacity exceeded");
     if (!doc.defaultScene.empty() &&
@@ -1174,6 +1726,43 @@ ControlCompileResult compileControl(const RigPreset &input,
             compiled.values.emplace_back(p, action.value);
         }
         x->stomps.push_back(std::move(compiled));
+    }
+    // Modifiers (schema 7): each target a smoothed number (no choice, switch, button or curve,
+    // and one its module ramps, so moving it every interval is click-free), moved by nothing
+    // else: no other Modifier, binding, macro or Stomp.
+    x->modulated.assign(catalog.size(), {none, none});
+    std::size_t modifierLeaves = 0;
+    for (const auto &m : doc.modifiers) {
+        string(m.id);
+        for (const auto &other : x->modifiers)
+            if (other.definition.id == m.id) fail("duplicate Modifier ID");
+        if (m.division > delayDivisionBeats.size()) fail("unknown Modifier tempo division");
+        if (m.kind == ModifierKind::sequencer && m.steps.empty()) fail("a sequencer needs steps");
+        PreparedControl::Impl::Modifier compiled{m, {}};
+        compiled.definition.targets.clear();
+        for (const auto &t : m.targets) {
+            const auto l = leaf(t);
+            if (l.parameter == none) continue;
+            const auto &d = catalog[l.parameter].definition;
+            if (d.discrete || d.unit == "button" || d.unit == "curve" || d.smoothingFrames == 0)
+                fail("a Modifier target must be a number its module moves smoothly");
+            if (x->modulated[l.parameter].first != none) fail("a parameter moved by two Modifiers");
+            for (const auto &b : x->bindings)
+                if (b.leaf.parameter == l.parameter) fail("a Modifier target is also bound to a control");
+            for (const auto &macro : x->macros)
+                for (const auto &other : macro.leaves)
+                    if (other.parameter == l.parameter) fail("a Modifier target is also a macro target");
+            for (const auto &stomp : x->stomps)
+                for (const auto &a : stomp.values)
+                    if (a.first == l.parameter) fail("a Modifier target is also a Stomp target");
+            if (++modifierLeaves > limits.maxModifierTargets) {
+                fail("too many Modifier targets");
+                return result;
+            }
+            x->modulated[l.parameter] = {x->modifiers.size(), compiled.leaves.size()};
+            compiled.leaves.push_back(l);
+        }
+        x->modifiers.push_back(std::move(compiled));
     }
     for (std::size_t i = 0; i < doc.hostSlots.size(); ++i) {
         const auto &h = doc.hostSlots[i];
@@ -1207,6 +1796,59 @@ ControlCompileResult compileControl(const RigPreset &input,
     state.macros.resize(x->macros.size());
     state.hosts.resize(limits.maxHostSlots);
     state.stomps.resize(x->stomps.size());
+    state.modifiers.resize(x->modifiers.size());
+    // Channels and Scene Ignore. A set for a module the rig no longer has, and values of
+    // parameters it no longer has, are left out (and so dropped from the next snapshot).
+    x->group.assign(catalog.size(), none);
+    x->ignored.assign(catalog.size(), 0);
+    for (const auto &set : doc.channels) {
+        bool has = false;
+        for (std::size_t p = 0; p < catalog.size(); ++p) has |= catalog[p].address.instanceId == set.instanceId;
+        if (!has) continue;
+        const auto g = x->groups.size();
+        x->groups.push_back({set.instanceId, set.values.size(), false});
+        for (std::size_t p = 0; p < catalog.size(); ++p) {
+            const auto &spec = catalog[p];
+            const auto &unit = spec.definition.unit;
+            if (spec.address.instanceId == set.instanceId && spec.address.parameterId != "bypass" && unit != "button" &&
+                unit != "curve")
+                x->group[p] = g;
+        }
+    }
+    for (const auto &instance : doc.sceneIgnore) {
+        for (std::size_t p = 0; p < catalog.size(); ++p)
+            if (catalog[p].address.instanceId == instance) x->ignored[p] = 1;
+        if (const auto g = x->groupOf(instance); g != none) x->groups[g].ignored = true;
+    }
+    state.channelValues.resize(maxModuleChannels * catalog.size());
+    state.sceneChannels.resize(x->scenes.size() * x->groups.size());
+    state.channel.assign(x->groups.size(), 0);
+    state.baseChannel.assign(x->groups.size(), 0);
+    x->revert = doc.sceneRevert;
+    x->entryValues.resize(catalog.size());
+    x->entryChannels.resize(x->groups.size());
+    for (const auto &set : doc.channels) {
+        const auto g = x->groupOf(set.instanceId);
+        if (g == none) continue;
+        state.baseChannel[g] = static_cast<unsigned char>(set.channel);
+        for (std::size_t c = 0; c < set.values.size(); ++c)
+            for (const auto &v : set.values[c]) {
+                const auto p = x->parameter(v.address);
+                if (p == none || x->group[p] != g) continue;
+                if (!inRange(catalog[p].definition, v.value)) {
+                    fail("Channel value out of range");
+                    continue;
+                }
+                state.channelValues[c * catalog.size() + p] = {v.value, true};
+            }
+    }
+    for (std::size_t sc = 0; sc < doc.scenes.size(); ++sc)
+        for (const auto &choice : doc.scenes[sc].channels) {
+            const auto g = x->groupOf(choice.instanceId);
+            if (g == none) continue;
+            if (choice.channel >= x->groups[g].count) fail("Scene Channel choice past the module's Channels");
+            else state.sceneChannels[sc * x->groups.size() + g] = {static_cast<float>(choice.channel), true};
+        }
     x->dirty.resize(catalog.size());
     for (std::size_t p = 0; p < catalog.size(); ++p)
         state.parameters[p] = {catalog[p].initialValue, catalog[p].initialValue,
@@ -1227,25 +1869,41 @@ ControlCompileResult compileControl(const RigPreset &input,
             v.occupied = true;
             v.targetValid = v.parameter != none;
         }
+    // A Scene's pickup binding must be reachable from the value its parameter has there: the
+    // Scene's own, or with Channels every Channel's (a Channel can be selected at any time;
+    // one without a value plays the base value), else the base value.
     for (const auto &b : x->bindings)
-        if (b.policy == TakeoverPolicy::pickup) {
-            const auto &sv = state.sceneValues[b.scene * catalog.size() + b.leaf.parameter];
-            float anchor = sv.present ? sv.value : state.parameters[b.leaf.parameter].base;
-            if (!reachable(b.leaf, anchor))
+        if (b.policy == TakeoverPolicy::pickup && !b.map) {
+            const auto p = b.leaf.parameter;
+            const auto base = state.parameters[p].base;
+            bool ok = true;
+            if (const auto g = x->group[p]; g != none) {
+                for (std::size_t c = 0; c < x->groups[g].count; ++c) {
+                    const auto &v = state.channelValues[c * catalog.size() + p];
+                    ok = ok && reachable(b.leaf, v.present ? v.value : base);
+                }
+            } else {
+                const auto &sv = state.sceneValues[b.scene * catalog.size() + p];
+                ok = reachable(b.leaf, sv.present && !x->ignored[p] ? sv.value : base);
+            }
+            if (!ok)
                 fail("pickup target is unreachable in Scene " + x->scenes[b.scene].id);
         }
     if (!result.diagnostics.empty())
         return result;
     x->selectScene(doc.defaultScene.empty()
-                       ? none
+                       ? x->hidden
                        : PreparedControl::Impl::named(x->scenes, doc.defaultScene));
     if (restore) {
         const auto &f = *restore;
         const auto &saved = f.state;
         auto selected =
-            saved.sceneId.empty() ? none : PreparedControl::Impl::named(x->scenes, saved.sceneId);
+            saved.sceneId.empty() ? x->hidden : PreparedControl::Impl::named(x->scenes, saved.sceneId);
         if ((!saved.sceneId.empty() && selected == none) ||
-            saved.parameters.size() != catalog.size() ||
+            // A state saved before a module gained a parameter has fewer
+            // entries; those parameters keep the document's value. Unknown
+            // or repeated entries are still rejected below.
+            saved.parameters.size() > catalog.size() ||
             saved.sources.size() > x->sourceIds.size() || saved.stomps.size() > x->stomps.size() ||
             saved.bindings.size() > x->bindings.size() || saved.macros.size() > x->macros.size()) {
             fail("restoration state identities/counts do not match control document");

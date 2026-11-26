@@ -1,0 +1,41 @@
+{
+  "commands": 2,
+  "allExpected": true,
+  "records": [
+    {
+      "label": "build",
+      "command": [
+        "cmake",
+        "--build",
+        "--preset",
+        "desktop-amp-release",
+        "--target",
+        "bessel_editor_tests"
+      ],
+      "cwd": "/Users/fc/Documents/bessel audio/bessel-main",
+      "startedAt": "2026-11-11T07:19:37.032770+08:00",
+      "durationSeconds": 3.933737,
+      "exitCode": 0,
+      "expectedExitCode": 0,
+      "matchedExpectedExit": true,
+      "log": "build-20261111T071937032770.log",
+      "logSha256": "0d2ff3cce5e9c0d6cd82122311718e624c75f1d3d07bfa8d05fef6dc60680865"
+    },
+    {
+      "label": "space",
+      "command": [
+        "build/desktop-amp-release/bin/bessel_editor_tests",
+        "--case",
+        "editor_module_space_key_is_consumed_without_a_global_shortcut"
+      ],
+      "cwd": "/Users/fc/Documents/bessel audio/bessel-main",
+      "startedAt": "2026-11-11T07:19:41.030199+08:00",
+      "durationSeconds": 0.705447,
+      "exitCode": 1,
+      "expectedExitCode": 1,
+      "matchedExpectedExit": true,
+      "log": "space-20261111T071941030199.log",
+      "logSha256": "7f30aa70f4eae38fda1cedef8044c734c49f373bf4de3f4b5417f4984c373c75"
+    }
+  ]
+}

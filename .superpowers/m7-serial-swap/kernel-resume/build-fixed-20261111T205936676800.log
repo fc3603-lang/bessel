@@ -1,0 +1,7 @@
+STDOUT
+[ 29%] Built target bessel_core
+[ 31%] Building CXX object CMakeFiles/bessel_core_tests.dir/tests/unit/serial_asset_order_test.cpp.o
+[ 34%] Linking CXX executable bin/bessel_core_tests
+[100%] Built target bessel_core_tests
+
+STDERR

@@ -1,18 +1,71 @@
 #include "BesselProcessor.hpp"
+#include "BesselEditor.hpp"
 #include "HostParameter.hpp"
 #include "HostState.hpp"
 #include "bessel/control/control_runtime.hpp"
+#include "bessel/application/graph_edit.hpp"
+#include "bessel/assets/prepared_assets.hpp"
+#include "bessel/engine/signal_tap.hpp"
+#include "bessel/modules/effects.hpp"
+#include "bessel/engine/pitch.hpp"
 #include "bessel/desktop/host_contract.hpp"
 #include <algorithm>
+#include <tuple>
 #include <array>
+#include <cctype>
+#include <chrono>
 #include <cmath>
 #include <mutex>
+#include <set>
 #include <stdexcept>
 #include <thread>
+#include <filesystem>
+#include <cerrno>
+#include <fcntl.h>
+#include <sys/stat.h>
+#include <unistd.h>
 
 namespace bessel::desktop {
+class EditorPresetSaveSnapshot final {
+    friend class BesselProcessor;
+    struct Authority {};
+    const RigPreset preset_;
+    const std::string soundIdentity_, bankRoot_;
+    const std::shared_ptr<const Authority> authority_;
+    EditorPresetSaveSnapshot(RigPreset preset, std::string identity, std::string root,
+                             std::shared_ptr<const Authority> authority)
+        : preset_(std::move(preset)), soundIdentity_(std::move(identity)),
+          bankRoot_(std::move(root)), authority_(std::move(authority)) {}
+    EditorPresetSaveSnapshot(const EditorPresetSaveSnapshot &) = delete;
+    EditorPresetSaveSnapshot &operator=(const EditorPresetSaveSnapshot &) = delete;
+  public:
+    ~EditorPresetSaveSnapshot() = default;
+};
+static_assert(std::tuple_size_v<decltype(EditorState::inputs)> == interfacePairs);
+std::string interfaceLevelId(bool input, std::int32_t pair) {
+    if (pair == 0) return input ? inputLevelId : outputLevelId;
+    return std::string(input ? "level_in" : "level_out") + std::to_string(pair + 1);
+}
 namespace {
 constexpr std::uint64_t preparing = UINT64_MAX;
+using HostWords = std::array<std::uint64_t, hostSlotCount>;
+std::atomic<std::uint64_t> nextSaveSnapshotOwner{};
+static_assert(std::atomic<float>::is_always_lock_free);
+static_assert(std::atomic<std::uint64_t>::is_always_lock_free);
+std::pair<float, float> measure(const juce::AudioBuffer<float> &audio) noexcept {
+    float peak = 0;
+    double squares = 0;
+    const auto count = static_cast<std::uint64_t>(audio.getNumSamples()) * audio.getNumChannels();
+    for (int c = 0; c < audio.getNumChannels(); ++c)
+        for (int f = 0; f < audio.getNumSamples(); ++f) {
+            const auto value = audio.getSample(c, f);
+            if (std::isfinite(value)) {
+                peak = std::max(peak, std::abs(value));
+                squares += static_cast<double>(value) * value;
+            }
+        }
+    return {peak, count ? static_cast<float>(std::sqrt(squares / count)) : 0.f};
+}
 RigPreset builtin(BusLayout layout) {
     RigPreset p;
     p.graph.rigId = "bessel.desktop.default";
@@ -30,15 +83,500 @@ RigPreset builtin(BusLayout layout) {
     p.controls.hostSlots = {{0, {"g", "gain"}, .53125f}};
     return p;
 }
+// The two level trims are modules of the rig that the editor shows inside the
+// IN and OUT markers instead of on the grid.
+bool isLevelId(std::string_view id) {
+    for (std::int32_t pair = 0; pair < interfacePairs; ++pair)
+        if (id == interfaceLevelId(true, pair) || id == interfaceLevelId(false, pair)) return true;
+    return false;
+}
+bool isLevelNode(const NodeSpec &node) { return node.typeId == "utility.gain" && isLevelId(node.instanceId); }
+void hideLevels(RigDocument &graph) {
+    for (auto &node : graph.nodes)
+        if (isLevelNode(node)) node.layoutSlot = offGridSlot;
+}
+// The input level belongs directly behind the main input. An older document
+// may hold it anywhere in a serial run (it used to be a grid module); the next
+// edit puts it first. Left alone when it is not a plain in-line module.
+void inputLevelFirst(RigDocument &graph) {
+    const NodeSpec *input = nullptr;
+    for (const auto &node : graph.nodes)
+        if (node.typeId == "utility.input" && node.interfaceChannel == 0) input = &node;
+    if (!input) return;
+    const Connection *fromInput = nullptr, *into = nullptr, *from = nullptr;
+    int inputs = 0, intos = 0, froms = 0;
+    for (const auto &wire : graph.connections) {
+        if (wire.kind != PortKind::audio) continue;
+        if (wire.sourceId == input->instanceId) { fromInput = &wire; ++inputs; }
+        if (wire.destinationId == inputLevelId) { into = &wire; ++intos; }
+        if (wire.sourceId == inputLevelId) { from = &wire; ++froms; }
+    }
+    if (inputs != 1 || intos != 1 || froms != 1 || into == fromInput) return;
+    const Connection bridged{into->sourceId, into->sourcePort, from->destinationId, from->destinationPort,
+                             PortKind::audio};
+    const Connection first{fromInput->sourceId, fromInput->sourcePort, inputLevelId, "in", PortKind::audio};
+    const Connection second{inputLevelId, "out", fromInput->destinationId, fromInput->destinationPort,
+                            PortKind::audio};
+    std::vector<Connection> wires;
+    for (const auto &wire : graph.connections) {
+        if (&wire == from) continue;
+        if (&wire == into) wires.push_back(bridged);
+        else if (&wire == fromInput) { wires.push_back(first); wires.push_back(second); }
+        else wires.push_back(wire);
+    }
+    graph.connections = std::move(wires);
+}
+bool hasNode(const RigDocument &graph, std::string_view id) {
+    return std::any_of(graph.nodes.begin(), graph.nodes.end(),
+                       [&](const NodeSpec &n) { return n.instanceId == id; });
+}
+// Adds the output level trim as the last module before the main output (ahead
+// of the bus adaptor, which works at the output width). No-op when present.
+void addOutputLevel(RigPreset &candidate, std::uint32_t channels) {
+    if (hasNode(candidate.graph, outputLevelId)) return;
+    const NodeSpec *output = nullptr;
+    for (const auto &node : candidate.graph.nodes)
+        if (node.typeId == "utility.output" && node.interfaceChannel == 0) output = &node;
+    if (!output) throw std::runtime_error("Rig has no main output");
+    const auto into = [&](const std::string &id) -> const Connection * {
+        for (const auto &wire : candidate.graph.connections)
+            if (wire.kind == PortKind::audio && wire.destinationId == id) return &wire;
+        return nullptr;
+    };
+    const auto *edge = into(output->instanceId);
+    if (edge)
+        for (const auto &node : candidate.graph.nodes)
+            if (node.instanceId == edge->sourceId && isInfrastructureNode(node)) {
+                edge = into(node.instanceId);
+                break;
+            }
+    if (!edge) throw std::runtime_error("Main output is not connected");
+    const auto target = edge->destinationId;
+    if (std::count_if(candidate.graph.connections.begin(), candidate.graph.connections.end(),
+                      [&](const Connection &c) { return c.destinationId == target; }) != 1) {
+        // Several cables reach the output: the trim takes them all (they are
+        // summed there) and feeds the output.
+        NodeSpec level{outputLevelId, "utility.gain", channels};
+        level.layoutSlot = offGridSlot;
+        const auto port = edge->destinationPort;
+        for (auto &c : candidate.graph.connections)
+            if (c.destinationId == target && c.kind == PortKind::audio) {
+                c.destinationId = outputLevelId;
+                c.destinationPort = "in";
+            }
+        candidate.graph.connections.push_back({outputLevelId, "out", target, port, PortKind::audio});
+        candidate.graph.nodes.push_back(level);
+        if (!candidate.modules.empty()) candidate.modules.push_back({outputLevelId, "utility.gain"});
+        return;
+    }
+    NodeSpec level{outputLevelId, "utility.gain", channels};
+    level.layoutSlot = offGridSlot;
+    auto inserted = insertNodeOnEdge(candidate, std::move(level), Connection{*edge});
+    if (!inserted) throw std::runtime_error("Output level could not be added");
+    candidate = std::move(*inserted.value);
+}
+bool isAmpType(const std::string &type) {
+    return type == "amp.nam.lstm" || type == "amp.nam.wavenet";
+}
+bool needsAsset(const std::string &type) { return isAmpType(type) || type == "cab.ir" || type == "ir.player"; }
+// Parameters the editor edits directly. Utility Gain "g" is driven by Host
+// Slot 001 instead, so it exposes none here.
+std::vector<ParameterDefinition> editableParameters(const NodeSpec &node) {
+    if (node.typeId == "utility.gain")
+        return node.instanceId == "g" ? std::vector<ParameterDefinition>{}
+            : std::vector<ParameterDefinition>{{"gain", "linear", -16, 16, 1, 1, 64, false},
+                                               {"bypass", "boolean", 0, 1, 0, 1, 0, true}};
+    if (node.typeId == "utility.merge") return mergeParameters();
+    return effectParameters(node.typeId);
+}
+bool acceptsValue(const ParameterDefinition &definition, float value) {
+    return std::isfinite(value) && value >= definition.minimum && value <= definition.maximum &&
+           (!definition.discrete || std::floor(value) == value);
+}
+// What the native editor can show and edit: any graph between one main input
+// and one main output whose modules all run at the main input width. The
+// module set, order and wiring are read from the document, never assumed.
+struct RigView {
+    bool supported{};
+    std::string ampPath, cabPath; // Assets of the modules named "amp" / "cab".
+    std::vector<EditorNode> nodes;
+    std::vector<EditorJunction> junctions;
+    std::string inputId, outputId;
+    std::array<EditorInterface, interfacePairs> inputs, outputs;
+};
+// scene: the Scene whose values are current; null means the document's default.
+RigView inspectRig(const RigPreset &preset, const ControlDocument &controls, BusLayout layout,
+                   const std::string *scene = nullptr) {
+    const auto &sceneId = scene ? *scene : controls.defaultScene;
+    RigView result;
+    const NodeSpec *input = nullptr, *output = nullptr, *gain = nullptr;
+    for (const auto &node : preset.graph.nodes) {
+        for (const auto &other : preset.graph.nodes)
+            if (&other != &node && other.instanceId == node.instanceId) return {};
+        if (node.typeId == "utility.input" || node.typeId == "utility.output") {
+            // One endpoint per interface pair and direction, at the bus width.
+            const bool in = node.typeId == "utility.input";
+            const auto pair = node.interfaceChannel / 2;
+            if (node.interfaceChannel % 2 != 0 || pair >= interfacePairs ||
+                node.channels != (in ? layout.mainInputs : layout.mainOutputs))
+                return {};
+            auto &marker = (in ? result.inputs : result.outputs)[pair];
+            if (!marker.endpointId.empty()) return {};
+            marker.endpointId = node.instanceId;
+            if (pair == 0) (in ? input : output) = &node;
+        } else if (isInfrastructureNode(node)) {
+            if (layout.mainInputs == layout.mainOutputs) return {};
+        } else if (node.channels != layout.mainInputs) return {};
+        if (node.instanceId == "g" && node.typeId == "utility.gain") gain = &node;
+        if (isJunctionNode(node))
+            result.junctions.push_back({node.instanceId, node.typeId == "utility.split"});
+    }
+    if (!input || !output || !gain) return {};
+    result.inputId = input->instanceId;
+    result.outputId = output->instanceId;
+    for (const bool in : {true, false})
+        for (std::int32_t pair = 0; pair < interfacePairs; ++pair) {
+            auto &marker = (in ? result.inputs : result.outputs)[pair];
+            marker.available = interfaceAvailable(in, pair, layout);
+            const auto level = interfaceLevelId(in, pair);
+            for (const auto &node : preset.graph.nodes) {
+                const bool member = node.instanceId == marker.endpointId ||
+                    (node.instanceId == level && isLevelNode(node)) ||
+                    (!in && node.instanceId == interfaceAdaptorId(pair) && isInfrastructureNode(node));
+                if (member && !marker.endpointId.empty()) marker.members.push_back(node.instanceId);
+                if (member && node.instanceId == level) marker.levelId = level;
+            }
+        }
+    // Host Slot 001 always drives Utility Gain. Other slots automate editable
+    // module parameters (checked below); a slot whose target has gone is
+    // ignored here and released by the processor.
+    bool gainSlot = false;
+    for (const auto &slot : controls.hostSlots) {
+        if (!slot.occupied || slot.slot != 0) continue;
+        if (!slot.targetValid || slot.address.instanceId != "g" ||
+            slot.address.parameterId != "gain" || gainSlot) return {};
+        gainSlot = true;
+    }
+    if (!gainSlot) return {};
+    const auto parametersOf = [&](const NodeSpec &node) {
+        std::vector<EditorParameter> parameters;
+        const auto &id = node.instanceId;
+        for (const auto &definition : editableParameters(node)) {
+            // Base value: the document's, else the module default (a Gain
+            // module's default is the gain stored on its node, a Merge's levels
+            // its stored mix gains).
+            float value = definition.defaultValue;
+            if (node.typeId == "utility.gain" && definition.id == "gain") value = node.gain;
+            if (node.typeId == "utility.merge")
+                value = node.mixGains[definition.id == "level_a" ? 0 : 1];
+            // The stored value that sounds: the Scene's own, its Channel's or the base value.
+            if (const auto stored = storedValue(controls, sceneId, {id, definition.id}, definition.unit)) value = *stored;
+            std::int32_t hostSlot = -1;
+            for (const auto &slot : controls.hostSlots)
+                if (slot.occupied && slot.targetValid && slot.slot != 0 && slot.slot < hostSlotCount &&
+                    slot.address.instanceId == id && slot.address.parameterId == definition.id) {
+                    hostSlot = static_cast<std::int32_t>(slot.slot);
+                    if (const auto mapped = denormalizeParameter(definition, slot.normalizedValue))
+                        value = *mapped;
+                }
+            std::vector<std::string> choices;
+            for (const auto choice : effectParameterChoices(node.typeId, definition.id))
+                choices.emplace_back(choice);
+            EditorParameter shown{definition.id, definition.unit, definition.minimum, definition.maximum,
+                                  definition.defaultValue, value, definition.discrete,
+                                  definition.logarithmic, hostSlot, -1, -1, TakeoverPolicy::pickup, false,
+                                  std::move(choices)};
+            shown.smoothed = definition.smoothingFrames > 0 && !definition.discrete;
+            for (const auto &map : controls.bindings)
+                if (map.target.address == ParameterAddress{id, definition.id})
+                    if (const auto key = midiCcKey(map.sourceId)) {
+                        shown.midiChannel = static_cast<std::int32_t>((key - 1) / 128 + 1);
+                        shown.midiController = static_cast<std::int32_t>((key - 1) % 128);
+                        shown.midiTakeover = map.takeover;
+                        shown.midiMinimum = map.target.minimum;
+                        shown.midiMaximum = map.target.maximum;
+                        shown.midiCurve = map.target.curveExponent;
+                    }
+            parameters.push_back(std::move(shown));
+        }
+        return parameters;
+    };
+    for (auto &junction : result.junctions)
+        for (const auto &node : preset.graph.nodes)
+            if (node.instanceId == junction.instanceId) junction.parameters = parametersOf(node);
+    for (auto &marker : result.inputs)
+        for (const auto &node : preset.graph.nodes)
+            if (!marker.endpointId.empty() && node.instanceId == marker.endpointId)
+                marker.parameters = parametersOf(node);
+    auto shownGraph = preset.graph;
+    hideLevels(shownGraph);
+    const auto layoutSlots = resolveLayout(shownGraph);
+    for (const auto &id : signalOrder(preset.graph)) {
+        const auto node = std::find_if(preset.graph.nodes.begin(), preset.graph.nodes.end(),
+            [&](const NodeSpec &n) { return n.instanceId == id; });
+        const auto slot = layoutSlots.find(id);
+        EditorNode shown{id, node->typeId, {}, slot == layoutSlots.end() ? -1 : slot->second, {}};
+        shown.parameters = parametersOf(*node);
+        for (const auto &set : controls.channels)
+            if (set.instanceId == id) shown.channels = static_cast<std::uint32_t>(set.values.size());
+        if (const auto chosen = selectedChannel(controls, sceneId, id)) shown.channel = static_cast<std::int32_t>(*chosen);
+        shown.sceneIgnore = std::find(controls.sceneIgnore.begin(), controls.sceneIgnore.end(), id) != controls.sceneIgnore.end();
+        result.nodes.push_back(std::move(shown));
+    }
+    // Every live mapping must be one the editor can show and release; a map
+    // onto anything else (another Gain parameter, a second slot on one
+    // parameter) is a foreign document and stays unsupported.
+    for (const auto &slot : controls.hostSlots) {
+        if (!slot.occupied || !slot.targetValid || slot.slot == 0) continue;
+        bool shown = false;
+        const auto matches = [&](const std::string &id, const std::vector<EditorParameter> &parameters) {
+            if (id == slot.address.instanceId)
+                for (const auto &parameter : parameters)
+                    shown |= parameter.id == slot.address.parameterId &&
+                             parameter.hostSlot == static_cast<std::int32_t>(slot.slot);
+        };
+        for (const auto &node : result.nodes) matches(node.instanceId, node.parameters);
+        for (const auto &junction : result.junctions) matches(junction.instanceId, junction.parameters);
+        for (const auto &marker : result.inputs) matches(marker.endpointId, marker.parameters);
+        if (!shown) return {};
+    }
+    for (const auto &asset : preset.assets) {
+        const auto node = std::find_if(result.nodes.begin(), result.nodes.end(),
+            [&](const EditorNode &n) { return n.instanceId == asset.nodeId; });
+        if (node == result.nodes.end() || !needsAsset(node->typeId) || asset.path.empty()) return {};
+        if (!asset.role.empty()) { // A Cab's microphone B.
+            if (node->typeId != "cab.ir" || !node->assetPathB.empty()) return {};
+            node->assetPathB = asset.path;
+            continue;
+        }
+        if (!node->assetPath.empty()) return {};
+        node->assetPath = asset.path;
+    }
+    for (const auto &node : result.nodes) {
+        if (needsAsset(node.typeId) && node.assetPath.empty()) return {};
+        if (node.instanceId == "amp" && isAmpType(node.typeId)) result.ampPath = node.assetPath;
+        if (node.instanceId == "cab" && node.typeId == "cab.ir") result.cabPath = node.assetPath;
+    }
+    result.supported = true;
+    return result;
+}
+// Runs publish; if it throws, the tone matches' captures forgotten for it are put back.
+template <class Publish> auto keepOnThrow(TapBoard &taps, const TapBoard::ToneMatches &forgotten, Publish &&publish) {
+    try {
+        return publish();
+    } catch (...) {
+        taps.keepToneMatches(forgotten);
+        throw;
+    }
+}
+// The editor's Scenes: none at all, or exactly editorSceneCount of them named
+// sceneId(0..), each holding a value for every editable parameter but buttons (presses).
+std::string sceneId(std::size_t index) { return "scene" + std::to_string(index + 1); }
+bool nativeControls(const ControlDocument &controls) {
+    if (!controls.stomps.empty()) return false;
+    if (controls.scenes.empty()) return controls.defaultScene.empty();
+    if (controls.scenes.size() != editorSceneCount) return false;
+    bool defaulted = false;
+    for (std::size_t i = 0; i < editorSceneCount; ++i) {
+        if (controls.scenes[i].id != sceneId(i) || !controls.scenes[i].bindings.empty()) return false;
+        defaulted |= controls.defaultScene == controls.scenes[i].id;
+    }
+    return defaulted;
+}
+// The definition of a parameter of the rig, if it has it.
+std::optional<ParameterDefinition> rigParameter(const RigPreset &preset, const ParameterAddress &address) {
+    for (const auto &node : preset.graph.nodes)
+        if (node.instanceId == address.instanceId)
+            for (auto &definition : editableParameters(node))
+                if (definition.id == address.parameterId) return definition;
+    return std::nullopt;
+}
+// Whether a Modifier moves the parameter.
+bool modulated(const ControlDocument &c, const ParameterAddress &address) {
+    for (const auto &m : c.modifiers)
+        for (const auto &t : m.targets)
+            if (t.address == address) return true;
+    return false;
+}
+// Whether a binding target can be taken as the control runtime takes it: ends inside the
+// parameter's range (whole numbers when discrete) and a curve above 0 up to 64.
+bool bindableRange(const ParameterDefinition &d, float minimum, float maximum, float curve) {
+    const auto inside = [&](float v) {
+        return std::isfinite(v) && v >= d.minimum && v <= d.maximum && (!d.discrete || std::trunc(v) == v);
+    };
+    return inside(minimum) && inside(maximum) && minimum != maximum && std::isfinite(curve) && curve > 0 && curve <= 64;
+}
+// A Control Map entry whose parameter went with its module (removed, or
+// replaced by another type) goes too, so the rig still compiles; so do such macro targets,
+// and an entry whose macro has gone.
+void dropStaleMaps(RigPreset &preset) {
+    auto &c = preset.controls;
+    for (auto &macro : c.macros)
+        std::erase_if(macro.targets, [&](const BindingTarget &t) { return !rigParameter(preset, t.address); });
+    // So do a Modifier's, and a Modifier left with none.
+    for (auto &m : c.modifiers)
+        std::erase_if(m.targets, [&](const BindingTarget &t) {
+            const auto d = rigParameter(preset, t.address);
+            return !d || d->discrete || d->smoothingFrames == 0; // Gone, or replaced by another type.
+        });
+    std::erase_if(c.modifiers, [](const ModifierDefinition &m) { return m.targets.empty(); });
+    // A macro left without targets (its modules went) goes too, unless a Scene's own binding
+    // (not an editor document) still names it.
+    std::erase_if(c.macros, [&](const MacroDefinition &m) {
+        if (!m.targets.empty()) return false;
+        for (const auto &scene : c.scenes)
+            for (const auto &b : scene.bindings)
+                if (b.macroId == m.id) return false;
+        return true;
+    });
+    std::erase_if(c.bindings, [&](const ControlBinding &map) {
+        if (!map.macroId.empty())
+            return std::none_of(c.macros.begin(), c.macros.end(), [&](const MacroDefinition &m) { return m.id == map.macroId; });
+        return !rigParameter(preset, map.target.address);
+    });
+}
+// Whether the control runtime can take a document's bindings: a Control Map entry (a macro's
+// with each of its targets) is in force in every Scene, so it counts once per Scene, with each
+// Scene's own; and the macros' targets together (ControlLimits). Checked before an edit is
+// accepted, so it never fails in the job.
+bool withinBindingBudget(const ControlDocument &c) {
+    const std::size_t limit = ControlLimits{}.maxBindings;
+    std::size_t macroTargets = 0;
+    const auto fanout = [&](const ControlBinding &b) -> std::size_t {
+        if (b.macroId.empty()) return 1;
+        for (const auto &m : c.macros)
+            if (m.id == b.macroId) return m.targets.size();
+        return 0;
+    };
+    for (const auto &m : c.macros) macroTargets += m.targets.size();
+    std::size_t map = 0, own = 0;
+    for (const auto &b : c.bindings) map += fanout(b);
+    for (const auto &scene : c.scenes)
+        for (const auto &b : scene.bindings) own += fanout(b);
+    return macroTargets <= limit && own + map * std::max<std::size_t>(1, c.scenes.size()) <= limit;
+}
+// Keeps every Scene complete after a rig edit: values of modules that are gone
+// are dropped, and a parameter no Scene knows yet starts in each of them from
+// its base (else default) value. A document without Scenes is left alone.
+void completeScenes(RigPreset &preset) {
+    for (auto &scene : preset.controls.scenes) {
+        std::vector<ParameterValue> values;
+        for (const auto &node : preset.graph.nodes)
+            for (const auto &definition : editableParameters(node)) {
+                // A button (the looper's) is a press, not a setting: no Scene holds one, so a
+                // Scene recall never presses it.
+                if (definition.unit == "button" || definition.unit == "curve") continue; // Shared by every Scene.
+                const ParameterAddress address{node.instanceId, definition.id};
+                float value = definition.defaultValue;
+                if (node.typeId == "utility.gain" && definition.id == "gain") value = node.gain;
+                if (node.typeId == "utility.merge") value = node.mixGains[definition.id == "level_a" ? 0 : 1];
+                for (const auto &base : preset.controls.baseValues)
+                    if (base.address == address) value = base.value;
+                for (const auto &own : scene.values)
+                    if (own.address == address) value = own.value;
+                values.push_back({address, value});
+            }
+        scene.values = std::move(values);
+    }
+}
+// A saved frame as a plain preset that opens in the Scene it was left in.
+RigPreset currentPreset(const RigPreset &committed, const ControlFrame &frame) {
+    auto preset = makePresetForSave(committed, frame);
+    if (!frame.state.sceneId.empty()) preset.controls.defaultScene = frame.state.sceneId;
+    return preset;
+}
+// A parameter's unit, from its module's definitions ("" if unknown).
+std::string unitOf(const RigPreset &preset, const ParameterAddress &address) {
+    for (const auto &node : preset.graph.nodes)
+        if (node.instanceId == address.instanceId)
+            for (const auto &definition : editableParameters(node))
+                if (definition.id == address.parameterId) return definition.unit;
+    return {};
+}
+// Unprepared edits: where the runtime's own edit would go (the current Scene's value, its
+// Channel's, or the base value; bessel::storeValue).
+void storeValue(RigPreset &preset, const ParameterAddress &address, float value) {
+    bessel::storeValue(preset.controls, preset.controls.defaultScene, address, unitOf(preset, address), value);
+}
+std::optional<BusLayout> nativeLayout(const RigPreset &preset) {
+    BusLayout layout;
+    bool input = false, output = false;
+    for (const auto &node : preset.graph.nodes) {
+        if (node.instanceId == "in") { layout.mainInputs = node.channels; input = true; }
+        if (node.instanceId == "out") { layout.mainOutputs = node.channels; output = true; }
+    }
+    if (!input || !output || !isSupported(layout) || !nativeControls(preset.controls) ||
+        !inspectRig(preset, preset.controls, layout).supported) return {};
+    return layout;
+}
+struct SelectedAsset {
+    AssetReference reference;
+    std::string bytes;
+};
+SelectedAsset readSelectedAsset(const std::string &path, const char *node) {
+    if (path.empty() || path.size() > 4096 || path.find('\0') != std::string::npos)
+        throw std::runtime_error("Invalid asset path");
+    const auto absolute = std::filesystem::absolute(path).lexically_normal();
+    // Nonblocking open prevents a FIFO/special-file substitution from blocking
+    // this initial picker read. Decode/compile still verifies this exact hash.
+    struct File {
+        int fd{-1};
+        ~File() { if (fd >= 0) ::close(fd); }
+    } file{::open(absolute.c_str(), O_RDONLY | O_NONBLOCK)};
+    struct stat info{};
+    if (file.fd < 0 || ::fstat(file.fd, &info) != 0 || !S_ISREG(info.st_mode))
+        throw std::runtime_error("Select a readable regular asset file");
+    if (info.st_size < 0 || static_cast<std::uint64_t>(info.st_size) > 16 * 1024 * 1024)
+        throw std::runtime_error("Asset exceeds 16 MiB file budget");
+    std::string bytes(static_cast<std::size_t>(info.st_size), '\0');
+    std::size_t offset = 0;
+    while (offset < bytes.size()) {
+        const auto count = ::read(file.fd, bytes.data() + offset, bytes.size() - offset);
+        if (count < 0 && errno == EINTR) continue;
+        if (count <= 0) throw std::runtime_error("Asset changed or could not be read completely");
+        offset += static_cast<std::size_t>(count);
+    }
+    char extra;
+    ssize_t count;
+    do { count = ::read(file.fd, &extra, 1); } while (count < 0 && errno == EINTR);
+    if (count != 0) throw std::runtime_error("Asset changed while being read");
+    auto hash = sha256(bytes);
+    return {{node, absolute.string(), std::move(hash)}, std::move(bytes)};
+}
+std::string ampTypeOf(const std::string &bytes) {
+    if (!juce::CharPointer_UTF8::isValidString(bytes.data(), static_cast<int>(bytes.size())))
+        throw std::runtime_error("NAM model must contain valid UTF-8 text");
+    const auto parsed = juce::JSON::parse(juce::String::fromUTF8(bytes.data(),
+        static_cast<int>(bytes.size())));
+    const auto architecture = parsed.getProperty("architecture", juce::var{}).toString();
+    if (architecture == "LSTM") return "amp.nam.lstm";
+    if (architecture == "WaveNet" || architecture == "SlimmableContainer") return "amp.nam.wavenet";
+    throw std::runtime_error("Unsupported NAM architecture");
+}
 BusLayout layoutOf(const juce::AudioProcessor::BusesLayout &buses) {
+    // The Standalone's extra buses (IN3-IN4, OUT2-OUT4) are stereo pairs.
+    const auto pairs = [&](bool input, int first) {
+        std::uint32_t count = 0;
+        const auto &list = input ? buses.inputBuses : buses.outputBuses;
+        for (int bus = first; bus < list.size(); ++bus) count += buses.getNumChannels(input, bus) == 2;
+        return count;
+    };
     return {static_cast<std::uint32_t>(buses.getNumChannels(true, 0)),
             static_cast<std::uint32_t>(buses.getNumChannels(false, 0)),
-            static_cast<std::uint32_t>(buses.getNumChannels(true, 1))};
+            static_cast<std::uint32_t>(buses.getNumChannels(true, 1)), pairs(true, 2), pairs(false, 1)};
 }
 const RigPreset &presetOf(const HostState &state) {
     if (auto *p = std::get_if<RigPreset>(&state.core))
         return *p;
     return std::get<DawState>(state.core).committed;
+}
+RigPreset &presetOf(HostState &state) {
+    if (auto *p = std::get_if<RigPreset>(&state.core)) return *p;
+    return std::get<DawState>(state.core).committed;
+}
+const ControlDocument &controlsOf(const HostState &state) {
+    if (const auto *daw = std::get_if<DawState>(&state.core)) return daw->applied.document;
+    return std::get<RigPreset>(state.core).controls;
 }
 std::optional<ControlFrame> restoreOf(const HostState &state) {
     if (auto *d = std::get_if<DawState>(&state.core))
@@ -48,47 +586,426 @@ std::optional<ControlFrame> restoreOf(const HostState &state) {
 std::string diagnostic(const std::vector<Diagnostic> &errors) {
     return errors.empty() ? "preparation rejected" : errors.front().message;
 }
+// A new blank preset, as on the FM9: IN runs to OUT through a row of shunts,
+// so every cell of row A can take a module on the signal path.
+RigPreset blankRig(BusLayout layout) {
+    auto p = builtin(layout);
+    std::erase_if(p.graph.connections, [](const Connection &c) { return c.sourceId == "g"; });
+    for (auto &node : p.graph.nodes)
+        if (node.instanceId == "g") node.layoutSlot = offGridSlot;
+    auto drawn = connectCable(p, "in", "out");
+    return drawn ? std::move(*drawn.value) : builtin(layout); // It always draws; else the plain one.
+}
+// Adds the endpoint of an extra interface pair with its level trim (and, for
+// an output wider than the modules, its adaptor): the trim is the cable end.
+void addInterface(RigPreset &p, bool input, std::int32_t pair, BusLayout layout) {
+    const auto endpoint = interfaceEndpointId(input, pair), level = interfaceLevelId(input, pair);
+    for (const auto &id : {endpoint, level, interfaceAdaptorId(pair)})
+        if (hasNode(p.graph, id)) throw std::runtime_error("The identity " + id + " is already used");
+    for (const auto &n : p.graph.nodes)
+        if (n.typeId == (input ? "utility.input" : "utility.output") && n.interfaceChannel == 2u * pair)
+            throw std::runtime_error("That interface already has an endpoint");
+    NodeSpec end{endpoint, input ? "utility.input" : "utility.output", input ? layout.mainInputs : layout.mainOutputs};
+    end.interfaceChannel = 2u * static_cast<std::uint32_t>(pair);
+    NodeSpec trim{level, "utility.gain", layout.mainInputs};
+    trim.layoutSlot = offGridSlot;
+    const auto add = [&](NodeSpec node) {
+        if (!p.modules.empty()) p.modules.push_back({node.instanceId, node.typeId});
+        p.graph.nodes.push_back(std::move(node));
+    };
+    add(end);
+    add(trim);
+    if (input) {
+        p.graph.connections.push_back({endpoint, "out", level, "in", PortKind::audio});
+    } else if (layout.mainInputs != layout.mainOutputs) {
+        const auto adaptor = interfaceAdaptorId(pair);
+        add({adaptor, "utility.mono_to_stereo"});
+        p.graph.connections.push_back({level, "out", adaptor, "in", PortKind::audio});
+        p.graph.connections.push_back({adaptor, "out", endpoint, "in", PortKind::audio});
+    } else {
+        p.graph.connections.push_back({level, "out", endpoint, "in", PortKind::audio});
+    }
+}
+// An endpoint of an extra pair restored without its level trim gets one, so
+// cables have it as their end like any other.
+void addInterfaceLevel(RigPreset &p, bool input, std::int32_t pair, BusLayout layout) {
+    const auto endpoint = interfaceEndpointId(input, pair), level = interfaceLevelId(input, pair);
+    if (hasNode(p.graph, level)) return;
+    auto target = endpoint;
+    if (!input && hasNode(p.graph, interfaceAdaptorId(pair))) target = interfaceAdaptorId(pair);
+    for (auto &c : p.graph.connections) {
+        if (input && c.sourceId == endpoint) { c.sourceId = level; c.sourcePort = "out"; }
+        if (!input && c.destinationId == target) { c.destinationId = level; c.destinationPort = "in"; }
+    }
+    p.graph.connections.push_back(input ? Connection{endpoint, "out", level, "in", PortKind::audio}
+                                        : Connection{level, "out", target, "in", PortKind::audio});
+    NodeSpec trim{level, "utility.gain", layout.mainInputs};
+    trim.layoutSlot = offGridSlot;
+    if (!p.modules.empty()) p.modules.push_back({level, "utility.gain"});
+    p.graph.nodes.push_back(std::move(trim));
+}
+// Extra interface pairs no cable uses any more go again (endpoint, adaptor,
+// trim and the trim's values), so a drawn and removed cable leaves no trace.
+void dropIdleInterfaces(RigPreset &p) {
+    for (std::int32_t pair = 1; pair < interfacePairs; ++pair)
+        for (const bool input : {true, false}) {
+            const auto endpoint = interfaceEndpointId(input, pair);
+            const auto node = std::find_if(p.graph.nodes.begin(), p.graph.nodes.end(),
+                                           [&](const NodeSpec &n) { return n.instanceId == endpoint; });
+            if (node == p.graph.nodes.end() || node->typeId != (input ? "utility.input" : "utility.output")) continue;
+            const std::set<std::string> members{endpoint, interfaceLevelId(input, pair),
+                                                input ? endpoint : interfaceAdaptorId(pair)};
+            if (std::any_of(p.graph.connections.begin(), p.graph.connections.end(), [&](const Connection &c) {
+                    return members.contains(c.sourceId) != members.contains(c.destinationId);
+                }))
+                continue;
+            const auto member = [&](const std::string &id) { return members.contains(id); };
+            std::erase_if(p.graph.connections, [&](const Connection &c) { return member(c.sourceId); });
+            std::erase_if(p.graph.nodes, [&](const NodeSpec &n) { return member(n.instanceId); });
+            std::erase_if(p.modules, [&](const ModuleIdentity &m) { return member(m.instanceId); });
+            const auto valued = [&](const auto &v) { return member(v.address.instanceId); };
+            std::erase_if(p.controls.baseValues, valued);
+            for (auto &scene : p.controls.scenes) std::erase_if(scene.values, valued);
+            std::erase_if(p.controls.hostSlots, [&](const HostSlot &slot) {
+                return slot.slot != 0 && member(slot.address.instanceId);
+            });
+        }
+}
+// Main-bus endpoints (channels 0-1) lie within the host's main bus, as
+// before: an explicit rig wider than the bus is refused. Endpoints of the
+// extra pairs only lie within the interface channels: one the host does not
+// carry is silent (input) or dropped (output), never a load failure, so a rig
+// made where more interfaces exist still opens. The main output is fully fed.
 void checkInterfaces(const RigPreset &preset, BusLayout layout) {
-    std::array<bool, 2> outputs{};
+    constexpr std::uint64_t channels = 2 * interfacePairs;
+    std::array<bool, channels> outputs{};
     bool input = false;
     for (const auto &n : preset.graph.nodes) {
-        if (n.typeId == "utility.input") {
-            input = true;
-            for (std::uint64_t c = n.interfaceChannel;
-                 c < std::uint64_t(n.interfaceChannel) + n.channels; ++c)
-                if (!(c < layout.mainInputs || (c >= 2 && c < 2 + layout.auxInputs)))
-                    throw std::runtime_error("Rig requests unavailable main/aux input port");
-        }
-        if (n.typeId == "utility.output") {
-            for (std::uint64_t c = n.interfaceChannel;
-                 c < std::uint64_t(n.interfaceChannel) + n.channels; ++c) {
-                if (c >= layout.mainOutputs)
-                    throw std::runtime_error("Rig requests unavailable output port");
-                outputs[c] = true;
-            }
-        }
+        const bool in = n.typeId == "utility.input";
+        if (!in && n.typeId != "utility.output") continue;
+        const std::uint64_t first = n.interfaceChannel, last = first + n.channels;
+        const std::uint64_t main = in ? layout.mainInputs : layout.mainOutputs;
+        if (last > channels || (first < 2 && last > main))
+            throw std::runtime_error("Rig requests an interface the plug-in does not have");
+        input = input || in;
+        if (!in)
+            for (auto c = n.interfaceChannel; c < n.interfaceChannel + n.channels; ++c) outputs[c] = true;
     }
     if (!input || !outputs[0] || (layout.mainOutputs == 2 && !outputs[1]))
-        throw std::runtime_error(
-            "Rig requires explicit available input and all main output interfaces");
+        throw std::runtime_error("Rig requires explicit available input and all main output interfaces");
+}
+NodeSpec *findNode(RigPreset &preset, std::string_view id) {
+    const auto it = std::find_if(preset.graph.nodes.begin(), preset.graph.nodes.end(),
+                                 [&](const NodeSpec &n) { return n.instanceId == id; });
+    return it == preset.graph.nodes.end() ? nullptr : &*it;
+}
+void adopt(CodecResult<RigPreset> edited, RigPreset &candidate) {
+    if (!edited) throw std::runtime_error(diagnostic(edited.diagnostics));
+    candidate = std::move(*edited.value);
+}
+// The single audio connection leaving a module: where a new module is inserted.
+Connection outgoingEdge(const RigPreset &preset, std::string_view id) {
+    const Connection *found = nullptr;
+    for (const auto &c : preset.graph.connections)
+        if (c.sourceId == id && c.kind == PortKind::audio) {
+            if (found) throw std::runtime_error("Module feeds several paths; choose a connection");
+            found = &c;
+        }
+    if (!found) throw std::runtime_error("Module is not connected to a following stage");
+    return *found;
+}
+void insertAsset(RigPreset &candidate, std::string id, bool amp, const std::string &path,
+                 std::string_view after, std::int32_t slot, std::uint32_t channels) {
+    auto selected = readSelectedAsset(path, id.c_str());
+    NodeSpec node{id, amp ? ampTypeOf(selected.bytes) : std::string("cab.ir"), channels};
+    node.layoutSlot = slot;
+    adopt(insertNodeOnEdge(candidate, std::move(node), outgoingEdge(candidate, after),
+                           std::move(selected.reference)), candidate);
+}
+// File picker contract for the modules named "amp" / "cab": an empty path
+// removes the module, a path on an existing module replaces its file in place
+// (its position in the chain is kept), otherwise the module is added after
+// Gain (amp) or after the amp (cab).
+// With drawn cables, removing keeps the cables (a shunt takes the module's
+// place) and any change must still follow the cable rules.
+void applyNamedAsset(RigPreset &candidate, const char *id, bool amp, const std::string &path,
+                     std::uint32_t channels) {
+    auto *node = findNode(candidate, id);
+    const auto before = candidate.graph;
+    const bool cables = usesDrawnCables(before) && !gridCableProblem(before);
+    if (path.empty()) {
+        if (node) adopt(cables ? removeKeepingCables(candidate, id) : removeNodeBridging(candidate, id), candidate);
+        return;
+    }
+    if (!node) {
+        insertAsset(candidate, id, amp, path, !amp && findNode(candidate, "amp") ? "amp" : "g", -1,
+                    channels);
+        if (const auto broken = cablesBroken(before, candidate.graph)) throw std::runtime_error(*broken);
+        return;
+    }
+    auto selected = readSelectedAsset(path, id);
+    // An IR Player stays one; the file only replaces its response.
+    if (amp || node->typeId != "ir.player") node->typeId = amp ? ampTypeOf(selected.bytes) : std::string("cab.ir");
+    // A Cab keeps its microphone B; any other module has only its main file.
+    const bool keepB = node->typeId == "cab.ir";
+    std::erase_if(candidate.assets, [&](const AssetReference &a) { return a.nodeId == id && (a.role.empty() || !keepB); });
+    candidate.assets.push_back(std::move(selected.reference));
+}
+// A Cab's microphone B file: replaced, or removed with an empty path.
+void applyMicB(RigPreset &candidate, const std::string &id, const std::string &path) {
+    const auto *node = findNode(candidate, id.c_str());
+    if (!node || node->typeId != "cab.ir") throw std::runtime_error("Only a Cab takes a microphone B file");
+    std::erase_if(candidate.assets, [&](const AssetReference &a) { return a.nodeId == id && !a.role.empty(); });
+    if (path.empty()) return;
+    auto selected = readSelectedAsset(path, id.c_str());
+    selected.reference.role = std::string{assetRoleMicB};
+    candidate.assets.push_back(std::move(selected.reference));
 }
 } // namespace
 struct BesselProcessor::Impl {
+    // Cleared on destruction, for work posted to the message thread.
+    std::shared_ptr<std::atomic<bool>> alive{std::make_shared<std::atomic<bool>>(true)};
+    // One audio writer; lifecycle resets require the same stopped/joined contract
+    // as prepare/release. All fields are SC atomics, so a bounded reader either
+    // observes one entire publication or returns the unavailable sequence 0.
+    // Recent main input for the tuner: one audio writer, any reader. A reader
+    // may see a block half written, which a pitch estimate over thousands of
+    // samples does not notice.
+    static constexpr std::uint32_t tunerFrames = 1u << 15;
+    std::unique_ptr<std::atomic<float>[]> tunerRing{new std::atomic<float>[tunerFrames]()};
+    std::atomic<std::uint32_t> tunerCursor{};
+    std::atomic<double> tunerRate{};
+    std::atomic<double> tunerReference{440};
+    std::atomic<bool> tunerMutes{true}, tunerShown{};
+    float tunerOutputGain{1}; // Audio thread only.
+    void captureTuner(const juce::AudioBuffer<float> &input) noexcept {
+        const int channels = input.getNumChannels(), frames = input.getNumSamples();
+        if (channels == 0) return;
+        auto cursor = tunerCursor.load(std::memory_order_relaxed);
+        const float scale = 1.f / static_cast<float>(channels);
+        for (int f = 0; f < frames; ++f) {
+            float sum = 0;
+            for (int c = 0; c < channels; ++c) sum += input.getSample(c, f);
+            tunerRing[cursor].store(std::isfinite(sum) ? sum * scale : 0.f, std::memory_order_relaxed);
+            cursor = (cursor + 1) & (tunerFrames - 1);
+        }
+        tunerCursor.store(cursor, std::memory_order_release);
+    }
+    std::array<std::atomic<float>, 4> meterValues{};
+    std::atomic<std::uint64_t> meterSequence{};
+    std::atomic<bool> metersAvailable{};
+    void publishMeters(std::pair<float, float> in, std::pair<float, float> out) noexcept {
+        meterSequence.fetch_add(1);
+        meterValues[0].store(in.first);
+        meterValues[1].store(in.second);
+        meterValues[2].store(out.first);
+        meterValues[3].store(out.second);
+        metersAvailable.store(true);
+        meterSequence.fetch_add(1);
+    }
+    void clearMeters() noexcept {
+        meterSequence.fetch_add(1);
+        for (auto &value : meterValues) value.store(0);
+        metersAvailable.store(false);
+        meterSequence.fetch_add(1); // Keep epochs monotonic across prepare/release.
+    }
     mutable std::mutex mutex;
+    // Lifecycle callers take assetLifecycle, invalidate/join without mutex,
+    // then take mutex. The owned worker never takes assetLifecycle.
+    std::mutex assetLifecycle;
+    std::thread assetWorker;
+    std::atomic<bool> assetLoading{};
+    std::atomic<bool> editorBusy{};
+    std::atomic<std::uint64_t> assetEpoch{};
+    std::atomic<std::uint64_t> soundEpoch{};
+    const std::uint64_t saveSnapshotOwner{nextSaveSnapshotOwner.fetch_add(1) + 1};
+    const std::shared_ptr<const EditorPresetSaveSnapshot::Authority> saveSnapshotAuthority =
+        std::make_shared<const EditorPresetSaveSnapshot::Authority>();
+    enum class EditorJob { none, assets, bank, save, load };
+    std::atomic<EditorJob> editorJob{EditorJob::none};
+    std::string bankRoot, activePresetName, presetStatus;
+    std::shared_ptr<const PresetBankSnapshot> bank;
+    std::shared_ptr<const PerformanceSet> performance = std::make_shared<const PerformanceSet>();
+    std::string performanceError;
+    std::string performanceBytes; // The set's file as last read or written here (compared before writing).
+    std::optional<SetlistPosition> setlistPosition;
+    std::optional<std::uint32_t> activePresetSlot;
+    PresetSlotToken activePresetToken;
+    struct BankBinding {
+        std::string root, name;
+        std::uint32_t slot{};
+        PresetSlotToken token;
+        PlanTicket ticket;
+        std::uint64_t previousHostWord{}, restoredHostWord{};
+        bool restoredHostCache{};
+    };
+    std::optional<BankBinding> pendingBankBinding;
+    std::string requestedAmpPath, requestedCabPath;
+    mutable std::mutex editorCacheMutex;
+    mutable EditorState editorCache;
+    void cancelAndJoinAssetWork() {
+        const auto previousJob = editorJob.load();
+        soundEpoch.fetch_add(1);
+        assetEpoch.fetch_add(1);
+        if (assetWorker.joinable()) assetWorker.join();
+        assetLoading.store(false);
+        editorBusy.store(false);
+        editorJob = EditorJob::none;
+        if (previousJob == EditorJob::load) {
+            std::lock_guard lock(mutex);
+            if (!pendingBankBinding) presetStatus = "Preset load canceled before audio application";
+        }
+    }
     HostState configured{builtin({})};
     bool custom{};
+    // Only configurations edited by this live picker may follow newly
+    // negotiated buses. Explicit host states/presets retain their interfaces.
+    std::optional<BusLayout> pickerLayout;
     std::string error;
     std::array<HostParameter *, hostSlotCount> parameters{};
     std::array<std::uint32_t, hostSlotCount> consumed{}; // audio only
     std::array<std::atomic<std::uint32_t>, hostSlotCount> restoreBaseline{};
     std::array<HostValueEvent, hostSlotCount> events{};
+    // MIDI CC positions of this block for the Control Map (audio thread), one
+    // per channel and controller (the last of the block), and the CC last
+    // heard for Learn: (count << 32) | midiCcKey, read by the editor.
+    std::array<PhysicalEvent, 128> physical{};
+    std::size_t physicalCount{};
+    std::uint32_t ccHeard{};
+    std::atomic<std::uint64_t> lastCc{};
+    std::atomic<std::int32_t> pendingProgram{-1}, actedProgram{-1};
+    // The foot controller of the library's set (read by the audio thread): its channel (0:
+    // none) and each switch's controller (-1: none). A switch's CC never reaches the Control
+    // Map; its downs and ups go to the program thread through switchEdges (one producer,
+    // one consumer): bit 7 down, bits 0-6 the switch.
+    std::atomic<std::uint32_t> footChannel{0};
+    std::array<std::atomic<std::int32_t>, switchesPerPage> footControllers{-1, -1, -1, -1, -1, -1, -1, -1};
+    std::array<std::atomic<bool>, switchesPerPage> footLatching{}; // Every message is a press: none dropped as a repeat.
+    static constexpr std::uint32_t edgeCapacity = 64;
+    std::array<std::uint8_t, edgeCapacity> switchEdges{};
+    std::atomic<std::uint32_t> edgeWrite{}, edgeRead{};
+    std::array<bool, switchesPerPage> footDown{}; // Audio thread: the last state of each switch.
+    std::atomic<std::uint32_t> footGeneration{};  // Changes with the foot controller: footDown starts again.
+    std::uint32_t footSeen{};                     // Audio thread.
+    std::uint32_t footLayout{}, footPage{};       // mutex: the layout and page shown.
+    std::atomic<std::uint32_t> tunerToggles{};    // Switches asking the editor to show / hide the tuner.
+    // Caller holds mutex: the set's foot controller for the audio thread.
+    void armFootswitches() {
+        // Only a changed foot controller starts the switches' states again (a switch held down
+        // through an unrelated edit still has its release heard).
+        bool changed = footChannel.load(std::memory_order_relaxed) != performance->switchChannel;
+        for (std::size_t k = 0; k < switchesPerPage; ++k) {
+            changed |= footControllers[k].load(std::memory_order_relaxed) != performance->switchControllers[k];
+            footLatching[k].store(performance->switchLatching[k], std::memory_order_relaxed);
+        }
+        if (!changed) return;
+        footChannel.store(0, std::memory_order_release);
+        footGeneration.fetch_add(1, std::memory_order_release);
+        for (std::size_t k = 0; k < switchesPerPage; ++k)
+            footControllers[k].store(performance->switchControllers[k], std::memory_order_relaxed);
+        footChannel.store(performance->switchChannel, std::memory_order_release);
+    }
+    // Caller holds mutex: preset position `slot` was loaded. One with its own layout shows it;
+    // after one, a position without goes back to the startup layout; otherwise the layout stays.
+    bool footFromPreset{};
+    void showPresetLayout(std::uint32_t slot) {
+        const bool own = std::any_of(performance->presetLayouts.begin(), performance->presetLayouts.end(),
+                                     [slot](const PerformanceSet::PresetLayout &o) { return o.slot == slot; });
+        if (!own && !footFromPreset) return;
+        const auto layout = layoutForSlot(*performance, slot);
+        if (layout < performance->layouts.size() && layout != footLayout) { // The page stays on the same layout.
+            footLayout = layout;
+            footPage = 0;
+        }
+        footFromPreset = own;
+    }
+    // Caller holds mutex: a library opened: its startup layout, first page.
+    void showStartupLayout() {
+        footFromPreset = false;
+        footLayout = performance->layouts.empty() ? 0 : performance->startupLayout;
+        footPage = 0;
+    }
+    void takeMidi(const juce::MidiBuffer &midi) noexcept {
+        // The raw bytes: a MidiMessage of a long (SysEx) event would allocate.
+        for (const auto metadata : midi) {
+            if (metadata.numBytes < 2 || !metadata.data) continue;
+            const auto status = metadata.data[0] & 0xf0u, channel = (metadata.data[0] & 0x0fu) + 1u;
+            if (status == 0xc0u) {
+                pendingProgram.store(metadata.data[1] & 0x7f, std::memory_order_release);
+                continue;
+            }
+            if (status != 0xb0u || metadata.numBytes < 3) continue;
+            const auto controller = static_cast<std::uint32_t>(metadata.data[1] & 0x7fu);
+            const auto key = midiCcKey(channel, controller);
+            if (key == 0) continue;
+            const float position = static_cast<float>(metadata.data[2] & 0x7f) / 127.f;
+            if (const auto generation = footGeneration.load(std::memory_order_acquire); generation != footSeen) {
+                footSeen = generation;
+                footDown = {};
+            }
+            if (channel == footChannel.load(std::memory_order_acquire)) {
+                std::size_t k = 0;
+                while (k < switchesPerPage &&
+                       footControllers[k].load(std::memory_order_relaxed) != static_cast<std::int32_t>(controller))
+                    ++k;
+                if (k < switchesPerPage) {
+                    lastCc.store((static_cast<std::uint64_t>(++ccHeard) << 32) | key, std::memory_order_release);
+                    const bool down = (metadata.data[2] & 0x7f) >= 64;
+                    // Repeats of the same state (a latching pedal's every message counts: one left
+                    // latched sends "up" first).
+                    if (down == footDown[k] && !footLatching[k].load(std::memory_order_relaxed)) continue;
+                    footDown[k] = down;
+                    const auto write = edgeWrite.load(std::memory_order_relaxed);
+                    if (write - edgeRead.load(std::memory_order_acquire) < edgeCapacity) {
+                        switchEdges[write % edgeCapacity] = static_cast<std::uint8_t>(k | (down ? 0x80u : 0u));
+                        edgeWrite.store(write + 1, std::memory_order_release);
+                    }
+                    continue;
+                }
+            }
+            // Channel-mode messages (120-127) and Bank Select (0, 32) are not
+            // controls: a host's stop button sends some of them.
+            if (controller >= 120 || controller == 0 || controller == 32) continue;
+            lastCc.store((static_cast<std::uint64_t>(++ccHeard) << 32) | key, std::memory_order_release);
+            std::size_t i = 0;
+            while (i < physicalCount && physical[i].key != key) ++i;
+            if (i < physicalCount) physical[i].position = position;
+            else if (physicalCount < physical.size()) physical[physicalCount++] = {key, position};
+        }
+    }
     std::atomic<std::uint64_t> gate{};
     std::atomic<bool> processing{};
+    // Who is running the engine: the host's audio callback or, when the host
+    // sends none, the idle apply (non-RT, under mutex).
+    enum { consumerFree, consumerAudio, consumerIdle };
+    std::atomic<int> consumer{consumerFree};
+    std::atomic<std::uint64_t> audioBlocks{};
+    std::uint64_t seenBlocks{};                       // mutex
+    std::chrono::steady_clock::time_point seenAt{};   // mutex
+    juce::AudioBuffer<float> idleBuffer;              // Sized by prepareToPlay.
     std::uint64_t settlingRequest{};
     std::uint32_t settledFrames{};
     std::atomic<double> tailSeconds{};
     std::unique_ptr<RealtimeEngine> engine;
     std::unique_ptr<RigService> service;
+    // The analyser modules' signals by instance ID, kept across edits (each plan's modules write
+    // to the tap of their ID).
+    std::shared_ptr<TapBoard> taps{std::make_shared<TapBoard>()};
+    double captureRate{}; // The rate the tone matches' captures are counted at (the last prepare's).
+    std::atomic<std::uint64_t> blocks{0}; // processBlock calls so far.
+    RegistryExtension analysers() const {
+        return [board = taps](ModuleRegistry &registry) {
+            registry.add("analysis.rta", [board](const NodeSpec &node, const ProcessSpec &spec) {
+                return makeRtaModule(node, spec, board->tapFor(node.instanceId));
+            });
+            registry.add("eq.tonematch", [board](const NodeSpec &node, const ProcessSpec &spec) {
+                return makeToneMatchModule(node, spec, board->toneMatchFor(node.instanceId));
+            });
+            registry.add("tool.looper", [board](const NodeSpec &node, const ProcessSpec &spec) {
+                return makeLooperModule(node, spec, board->looperFor(node.instanceId));
+            }, [](const NodeSpec &node, const ProcessSpec &) { return 2ull * node.channels * looperMaximumFrames; });
+        };
+    }
     RigService::Task deferred;
     PlanTicket latest;
     PlanTicket explicitRestore;
@@ -96,11 +1013,217 @@ struct BesselProcessor::Impl {
     BusLayout layout;
     HostClock clock;
     std::uint64_t revision{};
+    std::uint64_t editEpoch{}; // Guarded by mutex; advances with every accepted rig change.
+    // Latest requested value per target that the bounded control queue has not
+    // accepted yet. Guarded by mutex; dropped whenever the rig is replaced.
+    std::vector<ControlCommand> parameterBacklog; // manual, bindHost or releaseHost, in order.
+    // Mapping changes handed to the engine that no audio block has run yet.
+    std::vector<ControlCommand> inFlight;
+    std::optional<std::string> wantedScene; // Asked for while Scenes were being turned on.
+    std::int32_t gestureSlot{-1}; // Message thread only: the host gesture left open.
+    std::uint64_t controlSequence{};
+    // Caller holds mutex. Posts as much of the backlog as the engine accepts.
+    void flushParameters() {
+        if (!engine || graphPending()) return;
+        const auto frame = engine->readDawState();
+        if (!frame) return;
+        std::erase_if(inFlight, [&](const ControlCommand &c) {
+            return c.sequence <= frame->applied.lastSequence;
+        });
+        if (parameterBacklog.empty()) return;
+        engine->collectControlReceipts();
+        controlSequence = std::max(controlSequence, frame->applied.lastSequence);
+        while (!parameterBacklog.empty()) {
+            ControlCommand command = parameterBacklog.front();
+            command.generation = frame->applied.generation;
+            command.sequence = controlSequence + 1;
+            const auto posted = engine->postControl(command);
+            if (posted.outcome == ControlOutcome::busy) return; // Retried on the next read.
+            if (posted.outcome == ControlOutcome::accepted) {
+                ++controlSequence;
+                if (command.kind != ControlCommandKind::manual) inFlight.push_back(std::move(command));
+            }
+            // Rejected: the target vanished or is owned elsewhere; do not retry.
+            parameterBacklog.erase(parameterBacklog.begin());
+        }
+    }
+
+    NativeEditToken editToken() const {
+        return {saveSnapshotOwner, soundEpoch.load(), editEpoch,
+                engine ? engine->readApplied().generation : 0, latest.requestId};
+    }
+    // Caller holds assetLifecycle and mutex and has verified an editable,
+    // settled rig. prepare runs on the owned worker without any lock (file
+    // reads, pure graph commands); publication then linearizes under mutex.
+    // Rig edits of this editor session, as complete presets. An entry is the
+    // rig as it was before an edit; undoing publishes it through the same job.
+    enum class History { record, undo, redo, none }; // none: not a step (turning Scenes on).
+    static constexpr std::size_t historyLimit = 32;
+    std::vector<RigPreset> undoStack, redoStack;
+    History nextHistory{History::record};
+    void clearHistory() { undoStack.clear(); redoStack.clear(); }
+    RigPreset historyPoint() const {
+        if (engine)
+            if (const auto frame = engine->readDawState())
+                return makePresetForSave(frame->committed, frame->applied);
+        if (const auto *daw = std::get_if<DawState>(&configured.core))
+            return makePresetForSave(daw->committed, daw->applied);
+        return presetOf(configured);
+    }
+    // Caller holds mutex; the job that moved through history succeeded or not.
+    void settleHistory(History kind, RigPreset before, bool succeeded) {
+        if (kind == History::none) return;
+        auto &taken = kind == History::undo ? undoStack : redoStack;
+        if (kind != History::record && !taken.empty()) taken.pop_back(); // Used, or unusable.
+        if (!succeeded) return;
+        auto &kept = kind == History::undo ? redoStack : undoStack;
+        if (kind == History::record) redoStack.clear();
+        kept.push_back(std::move(before));
+        if (kept.size() > historyLimit) kept.erase(kept.begin());
+    }
+    bool startGraphJob(BusLayout buses, const EditorState &shown, RigPreset candidate,
+                       std::string ampPath, std::string cabPath, bool loadsAssets,
+                       std::function<void(RigPreset &)> prepare) {
+        if (assetWorker.joinable()) assetWorker.join();
+        const auto history = std::exchange(nextHistory, History::record);
+        auto before = historyPoint();
+        // Scenes are never dropped by an edit (an older history entry has
+        // none): the candidate keeps the current ones, completed for its modules.
+        auto scenes = before.controls.scenes;
+        auto defaultScene = before.controls.defaultScene;
+        // Nor is the output level: stepping back to a rig from before it was
+        // added must not jump the volume.
+        const bool keepOutputLevel = hasNode(before.graph, outputLevelId);
+        std::vector<ParameterValue> outputLevelValues;
+        for (const auto &value : before.controls.baseValues)
+            if (value.address.instanceId == outputLevelId) outputLevelValues.push_back(value);
+        hideLevels(candidate.graph);
+        {
+            // An edit keeps the captures of the tone matches it keeps; a removed one's end (one
+            // added later on its ID starts empty).
+            std::vector<std::string> kept;
+            for (const auto &node : candidate.graph.nodes) kept.push_back(node.instanceId);
+            taps->forgetToneMatches(kept);
+        }
+        const auto epoch = assetEpoch.fetch_add(1) + 1;
+        assetLoading.store(loadsAssets);
+        editorBusy.store(true); editorJob = EditorJob::assets;
+        requestedAmpPath = ampPath;
+        requestedCabPath = cabPath;
+        error.clear();
+        {
+            std::lock_guard cache(editorCacheMutex);
+            editorCache = shown;
+            editorCache.error.clear();
+            editorCache.requestedAmpPath = std::move(ampPath);
+            editorCache.requestedCabPath = std::move(cabPath);
+            editorCache.assetLoading = loadsAssets;
+            editorCache.editorBusy = true;
+            editorCache.supportedGain = false;
+            editorCache.assetEditingAvailable = false;
+            editorCache.editToken.reset();
+            editorCache.swapToken.reset();
+        }
+        const auto finish = [this] {
+            assetLoading.store(false);
+            editorBusy.store(false); editorJob = EditorJob::none;
+        };
+        try {
+            assetWorker = std::thread([this, epoch, buses, finish, history, before = std::move(before),
+                                       candidate = std::move(candidate), scenes = std::move(scenes),
+                                       keepOutputLevel, outputLevelValues = std::move(outputLevelValues),
+                                       defaultScene = std::move(defaultScene),
+                                       prepare = std::move(prepare)]() mutable {
+                try {
+                    prepare(candidate);
+                    hideLevels(candidate.graph);
+                    inputLevelFirst(candidate.graph);
+                    if (keepOutputLevel && !hasNode(candidate.graph, outputLevelId)) {
+                        addOutputLevel(candidate, buses.mainInputs);
+                        for (auto &value : outputLevelValues)
+                            candidate.controls.baseValues.push_back(std::move(value));
+                    }
+                    if (candidate.controls.scenes.empty() && !scenes.empty()) {
+                        candidate.controls.scenes = std::move(scenes);
+                        candidate.controls.defaultScene = std::move(defaultScene);
+                        // Kept Scenes may choose Channels this point has not got (an Undo to before
+                        // Channels were turned on).
+                        auto &c = candidate.controls;
+                        for (auto &scene : c.scenes)
+                            std::erase_if(scene.channels, [&](const ChannelChoice &choice) {
+                                return std::none_of(c.channels.begin(), c.channels.end(), [&](const ChannelSet &set) {
+                                    return set.instanceId == choice.instanceId && choice.channel < set.values.size();
+                                });
+                            });
+                    }
+                    completeScenes(candidate);
+                    dropStaleMaps(candidate);
+                    std::sort(candidate.assets.begin(), candidate.assets.end(),
+                              [](const AssetReference &a, const AssetReference &b) {
+                                  return std::tie(a.nodeId, a.role) < std::tie(b.nodeId, b.role);
+                              });
+                    candidate.modules.clear();
+                    std::lock_guard commit(mutex);
+                    if (assetEpoch.load() != epoch) return;
+                    if (!engine) {
+                        layout = buses;
+                        spec = {48000, 128, 2 * interfacePairs};
+                    }
+                    HostState state{std::move(candidate), values()};
+                    const auto mode = engine ? RigLoadMode::sameRigEdit : RigLoadMode::replaceRig;
+                    preflight(state, mode, false);
+                    if (assetEpoch.load() != epoch) return;
+                    if (engine) {
+                        // Existing publication linearizes under mutex. A host restore
+                        // waiting for this mutex commits later and owns final state.
+                        const auto result = publish(state, mode, false, false);
+                        if (result.outcome == RequestOutcome::accepted) {
+                            custom = true;
+                            explicitRestore = {};
+                            pickerLayout = buses;
+                            ++editEpoch;
+                        }
+                        settleHistory(history, std::move(before),
+                                      result.outcome == RequestOutcome::accepted);
+                    } else {
+                        configured = std::move(state);
+                        custom = true;
+                        pickerLayout = buses;
+                        ++editEpoch;
+                        error.clear();
+                        settleHistory(history, std::move(before), true);
+                    }
+                    finish();
+                } catch (const std::exception &failure) {
+                    std::lock_guard failed(mutex);
+                    if (assetEpoch.load() == epoch) {
+                        error = failure.what();
+                        settleHistory(history, {}, false);
+                        finish();
+                    }
+                } catch (...) {
+                    std::lock_guard failed(mutex);
+                    if (assetEpoch.load() == epoch) {
+                        error = "Unknown rig edit error";
+                        settleHistory(history, {}, false);
+                        finish();
+                    }
+                }
+            });
+            return true;
+        } catch (const std::exception &failure) {
+            finish();
+            error = failure.what();
+            return false;
+        }
+    }
 
     DeviceProfile profile() const {
         DeviceProfile p;
-        p.inputChannels = 4;
-        p.outputChannels = layout.mainOutputs;
+        // Every interface pair, whatever the host carries: missing inputs
+        // read silence and outputs beyond the host's are not written.
+        p.inputChannels = 2 * interfacePairs;
+        p.outputChannels = 2 * interfacePairs;
         return p;
     }
     void shutdown() {
@@ -115,6 +1238,11 @@ struct BesselProcessor::Impl {
         }
         gate.store(0, std::memory_order_release);
         explicitRestore = {};
+        pendingBankBinding.reset();
+        parameterBacklog.clear();
+        inFlight.clear();
+        controlSequence = 0;
+        clearMeters();
     }
     HostValues values() const {
         HostValues result;
@@ -122,8 +1250,243 @@ struct BesselProcessor::Impl {
             result[i] = parameters[i]->getValue();
         return result;
     }
+    HostWords parameterWords() const {
+        HostWords result{};
+        for (std::size_t i = 0; i < hostSlotCount; ++i) result[i] = parameters[i]->snapshot();
+        return result;
+    }
+    void clearBankBinding() {
+        activePresetSlot.reset(); activePresetToken = {}; activePresetName.clear();
+        pendingBankBinding.reset();
+    }
+    void bindBank(const BankBinding &binding) {
+        activePresetSlot = binding.slot;
+        activePresetToken = binding.token;
+        activePresetName = binding.name;
+    }
+    void resolveBankBinding() {
+        if (!pendingBankBinding) return;
+        if (!engine || pendingBankBinding->root != bankRoot || latest != pendingBankBinding->ticket) {
+            pendingBankBinding.reset(); return;
+        }
+        const auto applied = engine->readApplied();
+        const auto frame = engine->readDawState();
+        if (applied.ticket == pendingBankBinding->ticket && frame &&
+            frame->applied.generation == applied.generation) {
+            bindBank(*pendingBankBinding);
+            presetStatus = "Loaded " + std::to_string(*activePresetSlot + 1) + ": " + activePresetName;
+            pendingBankBinding.reset();
+        }
+    }
+    // Only stopped/joined lifecycle callers use this. A live accepted external
+    // restore still owns its existing publication and HostParameter semantics.
+    void cancelStoppedBankLoad() {
+        resolveBankBinding();
+        if (!pendingBankBinding) return;
+        if (service) service->cancel(pendingBankBinding->ticket);
+        if (pendingBankBinding->restoredHostCache)
+            parameters[0]->restore(HostParameter::valueOf(pendingBankBinding->previousHostWord),
+                                   pendingBankBinding->restoredHostWord);
+        pendingBankBinding.reset();
+        presetStatus = "Preset load canceled before audio application";
+    }
+    struct SoundToken {
+        std::uint64_t epoch{}, hostWord{}, generation{}, controlRevision{};
+        PlanTicket ticket;
+        bool prepared{};
+        bool operator==(const SoundToken &) const = default;
+    };
+    struct SoundCapture { RigPreset preset; SoundToken token; };
+    CodecResult<SoundCapture> captureSound(BusLayout buses, bool ownSave = false) const {
+        const auto fail = [](const char *code, const char *message) -> CodecResult<SoundCapture> {
+            return {std::nullopt, {{code, "", "", message}}};
+        };
+        if ((editorBusy.load() && !ownSave) || assetLoading.load() || gate.load() != 0)
+            return fail("editor.busy", "Wait for pending editor changes before saving");
+        SoundCapture captured;
+        captured.token.epoch = soundEpoch.load();
+        captured.token.hostWord = parameters[0]->snapshot();
+        if (engine) {
+            const auto applied = engine->readApplied();
+            const auto frame = engine->readDawState();
+            if (applied.ticket != latest || !frame || frame->applied.generation != applied.generation)
+                return fail("editor.busy", "Wait for the pending Rig to apply before saving");
+            const auto normalized = HostParameter::valueOf(captured.token.hostWord);
+            const auto slot = std::find_if(frame->applied.document.hostSlots.begin(),
+                frame->applied.document.hostSlots.end(), [](const HostSlot &s) { return s.slot == 0; });
+            const auto gain = std::find_if(frame->applied.state.parameters.begin(),
+                frame->applied.state.parameters.end(), [](const ParameterReadback &p) {
+                    return p.address.instanceId == "g" && p.address.parameterId == "gain";
+                });
+            if (slot == frame->applied.document.hostSlots.end() ||
+                gain == frame->applied.state.parameters.end() ||
+                slot->normalizedValue != normalized ||
+                std::abs(gain->effectiveValue - (normalized * 32.f - 16.f)) > .0001f)
+                return fail("editor.busy", "Wait for the requested Gain to apply before saving");
+            captured.preset = currentPreset(frame->committed, frame->applied);
+            captured.token.prepared = true;
+            captured.token.ticket = applied.ticket;
+            captured.token.generation = frame->applied.generation;
+            captured.token.controlRevision = frame->applied.controlRevision;
+        } else {
+            if (const auto *daw = std::get_if<DawState>(&configured.core))
+                captured.preset = currentPreset(daw->committed, daw->applied);
+            else captured.preset = std::get<RigPreset>(configured.core);
+            for (auto &slot : captured.preset.controls.hostSlots)
+                if (slot.occupied && slot.slot < hostSlotCount)
+                    slot.normalizedValue = parameters[slot.slot]->getValue();
+        }
+        if (!nativeControls(captured.preset.controls) ||
+            !inspectRig(captured.preset, captured.preset.controls, buses).supported)
+            return fail("editor.unsupported", "Native presets require a main input/output rig with Host Slot 001 on Gain, without Scenes or Stomps");
+        if (parameters[0]->snapshot() != captured.token.hostWord)
+            return fail("editor.busy", "Gain changed during the save snapshot; retry saving");
+        auto normalized = validatePreset(captured.preset);
+        if (!normalized) return {std::nullopt, std::move(normalized.diagnostics)};
+        captured.preset = std::move(*normalized.value);
+        return {std::move(captured), {}};
+    }
+    CodecResult<std::string> identityFor(const SoundCapture &captured) const {
+        auto encoded = encodePreset(captured.preset);
+        if (!encoded) return {std::nullopt, std::move(encoded.diagnostics)};
+        const auto &token = captured.token;
+        const auto source = std::to_string(saveSnapshotOwner) + ":" +
+            std::to_string(token.epoch) + ":" + std::to_string(token.hostWord) + ":" +
+            std::to_string(token.generation) + ":" + std::to_string(token.controlRevision) + ":" +
+            std::to_string(token.ticket.slot) + ":" + std::to_string(token.ticket.serial) + ":" +
+            std::to_string(token.ticket.requestId) + ":" + std::to_string(token.prepared);
+        return {"v1:" + sha256(source) + ":" + sha256(*encoded.value), {}};
+    }
+    CodecResult<EditorPresetSaveSnapshotPtr> captureSaveSnapshot(BusLayout buses) const {
+        if (!bank || bankRoot.empty())
+            return {std::nullopt, {{"editor.library", "", "", "Choose a preset library before saving"}}};
+        auto captured = captureSound(buses);
+        if (!captured) return {std::nullopt, std::move(captured.diagnostics)};
+        auto identity = identityFor(*captured.value);
+        if (!identity) return {std::nullopt, std::move(identity.diagnostics)};
+        return {EditorPresetSaveSnapshotPtr(new EditorPresetSaveSnapshot(
+            std::move(captured.value->preset), std::move(*identity.value), bankRoot,
+            saveSnapshotAuthority)), {}};
+    }
+    // Caller holds both editor lifecycle and processor mutexes. The payload is
+    // copied/validated here; the worker never recaptures the content at confirm.
+    bool queuePresetSave(EditorPresetSaveSnapshotPtr captured, std::uint32_t slot,
+                         std::string name, PresetSlotToken expected, bool replaceOccupied,
+                         BusLayout buses) {
+        if (!captured || !bank || bankRoot.empty() || slot >= presetBankSlotCount) {
+            error = presetStatus = "Choose a library, valid saved snapshot and position 001..120";
+            return false;
+        }
+        if (captured->authority_ != saveSnapshotAuthority) {
+            error = presetStatus = "Saved snapshot belongs to another processor"; return false;
+        }
+        if (captured->bankRoot_ != bankRoot) {
+            error = presetStatus = "Preset library changed; open Save As again"; return false;
+        }
+        auto payload = validatePreset(captured->preset_);
+        if (!payload) { error = presetStatus = diagnostic(payload.diagnostics); return false; }
+        if (!nativeLayout(*payload.value)) {
+            error = presetStatus = "Saved snapshot is not a supported native preset"; return false;
+        }
+        const auto &identity = captured->soundIdentity_;
+        SaveSlotRequest request{slot, std::move(name), std::move(*payload.value),
+                                std::move(expected), replaceOccupied, {}};
+        const auto root = bankRoot;
+        presetStatus = "Saving preset " + std::to_string(slot + 1);
+        return startEditorJob(EditorJob::save,
+            [this, root, request = std::move(request), originalIdentity = identity, buses](std::uint64_t) {
+                auto saved = PresetBank(root).saveSlot(request);
+                if (!saved) throw std::runtime_error(diagnostic(saved.diagnostics));
+                auto snapshot = std::make_shared<const PresetBankSnapshot>(std::move(saved.value->snapshot));
+                const auto entry = snapshot->slots[saved.value->slot];
+                if (!entry) throw std::runtime_error("Saved preset readback is missing");
+                std::lock_guard commit(mutex);
+                if (bankRoot != root) return;
+                bank = std::move(snapshot); error.clear();
+                const auto current = captureSound(buses, true);
+                const auto currentIdentity = current ? identityFor(*current.value)
+                    : CodecResult<std::string>{std::nullopt, {}};
+                if (currentIdentity && *currentIdentity.value == originalIdentity) {
+                    bindBank({root, entry->name, saved.value->slot, saved.value->token, {}});
+                    presetStatus = "Saved " + std::to_string(saved.value->slot + 1) + ": " + entry->name;
+                } else if (activePresetSlot == request.slot && activePresetToken == request.expected) {
+                    // Advance our own bound Save version without binding a
+                    // different program to later changes of the sound.
+                    bindBank({root, entry->name, saved.value->slot, saved.value->token, {}});
+                    presetStatus = "Saved " + std::to_string(saved.value->slot + 1) +
+                        "; later sound edits remain unsaved";
+                } else {
+                    presetStatus = "Saved " + std::to_string(saved.value->slot + 1) +
+                        "; current sound changed and was not linked";
+                }
+            });
+    }
+    bool startEditorJob(EditorJob kind, std::function<void(std::uint64_t)> work) {
+        if (assetWorker.joinable()) assetWorker.join();
+        const auto epoch = assetEpoch.fetch_add(1) + 1;
+        editorBusy.store(true); assetLoading.store(false); editorJob = kind; error.clear();
+        {
+            std::lock_guard cache(editorCacheMutex);
+            editorCache.editorBusy = true; editorCache.assetLoading = false;
+            editorCache.assetEditingAvailable = false;
+            editorCache.presetStatus = presetStatus; editorCache.error.clear();
+            if (kind == EditorJob::load) {
+                editorCache.pending = true; editorCache.supportedGain = false;
+            }
+        }
+        try {
+            assetWorker = std::thread([this, epoch, work = std::move(work)] {
+                try { work(epoch); }
+                catch (const std::exception &failure) {
+                    std::lock_guard lock(mutex);
+                    if (assetEpoch.load() == epoch) error = presetStatus = failure.what();
+                } catch (...) {
+                    std::lock_guard lock(mutex);
+                    if (assetEpoch.load() == epoch) error = presetStatus = "Unknown preset operation failure";
+                }
+                std::lock_guard lock(mutex);
+                if (assetEpoch.load() == epoch) {
+                    editorBusy.store(false); assetLoading.store(false); editorJob = EditorJob::none;
+                }
+            });
+            return true;
+        } catch (const std::exception &failure) {
+            editorBusy.store(false); editorJob = EditorJob::none;
+            error = presetStatus = failure.what(); return false;
+        }
+    }
+    std::optional<HostState> awaited; // The rig most recently published to the engine.
+    bool graphPending() const {
+        if (gate.load() != 0) return true;
+        if (!engine) return false;
+        const auto applied = engine->readApplied();
+        const auto frame = engine->readDawState();
+        return applied.ticket != latest || !frame || frame->applied.generation != applied.generation;
+    }
+    bool nativeCurrent(BusLayout buses) const {
+        if (graphPending()) return false;
+        if (engine) {
+            const auto frame = engine->readDawState();
+            return frame && nativeControls(frame->applied.document) &&
+                inspectRig(frame->committed, frame->applied.document, buses).supported;
+        }
+        return nativeControls(controlsOf(configured)) &&
+            inspectRig(presetOf(configured), controlsOf(configured), buses).supported;
+    }
     HostState saved() const {
         HostState result = configured;
+        // A project state the host restored, fully prepared and only waiting
+        // for an audio block (a stopped host may never send one), is still the
+        // project's state: saving now must write it back, not the rig it is
+        // about to replace.
+        if (engine && awaited && latest && explicitRestore == latest && graphPending()) {
+            const auto request = service->readRequest(latest);
+            if (request.state == RequestState::ready || request.state == RequestState::commitQueued) {
+                result = *awaited;
+                result.hostValues = values();
+                return result;
+            }
+        }
         if (engine) {
             if (auto applied = engine->readDawState()) {
                 if (latest && applied->committed.graph.rigId.size()) {
@@ -137,6 +1500,14 @@ struct BesselProcessor::Impl {
             }
         }
         result.hostValues = values();
+        // An unprepared rig has no applied control frame: its preset is the only
+        // carrier of mapped values, so it must hold the latest host values or a
+        // new instance would start from the stale ones.
+        if (!engine)
+            if (auto *preset = std::get_if<RigPreset>(&result.core))
+                for (auto &slot : preset->controls.hostSlots)
+                    if (slot.occupied && slot.slot < hostSlotCount)
+                        slot.normalizedValue = result.hostValues[slot.slot];
         return result;
     }
     HostState lifecycleState() const {
@@ -157,22 +1528,23 @@ struct BesselProcessor::Impl {
         auto valid = validatePreset(p);
         if (!valid)
             throw std::runtime_error(diagnostic(valid.diagnostics));
-        auto assets = validateAssets(*valid.value);
-        if (!assets.empty())
-            throw std::runtime_error(diagnostic(assets));
-        auto compiled = compileRig(valid.value->graph, profile(), spec);
+        auto compiled = compilePreset(*valid.value, profile(), spec, analysers());
         if (!compiled)
             throw std::runtime_error(diagnostic(compiled.diagnostics));
-        auto control = compileControl(*valid.value, compiled.plan->parameterCatalog(), {}, mode,
-                                      restoreOf(state), adopt);
+        const auto catalog = compiled.plan->parameterCatalog();
+        if (catalog.size() > editorParameterCapacity)
+            throw std::runtime_error("The rig has too many module parameters (" + std::to_string(catalog.size()) +
+                                     " of " + std::to_string(editorParameterCapacity) + ")");
+        ControlLimits limits;
+        limits.maxParameters = static_cast<std::uint32_t>(editorParameterCapacity);
+        auto control = compileControl(*valid.value, catalog, limits, mode, restoreOf(state), adopt);
         if (!control)
             throw std::runtime_error(diagnostic(control.diagnostics));
-        if (engine && compiled.plan->latencyFrames() != engine->readApplied().latencyFrames)
-            throw std::runtime_error(
-                "Latency change requires host reprepare; current sound preserved");
+        // A different latency is allowed while running: the host is told the
+        // new value from readEditorState() once the audio thread has applied it.
     }
     BeginResult publish(const HostState &state, RigLoadMode mode, bool adopt, bool restoring,
-                        bool restoreParameters = true) {
+                        bool restoreParameters = true, const HostWords *acceptedBaseline = nullptr) {
         engine->collectRetired();
         auto result =
             std::holds_alternative<DawState>(state.core)
@@ -202,7 +1574,7 @@ struct BesselProcessor::Impl {
             while (processing.load(std::memory_order_seq_cst))
                 std::this_thread::yield();
             for (std::size_t i = 0; i < hostSlotCount; ++i)
-                before[i] = parameters[i]->snapshot();
+                before[i] = acceptedBaseline ? (*acceptedBaseline)[i] : parameters[i]->snapshot();
         }
         auto work = std::move(deferred);
         if (work)
@@ -214,6 +1586,10 @@ struct BesselProcessor::Impl {
             return {RequestOutcome::rejected, result.ticket};
         }
         latest = result.ticket;
+        // Shown by the editor until the audio thread has applied it: a host
+        // that is not running audio (a stopped, unselected track) would
+        // otherwise show the previous rig indefinitely.
+        awaited = state;
         if (restoring) {
             for (std::size_t i = 0; i < hostSlotCount; ++i) {
                 restoreBaseline[i].store(static_cast<std::uint32_t>(before[i] >> 32),
@@ -231,11 +1607,21 @@ struct BesselProcessor::Impl {
         return result;
     }
 };
-BesselProcessor::BesselProcessor()
-    : AudioProcessor(BusesProperties()
-                         .withInput("Input", juce::AudioChannelSet::stereo(), true)
-                         .withOutput("Output", juce::AudioChannelSet::stereo(), true)
-                         .withInput("Aux", juce::AudioChannelSet::stereo(), false)),
+juce::AudioProcessor::BusesProperties BesselProcessor::busesFor(Interfaces interfaces) {
+    auto buses = BusesProperties()
+                     .withInput("Input", juce::AudioChannelSet::stereo(), true)
+                     .withOutput("Output", juce::AudioChannelSet::stereo(), true);
+    if (interfaces == BesselProcessor::Interfaces::plugin)
+        return buses.withInput("Aux", juce::AudioChannelSet::stereo(), false);
+    return buses.withInput("Aux", juce::AudioChannelSet::stereo(), true)
+        .withInput("In 3", juce::AudioChannelSet::stereo(), true)
+        .withInput("In 4", juce::AudioChannelSet::stereo(), true)
+        .withOutput("Out 2", juce::AudioChannelSet::stereo(), true)
+        .withOutput("Out 3", juce::AudioChannelSet::stereo(), true)
+        .withOutput("Out 4", juce::AudioChannelSet::stereo(), true);
+}
+BesselProcessor::BesselProcessor(Interfaces interfaces, bool midiInput)
+    : AudioProcessor(busesFor(interfaces)), interfaces_(interfaces), midiInput_(midiInput),
       impl_(std::make_unique<Impl>()) {
     for (std::size_t i = 0; i < hostSlotCount; ++i) {
         auto *p = new HostParameter(static_cast<std::uint32_t>(i), i == 0 ? .53125f : .5f);
@@ -244,16 +1630,38 @@ BesselProcessor::BesselProcessor()
     }
     impl_->configured.hostValues[0] = .53125f;
 }
-BesselProcessor::~BesselProcessor() { impl_->shutdown(); }
+BesselProcessor::~BesselProcessor() {
+    stopProgramChanges();
+    impl_->alive->store(false);
+    std::lock_guard lifecycle(impl_->assetLifecycle);
+    impl_->cancelAndJoinAssetWork();
+    impl_->shutdown();
+}
 const juce::String BesselProcessor::getName() const { return "BESSEL Development"; }
+juce::AudioProcessorEditor *BesselProcessor::createEditor() { return new BesselEditor(*this); }
 bool BesselProcessor::isBusesLayoutSupported(const BusesLayout &buses) const {
-    return buses.inputBuses.size() == 2 && buses.outputBuses.size() == 1 &&
-           isSupported(layoutOf(buses));
+    if (interfaces_ == Interfaces::plugin)
+        return buses.inputBuses.size() == 2 && buses.outputBuses.size() == 1 &&
+               isSupported(layoutOf(buses));
+    // Standalone: a fixed layout but for the width of the main pair.
+    if (buses.inputBuses.size() != 4 || buses.outputBuses.size() != 4) return false;
+    for (int bus = 1; bus < 4; ++bus)
+        if (buses.getNumChannels(true, bus) != 2 || buses.getNumChannels(false, bus) != 2) return false;
+    return isSupported(layoutOf(buses));
 }
 void BesselProcessor::prepareToPlay(double rate, int block) {
+    stopProgramChanges(); // Joined before the locks below; restarted once prepared.
+    impl_->tunerRate.store(0, std::memory_order_release); // No reading across a rate change.
+    impl_->tunerOutputGain = 1; // Callbacks are stopped here.
+    for (std::uint32_t n = 0; n < Impl::tunerFrames; ++n)
+        impl_->tunerRing[n].store(0.f, std::memory_order_relaxed);
+
     auto &x = *impl_;
+    std::lock_guard lifecycle(x.assetLifecycle);
+    x.cancelAndJoinAssetWork();
     std::lock_guard lock(x.mutex);
     try {
+        x.cancelStoppedBankLoad();
         if (x.engine)
             x.configured = x.lifecycleState();
         x.shutdown();
@@ -262,21 +1670,40 @@ void BesselProcessor::prepareToPlay(double rate, int block) {
         x.layout = layoutOf(getBusesLayout());
         if (!isSupported(x.layout))
             throw std::runtime_error("Unsupported host bus layout");
-        x.spec = {rate, static_cast<std::uint32_t>(block), 4};
+        if (x.captureRate != rate) x.taps->forgetToneMatches(); // Frames counted at another rate.
+        x.captureRate = rate;
+        x.spec = {rate, static_cast<std::uint32_t>(block), 2 * interfacePairs};
+        x.idleBuffer.setSize(std::max(getTotalNumInputChannels(), getTotalNumOutputChannels()), block);
         if (!x.custom) {
             if (auto *daw = std::get_if<DawState>(&x.configured.core)) {
                 daw->committed.graph = builtin(x.layout).graph;
                 daw->committed.modules.clear();
             } else
                 x.configured.core = builtin(x.layout);
+        } else if (x.pickerLayout) {
+            auto &preset = presetOf(x.configured);
+            // Follow the renegotiated buses without rebuilding: module order,
+            // wiring and grid cells of the edited rig are retained.
+            auto adapted = inspectRig(preset, preset.controls, *x.pickerLayout).supported
+                ? adaptMainBus(preset, x.layout.mainInputs, x.layout.mainOutputs)
+                : CodecResult<RigPreset>{};
+            if (adapted) {
+                preset.graph = std::move(adapted.value->graph);
+                preset.modules.clear();
+                x.pickerLayout = x.layout;
+            } else x.pickerLayout.reset();
         }
+
         const auto mode = std::holds_alternative<DawState>(x.configured.core)
                               ? RigLoadMode::restoreDaw
                               : RigLoadMode::replaceRig;
         x.preflight(x.configured, mode, true);
-        x.engine = std::make_unique<RealtimeEngine>(x.spec);
+        RealtimeOptions options;
+        options.parameterCapacity = editorParameterCapacity; // The engine's default (64) fills at about 13 modules.
+        x.engine = std::make_unique<RealtimeEngine>(x.spec, options);
         x.service = std::make_unique<RigService>(
             *x.engine, [&x](RigService::Task task) { x.deferred = std::move(task); });
+        x.service->setRegistryExtension(x.analysers());
         // Configured state has already restored the cache. A later host write must
         // survive prepare, including a write racing this non-RT preparation.
         auto result = x.publish(x.configured, mode, true, true, false);
@@ -299,6 +1726,7 @@ void BesselProcessor::prepareToPlay(double rate, int block) {
         }
         x.engine->process({inputs, {outputs, x.layout.mainOutputs}, 128}, {}, {},
                           {x.events.data(), pending});
+        (void)x.engine->takeSceneMidi(); // A pre-roll, not host audio.
         for (std::size_t i = 0; i < hostSlotCount; ++i) {
             const auto word = x.parameters[i]->snapshot();
             if (static_cast<std::uint32_t>(word >> 32) == x.consumed[i])
@@ -309,20 +1737,27 @@ void BesselProcessor::prepareToPlay(double rate, int block) {
         if (applied.ticket != result.ticket)
             throw std::runtime_error("Initial Rig did not apply");
         setLatencySamples(static_cast<int>(applied.latencyFrames));
+        x.tunerRate.store(rate, std::memory_order_release);
         x.tailSeconds.store(applied.tailFrames / rate, std::memory_order_release);
         x.gate.store(0, std::memory_order_release);
         x.settlingRequest = 0;
         x.settledFrames = 0;
         x.clock.reset();
         x.error.clear();
+        // Its first look is after this returns: it takes the locks held here.
+        startProgramChanges();
     } catch (const std::exception &e) {
         x.error = e.what();
         x.shutdown();
     }
 }
 void BesselProcessor::releaseResources() {
+    stopProgramChanges();
     auto &x = *impl_;
+    std::lock_guard lifecycle(x.assetLifecycle);
+    x.cancelAndJoinAssetWork();
     std::lock_guard lock(x.mutex);
+    x.cancelStoppedBankLoad();
     if (x.engine)
         x.configured = x.lifecycleState();
     x.shutdown();
@@ -330,11 +1765,79 @@ void BesselProcessor::releaseResources() {
 double BesselProcessor::getTailLengthSeconds() const {
     return impl_->tailSeconds.load(std::memory_order_acquire);
 }
-void BesselProcessor::processBlock(juce::AudioBuffer<float> &buffer, juce::MidiBuffer &) {
+void BesselProcessor::processBlock(juce::AudioBuffer<float> &buffer, juce::MidiBuffer &midi) {
+    impl_->blocks.fetch_add(1, std::memory_order_relaxed); // Read by the editor (a button's release).
+    auto &x = *impl_;
+    // MIDI out is only ever Scene MIDI: what came in is never passed on.
+    if (!buffer.getNumSamples()) {
+        if (producesMidi()) midi.clear();
+        return;
+    }
+    // One consumer at a time. The only other one is the idle apply in
+    // readEditorState(), which runs solely after the host has sent no audio
+    // for a while; should the host resume in that instant, this block is
+    // silent rather than waited for.
+    int free = Impl::consumerFree;
+    if (!x.consumer.compare_exchange_strong(free, Impl::consumerAudio, std::memory_order_seq_cst)) {
+        buffer.clear();
+        if (producesMidi()) midi.clear();
+        return;
+    }
+    x.audioBlocks.fetch_add(1, std::memory_order_relaxed);
+    x.physicalCount = 0;
+    if (midiInput_) x.takeMidi(midi);
+    render(buffer, false);
+    // Scene MIDI out, at the block's start, from the plug-ins that send MIDI (the input MIDI
+    // was taken above); the others drop it.
+    if (producesMidi()) {
+        midi.clear();
+        if (x.engine)
+            for (const auto &m : x.engine->takeSceneMidi())
+                midi.addEvent(m.kind == SceneMidiKind::programChange
+                                  ? juce::MidiMessage::programChange(static_cast<int>(m.channel), static_cast<int>(m.number))
+                                  : juce::MidiMessage::controllerEvent(static_cast<int>(m.channel), static_cast<int>(m.number),
+                                                                       static_cast<int>(m.value)),
+                              0);
+    } else if (x.engine)
+        (void)x.engine->takeSceneMidi();
+    x.consumer.store(Impl::consumerFree, std::memory_order_seq_cst);
+}
+void BesselProcessor::render(juce::AudioBuffer<float> &buffer, bool idle) {
     auto &x = *impl_;
     const auto frames = buffer.getNumSamples();
-    if (!frames)
-        return;
+    auto meterInput = getBusBuffer(buffer, true, 0);
+    auto meterOutput = getBusBuffer(buffer, false, 0);
+    // An idle apply is not host audio: no meters, tuner or host clock.
+    struct MeterPublication {
+        Impl &impl;
+        bool active;
+        std::pair<float, float> input;
+        const juce::AudioBuffer<float> &output;
+        ~MeterPublication() { if (active) impl.publishMeters(input, measure(output)); }
+    } meterPublication{x, !idle, idle ? std::pair<float, float>{} : measure(meterInput), meterOutput};
+    // Tuner mute: a fade over this block whenever it starts or ends. Applied
+    // on every way out, before the meters read the output (destroyed first).
+    // Never in an offline render, which must not come out silent.
+    // Every output bus (the Standalone's OUT2-OUT4 too) is muted alike.
+    struct TunerMute {
+        Impl &impl;
+        BesselProcessor &processor;
+        juce::AudioBuffer<float> &buffer;
+        bool active;
+        ~TunerMute() {
+            if (!active) return;
+            const float target = impl.tunerShown.load(std::memory_order_relaxed) &&
+                                         impl.tunerMutes.load(std::memory_order_relaxed) ? 0.f : 1.f;
+            if (target == 1.f && impl.tunerOutputGain == 1.f) return;
+            for (int bus = 0; bus < processor.getBusCount(false); ++bus) {
+                auto output = processor.getBusBuffer(buffer, false, bus);
+                for (int c = 0; c < output.getNumChannels(); ++c)
+                    output.applyGainRamp(c, 0, output.getNumSamples(), impl.tunerOutputGain, target);
+            }
+            impl.tunerOutputGain = target;
+        }
+    } tunerMute{x, *this, buffer, !idle && !isNonRealtime()};
+    if (!idle) x.captureTuner(meterInput);
     if (!x.engine) {
         buffer.clear();
         return;
@@ -348,21 +1851,39 @@ void BesselProcessor::processBlock(juce::AudioBuffer<float> &buffer, juce::MidiB
          out = getBusBuffer(buffer, false, 0);
     std::array<const float *, 2> ins{}, auxiliaries{};
     std::array<float *, 2> outs{};
+    std::array<const float *, 4> extraIns{};
+    std::array<float *, 6> extraOuts{};
     for (std::uint32_t c = 0; c < x.layout.mainInputs; ++c)
         ins[c] = main.getReadPointer(static_cast<int>(c));
     for (std::uint32_t c = 0; c < x.layout.auxInputs; ++c)
         auxiliaries[c] = aux.getReadPointer(static_cast<int>(c));
     for (std::uint32_t c = 0; c < x.layout.mainOutputs; ++c)
         outs[c] = out.getWritePointer(static_cast<int>(c));
+    // The Standalone's extra pairs: IN3-IN4 are input buses 2-3, OUT2-OUT4
+    // output buses 1-3.
+    for (std::uint32_t p = 0; p < x.layout.extraInputPairs; ++p) {
+        auto bus = getBusBuffer(buffer, true, static_cast<int>(2 + p));
+        for (int c = 0; c < 2; ++c) extraIns[2 * p + c] = bus.getReadPointer(c);
+    }
+    for (std::uint32_t p = 0; p < x.layout.extraOutputPairs; ++p) {
+        auto bus = getBusBuffer(buffer, false, static_cast<int>(1 + p));
+        for (int c = 0; c < 2; ++c) extraOuts[2 * p + c] = bus.getWritePointer(c);
+    }
+    // A mono main output with extra pairs: core channel 1 takes the main
+    // output's own channel. No endpoint writes it (checkInterfaces refuses a
+    // main endpoint wider than the bus), and the engine clears its outputs
+    // before writing any, so channel 0 keeps what its endpoint writes.
+    float *spare = x.layout.mainOutputs == 1 ? outs[0] : nullptr;
     const auto buses = mapBuses(
         x.layout, {ins.data(), x.layout.mainInputs}, {auxiliaries.data(), x.layout.auxInputs},
-        {outs.data(), x.layout.mainOutputs}, static_cast<std::uint32_t>(frames));
+        {extraIns.data(), 2 * x.layout.extraInputPairs}, {outs.data(), x.layout.mainOutputs},
+        {extraOuts.data(), 2 * x.layout.extraOutputPairs}, spare, static_cast<std::uint32_t>(frames));
     if (!buses.valid) {
-        out.clear();
+        for (int bus = 0; bus < getBusCount(false); ++bus) getBusBuffer(buffer, false, bus).clear();
         return;
     }
     HostClockInput time;
-    if (auto *playhead = getPlayHead())
+    if (auto *playhead = idle ? nullptr : getPlayHead())
         if (auto position = playhead->getPosition()) {
             if (auto bpm = position->getBpm())
                 time.tempo = *bpm;
@@ -382,6 +1903,7 @@ void BesselProcessor::processBlock(juce::AudioBuffer<float> &buffer, juce::MidiB
                                  silence[3].data()};
         float *outputs[] = {silence[0].data(), silence[1].data()};
         x.engine->process({inputs, {outputs, x.layout.mainOutputs}, 128});
+        (void)x.engine->takeSceneMidi(); // Not host audio: nothing to send it with.
         if (x.engine->audioApplied().requestId == gate) {
             auto expected = gate;
             if (x.gate.compare_exchange_strong(expected, 0, std::memory_order_acq_rel)) {
@@ -405,7 +1927,9 @@ void BesselProcessor::processBlock(juce::AudioBuffer<float> &buffer, juce::MidiB
             }
         }
     x.engine->process(buses.block(), {}, x.clock.resolve(time, static_cast<std::uint32_t>(frames)),
-                      {x.events.data(), count});
+                      {x.events.data(), count},
+                      // Held back during a restore, as host values are.
+                      {x.physical.data(), idle || gate ? 0 : x.physicalCount});
     x.tailSeconds.store(x.engine->audioApplied().tailFrames / x.spec.sampleRate,
                         std::memory_order_release);
     const auto after = x.gate.load(std::memory_order_acquire);
@@ -423,7 +1947,7 @@ void BesselProcessor::processBlock(juce::AudioBuffer<float> &buffer, juce::MidiB
                     x.parameters[i]->restore(*value, before[i]);
         }
     if (gate || after) {
-        out.clear();
+        for (int bus = 0; bus < getBusCount(false); ++bus) getBusBuffer(buffer, false, bus).clear();
         if (after && after != preparing && x.engine->audioApplied().requestId == after) {
             if (x.settlingRequest != after) {
                 x.settlingRequest = after;
@@ -455,6 +1979,20 @@ void BesselProcessor::getStateInformation(juce::MemoryBlock &destination) {
 }
 void BesselProcessor::setStateInformation(const void *bytes, int size) {
     auto &x = *impl_;
+    // The restored rig may automate other parameters: refresh the names the
+    // host shows even with no editor open. Later and outside every lock here,
+    // since the host is notified and may call straight back in.
+    struct NamesAfter {
+        BesselProcessor *self;
+        ~NamesAfter() {
+            if (juce::MessageManager::getInstanceWithoutCreating())
+                juce::MessageManager::callAsync([alive = self->impl_->alive, self = self] {
+                    if (alive->load()) (void)self->readEditorState();
+                });
+        }
+    } namesAfter{this};
+    std::lock_guard lifecycle(x.assetLifecycle);
+    x.cancelAndJoinAssetWork();
     std::lock_guard lock(x.mutex);
     try {
         if (!bytes || size <= 0)
@@ -463,15 +2001,19 @@ void BesselProcessor::setStateInformation(const void *bytes, int size) {
             decodeHostState({static_cast<const char *>(bytes), static_cast<std::size_t>(size)});
         if (!decoded)
             throw std::runtime_error(diagnostic(decoded.diagnostics));
+        x.clearHistory(); // Another document: its past is not this session's.
         if (!x.engine)
             x.layout = layoutOf(getBusesLayout());
         auto mode = std::holds_alternative<DawState>(decoded.value->core) ? RigLoadMode::restoreDaw
                                                                           : RigLoadMode::replaceRig;
         x.preflight(*decoded.value, mode, true);
+        const auto forgotten = x.taps->forgetToneMatches(); // Nor are its tone matches' captures.
         if (x.engine) {
-            const auto result = x.publish(*decoded.value, mode, true, true);
-            if (result.outcome != RequestOutcome::accepted)
+            const auto result = keepOnThrow(*x.taps, forgotten, [&] { return x.publish(*decoded.value, mode, true, true); });
+            if (result.outcome != RequestOutcome::accepted) {
+                x.taps->keepToneMatches(forgotten);
                 return;
+            }
             x.explicitRestore = result.ticket;
         } else
             for (std::size_t i = 0; i < hostSlotCount; ++i) {
@@ -480,7 +2022,14 @@ void BesselProcessor::setStateInformation(const void *bytes, int size) {
                 x.consumed[i] = static_cast<std::uint32_t>(before >> 32);
             }
         x.configured = std::move(*decoded.value);
+        ++x.editEpoch;
         x.custom = true;
+        x.pickerLayout.reset();
+        x.clearBankBinding();
+        x.presetStatus = "Current host sound is not linked to a bank preset";
+        const auto requested = inspectRig(presetOf(x.configured), controlsOf(x.configured), x.layout);
+        x.requestedAmpPath = requested.ampPath;
+        x.requestedCabPath = requested.cabPath;
         x.error.clear();
     } catch (const std::exception &e) {
         x.error = e.what();
@@ -494,18 +2043,2241 @@ std::string BesselProcessor::lastError() const {
     std::lock_guard lock(impl_->mutex);
     return impl_->error;
 }
+MeterFrame BesselProcessor::readMeters() const noexcept {
+    for (int attempt = 0; attempt < 3; ++attempt) {
+        const auto before = impl_->meterSequence.load();
+        if (!before || before % 2) continue;
+        MeterFrame frame{impl_->meterValues[0].load(), impl_->meterValues[1].load(),
+                         impl_->meterValues[2].load(), impl_->meterValues[3].load(), before};
+        const auto available = impl_->metersAvailable.load();
+        if (before == impl_->meterSequence.load()) return available ? frame : MeterFrame{};
+    }
+    return {};
+}
+EditorState BesselProcessor::readEditorState() const {
+    auto &x = *impl_;
+    std::unique_lock lock(x.mutex, std::try_to_lock);
+    if (!lock.owns_lock()) {
+        std::lock_guard cache(x.editorCacheMutex);
+        auto state = x.editorCache;
+        state.requestedGain = x.parameters[0]->getValue() * 32.f - 16.f;
+        state.supportedGain = false;
+        state.assetEditingAvailable = false;
+        state.editToken.reset();
+        state.swapToken.reset();
+        state.assetLoading = x.assetLoading.load();
+        state.editorBusy = x.editorBusy.load();
+        state.pending = true;
+        state.contended = true;
+        return state;
+    }
+    EditorState state;
+    x.resolveBankBinding();
+    x.flushParameters();
+    // A host may send no audio at all (Logic: transport stopped and another
+    // track selected). Whatever waits for the next audio block would then
+    // wait indefinitely, so after a quiet period run silent blocks here.
+    if (const int delay = idleApplyMilliseconds.load(); delay >= 0 && x.engine && !isNonRealtime()) {
+        const auto waiting = [&] {
+            return x.graphPending() || !x.inFlight.empty() || !x.parameterBacklog.empty();
+        };
+        const auto blocks = x.audioBlocks.load(std::memory_order_relaxed);
+        const auto now = std::chrono::steady_clock::now();
+        if (!waiting() || blocks != x.seenBlocks) {
+            x.seenBlocks = blocks;
+            x.seenAt = now;
+        } else if (now - x.seenAt >= std::chrono::milliseconds(delay)) {
+            for (int pass = 0; pass < 16 && waiting(); ++pass) {
+                int free = Impl::consumerFree;
+                if (!x.consumer.compare_exchange_strong(free, Impl::consumerIdle, std::memory_order_seq_cst))
+                    break; // Audio is back.
+                x.idleBuffer.clear();
+                const_cast<BesselProcessor *>(this)->render(x.idleBuffer, true);
+                // No host block to carry it: a Scene entered here sends nothing, now or later.
+                (void)x.engine->takeSceneMidi();
+                x.consumer.store(Impl::consumerFree, std::memory_order_seq_cst);
+                x.flushParameters();
+            }
+        }
+    }
+    state.error = x.error;
+    state.requestedGain = x.parameters[0]->getValue() * 32.f - 16.f;
+    const auto active = x.engine ? x.engine->readApplied() : AppliedSnapshot{};
+    auto applied = x.engine ? x.engine->readDawState() : std::nullopt;
+    state.prepared = applied.has_value();
+    state.pending = x.gate.load(std::memory_order_acquire) != 0 ||
+        (x.engine && (active.ticket != x.latest || !applied ||
+                     applied->applied.generation != active.generation));
+    state.assetLoading = x.assetLoading.load();
+    state.editorBusy = x.editorBusy.load();
+    if (state.editorBusy && x.editorJob.load() == Impl::EditorJob::load) state.pending = true;
+    state.namAvailable = BESSEL_ENABLE_NAM;
+    // While a restored project state waits for an audio block, show that
+    // rig (read only: no edit token is issued while pending) rather than the
+    // one it replaces.
+    // Only for a state the host restored: an edit made here keeps showing
+    // the applied rig until it takes effect, with the request described by
+    // the requested paths.
+    const bool awaiting = x.engine && x.awaited && x.latest && x.explicitRestore == x.latest &&
+                          x.graphPending() && !state.editorBusy;
+    const auto &preset = awaiting ? presetOf(*x.awaited)
+                       : applied ? applied->committed : presetOf(x.configured);
+    const auto &controls = awaiting ? controlsOf(*x.awaited)
+                         : applied ? applied->applied.document : preset.controls;
+    // The Scene in force: the applied one, else the one a saved frame was left in.
+    const std::string *scene = nullptr;
+    if (awaiting) { if (const auto *daw = std::get_if<DawState>(&x.awaited->core)) scene = &daw->applied.state.sceneId; }
+    else if (applied) scene = &applied->applied.state.sceneId;
+    else if (const auto *daw = std::get_if<DawState>(&x.configured.core)) scene = &daw->applied.state.sceneId;
+    auto serial = inspectRig(preset, controls, layoutOf(getBusesLayout()), scene);
+    state.scenesEnabled = !controls.scenes.empty();
+    for (std::size_t i = 0; i < controls.scenes.size(); ++i)
+        if (controls.scenes[i].id == (scene ? *scene : controls.defaultScene))
+            state.scene = static_cast<std::int32_t>(i);
+    // Scenes exist but none is selected (they were just turned on), or the
+    // one asked for when turning them on is not in force yet: select it, once.
+    if (applied && !awaiting && state.scenesEnabled && !x.graphPending()) {
+        if (x.wantedScene && *x.wantedScene == applied->applied.state.sceneId) x.wantedScene.reset();
+        const auto wanted = x.wantedScene ? *x.wantedScene
+            : applied->applied.state.sceneId.empty() ? controls.defaultScene : std::string{};
+        const auto selects = [](const ControlCommand &c) { return c.kind == ControlCommandKind::scene; };
+        if (!wanted.empty() && std::none_of(x.parameterBacklog.begin(), x.parameterBacklog.end(), selects) &&
+            std::none_of(x.inFlight.begin(), x.inFlight.end(), selects)) {
+            ControlCommand select;
+            select.kind = ControlCommandKind::scene;
+            select.id = wanted;
+            x.parameterBacklog.push_back(std::move(select));
+            x.flushParameters();
+        }
+    }
+    state.rigName = preset.graph.rigId;
+    state.ampPath = serial.ampPath;
+    state.cabPath = serial.cabPath;
+    bool ampSeen = false, cabSeen = false;
+    for (const auto &node : serial.nodes) {
+        if (node.instanceId == "amp") ampSeen = true;
+        if (node.instanceId == "cab") { cabSeen = true; if (!ampSeen) state.assetOrder = SerialAssetOrder::cabThenAmp; }
+    }
+    state.nodes = std::move(serial.nodes);
+    for (const auto &macro : controls.macros) {
+        EditorMacro shown{macro.id, macro.targets};
+        for (const auto &map : controls.bindings)
+            if (map.macroId == macro.id)
+                if (const auto key = midiCcKey(map.sourceId)) {
+                    shown.midiChannel = static_cast<std::int32_t>((key - 1) / 128 + 1);
+                    shown.midiController = static_cast<std::int32_t>((key - 1) % 128);
+                    shown.midiTakeover = map.takeover;
+                }
+        if (applied && !awaiting)
+            for (const auto &readback : applied->applied.state.macros)
+                if (readback.id == macro.id) {
+                    shown.position = readback.position;
+                    shown.hasPosition = readback.hasValue;
+                }
+        state.macros.push_back(std::move(shown));
+    }
+    state.modifiers = controls.modifiers;
+    for (const auto &scene : controls.scenes) state.sceneMidi.push_back(scene.midi);
+    state.sceneMidiResend = controls.sceneMidiResend;
+    state.sceneRevert = controls.sceneRevert;
+    state.performanceControls = controls.performance;
+    // A parameter its MIDI CC is moving shows the value it sounds at.
+    const auto heard = [&](const std::string &instance, std::vector<EditorParameter> &parameters) {
+        if (!applied || awaiting) return;
+        for (auto &parameter : parameters) {
+            if (parameter.hostSlot >= 0) continue; // Its own map or a macro's.
+            for (const auto &readback : applied->applied.state.parameters)
+                if (readback.address == ParameterAddress{instance, parameter.id} &&
+                    readback.source == ControlSource::physical) {
+                    parameter.value = readback.effectiveValue;
+                    parameter.midiOwns = true;
+                }
+        }
+    };
+    for (auto &node : state.nodes) heard(node.instanceId, node.parameters);
+    for (auto &junction : serial.junctions) heard(junction.instanceId, junction.parameters);
+    for (auto &marker : serial.inputs) heard(marker.endpointId, marker.parameters);
+    // An automated parameter shows what the host parameter currently asks for.
+    for (auto &node : state.nodes)
+        for (auto &parameter : node.parameters)
+            if (parameter.hostSlot >= 0) {
+                const auto mapped = parameter.minimum +
+                    x.parameters[static_cast<std::size_t>(parameter.hostSlot)]->getValue() *
+                    (parameter.maximum - parameter.minimum);
+                parameter.value = parameter.discrete ? std::round(mapped) : mapped;
+            }
+    for (auto &junction : serial.junctions)
+        for (auto &parameter : junction.parameters)
+            if (parameter.hostSlot >= 0)
+                parameter.value = parameter.minimum +
+                    x.parameters[static_cast<std::size_t>(parameter.hostSlot)]->getValue() *
+                    (parameter.maximum - parameter.minimum);
+    // A slot whose module was removed keeps occupying its number; free it.
+    if (applied && serial.supported && !x.graphPending()) {
+        x.flushParameters(); // Drops posted commands the audio thread has applied.
+        for (const auto &slot : controls.hostSlots) {
+            if (!slot.occupied || slot.targetValid || slot.slot == 0) continue;
+            // Once only: a release already queued or posted (not applied yet)
+            // must not be repeated, or the repeat could undo a new mapping
+            // given this slot number in the meantime.
+            const auto releases = [&](const ControlCommand &c) {
+                return c.kind == ControlCommandKind::releaseHost && c.hostSlot == slot.slot;
+            };
+            if (std::any_of(x.parameterBacklog.begin(), x.parameterBacklog.end(), releases) ||
+                std::any_of(x.inFlight.begin(), x.inFlight.end(), releases)) continue;
+            ControlCommand release;
+            release.kind = ControlCommandKind::releaseHost;
+            release.hostSlot = slot.slot;
+            x.parameterBacklog.push_back(std::move(release));
+        }
+        x.flushParameters();
+    }
+    if (serial.supported) {
+        state.connections = preset.graph.connections;
+        state.junctions = std::move(serial.junctions);
+        state.inputId = serial.inputId;
+        state.outputId = serial.outputId;
+        state.inputs = std::move(serial.inputs);
+        state.outputs = std::move(serial.outputs);
+        for (auto &marker : state.inputs) // As for modules: an automated value is the host's.
+            for (auto &parameter : marker.parameters)
+                if (parameter.hostSlot >= 0) {
+                    const auto mapped = parameter.minimum +
+                        x.parameters[static_cast<std::size_t>(parameter.hostSlot)]->getValue() *
+                        (parameter.maximum - parameter.minimum);
+                    parameter.value = parameter.discrete ? std::round(mapped) : mapped;
+                }
+    }
+    const auto carried = layoutOf(getBusesLayout());
+    for (std::int32_t pair = 0; pair < interfacePairs; ++pair) {
+        state.inputs[pair].available = interfaceAvailable(true, pair, carried);
+        state.outputs[pair].available = interfaceAvailable(false, pair, carried);
+    }
+    state.requestedAmpPath = state.assetLoading || state.pending ? x.requestedAmpPath : state.ampPath;
+    state.requestedCabPath = state.assetLoading || state.pending ? x.requestedCabPath : state.cabPath;
+    state.supportedGain = serial.supported && !state.pending && !state.assetLoading;
+    state.assetEditingAvailable = state.supportedGain && !state.editorBusy;
+    if (state.assetEditingAvailable) {
+        state.canUndo = !x.undoStack.empty();
+        state.canRedo = !x.redoStack.empty();
+        state.editToken = x.editToken();
+        if (ampSeen && cabSeen) state.swapToken = state.editToken;
+    }
+    state.bankRoot = x.bankRoot; state.bank = x.bank;
+    state.performance = x.performance; state.performanceError = x.performanceError;
+    state.setlistPosition = x.setlistPosition;
+    state.footLayout = x.footLayout; state.footPage = x.footPage;
+    state.tunerToggles = x.tunerToggles.load();
+    state.activePresetSlot = x.activePresetSlot; state.activePresetToken = x.activePresetToken;
+    state.activePresetName = x.activePresetName; state.presetStatus = x.presetStatus;
+    if (state.supportedGain && applied)
+        for (const auto &value : applied->applied.state.parameters)
+            if (value.address.instanceId == "g" && value.address.parameterId == "gain")
+                state.appliedGain = value.effectiveValue;
+    // What each Host Slot automates in the rig shown, for the host's own
+    // parameter list (applied below, outside the lock).
+    std::array<std::optional<HostParameter::Target>, hostSlotCount> targets;
+    const auto name = [&](const std::string &id, const std::string &type,
+                          const std::vector<EditorParameter> &parameters) {
+        for (const auto &parameter : parameters)
+            if (parameter.hostSlot > 0) {
+                juce::StringArray choices;
+                for (const auto &choice : parameter.choices) choices.add(choice);
+                targets[static_cast<std::size_t>(parameter.hostSlot)] = HostParameter::Target{
+                    editorModuleTitle(id, type) + " " + editorParameterCaption(parameter.id),
+                    juce::String(parameter.unit), parameter.minimum, parameter.maximum, parameter.discrete,
+                    std::move(choices), parameter.logarithmic};
+            }
+    };
+    for (const auto &node : state.nodes) name(node.instanceId, node.typeId, node.parameters);
+    for (const auto &junction : state.junctions)
+        name(junction.instanceId, "utility.merge", junction.parameters);
+    for (const auto &marker : state.inputs)
+        if (!marker.endpointId.empty()) name(marker.endpointId, "utility.input", marker.parameters);
+    {
+        std::lock_guard cache(x.editorCacheMutex);
+        x.editorCache = state;
+    }
+    // Modules may change the rig's latency (a model run at another sample
+    // rate, for one). Tell the host once it is applied, outside the lock:
+    // host listeners may call back into the processor.
+    std::optional<int> latency;
+    if (x.engine && !x.graphPending())
+        latency = static_cast<int>(x.engine->readApplied().latencyFrames);
+    lock.unlock();
+    if (latency && *latency != getLatencySamples())
+        const_cast<BesselProcessor *>(this)->setLatencySamples(*latency);
+    bool renamed = false;
+    for (std::size_t i = 1; i < hostSlotCount; ++i)
+        renamed |= x.parameters[i]->describe(std::move(targets[i]));
+    if (renamed)
+        const_cast<BesselProcessor *>(this)->updateHostDisplay(
+            ChangeDetails().withParameterInfoChanged(true));
+    return state;
+}
+bool BesselProcessor::requestEditorAssets(std::string ampPath, std::string cabPath) {
+    // Prime the short-lived readback cache before the background compiler can
+    // hold mutex. A blocked read never waits for asset preparation.
+    const auto shown = readEditorState();
+    auto &x = *impl_;
+    std::unique_lock lifecycle(x.assetLifecycle, std::try_to_lock);
+    if (!lifecycle.owns_lock()) return false;
+    std::unique_lock lock(x.mutex, std::try_to_lock);
+    if (!lock.owns_lock() || x.editorBusy.load()) return false;
+    const auto buses = layoutOf(getBusesLayout());
+    auto applied = x.engine ? x.engine->readDawState() : std::nullopt;
+    const auto &preset = applied ? applied->committed : presetOf(x.configured);
+    const auto &controls = applied ? applied->applied.document : preset.controls;
+    if (x.graphPending() || !inspectRig(preset, controls, buses).supported) return false;
+    if (!ampPath.empty() && !BESSEL_ENABLE_NAM) {
+        x.error = "NAM support is not available in this build";
+        return false;
+    }
+    return x.startGraphJob(buses, shown, preset, ampPath, cabPath, true,
+        [ampPath, cabPath, channels = buses.mainInputs](RigPreset &candidate) {
+            applyNamedAsset(candidate, "amp", true, ampPath, channels);
+            applyNamedAsset(candidate, "cab", false, cabPath, channels);
+        });
+}
+bool BesselProcessor::requestEditorModuleAsset(const std::string &instanceId, std::string path,
+                                               NativeEditToken expected, bool micB) {
+    const auto shown = readEditorState();
+    auto &x = *impl_;
+    std::unique_lock lifecycle(x.assetLifecycle, std::try_to_lock);
+    if (!lifecycle.owns_lock()) return false;
+    std::unique_lock lock(x.mutex, std::try_to_lock);
+    if (!lock.owns_lock() || x.editorBusy.load()) return false;
+    const auto buses = layoutOf(getBusesLayout());
+    auto applied = x.engine ? x.engine->readDawState() : std::nullopt;
+    RigPreset preset = applied ? applied->committed : presetOf(x.configured);
+    hideLevels(preset.graph);
+    const auto &controls = applied ? applied->applied.document : presetOf(x.configured).controls;
+    if (x.graphPending() || !inspectRig(preset, controls, buses).supported ||
+        expected != x.editToken()) return false;
+    const auto *node = findNode(preset, instanceId.c_str());
+    const bool amp = node && isAmpType(node->typeId);
+    if (micB) {
+        if (!node || node->typeId != "cab.ir") {
+            x.error = "Only a Cab takes a microphone B file";
+            return false;
+        }
+        return x.startGraphJob(buses, shown, preset, shown.ampPath, shown.cabPath, true,
+            [instanceId, path](RigPreset &candidate) { applyMicB(candidate, instanceId, path); });
+    }
+    if (!node || path.empty() || (!amp && node->typeId != "cab.ir" && node->typeId != "ir.player")) {
+        x.error = "Only a NAM amp, Cab IR or IR Player module takes a file";
+        return false;
+    }
+    if (amp && !BESSEL_ENABLE_NAM) {
+        x.error = "NAM support is not available in this build";
+        return false;
+    }
+    return x.startGraphJob(buses, shown, preset, amp ? path : shown.ampPath, amp ? shown.cabPath : path, true,
+        [instanceId, amp, path, channels = buses.mainInputs](RigPreset &candidate) {
+            applyNamedAsset(candidate, instanceId.c_str(), amp, path, channels);
+        });
+}
+bool BesselProcessor::requestEditorGraphEdit(EditorGraphEdit edit, NativeEditToken expected) {
+    const auto shown = readEditorState();
+    auto &x = *impl_;
+    std::unique_lock lifecycle(x.assetLifecycle, std::try_to_lock);
+    if (!lifecycle.owns_lock()) return false;
+    std::unique_lock lock(x.mutex, std::try_to_lock);
+    if (!lock.owns_lock() || x.editorBusy.load()) return false;
+    const auto buses = layoutOf(getBusesLayout());
+    auto applied = x.engine ? x.engine->readDawState() : std::nullopt;
+    // Worked on with the level trims off the grid, whatever cell an older
+    // document gave them.
+    RigPreset tidy = applied ? applied->committed : presetOf(x.configured);
+    hideLevels(tidy.graph);
+    const RigPreset &preset = tidy;
+    const auto &controls = applied ? applied->applied.document : presetOf(x.configured).controls;
+    // The edit must target exactly the rig the caller was shown: a newer host
+    // restore, preset, edit or lifecycle change invalidates its token.
+    if (x.graphPending() || !inspectRig(preset, controls, buses).supported ||
+        expected != x.editToken()) return false;
+    using Kind = EditorGraphEdit::Kind;
+    // The level trims are not grid modules: nothing moves, swaps, replaces,
+    // branches or removes them, and nothing is inserted behind the output one.
+    const auto level = [](const std::string &id) { return isLevelId(id); };
+    // A move names the connection it goes onto (source -> second): onto the
+    // one into the output level is fine, after the output level is not.
+    const auto outputLevel = [](const std::string &id) {
+        for (std::int32_t pair = 0; pair < interfacePairs; ++pair)
+            if (id == interfaceLevelId(false, pair)) return true;
+        return false;
+    };
+    const bool insertsBehindOutput = (edit.kind == Kind::insert && outputLevel(edit.first)) ||
+                                     (edit.kind == Kind::move && outputLevel(edit.source));
+    // Cables may start at the input trim and end at the output trim: those
+    // stand for the IN / OUT markers and are not moved.
+    const bool cable = edit.kind == Kind::connect || edit.kind == Kind::disconnect;
+    // An add names, for its fallback insert, the wire into the output level.
+    const bool add = edit.kind == Kind::add || edit.kind == Kind::insert;
+    if ((!cable && !add && level(edit.first)) || insertsBehindOutput ||
+        (!cable && !add && edit.kind != Kind::move && level(edit.second))) {
+        x.error = "The input and output levels stay where they are";
+        return false;
+    }
+    // A module with several ports goes on the grid with no cable, to be wired port by port.
+    const bool severalPorts = !edit.typeId.empty() && edit.typeId.find('.') != std::string::npos &&
+                              !hasPlainPorts(edit.typeId);
+    if (severalPorts && add) {
+        if (gridCableProblem(preset.graph)) {
+            x.error = "This module has several inputs or outputs: it needs a rig that takes drawn cables";
+            return false;
+        }
+        edit.kind = Kind::add;
+    }
+    const bool loose = edit.kind == Kind::add && !gridCableProblem(preset.graph);
+    if (edit.kind == Kind::add && !loose) edit.kind = Kind::insert;
+    if (loose && (edit.slot < 0 || edit.slot >= gridSlots)) {
+        x.error = "Choose an empty cell for the module";
+        return false;
+    }
+    if (edit.kind == Kind::insert || edit.kind == Kind::replace || loose) {
+        const auto types = editorModuleTypes();
+        RigPreset base = preset;
+        const auto type = std::find_if(types.begin(), types.end(),
+            [&](const EditorModuleType &t) { return t.typeId == edit.typeId; });
+        // The connection to split is fixed now, from the rig the caller saw.
+        Connection target;
+        try {
+            if (type == types.end()) throw std::runtime_error("Unknown module type");
+            if (type->file.empty() != edit.assetPath.empty())
+                throw std::runtime_error(type->file.empty() ? "This module takes no file"
+                                                            : "Choose a file for this module");
+            if (edit.kind == Kind::replace && edit.first == "g")
+                throw std::runtime_error("Utility Gain carries Host Slot 001 and cannot be replaced");
+            if (edit.kind == Kind::replace && usesDrawnCables(preset.graph) && !gridCableProblem(preset.graph)) {
+                // Drawn cables: the new module takes the old one's cell and
+                // every cable (handled below); nothing to bridge.
+            } else if (edit.kind == Kind::replace) {
+                // Remove the old module, then insert on the connection that
+                // bridged its neighbours, in the same cell. Its parameters and
+                // automation slots go with it.
+                const Connection *incoming = nullptr, *outgoing = nullptr;
+                for (const auto &c : preset.graph.connections) {
+                    if (c.kind != PortKind::audio) continue;
+                    if (c.destinationId == edit.first) incoming = &c;
+                    if (c.sourceId == edit.first) outgoing = &c;
+                }
+                auto removed = removeNodeBridging(preset, edit.first);
+                if (!removed || !incoming || !outgoing)
+                    throw std::runtime_error(removed ? "Module is not in a single chain"
+                                                     : diagnostic(removed.diagnostics));
+                edit.slot = -1;
+                for (const auto &node : shown.nodes)
+                    if (node.instanceId == edit.first) edit.slot = node.slot;
+                target = {incoming->sourceId, incoming->sourcePort, outgoing->destinationId,
+                          outgoing->destinationPort};
+                base = std::move(*removed.value);
+                std::erase_if(base.controls.hostSlots, [&](const HostSlot &slot) {
+                    return slot.slot != 0 && slot.address.instanceId == edit.first;
+                });
+            } else if (loose) {
+                // Placed with no cable: nothing to split.
+            } else if (edit.second.empty()) target = outgoingEdge(preset, edit.first);
+            else {
+                const auto found = std::find_if(preset.graph.connections.begin(),
+                    preset.graph.connections.end(), [&](const Connection &c) {
+                        return c.sourceId == edit.first && c.destinationId == edit.second &&
+                               c.kind == PortKind::audio;
+                    });
+                if (found == preset.graph.connections.end())
+                    throw std::runtime_error("Connection to insert on was not found");
+                target = *found;
+            }
+        } catch (const std::exception &failure) {
+            x.error = failure.what();
+            return false;
+        }
+        const bool amp = edit.typeId == "amp";
+        // The file-backed entries: "amp" (NAM), "cab" (Cab IR) and "ir.player".
+        const std::string fileType = edit.typeId == "cab" ? "cab.ir" : edit.typeId;
+        const std::string filePrefix = amp ? "amp" : edit.typeId == "cab" ? "cab" : "ir";
+        if (amp && !BESSEL_ENABLE_NAM) {
+            x.error = "NAM support is not available in this build";
+            return false;
+        }
+        const bool keepCables =
+            edit.kind == Kind::replace && usesDrawnCables(preset.graph) && !gridCableProblem(preset.graph);
+        const auto drop = [](const std::string &id, RigPreset &candidate) { // Its automation goes with it.
+            std::erase_if(candidate.controls.hostSlots, [&](const HostSlot &slot) {
+                return slot.slot != 0 && slot.address.instanceId == id;
+            });
+        };
+        if (!type->file.empty())
+            return x.startGraphJob(buses, shown, std::move(base), shown.ampPath, shown.cabPath, true,
+                [edit = std::move(edit), target, amp, fileType, filePrefix, keepCables, loose, drop,
+                 before = preset.graph, channels = buses.mainInputs](RigPreset &candidate) {
+                    auto selected = readSelectedAsset(edit.assetPath, "");
+                    // Replacing the picker's own "amp" / "cab" keeps that name.
+                    const bool sameName = keepCables && edit.first == filePrefix;
+                    NodeSpec node{sameName ? edit.first : freshInstanceId(candidate.graph, filePrefix),
+                                  amp ? ampTypeOf(selected.bytes) : fileType, channels};
+                    node.layoutSlot = edit.slot;
+                    selected.reference.nodeId = node.instanceId;
+                    const auto id = node.instanceId;
+                    if (keepCables) {
+                        adopt(replaceKeepingCables(candidate, edit.first, std::move(node),
+                                                   std::move(selected.reference)), candidate);
+                        drop(edit.first, candidate);
+                        return;
+                    }
+                    if (loose) {
+                        adopt(placeUnconnected(candidate, std::move(node), std::move(selected.reference)), candidate);
+                        return;
+                    }
+                    adopt(insertNodeOnEdge(candidate, std::move(node), target,
+                                           std::move(selected.reference)), candidate);
+                    // A chosen cell decides the place in the chain; without one
+                    // the connection named by the caller does.
+                    if (edit.kind == Kind::insert && edit.slot >= 0)
+                        adopt(orderByLayout(candidate, id), candidate);
+                    if (const auto broken = cablesBroken(before, candidate.graph))
+                        throw std::runtime_error(*broken);
+                });
+        // Readable identities from the catalogue caption: "gate", "eq", "delay"
+        // (then "delay2", ...); "utility.gain" -> "gain".
+        std::string prefix = edit.typeId.substr(edit.typeId.find('.') + 1);
+        for (const auto &effect : effectTypes())
+            if (effect.typeId == edit.typeId) {
+                prefix.assign(effect.caption);
+                for (auto &c : prefix) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+            }
+        NodeSpec node{freshInstanceId(base.graph, prefix), edit.typeId, buses.mainInputs};
+        node.layoutSlot = edit.slot;
+        const auto id = node.instanceId;
+        auto inserted = keepCables ? replaceKeepingCables(base, edit.first, std::move(node))
+                      : loose      ? placeUnconnected(base, std::move(node))
+                                   : insertNodeOnEdge(base, std::move(node), target);
+        if (inserted && keepCables) drop(edit.first, *inserted.value);
+        // A chosen cell decides the place in the chain; without one the
+        // connection named by the caller does.
+        if (inserted && edit.kind == Kind::insert && edit.slot >= 0)
+            inserted = orderByLayout(*inserted.value, id);
+        if (!inserted) {
+            x.error = diagnostic(inserted.diagnostics);
+            return false;
+        }
+        if (const auto broken = cablesBroken(preset.graph, inserted.value->graph)) {
+            x.error = *broken;
+            return false;
+        }
+        return x.startGraphJob(buses, shown, std::move(*inserted.value), shown.ampPath,
+                               shown.cabPath, false, [](RigPreset &) {});
+    }
+    // Pure structural edits are decided now, so an impossible request is
+    // refused immediately; only compilation and publication run in background.
+    CodecResult<RigPreset> moved;
+    if (edit.kind == Kind::move) {
+        const auto found = std::find_if(preset.graph.connections.begin(), preset.graph.connections.end(),
+            [&](const Connection &c) {
+                return c.sourceId == edit.source && c.destinationId == edit.second && c.kind == PortKind::audio;
+            });
+        if (found == preset.graph.connections.end()) {
+            x.error = "Connection to move onto was not found";
+            return false;
+        }
+        moved = moveNodeToEdge(preset, edit.first, *found, edit.slot);
+        // Within its new run the cell decides the order, as for any move.
+        if (moved) moved = orderByLayout(*moved.value, edit.first);
+    }
+    // A cable from IN2-4 or to OUT2-4 that the rig has no endpoint for yet
+    // adds it (with its level trim) first; one no cable uses afterwards goes.
+    RigPreset cabled = edit.kind == Kind::connect ? preset : RigPreset{};
+    if (edit.kind == Kind::connect)
+        for (std::int32_t pair = 1; pair < interfacePairs; ++pair)
+            for (const bool input : {true, false}) {
+                const auto &end = input ? edit.first : edit.second;
+                if (end != interfaceEndpointId(input, pair)) continue;
+                const auto endpoint = std::find_if(cabled.graph.nodes.begin(), cabled.graph.nodes.end(),
+                                                   [&](const NodeSpec &n) { return n.instanceId == end; });
+                if (endpoint != cabled.graph.nodes.end()) {
+                    if (endpoint->typeId == (input ? "utility.input" : "utility.output"))
+                        addInterfaceLevel(cabled, input, pair, buses);
+                    continue;
+                }
+                if (!interfaceAvailable(input, pair, buses)) {
+                    x.error = std::string(input ? "IN" : "OUT") + std::to_string(pair + 1) +
+                              " carries no audio in this plug-in";
+                    return false;
+                }
+                try {
+                    addInterface(cabled, input, pair, buses);
+                } catch (const std::exception &failure) {
+                    x.error = failure.what();
+                    return false;
+                }
+            }
+    auto edited = edit.kind == Kind::move ? std::move(moved)
+                : edit.kind == Kind::swap ? swapNodes(preset, edit.first, edit.second)
+                : edit.kind == Kind::place ? placeNode(preset, edit.first, edit.slot)
+                : edit.kind == Kind::branch
+                    ? (usesDrawnCables(preset.graph)
+                           ? CodecResult<RigPreset>{std::nullopt, {{"graph_edit", edit.first, {},
+                                 "With drawn cables, add a parallel path by drawing a cable"}}}
+                           : addParallelPath(preset, edit.first))
+                : edit.kind == Kind::unbranch ? removeParallelPath(preset, edit.first)
+                : edit.kind == Kind::connect ? drawCable(cabled, edit.first, edit.second, edit.slot, edit.firstPort, edit.secondPort)
+                : edit.kind == Kind::disconnect ? disconnectCable(preset, edit.first, edit.second, edit.firstPort, edit.secondPort)
+                : removeNodeBridging(preset, edit.first);
+    // With drawn cables, a module that cannot simply be bridged (several
+    // cables, or the bridge would break the cable rules) becomes a shunt that
+    // keeps them, FM9's delete.
+    const auto isShunt = [&](const std::string &id) {
+        return std::any_of(preset.graph.nodes.begin(), preset.graph.nodes.end(),
+                           [&](const NodeSpec &n) { return n.instanceId == id && n.typeId == "utility.shunt"; });
+    };
+    if (edit.kind == Kind::remove && edit.first != "g" && usesDrawnCables(preset.graph) &&
+        !gridCableProblem(preset.graph) &&
+        (isShunt(edit.first) || !edited || cablesBroken(preset.graph, edited.value->graph)))
+        edited = removeKeepingCables(preset, edit.first);
+    if (!edited) {
+        x.error = diagnostic(edited.diagnostics);
+        return false;
+    }
+    // A moved module also takes the place in the chain that its new cell implies.
+    if (edit.kind == Kind::place) edited = orderByLayout(*edited.value, edit.first);
+    if (!edited) {
+        x.error = diagnostic(edited.diagnostics);
+        return false;
+    }
+    if (edit.kind == Kind::remove && edit.first == "g") {
+        x.error = "Utility Gain carries Host Slot 001 and cannot be removed";
+        return false;
+    }
+    dropIdleInterfaces(*edited.value); // After any edit: a pair whose last cable went.
+    if (edit.kind == Kind::remove) // Its automation slots go with the module.
+        std::erase_if(edited.value->controls.hostSlots, [&](const HostSlot &slot) {
+            return slot.slot != 0 && slot.address.instanceId == edit.first;
+        });
+    // An edit of a rig with drawn cables keeps them following the rules (an
+    // added parallel path makes an older Split / Merge layout on purpose).
+    const bool junctions = edit.kind == Kind::branch || edit.kind == Kind::unbranch;
+    if (const auto broken = junctions ? std::nullopt : cablesBroken(preset.graph, edited.value->graph)) {
+        x.error = *broken;
+        return false;
+    }
+    return x.startGraphJob(buses, shown, std::move(*edited.value), shown.ampPath, shown.cabPath,
+                           false, [](RigPreset &) {});
+}
+juce::String editorModuleTitle(const std::string &instanceId, const std::string &typeId) {
+    if (typeId == "utility.merge") return "Parallel Mix";
+    if (typeId == "utility.shunt") return "Shunt";
+    if (typeId == "utility.gain" && instanceId == inputLevelId) return "Input Level";
+    if (typeId == "utility.gain" && instanceId == outputLevelId) return "Output Level";
+    for (std::int32_t pair = 1; pair < interfacePairs; ++pair)
+        for (const bool input : {true, false})
+            if (typeId == "utility.gain" && instanceId == interfaceLevelId(input, pair))
+                return juce::String(input ? "IN" : "OUT") + juce::String(pair + 1) + " Level";
+    juce::String title = typeId == "utility.gain" ? "Utility Gain"
+        : isAmpType(typeId) ? "NAM Amp" : typeId == "cab.ir" ? "Cab IR" : typeId == "ir.player" ? "IR Player"
+        : juce::String(typeId);
+    bool catalogued = false;
+    for (const auto &type : BesselProcessor::editorModuleTypes())
+        if (type.typeId == typeId && type.file.empty() && type.typeId != "utility.gain") {
+            title = type.title;
+            catalogued = true;
+        }
+    // Name the instance only where the title alone would be ambiguous: a
+    // second module of a kind ("delay2") or one without a catalogue title.
+    const bool numbered = !instanceId.empty() && std::isdigit(static_cast<unsigned char>(instanceId.back()));
+    if (instanceId != "g" && instanceId != "amp" && instanceId != "cab" && (numbered || !catalogued))
+        title += " (" + juce::String(instanceId) + ")";
+    return title;
+}
+juce::String editorParameterCaption(const std::string &id) {
+    if (id == "level_a") return "Upper path";
+    if (id == "level_b") return "Lower path";
+    // Multiband compressor: its crossovers and "l_" / "m_" / "h_" band parameters.
+    if (id == "low_x") return "Low crossover";
+    if (id == "high_x") return "High crossover";
+    if (id.size() > 2 && id[1] == '_' && (id[0] == 'l' || id[0] == 'm' || id[0] == 'h'))
+        return juce::String(id[0] == 'l' ? "Low " : id[0] == 'm' ? "Mid " : "High ") +
+               juce::String(id.substr(2)).replaceCharacter('_', ' ');
+    // Graphic EQ "band_<centre>": the centre ("31.5 Hz", "1 kHz").
+    if (id.rfind("band_", 0) == 0) {
+        const auto centre = juce::String(id.substr(5));
+        if (centre == "31") return "31.5 Hz";
+        return centre.endsWith("k") ? centre.dropLastCharacters(1) + " kHz" : centre + " Hz";
+    }
+    // Parametric EQ "b<n>_<name>": "Band <n> <name>"; Multitap "t<n>_<name>": "Tap <n> <name>".
+    // Resonator "v<n>_<name>": "Voice <n> <name>".
+    if (id.size() > 3 && (id[0] == 'b' || id[0] == 't' || id[0] == 'v') && id[1] >= '1' && id[1] <= '9' && id[2] == '_')
+        return (id[0] == 'b' ? "Band " : id[0] == 't' ? "Tap " : "Voice ") + juce::String::charToString(id[1]) + " " +
+               juce::String(id.substr(3)).replaceCharacter('_', ' ');
+    if (id.rfind("ratio_", 0) == 0) return "Line " + juce::String(id.substr(6)) + " ratio"; // Matrix Delay.
+    auto words = juce::String(id).replaceCharacter('_', ' ');
+    return words.substring(0, 1).toUpperCase() + words.substring(1);
+}
+std::vector<EditorModuleType> BesselProcessor::editorModuleTypes() {
+    std::vector<EditorModuleType> types{{"amp", "NAM Amp", "Amp", "nam"}, {"cab", "Cab IR", "Cab", "wav"},
+                                        {"ir.player", "IR Player", "Cab", "wav"}};
+    for (const auto &effect : effectTypes())
+        types.push_back({std::string(effect.typeId), std::string(effect.title),
+                         std::string(effect.category), {}});
+    types.push_back({"utility.gain", "Gain", "Utility", {}});
+    return types;
+}
+namespace {
+// What the editor may do with one parameter right now. Caller holds the mutex.
+struct ParameterTarget {
+    ParameterDefinition definition;
+    float value{};              // Shown base or host-mapped value.
+    std::int32_t hostSlot{-1};  // Applied mapping.
+    std::vector<bool> occupied; // Applied slot occupancy, valid or not.
+    bool settling{};            // Its mapping change is with the engine but not applied yet.
+};
+}
+struct BesselProcessor::ParameterLookup {
+    static std::optional<ParameterTarget> find(BesselProcessor &p, const std::string &instanceId,
+                                               const std::string &parameterId) {
+        auto &x = *p.impl_;
+        if (x.editorBusy.load() || x.graphPending()) return {};
+        auto applied = x.engine ? x.engine->readDawState() : std::nullopt;
+        const auto &preset = applied ? applied->committed : presetOf(x.configured);
+        const auto &controls = applied ? applied->applied.document : controlsOf(x.configured);
+        const std::string *scene = nullptr;
+        if (applied) scene = &applied->applied.state.sceneId;
+        else if (const auto *daw = std::get_if<DawState>(&x.configured.core)) scene = &daw->applied.state.sceneId;
+        const auto view = inspectRig(preset, controls, layoutOf(p.getBusesLayout()), scene);
+        if (!view.supported) return {};
+        const auto node = std::find_if(preset.graph.nodes.begin(), preset.graph.nodes.end(),
+            [&](const NodeSpec &n) { return n.instanceId == instanceId; });
+        if (node == preset.graph.nodes.end()) return {};
+        ParameterTarget target;
+        bool found = false;
+        for (const auto &definition : editableParameters(*node))
+            if (definition.id == parameterId) { target.definition = definition; found = true; }
+        if (!found) return {};
+        const auto take = [&](const std::string &id, const std::vector<EditorParameter> &parameters) {
+            if (id == instanceId)
+                for (const auto &parameter : parameters)
+                    if (parameter.id == parameterId) {
+                        target.value = parameter.value;
+                        target.hostSlot = parameter.hostSlot;
+                    }
+        };
+        for (const auto &shown : view.nodes) take(shown.instanceId, shown.parameters);
+        for (const auto &junction : view.junctions) take(junction.instanceId, junction.parameters);
+        for (const auto &marker : view.inputs) take(marker.endpointId, marker.parameters);
+        target.occupied.assign(hostSlotCount, false);
+        for (const auto &slot : controls.hostSlots)
+            if (slot.occupied && slot.slot < hostSlotCount) target.occupied[slot.slot] = true;
+        // Requests not applied yet count as done, so a quick second request
+        // neither doubles a mapping nor writes to a slot being released.
+        x.flushParameters();
+        const auto overlay = [&](const std::vector<ControlCommand> &commands, bool posted) {
+            for (const auto &command : commands) {
+                if (command.kind == ControlCommandKind::bindHost) {
+                    target.occupied[command.hostSlot] = true;
+                    if (command.address == ParameterAddress{instanceId, parameterId}) {
+                        target.hostSlot = static_cast<std::int32_t>(command.hostSlot);
+                        target.settling |= posted;
+                    }
+                } else if (command.kind == ControlCommandKind::releaseHost) {
+                    target.occupied[command.hostSlot] = false;
+                    if (target.hostSlot == static_cast<std::int32_t>(command.hostSlot)) {
+                        target.hostSlot = -1;
+                        target.settling |= posted;
+                    }
+                }
+            }
+        };
+        overlay(x.inFlight, true);
+        overlay(x.parameterBacklog, false);
+        if (target.hostSlot >= 0)
+            if (const auto mapped = denormalizeParameter(target.definition,
+                    x.parameters[static_cast<std::size_t>(target.hostSlot)]->getValue()))
+                target.value = *mapped;
+        return target;
+    }
+};
+bool BesselProcessor::requestEditorParameter(const std::string &instanceId,
+                                            const std::string &parameterId, float value) {
+    auto &x = *impl_;
+    std::unique_lock lock(x.mutex, std::try_to_lock);
+    if (!lock.owns_lock()) return false;
+    const auto target = ParameterLookup::find(*this, instanceId, parameterId);
+    // While a mapping change is between the queue and the audio thread, an
+    // edit would land on the wrong side of it; the caller's next request works.
+    if (!target || target->settling || !acceptsValue(target->definition, value)) return false;
+    const ParameterAddress address{instanceId, parameterId};
+    if (target->hostSlot >= 0) {
+        const auto normalized = normalizeParameter(target->definition, value);
+        if (!normalized) return false;
+        // A mapping still waiting in the queue starts from the latest value.
+        for (auto &command : x.parameterBacklog)
+            if (command.kind == ControlCommandKind::bindHost && command.address == address)
+                command.value = *normalized;
+        auto *parameter = x.parameters[static_cast<std::size_t>(target->hostSlot)];
+        lock.unlock(); // Host listeners may call back into the processor.
+        parameter->setValueNotifyingHost(*normalized);
+        return true;
+    }
+    if (x.engine) {
+        // Coalesce with a queued edit of the same target, but never across a
+        // mapping change queued after it.
+        auto queued = x.parameterBacklog.end();
+        for (auto it = x.parameterBacklog.begin(); it != x.parameterBacklog.end(); ++it)
+            if (it->kind != ControlCommandKind::manual) queued = x.parameterBacklog.end();
+            else if (it->address == address) queued = it;
+        if (queued != x.parameterBacklog.end()) queued->value = value;
+        else {
+            ControlCommand command;
+            command.kind = ControlCommandKind::manual;
+            command.address = address;
+            command.value = value;
+            x.parameterBacklog.push_back(std::move(command));
+        }
+        x.flushParameters();
+        return true;
+    }
+    // Unprepared: the configured document is the sound. A restored project
+    // frame is first folded into a plain preset so the edit has one home.
+    if (const auto *daw = std::get_if<DawState>(&x.configured.core))
+        x.configured.core = currentPreset(daw->committed, daw->applied);
+    storeValue(std::get<RigPreset>(x.configured.core), address, value);
+    x.custom = true;
+    return true;
+}
+bool BesselProcessor::requestEditorParameters(const std::string &instanceId,
+                                             const std::vector<std::pair<std::string, float>> &values) {
+    auto &x = *impl_;
+    std::unique_lock lock(x.mutex, std::try_to_lock);
+    if (!lock.owns_lock()) return false;
+    // Every value checked first: one that cannot be taken leaves all of them as they were.
+    for (const auto &[id, value] : values) {
+        const auto target = ParameterLookup::find(*this, instanceId, id);
+        if (!target || target->settling || target->hostSlot >= 0 || !acceptsValue(target->definition, value)) return false;
+    }
+    for (const auto &[id, value] : values) {
+        const ParameterAddress address{instanceId, id};
+        if (x.engine) {
+            auto queued = x.parameterBacklog.end();
+            for (auto it = x.parameterBacklog.begin(); it != x.parameterBacklog.end(); ++it)
+                if (it->kind != ControlCommandKind::manual) queued = x.parameterBacklog.end();
+                else if (it->address == address) queued = it;
+            if (queued != x.parameterBacklog.end()) queued->value = value;
+            else {
+                ControlCommand command;
+                command.kind = ControlCommandKind::manual;
+                command.address = address;
+                command.value = value;
+                x.parameterBacklog.push_back(std::move(command));
+            }
+        } else {
+            if (const auto *daw = std::get_if<DawState>(&x.configured.core))
+                x.configured.core = currentPreset(daw->committed, daw->applied);
+            storeValue(std::get<RigPreset>(x.configured.core), address, value);
+            x.custom = true;
+        }
+    }
+    if (x.engine) x.flushParameters();
+    return true;
+}
+std::optional<ToneMatchReading> BesselProcessor::readToneMatch(const std::string &instanceId) const {
+    const auto status = impl_->taps->findToneMatch(instanceId);
+    if (!status) return std::nullopt;
+    const double rate = getSampleRate() > 0 ? getSampleRate() : 48000;
+    return ToneMatchReading{static_cast<double>(status->referenceFrames.load(std::memory_order_relaxed)) / rate,
+                            static_cast<double>(status->localFrames.load(std::memory_order_relaxed)) / rate,
+                            status->capturingReference.load(std::memory_order_relaxed),
+                            status->capturingLocal.load(std::memory_order_relaxed)};
+}
+bool BesselProcessor::requestToneMatch(const std::string &instanceId) {
+    const auto status = impl_->taps->findToneMatch(instanceId);
+    const auto setError = [&](std::string message) {
+        if (std::unique_lock lock(impl_->mutex, std::try_to_lock); lock.owns_lock()) impl_->error = std::move(message);
+        return false;
+    };
+    if (!status) return setError("This module has captured nothing yet");
+    const auto referenceFrames = status->referenceFrames.load(), localFrames = status->localFrames.load();
+    const double rate = getSampleRate() > 0 ? getSampleRate() : 48000;
+    if (static_cast<double>(referenceFrames) < toneMatchMinimumSeconds * rate || static_cast<double>(localFrames) < toneMatchMinimumSeconds * rate)
+        return setError("Capture both the reference and the local sound first (at least a second each)");
+    std::array<double, toneMatchBands> reference{}, local{};
+    for (std::size_t k = 0; k < toneMatchBands; ++k) {
+        reference[k] = status->reference[k].load() / static_cast<double>(referenceFrames);
+        local[k] = status->local[k].load() / static_cast<double>(localFrames);
+    }
+    if (*std::max_element(reference.begin(), reference.end()) <= toneMatchFloor || *std::max_element(local.begin(), local.end()) <= toneMatchFloor)
+        return setError("The reference or the local capture was silent: capture again with sound on both");
+    int smoothing = 0;
+    for (const auto &node : readEditorState().nodes)
+        if (node.instanceId == instanceId)
+            for (const auto &p : node.parameters) if (p.id == "smoothing") smoothing = static_cast<int>(p.value);
+    const auto curve = toneMatchCurve(reference, local, smoothing, rate);
+    std::vector<std::pair<std::string, float>> values;
+    for (std::size_t k = 0; k < toneMatchBands; ++k) values.push_back({"c_" + std::to_string(k), curve[k]});
+    if (!requestEditorParameters(instanceId, values)) return setError("The curve could not be applied now; try again");
+    return true;
+}
+bool BesselProcessor::requestEditorAutomation(const std::string &instanceId,
+                                             const std::string &parameterId, bool assign) {
+    auto &x = *impl_;
+    std::unique_lock lock(x.mutex, std::try_to_lock);
+    if (!lock.owns_lock()) return false;
+    const auto target = ParameterLookup::find(*this, instanceId, parameterId);
+    if (!target) return false;
+    if (assign == (target->hostSlot >= 0)) return true;
+    const ParameterAddress address{instanceId, parameterId};
+    if (assign) { // A Modifier moves it (or an edit that may add one is in hand): the host could only silence it.
+        if (x.graphPending()) return false;
+        const auto applied = x.engine ? x.engine->readDawState() : std::nullopt;
+        if (modulated(applied ? applied->applied.document : controlsOf(x.configured), address)) return false;
+    }
+    std::uint32_t slot = 0;
+    float normalized = 0;
+    if (assign) {
+        slot = 1;
+        while (slot < hostSlotCount && target->occupied[slot]) ++slot;
+        const auto mapped = normalizeParameter(target->definition, target->value);
+        if (slot == hostSlotCount || !mapped) {
+            x.error = "No free host automation slot";
+            return false;
+        }
+        normalized = *mapped;
+    } else slot = static_cast<std::uint32_t>(target->hostSlot);
+    if (x.engine) {
+        ControlCommand command;
+        command.kind = assign ? ControlCommandKind::bindHost : ControlCommandKind::releaseHost;
+        command.address = address;
+        command.hostSlot = slot;
+        command.value = normalized;
+        x.parameterBacklog.push_back(command);
+        if (!assign) {
+            // Releasing falls back to the base value: make that the current one.
+            command.kind = ControlCommandKind::manual;
+            command.value = target->value;
+            x.parameterBacklog.push_back(std::move(command));
+        }
+        x.flushParameters();
+        return true;
+    }
+    if (const auto *daw = std::get_if<DawState>(&x.configured.core))
+        x.configured.core = currentPreset(daw->committed, daw->applied);
+    auto &controls = std::get<RigPreset>(x.configured.core).controls;
+    if (assign) {
+        controls.hostSlots.push_back({slot, address, normalized, true, true});
+        const auto before = x.parameters[slot]->snapshot();
+        x.parameters[slot]->restore(normalized, before);
+        x.consumed[slot] = static_cast<std::uint32_t>(before >> 32);
+    } else {
+        std::erase_if(controls.hostSlots, [&](const HostSlot &s) { return s.slot == slot; });
+        storeValue(std::get<RigPreset>(x.configured.core), address, target->value);
+    }
+    x.custom = true;
+    return true;
+}
+void BesselProcessor::editorParameterGesture(const std::string &instanceId,
+                                            const std::string &parameterId, bool begin) {
+    auto &x = *impl_;
+    if (!begin) {
+        if (x.gestureSlot >= 0) x.parameters[static_cast<std::size_t>(x.gestureSlot)]->endChangeGesture();
+        x.gestureSlot = -1;
+        return;
+    }
+    if (x.gestureSlot >= 0) return;
+    std::int32_t slot = -1;
+    {
+        std::unique_lock lock(x.mutex, std::try_to_lock);
+        if (!lock.owns_lock()) return;
+        if (const auto target = ParameterLookup::find(*this, instanceId, parameterId)) slot = target->hostSlot;
+    }
+    if (slot < 0) return;
+    x.gestureSlot = slot;
+    x.parameters[static_cast<std::size_t>(slot)]->beginChangeGesture();
+}
+bool BesselProcessor::requestEditorScene(std::uint32_t index, NativeEditToken expected) {
+    const auto shown = readEditorState();
+    auto &x = *impl_;
+    std::unique_lock lifecycle(x.assetLifecycle, std::try_to_lock);
+    if (!lifecycle.owns_lock()) return false;
+    std::unique_lock lock(x.mutex, std::try_to_lock);
+    if (!lock.owns_lock() || x.editorBusy.load() || index >= editorSceneCount) return false;
+    const auto buses = layoutOf(getBusesLayout());
+    auto applied = x.engine ? x.engine->readDawState() : std::nullopt;
+    const auto &preset = applied ? applied->committed : presetOf(x.configured);
+    const auto &controls = applied ? applied->applied.document : controlsOf(x.configured);
+    if (x.graphPending() || !inspectRig(preset, controls, buses).supported ||
+        expected != x.editToken()) return false;
+    const auto id = sceneId(index);
+    if (controls.scenes.empty()) {
+        // First use: every Scene starts as a copy of the sound as it is now.
+        // This rebuilds the control program once; selecting never does.
+        if (index == 0) return true;
+        // Running, the new Scenes are selected once applied (readEditorState);
+        // not running, the document simply opens in the one asked for.
+        auto change = [first = x.engine ? sceneId(0) : id](RigPreset &candidate) {
+            candidate.controls.scenes.clear();
+            for (std::size_t i = 0; i < editorSceneCount; ++i)
+                candidate.controls.scenes.push_back({sceneId(i), {}, {}});
+            candidate.controls.defaultScene = first;
+        };
+        auto start = x.historyPoint();
+        auto probe = start;
+        change(probe);
+        if (!withinBindingBudget(probe.controls)) return false; // Too many MIDI maps for four Scenes.
+        if (x.engine) x.wantedScene = id;
+        x.nextHistory = Impl::History::none;
+        return x.startGraphJob(buses, shown, std::move(start), shown.ampPath, shown.cabPath, false, std::move(change));
+    }
+    if (x.engine) {
+        // The Scene in force: nothing to do, unless its Scene MIDI is to be sent again or Scene
+        // Revert drops its edits.
+        if (applied->applied.state.sceneId == id && !x.wantedScene && !controls.sceneMidiResend && !controls.sceneRevert)
+            return true;
+        x.wantedScene = id;
+        std::erase_if(x.parameterBacklog, [](const ControlCommand &c) { return c.kind == ControlCommandKind::scene; });
+        ControlCommand select;
+        select.kind = ControlCommandKind::scene;
+        select.id = id;
+        x.parameterBacklog.push_back(std::move(select));
+        x.flushParameters();
+        return true;
+    }
+    if (const auto *daw = std::get_if<DawState>(&x.configured.core))
+        x.configured.core = currentPreset(daw->committed, daw->applied);
+    std::get<RigPreset>(x.configured.core).controls.defaultScene = id;
+    x.custom = true;
+    return true;
+}
+namespace {
+// A module whose values Channels and Scene Ignore may hold: an effect on the grid (not the
+// input / output levels, Gain "g" or the junctions).
+bool performanceModule(const RigPreset &preset, const std::string &instanceId) {
+    for (const auto &node : preset.graph.nodes)
+        if (node.instanceId == instanceId)
+            return !isLevelNode(node) && !isInfrastructureNode(node) && !isJunctionNode(node) &&
+                   node.typeId.rfind("utility.", 0) != 0 && !effectParameters(node.typeId).empty();
+    return false;
+}
+} // namespace
+bool BesselProcessor::requestEditorChannels(const std::string &instanceId, bool on, NativeEditToken expected) {
+    const auto shown = readEditorState();
+    auto &x = *impl_;
+    std::unique_lock lifecycle(x.assetLifecycle, std::try_to_lock);
+    if (!lifecycle.owns_lock()) return false;
+    std::unique_lock lock(x.mutex, std::try_to_lock);
+    if (!lock.owns_lock() || x.editorBusy.load()) return false;
+    const auto buses = layoutOf(getBusesLayout());
+    auto candidate = x.historyPoint();
+    if (x.graphPending() || !inspectRig(candidate, candidate.controls, buses).supported || expected != x.editToken() ||
+        !performanceModule(candidate, instanceId))
+        return false;
+    auto &controls = candidate.controls;
+    const auto existing = std::find_if(controls.channels.begin(), controls.channels.end(),
+                                       [&](const ChannelSet &c) { return c.instanceId == instanceId; });
+    if ((existing != controls.channels.end()) == on) return true;
+    return x.startGraphJob(buses, shown, std::move(candidate), shown.ampPath, shown.cabPath, false,
+        [instanceId, on](RigPreset &p) {
+            auto &c = p.controls;
+            if (!on) {
+                // Each Scene keeps its sound: it takes the values of the Channel it selected (the
+                // base value where that Channel has none), and the base takes the base Channel's.
+                // (Running, the control program does the same on the way.)
+                const auto set = std::find_if(c.channels.begin(), c.channels.end(),
+                                              [&](const ChannelSet &s) { return s.instanceId == instanceId; });
+                if (set == c.channels.end()) return;
+                const auto oldBase = c.baseValues;
+                const auto put = [](std::vector<ParameterValue> &values, const ParameterValue &v) {
+                    const auto it = std::find_if(values.begin(), values.end(),
+                                                 [&](const ParameterValue &x) { return x.address == v.address; });
+                    if (it != values.end()) it->value = v.value;
+                    else values.push_back(v);
+                };
+                const auto valueIn = [&](std::uint32_t channel, const ParameterAddress &a) -> std::optional<float> {
+                    for (const auto &v : set->values[channel])
+                        if (v.address == a) return v.value;
+                    for (const auto &v : oldBase)
+                        if (v.address == a) return v.value;
+                    return std::nullopt;
+                };
+                for (const auto &node : p.graph.nodes)
+                    if (node.instanceId == instanceId)
+                        for (const auto &definition : editableParameters(node)) {
+                            if (!channelParameter(definition.id, definition.unit)) continue;
+                            const ParameterAddress address{instanceId, definition.id};
+                            if (const auto v = valueIn(set->channel, address)) put(c.baseValues, {address, *v});
+                            for (auto &scene : c.scenes) {
+                                // The Scene's own choice even while the module is Scene Ignore (its
+                                // value there is then unused, and heard once Ignore is off).
+                                auto chosen = set->channel;
+                                for (const auto &choice : scene.channels)
+                                    if (choice.instanceId == instanceId && choice.channel < set->values.size())
+                                        chosen = choice.channel;
+                                if (const auto v = valueIn(chosen, address)) put(scene.values, {address, *v});
+                                else std::erase_if(scene.values, [&](const ParameterValue &x) { return x.address == address; });
+                            }
+                        }
+                std::erase_if(c.channels, [&](const ChannelSet &set) { return set.instanceId == instanceId; });
+                for (auto &scene : c.scenes)
+                    std::erase_if(scene.channels, [&](const ChannelChoice &choice) { return choice.instanceId == instanceId; });
+                return;
+            }
+            // Channel k holds the values Scene k has now (k < the Scenes; with none, every
+            // Channel the values as they are), and Scene k selects it.
+            ChannelSet set{instanceId, 0, std::vector<std::vector<ParameterValue>>(maxModuleChannels)};
+            for (const auto &node : p.graph.nodes) {
+                if (node.instanceId != instanceId) continue;
+                for (std::uint32_t k = 0; k < maxModuleChannels; ++k) {
+                    const std::string scene = k < c.scenes.size() ? c.scenes[k].id : c.defaultScene;
+                    for (const auto &definition : editableParameters(node)) {
+                        if (!channelParameter(definition.id, definition.unit)) continue;
+                        const ParameterAddress address{instanceId, definition.id};
+                        set.values[k].push_back({address, storedValue(c, scene, address, definition.unit).value_or(definition.defaultValue)});
+                    }
+                }
+            }
+            for (std::size_t k = 0; k < c.scenes.size(); ++k) {
+                const auto channel = static_cast<std::uint32_t>(std::min<std::size_t>(k, maxModuleChannels - 1));
+                c.scenes[k].channels.push_back({instanceId, channel});
+                if (c.scenes[k].id == c.defaultScene) set.channel = channel;
+            }
+            c.channels.push_back(std::move(set));
+        });
+}
+bool BesselProcessor::requestEditorSceneIgnore(const std::string &instanceId, bool on, NativeEditToken expected) {
+    const auto shown = readEditorState();
+    auto &x = *impl_;
+    std::unique_lock lifecycle(x.assetLifecycle, std::try_to_lock);
+    if (!lifecycle.owns_lock()) return false;
+    std::unique_lock lock(x.mutex, std::try_to_lock);
+    if (!lock.owns_lock() || x.editorBusy.load()) return false;
+    const auto buses = layoutOf(getBusesLayout());
+    auto candidate = x.historyPoint();
+    if (x.graphPending() || !inspectRig(candidate, candidate.controls, buses).supported || expected != x.editToken() ||
+        !performanceModule(candidate, instanceId))
+        return false;
+    auto &ignore = candidate.controls.sceneIgnore;
+    if ((std::find(ignore.begin(), ignore.end(), instanceId) != ignore.end()) == on) return true;
+    return x.startGraphJob(buses, shown, std::move(candidate), shown.ampPath, shown.cabPath, false,
+        [instanceId, on](RigPreset &p) {
+            auto &ignore = p.controls.sceneIgnore;
+            if (on) {
+                auto without = p.controls;
+                ignore.push_back(instanceId);
+                // Unprepared, the document is the sound: the module keeps the values it has in the
+                // shown Scene as its base values, and the Channel it plays there as its base Channel
+                // (running, the control program does this).
+                if (const auto chosen = selectedChannel(without, p.controls.defaultScene, instanceId))
+                    for (auto &set : p.controls.channels)
+                        if (set.instanceId == instanceId) set.channel = *chosen;
+                const bool channels = selectedChannel(without, p.controls.defaultScene, instanceId).has_value();
+                for (const auto &node : p.graph.nodes)
+                    if (node.instanceId == instanceId)
+                        for (const auto &definition : editableParameters(node)) {
+                            const ParameterAddress address{instanceId, definition.id};
+                            if (channels && channelParameter(definition.id, definition.unit)) continue; // Kept in its Channels.
+                            if (const auto v = storedValue(without, p.controls.defaultScene, address, definition.unit)) {
+                                auto &base = p.controls.baseValues;
+                                const auto it = std::find_if(base.begin(), base.end(), [&](const ParameterValue &b) { return b.address == address; });
+                                if (it != base.end()) it->value = *v;
+                                else base.push_back({address, *v});
+                            }
+                        }
+            } else
+                std::erase(ignore, instanceId);
+        });
+}
+bool BesselProcessor::requestEditorChannel(const std::string &instanceId, std::uint32_t channel, NativeEditToken expected) {
+    auto &x = *impl_;
+    std::unique_lock lifecycle(x.assetLifecycle, std::try_to_lock);
+    if (!lifecycle.owns_lock()) return false;
+    std::unique_lock lock(x.mutex, std::try_to_lock);
+    if (!lock.owns_lock() || x.editorBusy.load() || x.graphPending() || expected != x.editToken()) return false;
+    auto applied = x.engine ? x.engine->readDawState() : std::nullopt;
+    const auto &controls = applied ? applied->applied.document : controlsOf(x.configured);
+    const auto set = std::find_if(controls.channels.begin(), controls.channels.end(),
+                                  [&](const ChannelSet &c) { return c.instanceId == instanceId; });
+    if (set == controls.channels.end() || channel >= set->values.size()) return false;
+    if (x.engine) {
+        ControlCommand select;
+        select.kind = ControlCommandKind::channel;
+        select.id = instanceId;
+        select.value = static_cast<float>(channel);
+        x.parameterBacklog.push_back(std::move(select));
+        x.flushParameters();
+        return true;
+    }
+    if (const auto *daw = std::get_if<DawState>(&x.configured.core))
+        x.configured.core = currentPreset(daw->committed, daw->applied);
+    auto &c = std::get<RigPreset>(x.configured.core).controls;
+    const bool ignored = std::find(c.sceneIgnore.begin(), c.sceneIgnore.end(), instanceId) != c.sceneIgnore.end();
+    bool chosen = false;
+    if (!ignored)
+        for (auto &scene : c.scenes)
+            if (scene.id == c.defaultScene) {
+                for (auto &choice : scene.channels)
+                    if (choice.instanceId == instanceId) { choice.channel = channel; chosen = true; }
+                if (!chosen) { scene.channels.push_back({instanceId, channel}); chosen = true; }
+            }
+    if (!chosen)
+        for (auto &own : c.channels)
+            if (own.instanceId == instanceId) own.channel = channel;
+    x.custom = true;
+    return true;
+}
+bool BesselProcessor::requestEditorOutputLevel(NativeEditToken expected) {
+    const auto shown = readEditorState();
+    auto &x = *impl_;
+    std::unique_lock lifecycle(x.assetLifecycle, std::try_to_lock);
+    if (!lifecycle.owns_lock()) return false;
+    std::unique_lock lock(x.mutex, std::try_to_lock);
+    if (!lock.owns_lock() || x.editorBusy.load()) return false;
+    const auto buses = layoutOf(getBusesLayout());
+    auto applied = x.engine ? x.engine->readDawState() : std::nullopt;
+    const auto &preset = applied ? applied->committed : presetOf(x.configured);
+    const auto &controls = applied ? applied->applied.document : controlsOf(x.configured);
+    if (x.graphPending() || !inspectRig(preset, controls, buses).supported ||
+        expected != x.editToken()) return false;
+    if (hasNode(preset.graph, outputLevelId)) return true;
+    x.nextHistory = Impl::History::none; // Not a step: it changes nothing audible.
+    return x.startGraphJob(buses, shown, x.historyPoint(), shown.ampPath, shown.cabPath, false,
+        [channels = buses.mainInputs](RigPreset &candidate) { addOutputLevel(candidate, channels); });
+}
+// Message thread: readEditorState every 100 ms for a while (it notifies the
+// host of latency and name changes outside the processor's locks).
+void BesselProcessor::reportAfterRecall(BesselProcessor &self, std::shared_ptr<std::atomic<bool>> alive, int left) {
+    if (!alive->load()) return;
+    (void)self.readEditorState();
+    if (left > 1)
+        juce::Timer::callAfterDelay(100, [&self, alive, left] { reportAfterRecall(self, alive, left - 1); });
+}
+std::int32_t BesselProcessor::lastProgramChange() const noexcept {
+    return impl_->actedProgram.load(std::memory_order_acquire);
+}
+void BesselProcessor::stopProgramChanges() noexcept {
+    if (programChanges_.joinable()) {
+        programChanges_.request_stop();
+        programChanges_.join();
+    }
+}
+void BesselProcessor::startProgramChanges() {
+    if (!midiInput_ || programChanges_.joinable()) return;
+    impl_->pendingProgram.store(-1);
+    programChanges_ = std::jthread([this](std::stop_token stop) {
+        auto &x = *impl_;
+        int attempts = 0;
+        // Footswitches: a press acts on release (or at once when the switch has no hold
+        // action), a hold after holdMilliseconds. The action waiting to be taken: the latest.
+        std::array<bool, switchesPerPage> held{}, fired{};
+        std::array<std::chrono::steady_clock::time_point, switchesPerPage> downAt{};
+        std::optional<SwitchBinding> action;
+        int actionAttempts = 0;
+        while (!stop.stop_requested()) {
+            std::this_thread::sleep_for(std::chrono::milliseconds(10));
+            const auto now = std::chrono::steady_clock::now();
+            const auto current = [&] { return readEditorState(); };
+            const auto bindingOf = [&](const EditorState &s, std::size_t k, bool hold) -> std::optional<SwitchBinding> {
+                if (!footPageOf(s)) return std::nullopt;
+                return switchBinding(s.performance->layouts[s.footLayout], s.footPage, k, hold);
+            };
+            const auto take = [&](std::optional<SwitchBinding> b) {
+                if (b && b->action != SwitchAction::none) { action = std::move(b); actionAttempts = 0; }
+            };
+            for (auto read = x.edgeRead.load(std::memory_order_relaxed);
+                 read != x.edgeWrite.load(std::memory_order_acquire); ++read) {
+                const auto edge = x.switchEdges[read % Impl::edgeCapacity];
+                x.edgeRead.store(read + 1, std::memory_order_release);
+                const std::size_t k = edge & 0x7fu;
+                if (k >= switchesPerPage) continue;
+                const auto s = current();
+                if (s.performance && s.performance->switchLatching[k]) { // Each change is a press.
+                    take(bindingOf(s, k, false));
+                    held[k] = false;
+                } else if (edge & 0x80u) {
+                    held[k] = true; fired[k] = false; downAt[k] = now;
+                    const auto hold = bindingOf(s, k, true);
+                    if (!hold || hold->action == SwitchAction::none) { take(bindingOf(s, k, false)); fired[k] = true; }
+                } else {
+                    if (held[k] && !fired[k]) take(bindingOf(s, k, false));
+                    held[k] = false;
+                }
+            }
+            for (std::size_t k = 0; k < switchesPerPage; ++k)
+                if (held[k] && !fired[k] && now - downAt[k] >= std::chrono::milliseconds(holdMilliseconds)) {
+                    take(bindingOf(current(), k, true));
+                    fired[k] = true;
+                }
+            if (action) {
+                // Busy (a preset still loading): tried again for a second, then given up.
+                std::string why;
+                if (requestEditorSwitchAction(*action, &why) || why.find("busy") == std::string::npos ||
+                    ++actionAttempts > 100)
+                    action.reset();
+            }
+            const auto program = x.pendingProgram.load(std::memory_order_acquire);
+            if (program < 0) { attempts = 0; continue; }
+            const auto slot = static_cast<std::uint32_t>(program);
+            const auto drop = [&] {
+                auto expected = program; // A newer PC that came meanwhile stays.
+                x.pendingProgram.compare_exchange_strong(expected, -1);
+                attempts = 0;
+            };
+            const auto shown = readEditorState();
+            if (slot >= presetBankSlotCount || !shown.bank || !shown.bank->slots[slot]) { drop(); continue; }
+            std::string refusal;
+            if (requestEditorLoadPreset(slot, shown.bank->slots[slot]->token, &refusal)) {
+                x.actedProgram.store(program, std::memory_order_release);
+                // Tell the host (latency, parameter names) once the recall
+                // applies, as an open editor would: on the message thread.
+                if (juce::MessageManager::getInstanceWithoutCreating())
+                    juce::MessageManager::callAsync(
+                        [self = this, alive = x.alive] { reportAfterRecall(*self, alive, 20); });
+                drop();
+            } else if (++attempts > 100) drop(); // Still busy after a second: give it up.
+        }
+    });
+}
+std::uint64_t BesselProcessor::lastMidiCc() const noexcept {
+    return impl_->lastCc.load(std::memory_order_acquire);
+}
+bool BesselProcessor::requestEditorMidiMap(const std::string &instanceId, const std::string &parameterId,
+                                           std::uint32_t channel, std::uint32_t controller,
+                                           NativeEditToken expected, TakeoverPolicy takeover) {
+    // Channel-mode messages and Bank Select are not controls.
+    if (channel > 16 || (channel && (controller >= 120 || controller == 0 || controller == 32))) return false;
+    const auto shown = readEditorState();
+    auto &x = *impl_;
+    if (channel && shown.performance && switchForController(*shown.performance, channel, controller)) {
+        std::lock_guard lock(x.mutex);
+        x.error = "That CC is a footswitch of this library";
+        return false;
+    }
+    std::unique_lock lifecycle(x.assetLifecycle, std::try_to_lock);
+    if (!lifecycle.owns_lock()) return false;
+    std::unique_lock lock(x.mutex, std::try_to_lock);
+    if (!lock.owns_lock() || x.editorBusy.load()) return false;
+    const auto buses = layoutOf(getBusesLayout());
+    auto applied = x.engine ? x.engine->readDawState() : std::nullopt;
+    const auto &preset = applied ? applied->committed : presetOf(x.configured);
+    const auto &controls = applied ? applied->applied.document : controlsOf(x.configured);
+    if (x.graphPending() || !inspectRig(preset, controls, buses).supported || expected != x.editToken())
+        return false;
+    const auto node = std::find_if(preset.graph.nodes.begin(), preset.graph.nodes.end(),
+                                   [&](const NodeSpec &n) { return n.instanceId == instanceId; });
+    if (node == preset.graph.nodes.end()) return false;
+    std::optional<ParameterDefinition> definition;
+    for (auto &candidate : editableParameters(*node))
+        if (candidate.id == parameterId) definition = candidate;
+    // Host Slot 001's input level has no editable parameters, so it is never mapped.
+    if (!definition) return false;
+    const ParameterAddress address{instanceId, parameterId};
+    // A Scene's own binding owns it (not an editor document): the map cannot; nor while a macro
+    // moves it.
+    for (const auto &scene : controls.scenes)
+        for (const auto &binding : scene.bindings)
+            if (binding.target.address == address) return false;
+    if (channel) {
+        for (const auto &macro : controls.macros)
+            for (const auto &t : macro.targets)
+                if (t.address == address) return false;
+        if (modulated(controls, address)) return false;
+    }
+    const auto mapped = [&](const ControlBinding &b) { return b.macroId.empty() && b.target.address == address; };
+    const bool had = std::any_of(controls.bindings.begin(), controls.bindings.end(), mapped);
+    if (!channel && !had) return true;
+    if (static_cast<unsigned>(takeover) > static_cast<unsigned>(TakeoverPolicy::hold)) return false;
+    if (channel)
+        for (const auto &b : controls.bindings)
+            if (mapped(b) && midiCcKey(b.sourceId) == midiCcKey(channel, controller) && b.takeover == takeover)
+                return true;
+    auto change = [address, channel, controller, takeover, minimum = definition->minimum,
+                   maximum = definition->maximum](RigPreset &candidate) {
+        auto &map = candidate.controls.bindings;
+        // A new map covers the whole range; a changed one keeps its range and curve.
+        BindingTarget target{address, minimum, maximum, 1};
+        for (const auto &b : map)
+            if (b.target.address == address) target = b.target;
+        std::erase_if(map, [&](const ControlBinding &b) { return b.target.address == address; });
+        if (channel)
+            map.push_back({"midi:" + address.instanceId + ":" + address.parameterId,
+                           midiCcSourceId(channel, controller), target, "", takeover});
+    };
+    auto start = x.historyPoint();
+    auto probe = start;
+    change(probe);
+    if (!withinBindingBudget(probe.controls)) return false;
+    return x.startGraphJob(buses, shown, std::move(start), shown.ampPath, shown.cabPath, false, std::move(change));
+}
+bool BesselProcessor::requestEditorPerformanceControls(std::vector<PerformanceControl> controls,
+                                                       NativeEditToken expected) {
+    const auto shown = readEditorState();
+    auto &x = *impl_;
+    std::unique_lock lifecycle(x.assetLifecycle, std::try_to_lock);
+    if (!lifecycle.owns_lock()) return false;
+    std::unique_lock lock(x.mutex, std::try_to_lock);
+    if (!lock.owns_lock() || x.editorBusy.load()) return false;
+    const auto buses = layoutOf(getBusesLayout());
+    auto candidate = x.historyPoint();
+    if (x.graphPending() || !inspectRig(candidate, candidate.controls, buses).supported || expected != x.editToken())
+        return false;
+    if (controls.size() > maxPerformanceControls) return false;
+    // A view of parameters (no owner): any editable number, switch or choice of the rig, with
+    // limits inside its range; checked as the codec would, so the job never fails.
+    for (std::size_t i = 0; i < controls.size(); ++i) {
+        const auto &c = controls[i];
+        const auto definition = rigParameter(candidate, c.address);
+        if (!definition || definition->unit == "button" || definition->unit == "curve") return false;
+        if (!std::isfinite(c.minimum) || !std::isfinite(c.maximum) || c.minimum > c.maximum ||
+            c.minimum < definition->minimum || c.maximum > definition->maximum)
+            return false;
+        if (c.label.size() > maxPerformanceLabel ||
+            std::any_of(c.label.begin(), c.label.end(), [](char ch) { return static_cast<unsigned char>(ch) < 0x20; }))
+            return false;
+        for (std::size_t j = 0; j < i; ++j)
+            if (controls[j].address == c.address) return false;
+    }
+    if (candidate.controls.performance == controls) return true;
+    auto change = [controls = std::move(controls)](RigPreset &p) { p.controls.performance = controls; };
+    return x.startGraphJob(buses, shown, std::move(candidate), shown.ampPath, shown.cabPath, false, std::move(change));
+}
+bool BesselProcessor::requestEditorPerformanceValue(std::size_t index, float value) {
+    const auto shown = readEditorState();
+    if (index >= shown.performanceControls.size() || !std::isfinite(value)) return false;
+    const auto &c = shown.performanceControls[index];
+    return requestEditorParameter(c.address.instanceId, c.address.parameterId, std::clamp(value, c.minimum, c.maximum));
+}
+bool BesselProcessor::requestEditorMacro(const std::string &id, std::vector<BindingTarget> targets,
+                                         NativeEditToken expected) {
+    if (id.empty()) return false;
+    const auto shown = readEditorState();
+    auto &x = *impl_;
+    std::unique_lock lifecycle(x.assetLifecycle, std::try_to_lock);
+    if (!lifecycle.owns_lock()) return false;
+    std::unique_lock lock(x.mutex, std::try_to_lock);
+    if (!lock.owns_lock() || x.editorBusy.load()) return false;
+    const auto buses = layoutOf(getBusesLayout());
+    auto candidate = x.historyPoint();
+    if (x.graphPending() || !inspectRig(candidate, candidate.controls, buses).supported || expected != x.editToken())
+        return false;
+    const auto &c = candidate.controls;
+    // Checked here, as the control runtime would, so an accepted edit never fails in the job.
+    for (std::size_t i = 0; i < targets.size(); ++i) {
+        const auto &t = targets[i];
+        const auto definition = rigParameter(candidate, t.address);
+        if (!definition || definition->unit == "button" || definition->unit == "curve" ||
+            !bindableRange(*definition, t.minimum, t.maximum, t.curveExponent))
+            return false;
+        for (std::size_t j = 0; j < i; ++j)
+            if (targets[j].address == t.address) return false;
+        for (const auto &b : c.bindings)
+            if (b.macroId.empty() && b.target.address == t.address) return false; // Mapped on its own.
+        for (const auto &m : c.macros)
+            if (m.id != id)
+                for (const auto &other : m.targets)
+                    if (other.address == t.address) return false; // In another macro.
+        for (const auto &scene : c.scenes)
+            for (const auto &b : scene.bindings)
+                if (b.target.address == t.address) return false;
+        // A host slot owns it (slot 001 the Gain): the macro could never move it; nor while a
+        // Modifier moves it.
+        for (const auto &slot : c.hostSlots)
+            if (slot.occupied && slot.address == t.address) return false;
+        if (modulated(c, t.address)) return false;
+        targets[i].linear = false;
+    }
+    // A Scene's own binding (not an editor document) names the macro: left alone.
+    for (const auto &scene : c.scenes)
+        for (const auto &b : scene.bindings)
+            if (b.macroId == id) return false;
+    const auto existing = std::find_if(c.macros.begin(), c.macros.end(), [&](const MacroDefinition &m) { return m.id == id; });
+    if (existing == c.macros.end() ? targets.empty() : !targets.empty() && existing->targets == targets) return true;
+    auto change = [id, targets = std::move(targets)](RigPreset &p) {
+        auto &c = p.controls;
+        const auto macro = std::find_if(c.macros.begin(), c.macros.end(), [&](const MacroDefinition &m) { return m.id == id; });
+        if (targets.empty()) {
+            if (macro != c.macros.end()) c.macros.erase(macro);
+            std::erase_if(c.bindings, [&](const ControlBinding &b) { return b.macroId == id; });
+        } else if (macro != c.macros.end()) macro->targets = targets;
+        else c.macros.push_back({id, targets});
+    };
+    auto probe = candidate;
+    change(probe);
+    if (!withinBindingBudget(probe.controls)) return false;
+    return x.startGraphJob(buses, shown, std::move(candidate), shown.ampPath, shown.cabPath, false, std::move(change));
+}
+bool BesselProcessor::requestEditorModifier(ModifierDefinition modifier, NativeEditToken expected) {
+    const auto &m = modifier;
+    if (m.id.empty() || m.id.find('\0') != std::string::npos) return false; // As a preset's IDs.
+    // Settings as a preset holds them (the codec's checks).
+    const bool timed = std::isfinite(m.rateHz) && m.rateHz > 0 && m.rateHz <= 100 && m.division <= delayDivisionBeats.size();
+    const auto ms = [](float v) { return std::isfinite(v) && v >= 0 && v <= 5000; };
+    if (static_cast<unsigned>(m.kind) > static_cast<unsigned>(ModifierKind::sequencer) || m.shape > 4 || !timed ||
+        !std::isfinite(m.phaseDegrees) || m.phaseDegrees < 0 || m.phaseDegrees >= 360 || !ms(m.attackMs) ||
+        !ms(m.releaseMs) || !ms(m.dampingMs) || !std::isfinite(m.sensitivityDb) || std::abs(m.sensitivityDb) > 48)
+        return false;
+    if (m.kind == ModifierKind::sequencer && (m.steps.empty() || m.steps.size() > 16)) return false;
+    for (const float step : m.steps)
+        if (!std::isfinite(step) || step < 0 || step > 1) return false;
+    const auto shown = readEditorState();
+    auto &x = *impl_;
+    std::unique_lock lifecycle(x.assetLifecycle, std::try_to_lock);
+    if (!lifecycle.owns_lock()) return false;
+    std::unique_lock lock(x.mutex, std::try_to_lock);
+    if (!lock.owns_lock() || x.editorBusy.load()) return false;
+    const auto buses = layoutOf(getBusesLayout());
+    auto candidate = x.historyPoint();
+    if (x.graphPending() || !inspectRig(candidate, candidate.controls, buses).supported || expected != x.editToken())
+        return false;
+    const auto &c = candidate.controls;
+    std::size_t others = 0;
+    for (const auto &other : c.modifiers)
+        if (other.id != m.id) others += other.targets.size();
+    if (others + m.targets.size() > ControlLimits{}.maxModifierTargets) return false;
+    for (std::size_t i = 0; i < modifier.targets.size(); ++i) {
+        auto &t = modifier.targets[i];
+        const auto d = rigParameter(candidate, t.address);
+        if (!d || d->discrete || d->unit == "button" || d->unit == "curve" || d->smoothingFrames == 0 ||
+            !bindableRange(*d, t.minimum, t.maximum, t.curveExponent))
+            return false;
+        for (std::size_t j = 0; j < i; ++j)
+            if (modifier.targets[j].address == t.address) return false;
+        for (const auto &other : c.modifiers)
+            if (other.id != m.id)
+                for (const auto &o : other.targets)
+                    if (o.address == t.address) return false;
+        for (const auto &b : c.bindings)
+            if (b.macroId.empty() && b.target.address == t.address) return false;
+        for (const auto &macro : c.macros)
+            for (const auto &o : macro.targets)
+                if (o.address == t.address) return false;
+        for (const auto &scene : c.scenes)
+            for (const auto &b : scene.bindings)
+                if (b.target.address == t.address) return false;
+        for (const auto &stomp : c.stomps)
+            for (const auto &v : stomp.onValues)
+                if (v.address == t.address) return false;
+        for (const auto &slot : c.hostSlots)
+            if (slot.occupied && slot.address == t.address) return false;
+        // Nor while a host slot for it is still on its way to the audio thread.
+        const auto binds = [&](const ControlCommand &cmd) {
+            return cmd.kind == ControlCommandKind::bindHost && cmd.address == t.address;
+        };
+        if (std::any_of(x.parameterBacklog.begin(), x.parameterBacklog.end(), binds) ||
+            std::any_of(x.inFlight.begin(), x.inFlight.end(), binds))
+            return false;
+        t.linear = false;
+    }
+    const auto existing = std::find_if(c.modifiers.begin(), c.modifiers.end(),
+                                       [&](const ModifierDefinition &o) { return o.id == m.id; });
+    if (existing == c.modifiers.end() ? modifier.targets.empty() : *existing == modifier) return true;
+    return x.startGraphJob(buses, shown, std::move(candidate), shown.ampPath, shown.cabPath, false,
+        [modifier = std::move(modifier)](RigPreset &p) {
+            auto &list = p.controls.modifiers;
+            const auto at = std::find_if(list.begin(), list.end(), [&](const ModifierDefinition &o) { return o.id == modifier.id; });
+            if (modifier.targets.empty()) {
+                if (at != list.end()) list.erase(at);
+            } else if (at != list.end()) *at = modifier;
+            else list.push_back(modifier);
+        });
+}
+bool BesselProcessor::requestEditorSceneMidi(std::uint32_t scene, std::vector<SceneMidiMessage> messages,
+                                             NativeEditToken expected) {
+    if (messages.size() > maxSceneMidiMessages) return false;
+    for (const auto &m : messages)
+        if (static_cast<unsigned>(m.kind) > static_cast<unsigned>(SceneMidiKind::controlChange) || m.channel < 1 ||
+            m.channel > 16 || m.number > 127 || m.value > 127)
+            return false;
+    const auto shown = readEditorState();
+    auto &x = *impl_;
+    std::unique_lock lifecycle(x.assetLifecycle, std::try_to_lock);
+    if (!lifecycle.owns_lock()) return false;
+    std::unique_lock lock(x.mutex, std::try_to_lock);
+    if (!lock.owns_lock() || x.editorBusy.load()) return false;
+    const auto buses = layoutOf(getBusesLayout());
+    auto candidate = x.historyPoint();
+    if (x.graphPending() || !inspectRig(candidate, candidate.controls, buses).supported || expected != x.editToken() ||
+        scene >= candidate.controls.scenes.size())
+        return false;
+    if (candidate.controls.scenes[scene].midi == messages) return true;
+    return x.startGraphJob(buses, shown, std::move(candidate), shown.ampPath, shown.cabPath, false,
+        [scene, messages = std::move(messages)](RigPreset &p) {
+            if (scene < p.controls.scenes.size()) p.controls.scenes[scene].midi = messages;
+        });
+}
+bool BesselProcessor::requestEditorSceneRevert(bool revert, NativeEditToken expected) {
+    const auto shown = readEditorState();
+    auto &x = *impl_;
+    std::unique_lock lifecycle(x.assetLifecycle, std::try_to_lock);
+    if (!lifecycle.owns_lock()) return false;
+    std::unique_lock lock(x.mutex, std::try_to_lock);
+    if (!lock.owns_lock() || x.editorBusy.load()) return false;
+    const auto buses = layoutOf(getBusesLayout());
+    auto candidate = x.historyPoint();
+    if (x.graphPending() || !inspectRig(candidate, candidate.controls, buses).supported || expected != x.editToken())
+        return false;
+    if (candidate.controls.sceneRevert == revert) return true;
+    return x.startGraphJob(buses, shown, std::move(candidate), shown.ampPath, shown.cabPath, false,
+                           [revert](RigPreset &p) { p.controls.sceneRevert = revert; });
+}
+bool BesselProcessor::requestEditorSceneMidiResend(bool resend, NativeEditToken expected) {
+    const auto shown = readEditorState();
+    auto &x = *impl_;
+    std::unique_lock lifecycle(x.assetLifecycle, std::try_to_lock);
+    if (!lifecycle.owns_lock()) return false;
+    std::unique_lock lock(x.mutex, std::try_to_lock);
+    if (!lock.owns_lock() || x.editorBusy.load()) return false;
+    const auto buses = layoutOf(getBusesLayout());
+    auto candidate = x.historyPoint();
+    if (x.graphPending() || !inspectRig(candidate, candidate.controls, buses).supported || expected != x.editToken())
+        return false;
+    if (candidate.controls.sceneMidiResend == resend) return true;
+    return x.startGraphJob(buses, shown, std::move(candidate), shown.ampPath, shown.cabPath, false,
+                           [resend](RigPreset &p) { p.controls.sceneMidiResend = resend; });
+}
+bool BesselProcessor::requestEditorMacroMidi(const std::string &id, std::uint32_t channel, std::uint32_t controller,
+                                             NativeEditToken expected, TakeoverPolicy takeover) {
+    if (channel > 16 || (channel && (controller >= 120 || controller == 0 || controller == 32))) return false;
+    if (static_cast<unsigned>(takeover) > static_cast<unsigned>(TakeoverPolicy::hold)) return false;
+    const auto shown = readEditorState();
+    auto &x = *impl_;
+    if (channel && shown.performance && switchForController(*shown.performance, channel, controller)) {
+        std::lock_guard lock(x.mutex);
+        x.error = "That CC is a footswitch of this library";
+        return false;
+    }
+    std::unique_lock lifecycle(x.assetLifecycle, std::try_to_lock);
+    if (!lifecycle.owns_lock()) return false;
+    std::unique_lock lock(x.mutex, std::try_to_lock);
+    if (!lock.owns_lock() || x.editorBusy.load()) return false;
+    const auto buses = layoutOf(getBusesLayout());
+    auto candidate = x.historyPoint();
+    if (x.graphPending() || !inspectRig(candidate, candidate.controls, buses).supported || expected != x.editToken())
+        return false;
+    const auto &c = candidate.controls;
+    if (std::none_of(c.macros.begin(), c.macros.end(), [&](const MacroDefinition &m) { return m.id == id; })) return false;
+    for (const auto &scene : c.scenes) // A Scene's own binding names the macro (not an editor document).
+        for (const auto &b : scene.bindings)
+            if (b.macroId == id) return false;
+    const auto mapped = [&](const ControlBinding &b) { return b.macroId == id; };
+    const auto map = std::find_if(c.bindings.begin(), c.bindings.end(), mapped);
+    if (map == c.bindings.end() ? !channel
+                                : channel && midiCcKey(map->sourceId) == midiCcKey(channel, controller) &&
+                                      map->takeover == takeover)
+        return true;
+    auto change = [id, channel, controller, takeover](RigPreset &p) {
+        auto &map = p.controls.bindings;
+        std::erase_if(map, [&](const ControlBinding &b) { return b.macroId == id; });
+        if (channel) map.push_back({"macro:" + id, midiCcSourceId(channel, controller), {}, id, takeover});
+    };
+    auto probe = candidate;
+    change(probe);
+    if (!withinBindingBudget(probe.controls)) return false;
+    return x.startGraphJob(buses, shown, std::move(candidate), shown.ampPath, shown.cabPath, false, std::move(change));
+}
+bool BesselProcessor::requestEditorMacroPosition(const std::string &id, float position) {
+    if (!std::isfinite(position) || position < 0 || position > 1) return false;
+    auto &x = *impl_;
+    std::unique_lock lock(x.mutex, std::try_to_lock);
+    if (!lock.owns_lock()) return false;
+    auto applied = x.engine ? x.engine->readDawState() : std::nullopt;
+    const auto &preset = applied ? applied->committed : presetOf(x.configured);
+    const auto &controls = applied ? applied->applied.document : controlsOf(x.configured);
+    const auto macro = std::find_if(controls.macros.begin(), controls.macros.end(),
+                                    [&](const MacroDefinition &m) { return m.id == id; });
+    if (macro == controls.macros.end()) return false;
+    // All or nothing: an automated target (its host parameter owns it) refuses the move.
+    std::vector<std::pair<ParameterAddress, float>> values;
+    for (const auto &t : macro->targets) {
+        const auto target = ParameterLookup::find(*this, t.address.instanceId, t.address.parameterId);
+        const auto definition = rigParameter(preset, t.address);
+        if (!target || target->settling || target->hostSlot >= 0 || !definition) return false;
+        values.emplace_back(t.address, bindingValue(t, position, *definition));
+    }
+    if (x.engine) {
+        if (!x.parameterBacklog.empty() && x.parameterBacklog.back().kind == ControlCommandKind::macro &&
+            x.parameterBacklog.back().id == id)
+            x.parameterBacklog.back().value = position;
+        else {
+            ControlCommand command;
+            command.kind = ControlCommandKind::macro;
+            command.id = id;
+            command.value = position;
+            x.parameterBacklog.push_back(std::move(command));
+        }
+        x.flushParameters();
+        return true;
+    }
+    // Unprepared: the configured document is the sound.
+    if (const auto *daw = std::get_if<DawState>(&x.configured.core))
+        x.configured.core = currentPreset(daw->committed, daw->applied);
+    for (const auto &[address, value] : values) storeValue(std::get<RigPreset>(x.configured.core), address, value);
+    x.custom = true;
+    return true;
+}
+bool BesselProcessor::requestEditorMidiRange(const std::string &instanceId, const std::string &parameterId,
+                                             float minimum, float maximum, float curve, NativeEditToken expected) {
+    const auto shown = readEditorState();
+    auto &x = *impl_;
+    std::unique_lock lifecycle(x.assetLifecycle, std::try_to_lock);
+    if (!lifecycle.owns_lock()) return false;
+    std::unique_lock lock(x.mutex, std::try_to_lock);
+    if (!lock.owns_lock() || x.editorBusy.load()) return false;
+    const auto buses = layoutOf(getBusesLayout());
+    auto candidate = x.historyPoint();
+    if (x.graphPending() || !inspectRig(candidate, candidate.controls, buses).supported || expected != x.editToken())
+        return false;
+    const ParameterAddress address{instanceId, parameterId};
+    const auto map = std::find_if(candidate.controls.bindings.begin(), candidate.controls.bindings.end(),
+                                  [&](const ControlBinding &b) { return b.target.address == address; });
+    if (map == candidate.controls.bindings.end()) return false;
+    const auto definition = rigParameter(candidate, address);
+    if (!definition || !bindableRange(*definition, minimum, maximum, curve)) return false;
+    if (map->target.minimum == minimum && map->target.maximum == maximum && map->target.curveExponent == curve) return true;
+    return x.startGraphJob(buses, shown, std::move(candidate), shown.ampPath, shown.cabPath, false,
+        [address, minimum, maximum, curve](RigPreset &p) {
+            for (auto &b : p.controls.bindings)
+                if (b.target.address == address) {
+                    b.target.minimum = minimum;
+                    b.target.maximum = maximum;
+                    b.target.curveExponent = curve;
+                }
+        });
+}
+bool BesselProcessor::requestEditorUndo(bool redo, NativeEditToken expected) {
+    const auto shown = readEditorState();
+    auto &x = *impl_;
+    std::unique_lock lifecycle(x.assetLifecycle, std::try_to_lock);
+    if (!lifecycle.owns_lock()) return false;
+    std::unique_lock lock(x.mutex, std::try_to_lock);
+    if (!lock.owns_lock() || x.editorBusy.load()) return false;
+    const auto buses = layoutOf(getBusesLayout());
+    auto applied = x.engine ? x.engine->readDawState() : std::nullopt;
+    const auto &preset = applied ? applied->committed : presetOf(x.configured);
+    const auto &controls = applied ? applied->applied.document : preset.controls;
+    auto &stack = redo ? x.redoStack : x.undoStack;
+    if (stack.empty() || x.graphPending() || !inspectRig(preset, controls, buses).supported ||
+        expected != x.editToken()) return false;
+    auto target = stack.back();
+    // The rig is what steps back, not the settings: every module present on
+    // both sides keeps its current values and automation.
+    const auto current = x.historyPoint();
+    const auto survives = [&](const ParameterAddress &address) {
+        const auto same = [&](const RigPreset &rig) -> const NodeSpec * {
+            for (const auto &node : rig.graph.nodes)
+                if (node.instanceId == address.instanceId) return &node;
+            return nullptr;
+        };
+        const auto *now = same(current), *then = same(target);
+        return now && then && now->typeId == then->typeId;
+    };
+    for (const auto &value : current.controls.baseValues) {
+        if (!survives(value.address)) continue;
+        const auto existing = std::find_if(target.controls.baseValues.begin(), target.controls.baseValues.end(),
+            [&](const ParameterValue &v) { return v.address == value.address; });
+        if (existing != target.controls.baseValues.end()) existing->value = value.value;
+        else target.controls.baseValues.push_back(value);
+    }
+    target.controls.hostSlots.clear();
+    for (const auto &slot : current.controls.hostSlots)
+        if (slot.occupied && slot.targetValid && survives(slot.address)) target.controls.hostSlots.push_back(slot);
+    for (auto &node : target.graph.nodes) // The host-mapped Gain keeps its present value too.
+        for (const auto &now : current.graph.nodes)
+            if (now.instanceId == node.instanceId && now.typeId == node.typeId) node.gain = now.gain;
+    x.nextHistory = redo ? Impl::History::redo : Impl::History::undo;
+    return x.startGraphJob(buses, shown, std::move(target), shown.ampPath, shown.cabPath, true,
+                           [](RigPreset &) {});
+}
+std::optional<LooperReading> BesselProcessor::readLooper(const std::string &instanceId) const {
+    const auto status = impl_->taps->findLooper(instanceId);
+    if (!status) return std::nullopt;
+    return LooperReading{status->state.load(std::memory_order_relaxed), status->length.load(std::memory_order_relaxed),
+                         status->position.load(std::memory_order_relaxed), status->undoable.load(std::memory_order_relaxed)};
+}
+std::uint64_t BesselProcessor::processedBlocks() const noexcept { return impl_->blocks.load(std::memory_order_relaxed); }
+bool BesselProcessor::readAnalyser(const std::string &instanceId, std::vector<float> &left, std::vector<float> &right,
+                                   std::size_t frames) const {
+    const auto tap = impl_->taps->find(instanceId);
+    return tap && tap->read(left, right, frames) != 0;
+}
+std::optional<TunerReading> BesselProcessor::readTuner() const {
+    auto &x = *impl_;
+    const double rate = x.tunerRate.load(std::memory_order_acquire);
+    const auto window = pitchWindowFrames(rate);
+    if (window == 0 || window > Impl::tunerFrames) return std::nullopt;
+    std::vector<float> recent(window);
+    const auto end = x.tunerCursor.load(std::memory_order_acquire);
+    for (std::uint32_t n = 0; n < window; ++n)
+        recent[n] = x.tunerRing[(end + Impl::tunerFrames - window + n) & (Impl::tunerFrames - 1)]
+                        .load(std::memory_order_relaxed);
+    const auto pitch = detectPitch(recent, rate);
+    if (!pitch) return std::nullopt;
+    const auto note = noteOf(pitch->hz, x.tunerReference.load(std::memory_order_relaxed));
+    return TunerReading{pitch->hz, note.cents, std::string(note.name), note.octave};
+}
+void BesselProcessor::setTunerReference(double hz) {
+    if (std::isfinite(hz))
+        impl_->tunerReference.store(std::clamp(hz, tunerReferenceMin, tunerReferenceMax), std::memory_order_relaxed);
+}
+double BesselProcessor::tunerReference() const { return impl_->tunerReference.load(std::memory_order_relaxed); }
+void BesselProcessor::setTunerMutes(bool mutes) { impl_->tunerMutes.store(mutes, std::memory_order_relaxed); }
+bool BesselProcessor::tunerMutes() const { return impl_->tunerMutes.load(std::memory_order_relaxed); }
+void BesselProcessor::setTunerShown(bool shown) { impl_->tunerShown.store(shown, std::memory_order_relaxed); }
+bool BesselProcessor::requestEditorSwapAssets(NativeEditToken expected) {
+    return requestEditorGraphEdit({EditorGraphEdit::Kind::swap, "amp", "cab", -1, {}, {}}, expected);
+}
+CodecResult<RigPreset> BesselProcessor::snapshotEditorPresetForSave() const {
+    auto &x = *impl_;
+    std::unique_lock lock(x.mutex, std::try_to_lock);
+    if (!lock.owns_lock()) return {std::nullopt, {{"editor.busy", "", "", "Editor is busy; retry saving"}}};
+    auto captured = x.captureSound(layoutOf(getBusesLayout()));
+    if (!captured) return {std::nullopt, std::move(captured.diagnostics)};
+    return {std::move(captured.value->preset), {}};
+}
+CodecResult<EditorPresetSaveSnapshotPtr> BesselProcessor::captureEditorPresetSaveSnapshot() const {
+    auto &x = *impl_;
+    std::unique_lock lock(x.mutex, std::try_to_lock);
+    if (!lock.owns_lock())
+        return {std::nullopt, {{"editor.busy", "", "", "Editor is busy; retry saving"}}};
+    return x.captureSaveSnapshot(layoutOf(getBusesLayout()));
+}
+bool BesselProcessor::requestEditorSavePresetSnapshot(EditorPresetSaveSnapshotPtr snapshot,
+                                                     std::uint32_t slot, std::string name,
+                                                     PresetSlotToken expected, bool replaceOccupied) {
+    readEditorState();
+    auto &x = *impl_;
+    std::unique_lock lifecycle(x.assetLifecycle, std::try_to_lock);
+    if (!lifecycle.owns_lock()) return false;
+    std::unique_lock lock(x.mutex, std::try_to_lock);
+    if (!lock.owns_lock() || x.editorBusy.load()) return false;
+    return x.queuePresetSave(std::move(snapshot), slot, std::move(name), std::move(expected),
+                             replaceOccupied, layoutOf(getBusesLayout()));
+}
+bool BesselProcessor::requestEditorBank(std::string root) {
+    readEditorState();
+    auto &x = *impl_;
+    std::unique_lock lifecycle(x.assetLifecycle, std::try_to_lock);
+    if (!lifecycle.owns_lock()) return false;
+    std::unique_lock lock(x.mutex, std::try_to_lock);
+    if (!lock.owns_lock() || x.editorBusy.load() || x.graphPending()) return false;
+    if (root.empty() || root.find('\0') != std::string::npos) {
+        x.error = x.presetStatus = "Choose an explicit preset library folder"; return false;
+    }
+    x.presetStatus = "Opening preset library";
+    return x.startEditorJob(Impl::EditorJob::bank, [&x, root = std::move(root)](std::uint64_t) {
+        const auto path = std::filesystem::absolute(root).lexically_normal();
+        auto refreshed = PresetBank(path).refresh();
+        if (!refreshed) throw std::runtime_error(diagnostic(refreshed.diagnostics));
+        auto snapshot = std::make_shared<const PresetBankSnapshot>(std::move(*refreshed.value));
+        // The library's Songs and layouts; one that cannot be read leaves the library usable.
+        std::string why, raw;
+        std::optional<PerformanceSet> set;
+        if (auto bytes = PresetBank(path).readExtra(performanceSetFile)) {
+            raw = *bytes.value;
+            set = decodePerformanceSet(raw, &why);
+        } else why = diagnostic(bytes.diagnostics);
+        std::lock_guard commit(x.mutex);
+        if (x.bankRoot != path.string()) { x.clearBankBinding(); x.setlistPosition.reset(); }
+        x.bankRoot = path.string(); x.bank = std::move(snapshot);
+        x.performance = std::make_shared<const PerformanceSet>(set.value_or(PerformanceSet{}));
+        x.performanceError = set ? std::string{} : "Songs and layouts: " + why;
+        x.performanceBytes = raw;
+        x.armFootswitches();
+        x.showStartupLayout();
+        x.error.clear(); x.presetStatus = "Preset library ready";
+    });
+}
+bool BesselProcessor::requestEditorSavePreset(std::uint32_t slot, std::string name,
+                                             PresetSlotToken expected, bool replaceOccupied) {
+    readEditorState();
+    auto &x = *impl_;
+    std::unique_lock lifecycle(x.assetLifecycle, std::try_to_lock);
+    if (!lifecycle.owns_lock()) return false;
+    std::unique_lock lock(x.mutex, std::try_to_lock);
+    if (!lock.owns_lock() || x.editorBusy.load()) return false;
+    if (!x.bank || x.bankRoot.empty() || slot >= presetBankSlotCount) {
+        x.error = x.presetStatus = "Choose a library and preset position 001..120"; return false;
+    }
+    const auto buses = layoutOf(getBusesLayout());
+    auto snapshot = x.captureSaveSnapshot(buses);
+    if (!snapshot) { x.error = x.presetStatus = diagnostic(snapshot.diagnostics); return false; }
+    return x.queuePresetSave(std::move(*snapshot.value), slot, std::move(name), std::move(expected),
+                             replaceOccupied, buses);
+}
+
+bool BesselProcessor::requestEditorLoadPreset(std::uint32_t slot, PresetSlotToken expected, std::string *refusal,
+                                             std::int32_t scene) {
+    const auto refuse = [&](std::string why) { if (refusal) *refusal = std::move(why); return false; };
+    constexpr auto busy = "the current sound is busy. Try again.";
+    readEditorState();
+    auto &x = *impl_;
+    std::unique_lock lifecycle(x.assetLifecycle, std::try_to_lock);
+    if (!lifecycle.owns_lock()) return refuse(busy);
+    std::unique_lock lock(x.mutex, std::try_to_lock);
+    if (!lock.owns_lock() || x.editorBusy.load()) return refuse(busy);
+    const auto buses = layoutOf(getBusesLayout());
+    if (!x.bank || x.bankRoot.empty() || slot >= presetBankSlotCount) {
+        x.error = x.presetStatus = "Choose a library and preset position 001..120";
+        return refuse(x.error);
+    }
+    if (x.graphPending()) return refuse(busy);
+    x.clearHistory();
+    if (!x.nativeCurrent(buses)) {
+        x.error = x.presetStatus =
+            "This rig was not made in this editor (Stomps or other host maps); presets cannot replace it";
+        return refuse(x.error);
+    }
+    const auto baseline = x.parameterWords();
+    const auto root = x.bankRoot;
+    x.presetStatus = "Loading preset " + std::to_string(slot + 1);
+
+    return x.startEditorJob(Impl::EditorJob::load,
+        [&x, root, slot, scene, expected = std::move(expected), buses, baseline](std::uint64_t epoch) {
+            PresetBank library(root);
+            auto loaded = library.readSlot(slot, expected);
+            if (!loaded) throw std::runtime_error(diagnostic(loaded.diagnostics));
+            // A Song section's Scene: the preset opens in it (a preset without Scenes as it is).
+            if (scene >= 0 && scene < static_cast<std::int32_t>(editorSceneCount) &&
+                !loaded.value->preset.controls.scenes.empty())
+                loaded.value->preset.controls.defaultScene = sceneId(static_cast<std::size_t>(scene));
+            if (!nativeLayout(loaded.value->preset))
+                throw std::runtime_error("Native presets require a main input/output Gain rig without Scenes or Stomps");
+            auto refreshed = library.refresh();
+            if (!refreshed) throw std::runtime_error(diagnostic(refreshed.diagnostics));
+            auto snapshot = std::make_shared<const PresetBankSnapshot>(std::move(*refreshed.value));
+            auto preset = std::move(loaded.value->preset);
+            const auto sourceLayout = *nativeLayout(preset);
+            const auto assets = inspectRig(preset, preset.controls, sourceLayout);
+            // Recall onto the current buses keeping the saved order and wiring.
+            auto adapted = adaptMainBus(preset, buses.mainInputs, buses.mainOutputs);
+            if (!adapted) throw std::runtime_error(diagnostic(adapted.diagnostics));
+            preset.graph = std::move(adapted.value->graph); preset.modules.clear();
+            std::lock_guard commit(x.mutex);
+            if (x.assetEpoch.load() != epoch || x.bankRoot != root) return;
+            x.bank = std::move(snapshot);
+            if (!x.nativeCurrent(buses)) throw std::runtime_error("Current sound changed before native preset preparation");
+            if (!x.engine) { x.layout = buses; x.spec = {48000, 128, 2 * interfacePairs}; }
+            auto values = x.values();
+            for (const auto &slotValue : preset.controls.hostSlots)
+                if (slotValue.occupied && slotValue.slot < hostSlotCount)
+                    values[slotValue.slot] = slotValue.normalizedValue;
+            HostState state{std::move(preset), values};
+            x.preflight(state, RigLoadMode::replaceRig, true);
+            if (x.assetEpoch.load() != epoch) return;
+            Impl::BankBinding binding{root, loaded.value->name, slot, loaded.value->token, {}};
+            const auto forgotten = x.taps->forgetToneMatches(); // Another preset: the captures end.
+            if (x.engine) {
+                auto result = keepOnThrow(*x.taps, forgotten, [&] { return x.publish(state, RigLoadMode::replaceRig, true, true, true, &baseline); });
+                if (result.outcome != RequestOutcome::accepted) {
+                    x.taps->keepToneMatches(forgotten);
+                    x.presetStatus = x.error; return;
+                }
+                binding.ticket = result.ticket;
+                binding.previousHostWord = baseline[0];
+                binding.restoredHostWord = x.parameters[0]->snapshot();
+                binding.restoredHostCache =
+                    (binding.restoredHostWord >> 32) == (baseline[0] >> 32) &&
+                    HostParameter::valueOf(binding.restoredHostWord) == values[0];
+                x.pendingBankBinding = std::move(binding);
+                x.explicitRestore = {};
+                x.presetStatus = "Preset ready; waiting for audio to apply";
+            } else {
+                for (const auto &slotValue : presetOf(state).controls.hostSlots)
+                    if (slotValue.occupied && slotValue.slot < hostSlotCount)
+                        x.parameters[slotValue.slot]->restore(values[slotValue.slot], baseline[slotValue.slot]);
+                state.hostValues = x.values();
+                x.configured = std::move(state);
+                x.bindBank(binding);
+                x.presetStatus = "Loaded " + std::to_string(slot + 1) + ": " + binding.name +
+                    " (configured; waiting for audio)";
+            }
+            x.custom = true; x.pickerLayout = buses; x.error.clear(); ++x.editEpoch;
+            x.requestedAmpPath = assets.ampPath; x.requestedCabPath = assets.cabPath;
+            x.showPresetLayout(slot);
+        });
+}
+bool BesselProcessor::requestEditorRecall(std::uint32_t slot, std::int32_t scene, std::string *refusal) {
+    const auto refuse = [&](std::string why) { if (refusal) *refusal = std::move(why); return false; };
+    const auto shown = readEditorState();
+    if (slot >= presetBankSlotCount || scene < -1 || scene >= static_cast<std::int32_t>(editorSceneCount))
+        return refuse("no such preset position or Scene");
+    if (!shown.bank) return refuse("Choose a library first");
+    const auto &entry = shown.bank->slots[slot];
+    if (shown.activePresetSlot == slot && (!entry || entry->token == shown.activePresetToken)) {
+        // The preset playing: only its Scene changes (one without Scenes stays as it is, as a
+        // load would leave it).
+        if (scene < 0 || !shown.scenesEnabled) return true;
+        if (shown.editToken && requestEditorScene(static_cast<std::uint32_t>(scene), *shown.editToken)) return true;
+        return refuse("the current sound is busy. Try again.");
+    }
+    if (!entry) return refuse("Preset position " + std::to_string(slot + 1) + " is empty");
+    return requestEditorLoadPreset(slot, entry->token, refusal, scene);
+}
+bool BesselProcessor::requestEditorPerformanceSet(PerformanceSet next) {
+    auto &x = *impl_;
+    std::string root, expected;
+    bool unreadable{};
+    {
+        std::unique_lock lock(x.mutex, std::try_to_lock);
+        // A library job (it re-reads the set) or a rig edit still to apply (its Control Map is
+        // not known yet): later.
+        if (!lock.owns_lock() || x.editorBusy.load() || x.graphPending()) { if (lock.owns_lock()) x.error = "Busy: try again"; return false; }
+        root = x.bankRoot;
+        if (root.empty()) { x.error = "Choose a library first"; return false; }
+        if (auto why = validate(next); !why.empty()) { x.error = why; return false; }
+        unreadable = !x.performanceError.empty();
+        expected = x.performanceBytes;
+        // A CC the sound's Control Map uses cannot also be a switch (one owner each).
+        const auto applied = x.engine ? x.engine->readDawState() : std::nullopt;
+        const auto &controls = applied ? applied->applied.document : controlsOf(x.configured);
+        const auto clash = [&](const ControlBinding &binding) {
+            for (std::size_t k = 0; k < switchesPerPage; ++k)
+                if (next.switchControllers[k] >= 0 &&
+                    binding.sourceId == midiCcSourceId(next.switchChannel,
+                                                       static_cast<std::uint32_t>(next.switchControllers[k]))) {
+                    x.error = "CC " + std::to_string(next.switchControllers[k]) +
+                              " is in this sound's Control Map; remove it there first";
+                    return true;
+                }
+            return false;
+        };
+        for (const auto &binding : controls.bindings)
+            if (clash(binding)) return false;
+        for (const auto &scene : controls.scenes)
+            for (const auto &binding : scene.bindings)
+                if (clash(binding)) return false;
+    }
+    PresetBank library(root);
+    if (unreadable) {
+        // The file that could not be read (damaged, or from a newer BESSEL) is kept beside it,
+        // never written over.
+        auto old = library.readExtra(performanceSetFile);
+        const auto kept = std::string(performanceSetFile) + ".unreadable-" +
+                          std::to_string(std::chrono::system_clock::now().time_since_epoch().count());
+        if (!old || !library.writeExtra(kept, *old.value).empty()) {
+            std::lock_guard lock(x.mutex);
+            x.error = "The library's Songs and layouts file cannot be read or kept aside; nothing was changed";
+            return false;
+        }
+    }
+    // The file is written without the lock the audio thread may want.
+    const auto bytes = encodePerformanceSet(next);
+    const auto diagnostics = library.replaceExtra(performanceSetFile, expected, bytes);
+    const bool conflict = !diagnostics.empty() && diagnostics.front().code == "bank.conflict";
+    // Changed by another window (or an import): the file as it is now, the edit not made.
+    std::optional<PerformanceSet> reread;
+    std::string rereadBytes, why;
+    if (conflict)
+        if (auto now = library.readExtra(performanceSetFile)) { rereadBytes = *now.value; reread = decodePerformanceSet(rereadBytes, &why); }
+    std::lock_guard lock(x.mutex);
+    if (conflict) {
+        if (x.bankRoot == root) {
+            // What is there now; one this window cannot read is kept aside by the next edit.
+            x.performance = std::make_shared<const PerformanceSet>(reread ? std::move(*reread) : PerformanceSet{});
+            x.performanceBytes = rereadBytes;
+            x.performanceError = reread ? std::string{} : "Songs and layouts: " + why;
+            x.armFootswitches();
+            if (x.footLayout >= x.performance->layouts.size() ||
+                x.footPage >= x.performance->layouts[x.footLayout].pages.size())
+                x.showStartupLayout();
+        }
+        x.error = "Another window changed the library's Songs and layouts; they are shown again. Make the change again.";
+        return false;
+    }
+    if (!diagnostics.empty()) { x.error = "Songs and layouts not saved: " + diagnostic(diagnostics); return false; }
+    if (x.bankRoot != root) return false; // Another library meanwhile: it was saved to the one asked for.
+    x.performanceBytes = bytes;
+    // The place in the Setlist stays where it still exists.
+    if (x.setlistPosition && !sectionAt(next, *x.setlistPosition)) x.setlistPosition.reset();
+    const auto layout = x.footLayout, page = x.footPage;
+    x.performance = std::make_shared<const PerformanceSet>(std::move(next));
+    x.performanceError.clear();
+    x.error.clear();
+    x.armFootswitches();
+    // The page shown stays while it is still there.
+    if (layout < x.performance->layouts.size() && page < x.performance->layouts[layout].pages.size()) {
+        x.footLayout = layout; x.footPage = page;
+    } else x.showStartupLayout();
+    return true;
+}
+bool BesselProcessor::requestEditorSetlistPosition(SetlistPosition position, std::string *refusal) {
+    const auto refuse = [&](std::string why) { if (refusal) *refusal = std::move(why); return false; };
+    const auto shown = readEditorState();
+    const auto *section = shown.performance ? sectionAt(*shown.performance, position) : nullptr;
+    if (!section) return refuse("That Setlist place is not there");
+    if (!requestEditorRecall(section->slot, section->scene, refusal)) return false;
+    std::lock_guard lock(impl_->mutex);
+    impl_->setlistPosition = position;
+    return true;
+}
+bool BesselProcessor::requestEditorNavigate(SwitchAction action, std::string *refusal) {
+    const auto refuse = [&](std::string why) { if (refusal) *refusal = std::move(why); return false; };
+    const auto shown = readEditorState();
+    if (!shown.performance || shown.performance->setlists.empty()) return refuse("No Setlist");
+    // Before any section is played: the first Setlist's first Song.
+    const auto from = shown.setlistPosition.value_or(SetlistPosition{});
+    std::optional<SetlistPosition> to;
+    if (!shown.setlistPosition && action != SwitchAction::previousSection && action != SwitchAction::previousSong)
+        to = sectionAt(*shown.performance, from) ? std::optional{from} : navigate(*shown.performance, from, SwitchAction::nextSong);
+    else
+        to = navigate(*shown.performance, from, action);
+    if (!to) return refuse("Nothing there");
+    return requestEditorSetlistPosition(*to, refusal);
+}
+const FootswitchPage *footPageOf(const EditorState &shown) {
+    if (!shown.performance || shown.footLayout >= shown.performance->layouts.size()) return nullptr;
+    const auto &layout = shown.performance->layouts[shown.footLayout];
+    return shown.footPage < layout.pages.size() ? &layout.pages[shown.footPage] : nullptr;
+}
+bool BesselProcessor::requestEditorSwitchAction(const SwitchBinding &b, std::string *refusal) {
+    const auto refuse = [&](std::string why) { if (refusal) *refusal = std::move(why); return false; };
+    constexpr auto busy = "the current sound is busy. Try again.";
+    switch (b.action) {
+    case SwitchAction::none: return true;
+    case SwitchAction::preset: return requestEditorRecall(b.number, -1, refusal);
+    case SwitchAction::scene: {
+        const auto shown = readEditorState();
+        if (b.number >= editorSceneCount || !shown.editToken) return refuse(busy);
+        return requestEditorScene(b.number, *shown.editToken) || refuse(busy);
+    }
+    case SwitchAction::bypass:
+    case SwitchAction::channel: {
+        const auto shown = readEditorState();
+        const auto node = std::find_if(shown.nodes.begin(), shown.nodes.end(),
+                                       [&](const EditorNode &n) { return n.instanceId == b.instanceId; });
+        if (node == shown.nodes.end()) return refuse("This sound has no module " + b.instanceId);
+        if (b.action == SwitchAction::channel) {
+            if (b.number >= node->channels || !shown.editToken) return refuse("The module has no such Channel");
+            return requestEditorChannel(b.instanceId, b.number, *shown.editToken) || refuse(busy);
+        }
+        const auto bypass = std::find_if(node->parameters.begin(), node->parameters.end(),
+                                         [](const EditorParameter &p) { return p.id == "bypass"; });
+        if (bypass == node->parameters.end()) return refuse("The module cannot be bypassed");
+        // Automated by the host: toggled on the message thread from the host parameter, as a knob
+        // would be (the rig's readback lags the host's value).
+        if (bypass->hostSlot >= 0) {
+            if (!juce::MessageManager::getInstanceWithoutCreating()) return refuse(busy);
+            std::uint64_t epoch{};
+            {
+                std::lock_guard lock(impl_->mutex);
+                epoch = impl_->editEpoch;
+            }
+            juce::MessageManager::callAsync([self = this, alive = impl_->alive, id = b.instanceId,
+                                             slot = static_cast<std::size_t>(bypass->hostSlot), epoch] {
+                if (alive->load()) self->toggleHostBypass(id, slot, epoch, 0);
+            });
+            return true;
+        }
+        return requestEditorParameter(b.instanceId, "bypass", bypass->value >= .5f ? 0.f : 1.f) || refuse(busy);
+    }
+    case SwitchAction::nextSection:
+    case SwitchAction::previousSection:
+    case SwitchAction::songStart:
+    case SwitchAction::nextSong:
+    case SwitchAction::previousSong: return requestEditorNavigate(b.action, refusal);
+    case SwitchAction::nextPage:
+    case SwitchAction::previousPage: {
+        auto &x = *impl_;
+        std::lock_guard lock(x.mutex);
+        if (x.footLayout >= x.performance->layouts.size()) return refuse("No layout");
+        const auto pages = static_cast<std::uint32_t>(x.performance->layouts[x.footLayout].pages.size());
+        x.footPage = (x.footPage + (b.action == SwitchAction::nextPage ? 1 : pages - 1)) % pages;
+        return true;
+    }
+    case SwitchAction::tuner: impl_->tunerToggles.fetch_add(1); return true;
+    case SwitchAction::alias: return refuse("An alias acts through its switch");
+    }
+    return refuse("Unknown action");
+}
+void BesselProcessor::toggleHostBypass(std::string instanceId, std::size_t slot, std::uint64_t epoch, int attempts) {
+    auto &x = *impl_;
+    {
+        std::lock_guard lock(x.mutex);
+        if (x.editEpoch != epoch) return; // Another rig: the press was for the old one.
+    }
+    if (slot < hostSlotCount && x.parameters[slot]) {
+        const float value = x.parameters[slot]->getValue() >= .5f ? 0.f : 1.f;
+        if (requestEditorParameter(instanceId, "bypass", value)) return;
+    }
+    if (attempts >= 50) return; // Still busy after a second: given up, as other switch actions.
+    juce::Timer::callAfterDelay(20, [self = this, alive = x.alive, id = std::move(instanceId), slot, epoch, attempts] {
+        if (alive->load()) self->toggleHostBypass(id, slot, epoch, attempts + 1);
+    });
+}
+bool BesselProcessor::requestEditorSwitch(std::size_t index, bool hold, std::string *refusal) {
+    const auto shown = readEditorState();
+    if (!footPageOf(shown) || index >= switchesPerPage) { if (refusal) *refusal = "No such switch"; return false; }
+    return requestEditorSwitchAction(
+        switchBinding(shown.performance->layouts[shown.footLayout], shown.footPage, index, hold), refusal);
+}
+bool BesselProcessor::requestEditorFootLayout(std::uint32_t layout, std::uint32_t page) {
+    auto &x = *impl_;
+    std::lock_guard lock(x.mutex);
+    if (layout >= x.performance->layouts.size() || page >= x.performance->layouts[layout].pages.size()) return false;
+    if (layout != x.footLayout) x.footFromPreset = false; // Chosen by hand: the next load leaves it.
+    x.footLayout = layout; x.footPage = page;
+    return true;
+}
+bool BesselProcessor::requestEditorBlankRig(std::string *refusal) {
+    const auto refuse = [&](std::string why) { if (refusal) *refusal = std::move(why); return false; };
+    constexpr auto busy = "the current sound is busy. Try again.";
+    readEditorState();
+    auto &x = *impl_;
+    std::unique_lock lifecycle(x.assetLifecycle, std::try_to_lock);
+    if (!lifecycle.owns_lock()) return refuse(busy);
+    std::unique_lock lock(x.mutex, std::try_to_lock);
+    if (!lock.owns_lock() || x.editorBusy.load() || x.graphPending()) return refuse(busy);
+    const auto buses = layoutOf(getBusesLayout());
+    x.clearHistory();
+    x.presetStatus = "Opening a blank preset";
+    // Like recalling a preset: the whole rig is replaced by the empty one (no
+    // modules, no Scenes) and no library position is bound until it is
+    // saved. The input level (the host's parameter 001) stays where it is.
+    return x.startEditorJob(Impl::EditorJob::load, [&x, buses](std::uint64_t epoch) {
+        auto preset = blankRig(buses);
+        std::lock_guard commit(x.mutex);
+        if (x.assetEpoch.load() != epoch) return;
+        if (!x.engine) { x.layout = buses; x.spec = {48000, 128, 2 * interfacePairs}; }
+        const auto values = x.values();
+        for (auto &slotValue : preset.controls.hostSlots)
+            if (slotValue.occupied && slotValue.slot < hostSlotCount) slotValue.normalizedValue = values[slotValue.slot];
+        HostState state{std::move(preset), values};
+        x.preflight(state, RigLoadMode::replaceRig, true);
+        if (x.assetEpoch.load() != epoch) return;
+        const auto forgotten = x.taps->forgetToneMatches(); // Another preset: the captures end.
+        if (x.engine) {
+            auto result = keepOnThrow(*x.taps, forgotten, [&] { return x.publish(state, RigLoadMode::replaceRig, true, true, true, nullptr); });
+            if (result.outcome != RequestOutcome::accepted) { x.taps->keepToneMatches(forgotten); x.presetStatus = x.error; return; }
+            x.explicitRestore = {};
+            x.presetStatus = "Blank preset ready; waiting for audio to apply";
+        } else {
+            state.hostValues = x.values();
+            x.configured = std::move(state);
+            x.presetStatus = "Blank preset (configured; waiting for audio)";
+        }
+        x.clearBankBinding(); // Only once the blank rig was taken.
+        x.custom = true; x.pickerLayout = buses; x.error.clear(); ++x.editEpoch;
+        x.requestedAmpPath.clear(); x.requestedCabPath.clear();
+    });
+}
 BeginResult BesselProcessor::loadPreset(RigPreset preset, RigLoadMode mode, bool adopt) {
     auto &x = *impl_;
+    std::lock_guard lifecycle(x.assetLifecycle);
+    x.cancelAndJoinAssetWork();
     std::lock_guard lock(x.mutex);
     try {
         if (!x.engine)
             throw std::runtime_error("Preset loading requires a prepared processor");
         HostState state{std::move(preset), x.values()};
         x.preflight(state, mode, adopt);
-        auto result = x.publish(state, mode, adopt, false);
+        const auto forgotten = x.taps->forgetToneMatches(); // Another preset: the captures end.
+        auto result = keepOnThrow(*x.taps, forgotten, [&] { return x.publish(state, mode, adopt, false); });
+        if (result.outcome != RequestOutcome::accepted) x.taps->keepToneMatches(forgotten);
         if (result.outcome == RequestOutcome::accepted) {
+            ++x.editEpoch;
             x.custom = true;
             x.explicitRestore = {};
+            x.pickerLayout.reset();
+            x.clearBankBinding();
+            x.presetStatus = "Imported sound is not linked to a bank preset";
+            const auto requested = inspectRig(presetOf(state), controlsOf(state), x.layout);
+            x.requestedAmpPath = requested.ampPath;
+            x.requestedCabPath = requested.cabPath;
         }
         return result;
     } catch (const std::exception &e) {
@@ -515,5 +4287,7 @@ BeginResult BesselProcessor::loadPreset(RigPreset preset, RigLoadMode mode, bool
 }
 } // namespace bessel::desktop
 juce::AudioProcessor *JUCE_CALLTYPE createPluginFilter() {
-    return new bessel::desktop::BesselProcessor;
+    // Each plug-in target compiles this with its own MIDI setting.
+    return new bessel::desktop::BesselProcessor(bessel::desktop::BesselProcessor::Interfaces::plugin,
+                                               JucePlugin_WantsMidiInput != 0);
 }

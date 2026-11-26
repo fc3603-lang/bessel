@@ -32,6 +32,10 @@ struct RequestInfo {
     std::uint64_t editRevision{}; // Strictly increasing across accepted full-Rig requests.
     std::optional<std::uint64_t> expectedGeneration;
     std::string rigId;
+    // Resolve expectedGeneration to the generation applied at the moment of
+    // acceptance, inside beginRequest's own critical section. A caller that reads
+    // readApplied first and passes the value races the audio commit in between.
+    bool expectAppliedGeneration{};
 };
 enum class RequestState {
     unknown,
@@ -164,14 +168,21 @@ class RealtimeEngine {
     // Host values apply after graph commit/migration, before effective events.
     // Zero, invalid and stopped blocks consume no values; rejected/excess values
     // count as invalidEvents, while an unbound slot is a non-error no-op.
+    // Physical (MIDI CC) positions apply next, in order, at the block start:
+    // at most maxHostEvents of them; one no source has is a no-op, and an
+    // invalid or excess one counts as an invalid event.
     void process(AudioBlockView, std::span<const ParameterEvent> = {}, const ProcessContext & = {},
-                 std::span<const HostValueEvent> = {}) noexcept;
+                 std::span<const HostValueEvent> = {},
+                 std::span<const PhysicalEvent> physical = {}) noexcept;
     // ONLY the same audio thread as process may read this POD snapshot. Never
     // call from non-RT control code: use readApplied/readDawState there instead.
     // Metadata remains readable after requestStop until finishShutdown, which
     // requires joined callbacks; no audio-thread access is allowed after finish.
     [[nodiscard]] AudioAppliedSnapshot audioApplied() const noexcept;
     [[nodiscard]] std::optional<float> audioHostValue(std::uint32_t slot) const noexcept;
+    // Audio owner, after process: the MIDI messages of the Scene entered in it (Scene MIDI),
+    // once; valid until the next process.
+    [[nodiscard]] std::span<const SceneMidiMessage> takeSceneMidi() noexcept;
     EngineStats stats() const noexcept; // Independent atomic counters, no M1 refs.
     void requestStop() noexcept;
     void finishShutdownAfterAudioStopped();

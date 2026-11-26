@@ -20,3 +20,6 @@ dist/
 *.component/
 .env
 .env.*
+
+# Locally supplied authorized audio/model assets; no automatic publication
+assets/local/

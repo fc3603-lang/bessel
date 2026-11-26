@@ -1,0 +1,35 @@
+# BESSEL 开发约定
+
+品牌 HANKEL DSP；产品 BESSEL；描述 Amp Modeling & Multi-Effects。本仓库为独立项目，源码、构建、预设和验证入口均在本仓库内管理。
+
+## 项目方向
+
+软件综合效果器：AU（Logic Pro）、VST3（Cubase）与 Standalone，后续硬件。路线为独立音频核心＋JUCE 桌面适配。先读 `docs/design/2026-11-04-bessel-platform-design.md`。当前已有 M0／M1 独立离线核心、M2 并发准备／提交／退役、M3 参数／Scene／控制所有权／状态持久化，以及 M4 内部 Utility 桌面薄适配。2026-11-10 新增 M7 首个共用正式面板切片：默认 Gain 串行图、宿主参数与真实主总线峰值／RMS，见 `docs/validation/2026-11-10-m7-first-editor-results.md`。随后接入 M5 可选 NAM 与 Cab 离线链，实际用户模型支持范围、依赖、资产、命令与验收见 `docs/validation/2026-11-10-m5-first-audio-results.md`。模型／IR 选择已接入正式 UI，见 `docs/validation/2026-11-10-m7-editor-assets-results.md`；实际 DAW／设备及实琴听音仍待完成，设计默认提案不视为逐项获批。
+
+## 开始工作
+
+- 查看工作目录、Git 状态、任务范围及实际构建／测试入口，保护已有未提交改动。
+- 做功能开发或验收时加载 `.agents/skills/bessel-development/SKILL.md`，使用 `docs/validation/acceptance-matrix.md` 选择相关验收。
+- 设计文档见 `docs/design/`；原型和 Node 检查见 `docs/prototypes/README.md`；当前音频源码在 `include/`、`src/`，构建／渲染／验收入口见 `docs/validation/audio-entrypoints.md`。技能中的“无音频入口”描述属于此前基线，以当前实际入口及验收记录为准。
+- M2 API、线程归属、容量与停止顺序见 `docs/validation/realtime-entrypoints.md`。M1 Engine 同步加载仍不可与 process 并发；RealtimeEngine 的销毁必须在外部回调停止并 join 后，requestStop 本身不是 join。
+- M3 控制命令、迁移、快照与 Rig／DAW 区别见 `docs/validation/control-state-entrypoints.md`。受控计划的 postParameter 使用控制事务及全引擎 sequence；旧图入口保留按地址合并的 mailbox。使用一致的 readDawState，不拼接不同来源的图和控制快照。
+- M4 构建／参数／状态／生命周期与签名暂存见 `docs/validation/desktop-entrypoints.md`。默认核心不依赖 JUCE；桌面构建只消费锁定源目录、不自动安装。Objective-C++ 的 JUCE 符号须与 C++ 一样隐藏，实际格式加载回归覆盖宿主符号混用问题。prepare／release／销毁必须先停回调并 join；只允许一个音频消费者。
+- M5 NAM 默认关闭；按锁定清单预先 stage 依赖，配置不联网。用户素材验收用 `BESSEL_TEST_USER_ASSETS=ON` 或 verifier 的 `--user-assets` 明确要求；默认通用套件通过不能代替本机真实素材验收。变更支持的 NAM 架构／尺寸时重核私有 DSP 状态预算与 reset 无分配契约。
+- M7正式面板已有模型／IR选择与移除，见 `docs/validation/2026-11-10-m7-editor-assets-results.md`。后台任务由processor拥有；生命周期先失效／join再取主锁，UI快照不等大型准备。原生120位置库入口见 `docs/validation/preset-bank-entrypoints.md`，矩阵／AU／真实窗口见 `docs/validation/2026-11-10-m7-preset-bank-results.md`。最新模块选择／底部详情及键盘已接入，五配置矩阵、AU和真实窗口限定验证见 `docs/validation/2026-11-11-m7-module-inspector-results.md`；不能把组件测试或浏览器原型当作原生窗口通过。
+- 复用已有规划、调试、测试和审查技能；简单任务不叠加无意义步骤。并行仅用于独立任务并明确文件归属。
+
+## 必须保护的边界
+
+- 音频 process 不做文件／网络访问、锁等待、动态分配或大型对象析构；相关改动需要运行期检查和压力场景。
+- 模块／参数身份不依赖界面位置；Scene 不重建图。资源／图准备失败时保留可运行音色。
+- 编译、截图、模型自报不能单独证明声音正确。证据绑定提交、工作树差异、构建配置和环境，依赖变化后重新判断适用性。
+- 未经具体授权，不启动扬声器输出、打开真实声卡、改变系统音量或覆盖插件安装目录。先用离线渲染和隔离输出目录。
+- 使用自有或获授权 DI、模型和 IR；业务资料与音频素材不提交到公共仓库。
+
+## 完成与失败
+
+交付说明变更、实际检查、证据位置和未验证项；区分已验证完成、已实现未验证、等待外部结果、等待本人、失败停止。无可执行入口不能用空测试／全跳过测试冒充通过。
+
+同类失败连续两次且无新证据时停止盲目重试，记录预期、实际、已试路径并改用诊断；能独立解决的继续。重复错误优先用架构、类型、lint／CI 或行为回归约束。后台边界见 `docs/validation/automation-boundaries.md`。
+
+常规工作流不授权自动发布、合并、对外发消息或无人值守持续开发；用户具体任务授权优先。

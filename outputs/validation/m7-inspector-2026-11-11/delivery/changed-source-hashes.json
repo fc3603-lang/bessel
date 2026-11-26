@@ -1,0 +1,17 @@
+{
+  "git": null,
+  "files": {
+    "adapters/juce/BesselEditor.hpp": {
+      "baselineSha256": "731764c350a4b1b1a185ed236826ce666572269b22c0b24d1b3e54dc4b0a0abd",
+      "currentSha256": "58dfd87df6ea88b529daa0e62b8d01c7976175066b76d5e9cd39b0085d91b6aa"
+    },
+    "adapters/juce/BesselEditor.cpp": {
+      "baselineSha256": "68a43c09e80c05c06e946293203469c56457978d37319bc1f4653cc7fcd5ad4f",
+      "currentSha256": "2de605faa5ec073a18a601668fb5b43925f5ce7112b0df1c60304149f519312c"
+    },
+    "tests/desktop/editor_test.cpp": {
+      "baselineSha256": "4cf67c0d280a5965ab0823322b1f03a5eb7d82911d449b9a38b340975a6ea464",
+      "currentSha256": "e2ae1052fcd2aa24f59a948e876aad97b67328292332d4cdb15a017db54d86f9"
+    }
+  }
+}

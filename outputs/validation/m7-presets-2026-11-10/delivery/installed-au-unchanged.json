@@ -1,0 +1,12 @@
+{
+  "recordedAt": "2026-11-10T23:00:26.951909+00:00",
+  "target": "/Users/fc/Library/Audio/Plug-Ins/Components/BESSEL Development.component",
+  "files": {
+    "Contents/Info.plist": "e271e896e960a9907bdb8ae13ec6989fb2f18c1d5587f143b123a75dff502b84",
+    "Contents/PkgInfo": "d06a80ba92de0833d0ed03de1b02b7c8913f126d9e8c8931b190765dd5d83b11",
+    "Contents/_CodeSignature/CodeResources": "6686de10a28a2fe11b36cbb86dcbacc827cfc4ea116b4dabf1845e5aee629e9b",
+    "Contents/MacOS/BESSEL Development": "efa2b10ea1b35094a4e5ed83ffcbaa8bb26f3ced7e4f257e1773b9d535031240"
+  },
+  "matchesPreviousInstallationReceipt": true,
+  "scope": "read-only final readback; no install"
+}

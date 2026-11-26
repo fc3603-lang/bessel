@@ -1,6 +1,6 @@
 # Logic Pro AU 验收清单
 
-状态：已在授权范围内安装 AU、严格 auval、扫描及操作 Logic Pro 11.2／build 6306。工程恢复、48／96 kHz 左右脉冲、96 kHz 常量连续导出、双实例状态，以及真实 mono 96 kHz 和起点 Read 自动化已有逐样本证据。自动化只覆盖有限起点及 64-frame 平滑，不含任意时间点或实时回放。48 kHz 连续导出仍失败，系统 Apple AU 也能复现。非零延迟补偿、实际 aux、Cubase 和物理实时项仍待验，M4 未放行。当前身份见 [AU 布局与 Logic 续验](../../docs/validation/2026-11-09-m4-au-layout-results.md)，原失败及对照见 [此前 Logic 实测记录](../../docs/validation/2026-11-09-m4-logic-results.md)；下表继续作为完整待验标准，不能因部分通过整体勾选。
+状态：已在授权范围内安装 AU、严格 auval、扫描及操作 Logic Pro 11.2／build 6306。工程恢复、48／96 kHz 左右脉冲、96 kHz 常量连续导出、双实例状态，以及真实 mono 96 kHz 和起点 Read 自动化已有逐样本证据。自动化只覆盖有限起点及 64-frame 平滑，不含任意时间点或实时回放。48 kHz 连续导出仍失败，系统 Apple AU 也能复现。实际 aux=2main-aux 的首次与保存重开亦全样本通过，见 [侧链续验](../../docs/validation/2026-11-09-m4-logic-aux-results.md)。非零延迟补偿、Cubase 和物理实时项仍待验，M4 未放行。当前身份见 [AU 布局与 Logic 续验](../../docs/validation/2026-11-09-m4-au-layout-results.md)，原失败及对照见 [此前 Logic 实测记录](../../docs/validation/2026-11-09-m4-logic-results.md)；下表继续作为完整待验标准，不能因部分通过整体勾选。
 
 | 操作 | 可观察结果／证据 |
 | --- | --- |
@@ -11,6 +11,11 @@
 | 保存工程、关闭实例／工程、重开且不打开编辑器 | 恢复参数与音频；首个有效输出为保存音色，不能先泄漏默认音色；记录工程和新导出 |
 | 48／96 kHz，主单／双声道、可用辅助输入，不同宿主块长 | 可支持的布局输出正确；不支持布局明确拒绝；宿主可选块长和实际处理块分开记录 |
 | 离线 bounce 与实时 bounce，关闭工程／重复销毁 | 样本与状态符合预期，无崩溃或挂起；实时 bounce 需要另行音频授权 |
+| MIDI 试验版：把暂存的 `BESSEL Development MIDI.component`（aumf）放进 Logic 后，看它能否插在音频轨的音频效果槽上，以及插件窗口顶部能否选择 MIDI 来源（某条软件乐器轨或外部输入） | 记录能放在哪种轨道的哪个槽位，能否同时用侧链进 IN2，在 M 学习、拧控制器、发 PC 时是否生效。据此决定继续 aumf，还是改用宿主参数（路线图取舍 4）。原来的 `BESSEL Development`（aufx）不受影响。待本人验证 |
+| 演奏控制（第 11 步）：aufx 版中使用 Channel A–D、Scene Ignore、Modifier（LFO、包络跟随、序列器）和宏旋钮；切换 Scene、保存工程、关闭再重开 | Channel 随 Scene 切换、Ignore 的模块在各 Scene 中不变；Modifier 的节奏在 Logic 的不同缓冲区大小下相同；包络跟随只跟主输入，侧链 IN2 不影响它；重开后都在。aufx 不收发 MIDI，场景 MIDI 需在 aumf 试验版中试。待本人验证 |
+| 演出（第 12 步）：在 aufx 版中打开 Live，用屏幕上的开关走 Setlist（aufx 不收 MIDI，外接脚踏只能在 aumf 试验版或独立版用）；给一个预设的 Performance 页加两个参数并设上下限，保存预设再载入 | 段落切换正确；Performance 页的滑杆只在上下限内动，随预设保存与载入；关闭工程再打开，Song 和布局仍在库里。待本人验证 |
+| 菜单栏：依次打开 Preset、Block、Tools、Settings，各选一项（如 Settings → Day、Block → Bypass、Tools → Tuner） | 菜单平铺、无子菜单；所选项生效（宿主把选择回传给插件）；打勾与当前状态一致 | 待本人验证 |
+| Settings 菜单 → Global Setup…：打开编辑器里的 Global Setup 页，改 A4、Mute／Thru、窗口大小 125%、打开小调音表；关闭编辑器再打开另一个工程的 BESSEL | 设置在所有窗口里一致；新窗口按 125% 打开；顶栏显示小调音表读数；Restore defaults 恢复。宿主自动化的旁通参数用脚踏切换时（Cubase／aumf），宿主的自动化读数随之改变。待本人验证 |
 | 有延迟测试 Rig，双轨同源比较 | 宿主补偿对齐；主动处理期间延迟变化按当前拒绝策略报告，不把 Gain 的零延迟代替此项 |
 
 关闭本轮创建的工程及进程，保留日志、输入／输出、工程、版本和包身份。实际播放前先确认声卡、监听环境与允许音量。

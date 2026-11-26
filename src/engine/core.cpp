@@ -53,16 +53,22 @@ struct AlignmentDelay {
         std::fill(history.begin(), history.end(), 0.0f);
         cursor = 0;
     }
-    void transfer(const Buffer &source, Buffer &target, std::uint32_t frames) noexcept {
+    // Writes the delayed source into target, or adds it (several cables into
+    // one input are summed).
+    void transfer(const Buffer &source, Buffer &target, std::uint32_t frames, bool add) noexcept {
         if (length == 0) {
-            for (std::size_t c = 0; c < target.write.size(); ++c)
-                std::copy_n(source.read[c], frames, target.write[c]);
+            for (std::size_t c = 0; c < target.write.size(); ++c) {
+                if (add)
+                    for (std::uint32_t f = 0; f < frames; ++f) target.write[c][f] += source.read[c][f];
+                else
+                    std::copy_n(source.read[c], frames, target.write[c]);
+            }
             return;
         }
         for (std::uint32_t f = 0; f < frames; ++f) {
             for (std::size_t c = 0; c < target.write.size(); ++c) {
                 auto &cell = history[c * length + cursor];
-                target.write[c][f] = cell;
+                target.write[c][f] = add ? target.write[c][f] + cell : cell;
                 cell = source.read[c][f];
             }
             if (++cursor == length)
@@ -85,7 +91,7 @@ struct RuntimeNode {
     std::vector<Buffer> outputs;
     std::vector<ConstAudioPort> inputViews;
     std::vector<AudioPort> outputViews;
-    std::vector<Link> links;
+    std::vector<std::vector<Link>> links; // Per input port: every cable into it, summed.
     std::uint32_t latency{};
     std::uint32_t tail{};
 };
@@ -106,6 +112,9 @@ struct RuntimePlan::Impl {
     std::unique_ptr<Buffer> inputScratch;
     std::uint32_t latency{};
     std::uint32_t tail{};
+    double tempo{}; // 0: none delivered yet.
+    std::unique_ptr<InternalBuses> buses; // Only when a module uses them.
+    std::uint32_t chunk{};                 // The most frames rendered at once.
 
     void render(AudioBlockView block, std::uint32_t offset, std::uint32_t frames,
                 EngineStats &stats) noexcept {
@@ -129,19 +138,24 @@ struct RuntimePlan::Impl {
             auto &node = nodes[index];
             const auto &descriptor = node.definition.descriptor;
             for (std::size_t p = 0; p < node.inputs.size(); ++p) {
-                auto &link = node.links[p];
-                if (link.sourceNode == noIndex)
+                auto &links = node.links[p];
+                if (links.empty())
                     node.inputs[p].clear(frames);
-                else
-                    link.delay.transfer(nodes[link.sourceNode].outputs[link.sourcePort],
-                                        node.inputs[p], frames);
+                for (std::size_t l = 0; l < links.size(); ++l)
+                    links[l].delay.transfer(nodes[links[l].sourceNode].outputs[links[l].sourcePort],
+                                            node.inputs[p], frames, l != 0);
             }
             for (auto &output : node.outputs)
                 output.clear(frames);
             if (descriptor.interfaceInput) {
-                for (std::uint32_t c = 0; c < node.spec.channels; ++c)
-                    std::copy_n(inputScratch->read[node.spec.interfaceChannel + c], frames,
-                                node.outputs[0].write[c]);
+                // An input endpoint reads its interface pair (its channel and
+                // the next, where the scratch has it), whatever its width:
+                // its processor picks the channels it passes on.
+                const std::size_t first = node.spec.interfaceChannel;
+                const auto count = std::min<std::size_t>(
+                    2, inputScratch->read.size() > first ? inputScratch->read.size() - first : 0);
+                const ConstAudioPort pair{{inputScratch->read.data() + first, count}};
+                node.definition.processor->process({&pair, 1}, node.outputViews, frames);
             } else {
                 node.definition.processor->process(node.inputViews, node.outputViews, frames);
             }
@@ -181,7 +195,12 @@ std::vector<ParameterSpec> RuntimePlan::parameterCatalog() const {
         return result;
     for (const auto &node : impl_->nodes) {
         for (const auto &parameter : node.definition.descriptor.parameters) {
-            const float initial = parameter.id == "gain" ? node.spec.gain : parameter.defaultValue;
+            // Parameters that start from a value stored on the node itself.
+            float initial = node.spec.typeId == "utility.gain" && parameter.id == "gain" ? node.spec.gain
+                                                                                      : parameter.defaultValue;
+            if (node.spec.typeId == "utility.merge" && (parameter.id == "level_a" || parameter.id == "level_b"))
+                initial = std::clamp(node.spec.mixGains[parameter.id == "level_a" ? 0 : 1],
+                                     parameter.minimum, parameter.maximum);
             result.push_back({{node.spec.instanceId, parameter.id},
                               node.spec.typeId,
                               node.definition.descriptor.algorithmVersion,
@@ -200,7 +219,12 @@ bool RuntimePlan::matchesParameterCatalog(std::span<const ParameterSpec> catalog
             if (index == catalog.size())
                 return false;
             const auto &entry = catalog[index++];
-            const float initial = parameter.id == "gain" ? node.spec.gain : parameter.defaultValue;
+            // Parameters that start from a value stored on the node itself.
+            float initial = node.spec.typeId == "utility.gain" && parameter.id == "gain" ? node.spec.gain
+                                                                                      : parameter.defaultValue;
+            if (node.spec.typeId == "utility.merge" && (parameter.id == "level_a" || parameter.id == "level_b"))
+                initial = std::clamp(node.spec.mixGains[parameter.id == "level_a" ? 0 : 1],
+                                     parameter.minimum, parameter.maximum);
             if (entry.address.instanceId != node.spec.instanceId ||
                 entry.address.parameterId != parameter.id || entry.typeId != node.spec.typeId ||
                 entry.algorithmVersion != node.definition.descriptor.algorithmVersion ||
@@ -216,13 +240,22 @@ ProcessSpec RuntimePlan::processSpec() const noexcept {
 std::uint32_t RuntimePlan::latencyFrames() const noexcept { return impl_ ? impl_->latency : 0; }
 std::uint32_t RuntimePlan::tailFrames() const noexcept { return impl_ ? impl_->tail : 0; }
 
+void RuntimePlan::setTempo(double beatsPerMinute) noexcept {
+    if (!impl_ || !(beatsPerMinute > 0) || beatsPerMinute == impl_->tempo) return;
+    impl_->tempo = beatsPerMinute;
+    for (auto &node : impl_->nodes)
+        if (node.definition.processor) node.definition.processor->setTempo(beatsPerMinute);
+}
+
 void RuntimePlan::reset() noexcept {
     if (!impl_)
         return;
+    if (impl_->buses) *impl_->buses = InternalBuses{}; // The modules start their time again.
     for (auto &node : impl_->nodes) {
         node.definition.processor->reset();
-        for (auto &link : node.links)
-            link.delay.reset();
+        for (auto &links : node.links)
+            for (auto &link : links)
+                link.delay.reset();
     }
 }
 
@@ -262,7 +295,7 @@ void RuntimePlan::process(AudioBlockView block, std::span<const ParameterEvent> 
         }
         const std::uint32_t end = next ? next->sampleOffset : block.frames;
         while (rendered < end) {
-            const auto count = std::min(impl_->spec.maxBlockFrames, end - rendered);
+            const auto count = std::min(impl_->chunk, end - rendered);
             impl_->render(block, rendered, count, stats);
             rendered += count;
         }
@@ -318,13 +351,25 @@ CompileResult compileRig(const RigDocument &document, const DeviceProfile &profi
             fail("invalid_parameter", node.instanceId, "", "initial gains must be finite");
             return result;
         }
-        samples += static_cast<std::uint64_t>(node.channels) *
-                   (static_cast<std::uint64_t>(node.delayFrames) + node.algorithmLatencyFrames);
-        if (samples > profile.maxBufferSamples) {
+        std::uint64_t extra = 0;
+        try { extra = registry.stateSamples(node, spec); }
+        catch (const std::exception &exception) {
+            fail("module_factory", node.instanceId, "", exception.what());
+            return result;
+        }
+        if (samples > profile.maxBufferSamples || extra > profile.maxBufferSamples - samples) {
+            fail("buffer_budget", node.instanceId, "", "module state exceeds device sample budget");
+            return result;
+        }
+        samples += extra;
+        const auto delaySamples = static_cast<std::uint64_t>(node.channels) *
+                                  (static_cast<std::uint64_t>(node.delayFrames) + node.algorithmLatencyFrames);
+        if (delaySamples > profile.maxBufferSamples - samples) {
             fail("buffer_budget", node.instanceId, "",
                  "state storage exceeds device sample budget");
             return result;
         }
+        samples += delaySamples;
     }
     if (samples > profile.maxBufferSamples) {
         fail("buffer_budget", "", "", "input staging exceeds device sample budget");
@@ -467,12 +512,19 @@ CompileResult compileRig(const RigDocument &document, const DeviceProfile &profi
                      "channel counts and audio/sidechain kinds must match explicitly");
                 return result;
             }
-            auto &link = to.links[destinationPort];
-            if (link.sourceNode != noIndex) {
+            // Several cables into one audio input are summed; a sidechain input
+            // takes one, and the same cable twice is refused.
+            auto &links = to.links[destinationPort];
+            const bool repeated = std::any_of(links.begin(), links.end(), [&](const Link &l) {
+                return l.sourceNode == source->second && l.sourcePort == sourcePort;
+            });
+            if (repeated || (!links.empty() && b.kind != PortKind::audio)) {
                 fail("duplicate_connection", connection.destinationId, connection.destinationPort,
-                     "an input port accepts exactly one connection");
+                     repeated ? "the same connection is listed twice"
+                              : "a sidechain input accepts exactly one connection");
                 return result;
             }
+            auto &link = links.emplace_back();
             link.sourceNode = source->second;
             link.sourcePort = sourcePort;
             ++indegree[destination->second];
@@ -497,12 +549,11 @@ CompileResult compileRig(const RigDocument &document, const DeviceProfile &profi
             auto &node = impl->nodes[index];
             std::uint32_t incoming = 0;
             std::uint32_t tail = 0;
-            for (const auto &link : node.links) {
-                if (link.sourceNode != noIndex) {
+            for (const auto &links : node.links)
+                for (const auto &link : links) {
                     incoming = std::max(incoming, impl->nodes[link.sourceNode].latency);
                     tail = std::max(tail, impl->nodes[link.sourceNode].tail);
                 }
-            }
             const auto latency =
                 static_cast<std::uint64_t>(incoming) + node.definition.descriptor.latencyFrames;
             const auto tailTotal =
@@ -515,8 +566,8 @@ CompileResult compileRig(const RigDocument &document, const DeviceProfile &profi
             }
             node.latency = static_cast<std::uint32_t>(latency);
             node.tail = static_cast<std::uint32_t>(tailTotal);
-            for (auto &link : node.links)
-                if (link.sourceNode != noIndex)
+            for (auto &links : node.links)
+                for (auto &link : links)
                     link.compensation = incoming - impl->nodes[link.sourceNode].latency;
             if (node.definition.descriptor.interfaceOutput) {
                 impl->latency = std::max(impl->latency, node.latency);
@@ -525,23 +576,29 @@ CompileResult compileRig(const RigDocument &document, const DeviceProfile &profi
         }
         for (auto &node : impl->nodes) {
             const auto &descriptor = node.definition.descriptor;
-            for (std::size_t p = 0; p < node.links.size(); ++p) {
-                auto &link = node.links[p];
-                if (link.sourceNode == noIndex)
-                    continue;
-                if (descriptor.interfaceOutput)
-                    link.compensation += impl->latency - node.latency;
-                samples +=
-                    static_cast<std::uint64_t>(link.compensation) * descriptor.inputs[p].channels;
-                if (samples > profile.maxBufferSamples) {
-                    fail("buffer_budget", node.spec.instanceId, descriptor.inputs[p].id,
-                         "latency alignment exceeds device sample budget");
-                    return result;
+            for (std::size_t p = 0; p < node.links.size(); ++p)
+                for (auto &link : node.links[p]) {
+                    if (descriptor.interfaceOutput)
+                        link.compensation += impl->latency - node.latency;
+                    samples +=
+                        static_cast<std::uint64_t>(link.compensation) * descriptor.inputs[p].channels;
+                    if (samples > profile.maxBufferSamples) {
+                        fail("buffer_budget", node.spec.instanceId, descriptor.inputs[p].id,
+                             "latency alignment exceeds device sample budget");
+                        return result;
+                    }
                 }
-            }
         }
         // Every sample allocation below has now been included in the budget.
         impl->inputScratch = std::make_unique<Buffer>(spec.maxChannels, spec.maxBlockFrames);
+        // Send / Return: this plan's own buses, and chunks no longer than their delay.
+        impl->chunk = spec.maxBlockFrames;
+        for (auto &node : impl->nodes)
+            if (auto *user = dynamic_cast<InternalBusUser *>(node.definition.processor.get())) {
+                if (!impl->buses) impl->buses = std::make_unique<InternalBuses>();
+                user->attachBuses(*impl->buses);
+                impl->chunk = std::min(spec.maxBlockFrames, internalBusDelayFrames);
+            }
         for (auto &node : impl->nodes) {
             const auto &descriptor = node.definition.descriptor;
             node.inputs.reserve(descriptor.inputs.size());
@@ -552,7 +609,7 @@ CompileResult compileRig(const RigDocument &document, const DeviceProfile &profi
                 const auto channels = descriptor.inputs[p].channels;
                 node.inputs.emplace_back(channels, spec.maxBlockFrames);
                 node.inputViews.push_back({node.inputs.back().read});
-                node.links[p].delay.prepare(channels, node.links[p].compensation);
+                for (auto &link : node.links[p]) link.delay.prepare(channels, link.compensation);
             }
             for (const auto &port : descriptor.outputs) {
                 node.outputs.emplace_back(port.channels, spec.maxBlockFrames);
@@ -595,7 +652,7 @@ std::vector<Diagnostic> Engine::loadRig(const RigDocument &document, const Devic
 }
 
 void Engine::process(AudioBlockView block, std::span<const ParameterEvent> events,
-                     const ProcessContext &) noexcept {
+                     const ProcessContext &context) noexcept {
     if (block.frames == 0)
         return;
     bool valid = prepared_ && block.inputs.size() <= spec_.maxChannels &&
@@ -607,8 +664,10 @@ void Engine::process(AudioBlockView block, std::span<const ParameterEvent> event
         ++stats_.invalidBlocks;
         return;
     }
-    if (plan_)
+    if (plan_) {
+        plan_->setTempo(context.tempo);
         plan_->process(block, events, stats_);
+    }
     else {
         silence(block);
         stats_.processedFrames += block.frames;

@@ -179,3 +179,31 @@ BESSEL_TEST(host_contract_operations_allocate_and_free_nothing, "host_contract")
     CHECK(valid);
     CHECK(allocations == 0 && deallocations == 0);
 }
+
+// The Standalone's extra pairs: IN3-IN4 need a stereo IN2, OUT2-OUT4 follow
+// the main pair at core channels 2-7.
+BESSEL_TEST(host_contract_extra_pairs_layout_and_mapping, "host_contract") {
+    CHECK(isSupported({2, 2, 2, 2, 3}) && isSupported({1, 1, 2, 2, 3}) && isSupported({1, 2, 0, 0, 3}));
+    CHECK(!isSupported({2, 2, 1, 1, 0}) && !isSupported({2, 2, 0, 1, 0}));
+    CHECK(!isSupported({2, 2, 2, 3, 0}) && !isSupported({2, 2, 2, 0, 4}));
+    CHECK(interfaceAvailable(true, 1, {2, 2, 0}) && !interfaceAvailable(true, 2, {2, 2, 2}));
+    CHECK(interfaceAvailable(true, 3, {2, 2, 2, 2, 0}) && !interfaceAvailable(false, 1, {2, 2, 2, 2, 0}));
+    CHECK(!interfaceAvailable(true, -1, {2, 2, 2, 2, 3}));
+    float a[]{1}, b[]{2}, c[]{3}, d[]{4}, e[]{5}, f[]{6};
+    float o[8][1]{};
+    const float *main[]{a, b}, *aux[]{c, d}, *extra[]{e, f, nullptr, nullptr};
+    float *outs[]{o[0], o[1]}, *extraOuts[]{o[2], o[3], o[4], o[5], o[6], o[7]};
+    auto mapped = mapBuses({2, 2, 2, 2, 3}, main, aux, extra, outs, extraOuts, nullptr, 1);
+    CHECK(mapped.valid && mapped.inputCount == 8 && mapped.outputCount == 8);
+    CHECK(mapped.inputs[4] == e && mapped.inputs[5] == f && mapped.inputs[6] == nullptr);
+    CHECK(mapped.outputs[2] == o[2] && mapped.outputs[7] == o[7]);
+    // Mono main output: core channel 1 is the spare.
+    float *mono[]{o[0]};
+    CHECK(!mapBuses({1, 1, 2, 2, 3}, {main, 1}, aux, extra, mono, extraOuts, nullptr, 1).valid);
+    auto narrow = mapBuses({1, 1, 2, 2, 3}, {main, 1}, aux, extra, mono, extraOuts, o[0], 1);
+    CHECK(narrow.valid && narrow.outputs[1] == o[0] && narrow.outputs[2] == o[2]);
+    // The extra outputs must all be there; the plug-in overload refuses extras.
+    float *gap[]{o[2], nullptr, o[4], o[5], o[6], o[7]};
+    CHECK(!mapBuses({2, 2, 2, 2, 3}, main, aux, extra, outs, gap, nullptr, 1).valid);
+    CHECK(!mapBuses({2, 2, 2, 0, 3}, main, aux, outs, 1).valid);
+}
