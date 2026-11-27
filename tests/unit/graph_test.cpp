@@ -169,8 +169,9 @@ BESSEL_TEST(graph_audio_source_can_feed_explicit_sidechain_input, "graph") {
 
 BESSEL_TEST(graph_exact_sample_budget_and_preflight_factory_guard, "graph") {
   DeviceProfile profile;
-  // 8 staging channels + one mono source + one mono sink, each 128 frames.
-  profile.maxBufferSamples = 10 * 128;
+  // 8 staging channels + one mono source + one mono sink + the sink's own output
+  // buffer (what the endpoint writes to the interface), each 128 frames.
+  profile.maxBufferSamples = 11 * 128;
   CHECK(compileRig(identity(), profile, {}));
   --profile.maxBufferSamples;
   const auto rejected = compileRig(identity(), profile, {});

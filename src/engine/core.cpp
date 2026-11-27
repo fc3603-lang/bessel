@@ -170,10 +170,11 @@ struct RuntimePlan::Impl {
                 }
             }
             if (descriptor.interfaceOutput) {
+                // What the output endpoint's processor wrote (its own buffer, no port).
                 for (std::uint32_t c = 0; c < node.spec.channels; ++c) {
                     auto channel = node.spec.interfaceChannel + c;
                     if (channel < block.outputs.size())
-                        std::copy_n(node.inputs[0].read[c], frames,
+                        std::copy_n(node.outputs[0].read[c], frames,
                                     block.outputs[channel] + offset);
                 }
             }
@@ -436,6 +437,8 @@ CompileResult compileRig(const RigDocument &document, const DeviceProfile &profi
                     samples += static_cast<std::uint64_t>(port.channels) * spec.maxBlockFrames;
                 }
             }
+            if (descriptor.interfaceOutput) // Its own output buffer (see below).
+                samples += static_cast<std::uint64_t>(node.channels) * spec.maxBlockFrames;
             if (samples > profile.maxBufferSamples) {
                 fail("buffer_budget", node.instanceId, "",
                      "port buffers exceed device sample budget");
@@ -602,9 +605,9 @@ CompileResult compileRig(const RigDocument &document, const DeviceProfile &profi
         for (auto &node : impl->nodes) {
             const auto &descriptor = node.definition.descriptor;
             node.inputs.reserve(descriptor.inputs.size());
-            node.outputs.reserve(descriptor.outputs.size());
+            node.outputs.reserve(descriptor.outputs.size() + (descriptor.interfaceOutput ? 1 : 0));
             node.inputViews.reserve(descriptor.inputs.size());
-            node.outputViews.reserve(descriptor.outputs.size());
+            node.outputViews.reserve(descriptor.outputs.size() + (descriptor.interfaceOutput ? 1 : 0));
             for (std::size_t p = 0; p < descriptor.inputs.size(); ++p) {
                 const auto channels = descriptor.inputs[p].channels;
                 node.inputs.emplace_back(channels, spec.maxBlockFrames);
@@ -613,6 +616,12 @@ CompileResult compileRig(const RigDocument &document, const DeviceProfile &profi
             }
             for (const auto &port : descriptor.outputs) {
                 node.outputs.emplace_back(port.channels, spec.maxBlockFrames);
+                node.outputViews.push_back({node.outputs.back().write});
+            }
+            // An output endpoint writes its interface channels through a buffer of its own
+            // (it has no output port; nothing can be connected to it).
+            if (descriptor.interfaceOutput) {
+                node.outputs.emplace_back(node.spec.channels, spec.maxBlockFrames);
                 node.outputViews.push_back({node.outputs.back().write});
             }
         }

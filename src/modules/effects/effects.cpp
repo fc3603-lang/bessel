@@ -4334,6 +4334,8 @@ std::vector<ParameterDefinition> effectParameters(std::string_view typeId) {
                 {"mid", "dB", -12, 12, 0, 1, 64, false},     {"treble", "dB", -12, 12, 0, 1, 64, false},
                 {"presence", "dB", -6, 6, 0, 1, 64, false},  {"level", "dB", -60, 12, 0, 1, 64, false},
                 bypass};
+    if (typeId == "utility.output") // The OUT's jacks: as a stereo pair or both the mono sum; muted.
+        return {{"channel", "choice", 0, 1, 0, 1, 0, true}, {"mute", "choice", 0, 1, 0, 1, 0, true}};
     if (typeId == "utility.input")
         return {{"channel", "choice", 0, 3, 3, 1, 0, true}, // Left, Right, Average, Stereo.
                 {"threshold", "dB", inputGateOffDb, inputGateTopDb, inputGateOffDb, 1, 0, false}};
@@ -4540,6 +4542,7 @@ std::span<const std::string_view> effectParameterChoices(std::string_view typeId
     static constexpr std::array<std::string_view, 2> driveInput{"Instrument", "Line"};
     static constexpr std::array<std::string_view, 4> inputChannel{"Left", "Right", "Average", "Stereo"};
     static constexpr std::array<std::string_view, 2> offOn{"Off", "On"};
+    static constexpr std::array<std::string_view, 2> outputChannel{"Stereo", "Mono"};
     static constexpr std::array<std::string_view, 5> peqType{"Peak", "Low shelf", "High shelf", "High-pass", "Low-pass"};
     static constexpr std::array<std::string_view, 2> peqSlope{"12 dB/oct", "24 dB/oct"};
     static constexpr std::array<std::string_view, 5> filterType{"Low-pass", "High-pass", "Band-pass", "Low shelf",
@@ -4624,6 +4627,8 @@ std::span<const std::string_view> effectParameterChoices(std::string_view typeId
         if (name == "slope") return peqSlope;
     }
     if (typeId == "utility.input" && parameterId == "channel") return inputChannel;
+    if (typeId == "utility.output" && parameterId == "channel") return outputChannel;
+    if (typeId == "utility.output" && parameterId == "mute") return offOn;
     if (typeId == "delay.digital" && parameterId == "mode") return delayMode;
     if (typeId == "delay.digital" && parameterId == "division") return delayDivision;
     if (typeId == "dynamics.gate" && parameterId == "mode") return gateMode;

@@ -269,6 +269,10 @@ struct Writer {
         schema = v.schemaVersion;
         (*this)(v.graph, v.modules, v.controls, v.assets);
     }
+    void put(const RigDocument &v) {
+        (*this)(v.rigId, v.nodes, v.connections);
+        if (schema >= 9) (*this)(v.inputRows, v.outputRows);
+    }
     void put(const ControlDocument &v) {
         (*this)(v.baseValues, v.scenes, v.defaultScene, v.macros, v.hostSlots, v.stomps);
         if (schema >= 4) put(v.bindings);
@@ -369,6 +373,10 @@ struct Reader {
         get(v.schemaVersion);
         schema = v.schemaVersion;
         (*this)(v.graph, v.modules, v.controls, v.assets);
+    }
+    void get(RigDocument &v) {
+        (*this)(v.rigId, v.nodes, v.connections);
+        if (schema >= 9) (*this)(v.inputRows, v.outputRows);
     }
     void get(ControlDocument &v) {
         (*this)(v.baseValues, v.scenes, v.defaultScene, v.macros, v.hostSlots, v.stomps);
@@ -553,6 +561,11 @@ void semantic(RigPreset &p) {
                     m.qualityProfile == "standard",
                 "unsupported sound/parameter/quality version");
     }
+    for (const auto *rows : {&p.graph.inputRows, &p.graph.outputRows}) {
+        auto sorted = *rows;
+        std::sort(sorted.begin(), sorted.end());
+        require(sorted == std::array<std::uint8_t, 4>{0, 1, 2, 3}, "interface rows are not one per row");
+    }
     for (auto &e : p.graph.connections)
         require(nodes.contains(e.sourceId) && nodes.contains(e.destinationId) &&
                     !e.sourcePort.empty() && !e.destinationPort.empty(),
@@ -639,6 +652,17 @@ template <class T> CodecResult<std::string> encodeAs(T input, char kind, std::ui
                 clear(input.committed.controls);
                 clear(input.applied.document);
                 if (input.recoveryDraft) clear(input.recoveryDraft->controls);
+            }
+        }
+        if (schema < 9) { // IN / OUT rows other than each pair's own need schema 9.
+            const auto ownRows = [](const RigPreset &r) {
+                constexpr std::array<std::uint8_t, 4> own{0, 1, 2, 3};
+                require(r.graph.inputRows == own && r.graph.outputRows == own, "IN / OUT rows need schema 9");
+            };
+            if constexpr (std::is_same_v<T, RigPreset>) ownRows(input);
+            else {
+                ownRows(input.committed);
+                if (input.recoveryDraft) ownRows(*input.recoveryDraft);
             }
         }
         if (schema < 6) { // A microphone B file cannot be told from the main one before schema 6.

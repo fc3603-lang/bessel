@@ -1,5 +1,6 @@
 #include "bessel/application/graph_edit.hpp"
 #include "support/test_modules.hpp"
+#include "bessel/persistence/state_codec.hpp"
 
 #include <algorithm>
 #include <set>
@@ -868,4 +869,98 @@ BESSEL_TEST(graph_edit_removing_multi_input_modules, "graph_edit") {
     auto folded = removeKeepingCables(twice, "m");
     CHECK(folded);
     CHECK(std::abs(last(render(*folded.value, one)) - .2f) < 1e-5f); // Loads: one a -> shunt cable.
+}
+
+// Split and merge anywhere on a wire: a branch may leave from a shunt in the
+// middle of a run and join another run's shunt; neither takes a cell of its
+// own. A module can then take a branch shunt's cell, and the gesture on the
+// branch removes only the branch.
+BESSEL_TEST(graph_edit_split_and_merge_mid_wire, "graph_edit") {
+    RigPreset p;
+    p.graph = identity();
+    auto trim = node("g", "gain"); trim.layoutSlot = offGridSlot;
+    p.graph.nodes.push_back(trim);
+    p.graph.connections = {wire("i", "g")};
+    auto run = connectCable(p, "i", "o"); // Shunts along row A.
+    CHECK(run);
+    const auto at = [](const RigPreset &r, std::int32_t slot) {
+        for (const auto &n : r.graph.nodes) if (n.layoutSlot == slot) return n.instanceId;
+        return std::string{};
+    };
+    const auto split = at(*run.value, gridSlot(0, 3)), merge = at(*run.value, gridSlot(0, 8));
+    CHECK(!split.empty() && !merge.empty());
+    auto branch = connectCable(*run.value, split, "", gridSlot(1, 4)); // Split mid-wire.
+    CHECK(branch);
+    const auto first = at(*branch.value, gridSlot(1, 4));
+    auto joined = connectCable(*branch.value, first, merge); // Merge mid-wire.
+    CHECK(joined && !gridCableProblem(joined.value->graph));
+    checkSignal(render(*joined.value, {1}), {2}); // Both paths summed.
+    // A module takes the branch shunt's cell and keeps its cables.
+    auto placed = replaceKeepingCables(*joined.value, first, node("m", "gain"));
+    CHECK(placed && !gridCableProblem(placed.value->graph));
+    CHECK(cableDrawn(*placed.value, split, "m") && cableDrawn(*placed.value, "m", merge));
+    // The gesture on the branch's start removes only the branch.
+    auto cut = drawCable(*placed.value, split, "m");
+    CHECK(cut);
+    CHECK(!cableDrawn(*cut.value, split, "m"));
+    // The main run still carries the signal (the merge shunt, fed twice, belongs to neither cable).
+    CHECK(!gridCableProblem(cut.value->graph));
+    checkSignal(render(*cut.value, {1}), {1});
+}
+
+// Each IN / OUT may be drawn beside any row: assigning a pair to a row swaps it with the
+// pair drawn there. A cable that would then break the grid rules refuses the change. The
+// rows are saved from preset schema 9; older presets read as each pair on its own row.
+BESSEL_TEST(graph_edit_interface_rows_swap_and_persist, "graph_edit") {
+    RigPreset p;
+    p.graph = identity();
+    auto trim = node("g", "gain"); trim.layoutSlot = offGridSlot;
+    p.graph.nodes.push_back(trim);
+    p.graph.connections = {wire("i", "g")};
+    const auto own = std::array<std::uint8_t, 4>{0, 1, 2, 3};
+    CHECK(interfaceRow(p.graph, true, 2) == 2 && interfacePairAt(p.graph, true, 3) == 3);
+    auto moved = assignInterfaceRow(p, true, 2, 0); // IN1 beside row C; IN3 takes row A.
+    CHECK(moved);
+    CHECK(interfaceRow(moved.value->graph, true, 0) == 2 && interfaceRow(moved.value->graph, true, 2) == 0);
+    CHECK(moved.value->graph.outputRows == own);
+    CHECK(!assignInterfaceRow(p, true, 4, 0) && !assignInterfaceRow(p, false, 0, 4));
+    // A straight IN -> OUT cable runs along its IN's row, which must stay empty: with a
+    // module placed on row C, IN1 cannot move there.
+    auto q = p;
+    auto m = node("m", "gain"); m.layoutSlot = gridSlot(2, 4);
+    q.graph.nodes.push_back(m);
+    q.graph.connections = {wire("i", "g"), wire("g", "o"), wire("m", "o")}; // m puts OUT after the grid.
+    CHECK(!gridCableProblem(q.graph));
+    const auto refused = assignInterfaceRow(q, true, 2, 0);
+    CHECK(!refused && refused.diagnostics.front().message.find("grid rules") != std::string::npos);
+    CHECK(assignInterfaceRow(q, true, 1, 0)); // Row B is empty.
+    // Saved from schema 9, read back; an older writer has no rows and reads as its own.
+    auto bytes = encodePreset(*moved.value);
+    CHECK(bytes);
+    auto opened = decodePreset(*bytes.value);
+    CHECK(opened && opened.value->graph.inputRows == moved.value->graph.inputRows);
+    CHECK(!encodePresetAsSchema(*moved.value, 8));
+    auto eight = encodePresetAsSchema(p, 8);
+    CHECK(eight);
+    auto old = decodePreset(*eight.value);
+    CHECK(old && old.value->graph.inputRows == own && old.value->graph.outputRows == own);
+    // A host project (DAW state) likewise: rows kept from 9, older ones read as their own.
+    DawState d;
+    d.committed = *moved.value;
+    d.applied.generation = 1;
+    d.applied.document = moved.value->controls;
+    auto host = encodeDawState(d);
+    CHECK(host);
+    auto reopened = decodeDawState(*host.value);
+    CHECK(reopened && reopened.value->committed.graph.inputRows == moved.value->graph.inputRows);
+    d.committed = p;
+    d.applied.document = p.controls;
+    auto oldHost = encodeDawStateAsSchema(d, 8);
+    CHECK(oldHost);
+    auto oldOpened = decodeDawState(*oldHost.value);
+    CHECK(oldOpened && oldOpened.value->committed.graph.inputRows == own);
+    // Rows that are not one per row are refused.
+    auto bad = p;
+    bad.graph.inputRows = {0, 0, 2, 3};
+    CHECK(!encodePreset(bad));
 }

@@ -213,6 +213,53 @@ class InputProcessor final : public Processor {
     bool open_{true};
 };
 
+// The OUT's jacks (utility.output in effects.hpp): the engine copies what this writes to the
+// interface pair. Stereo and unmuted (the defaults) pass the signal exactly as it is; Mono puts
+// the half-sum of a two-channel signal on both jacks; Mute ramps to silence over about 5 ms
+// (and back), landing on exactly 0 and 1.
+class OutputProcessor final : public Processor {
+  public:
+    explicit OutputProcessor(double rate)
+        : step_(static_cast<float>(1.0 / std::max(1.0, outputMuteRampMs * 0.001 * rate))) {}
+    void process(std::span<const ConstAudioPort> inputs, std::span<const AudioPort> outputs,
+                 std::uint32_t frames) noexcept override {
+        if (outputs.empty()) return;
+        const auto out = outputs[0].channels;
+        const auto in = inputs.empty() ? std::span<const float *const>{} : inputs[0].channels;
+        const bool two = out.size() > 1 && in.size() > 1;
+        for (std::uint32_t f = 0; f < frames; ++f) {
+            float left = in.empty() ? 0.f : in[0][f], right = two ? in[1][f] : 0.f;
+            if (mono_ && two) left = right = left * 0.5f + right * 0.5f;
+            const float target = muted_ ? 0.f : 1.f;
+            if (gain_ != target) gain_ = gain_ < target ? std::min(target, gain_ + step_) : std::max(target, gain_ - step_);
+            if (gain_ != 1.f) { left *= gain_; right *= gain_; }
+            out[0][f] = left;
+            if (two) out[1][f] = right;
+        }
+        started_ = true;
+    }
+    void reset() noexcept override {
+        gain_ = muted_ ? 0.f : 1.f;
+        started_ = false;
+    }
+    bool setParameter(std::string_view id, float value) noexcept override {
+        if (!std::isfinite(value) || (value != 0 && value != 1)) return false;
+        if (id == "channel") { mono_ = value == 1; return true; }
+        if (id == "mute") {
+            muted_ = value == 1;
+            // Before the first block (a new plan: a preset, a restore, an edit) the stored
+            // setting holds at once: a muted OUT never lets a fade through.
+            if (!started_) gain_ = muted_ ? 0.f : 1.f;
+            return true;
+        }
+        return false;
+    }
+
+  private:
+    float step_, gain_{1};
+    bool mono_{}, muted_{}, started_{};
+};
+
 } // namespace
 std::vector<ParameterDefinition> mergeParameters() {
     return {{"level_a", "linear", -mergeLevelMaximum, mergeLevelMaximum, 1, 1, 64, false},
@@ -232,6 +279,7 @@ ModuleDefinition makeUtility(const NodeSpec &node, Operation operation, bool inp
                                  {"bypass", "boolean", 0, 1, 0, 1, 0, true}};
     }
     if (input) descriptor.parameters = effectParameters("utility.input");
+    if (output) descriptor.parameters = effectParameters("utility.output");
     descriptor.interfaceInput = input;
     descriptor.interfaceOutput = output;
     if (!input)
@@ -262,6 +310,7 @@ ModuleDefinition makeUtility(const NodeSpec &node, Operation operation, bool inp
     if (node.typeId == "utility.delay")
         descriptor.tailFrames = delay;
     if (input) return {std::move(descriptor), std::make_unique<InputProcessor>(node.channels, rate)};
+    if (output) return {std::move(descriptor), std::make_unique<OutputProcessor>(rate)};
     return {std::move(descriptor), std::make_unique<UtilityProcessor>(operation, node, delay)};
 }
 } // namespace
@@ -290,8 +339,8 @@ ModuleRegistry makeBuiltinRegistry() {
     registry.add("utility.input", [](const NodeSpec &n, const ProcessSpec &spec) {
         return makeUtility(n, Operation::copy, true, false, spec.sampleRate);
     });
-    registry.add("utility.output", [](const NodeSpec &n, const ProcessSpec &) {
-        return makeUtility(n, Operation::copy, false, true);
+    registry.add("utility.output", [](const NodeSpec &n, const ProcessSpec &spec) {
+        return makeUtility(n, Operation::copy, false, true, spec.sampleRate);
     });
     // A shunt carries signal through a grid cell unchanged (a cable that
     // changes row lands on one).

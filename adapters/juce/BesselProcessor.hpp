@@ -12,6 +12,9 @@
 namespace bessel::desktop {
 struct MeterFrame {
     float inputPeak{}, inputRms{}, outputPeak{}, outputRms{};
+    // Peak of each IN / OUT pair's bus this block (index = interface pair; 0 where the host
+    // carries no such bus).
+    std::array<float, 4> inputPairPeaks{}, outputPairPeaks{};
     std::uint64_t sequence{};
 };
 // Processor-issued opaque capture; callers can retain/pass the immutable handle
@@ -108,6 +111,8 @@ struct EditorGraphEdit {
                     // empty cells between with shunts. With second empty it
                     // lands on a new shunt in the empty cell slot.
         disconnect, // Remove the cable first -> second.
+        assign,     // Draw interface pair `pair` beside grid row slot, on the input side when
+                    // first is "input", else the output side (the pair there takes its old row).
         add         // Add a typeId module at the empty cell slot with no
                     // cable, to be drawn (FM9-style). Where the rig's layout
                     // takes no drawn cables (Split / Merge, a wrapped chain) it
@@ -121,6 +126,7 @@ struct EditorGraphEdit {
     // ("amp", "cab") also need assetPath.
     std::string typeId, assetPath;
     std::string source; // move: the source of the connection to move onto.
+    std::int32_t pair{-1}; // assign: the interface pair.
     // connect / disconnect: the ports of a module with several (empty: its first, as on every
     // other module): the output first's cable leaves, the input it enters on second.
     std::string firstPort, secondPort;
@@ -179,6 +185,8 @@ struct EditorState {
     std::string inputId, outputId; // Main interface endpoints, drawn beside the grid.
     // IN 1-4 and OUT 1-4, one per grid row (index = interface pair).
     std::array<EditorInterface, 4> inputs, outputs;
+    // The grid row each pair's IN / OUT is drawn beside (RigDocument::inputRows / outputRows).
+    std::array<std::uint8_t, 4> inputRows{0, 1, 2, 3}, outputRows{0, 1, 2, 3};
     // Present only while the shown rig is editable and nothing is pending.
     std::optional<NativeEditToken> editToken;
     std::vector<EditorMacro> macros;
@@ -267,6 +275,11 @@ class BesselProcessor final : public juce::AudioProcessor {
     std::optional<DawState> readAppliedState() const;
     std::string lastError() const;
     MeterFrame readMeters() const noexcept; // Bounded lock-free read; sequence 0 = unavailable.
+    // Tap tempo (20-300 BPM), used whenever the host sends no tempo; not saved. Any thread.
+    void setTapTempo(double beatsPerMinute) noexcept;
+    // The tempo in force: the host's while it sends one, else the tapped one, else 120.
+    double tempoInForce() const noexcept;
+    bool tempoFromHost() const noexcept;
     EditorState readEditorState() const; // Non-RT only; never called by processBlock.
     // Non-RT: empty paths remove modules. Accepted means background work only;
     // readEditorState distinguishes loading, queued, configured and applied.

@@ -22,6 +22,33 @@ class MainContent final : public juce::Component, private juce::Timer {
             refresh();
             resized();
         });
+        // The editor's IN / OUT menus pick the sound card channels too: the same choice as the
+        // rows on this page, applied the same way (Apply), and only while audio is off.
+        editor_.setDeviceChannels({
+            [this](bool input, std::int32_t pair) {
+                juce::StringArray texts;
+                if (pair < 0 || pair >= static_cast<std::int32_t>(devicePairs)) return texts;
+                const auto &box = (input ? inputRows_ : outputRows_)[static_cast<std::size_t>(pair)].port;
+                for (int i = 0; i < box.getNumItems(); ++i) texts.add(box.getItemText(i));
+                return texts;
+            },
+            [this](bool input, std::int32_t pair) {
+                if (pair < 0 || pair >= static_cast<std::int32_t>(devicePairs)) return -1;
+                return (input ? inputRows_ : outputRows_)[static_cast<std::size_t>(pair)].port.getSelectedId() - 2;
+            },
+            [this](bool input, std::int32_t pair, std::int32_t start) -> juce::String {
+                if (pair < 0 || pair >= static_cast<std::int32_t>(devicePairs)) return "No such interface";
+                const auto state = session_.state();
+                if (state == DeviceSessionState::active || state == DeviceSessionState::opening)
+                    return "Turn audio off first (Audio settings: Disable audio), then choose the channels";
+                auto &box = (input ? inputRows_ : outputRows_)[static_cast<std::size_t>(pair)].port;
+                const auto before = box.getSelectedId();
+                box.setSelectedId(start + 2, juce::dontSendNotification);
+                apply_.onClick();
+                if (applied_) return {};
+                box.setSelectedId(before, juce::dontSendNotification); // Not applied: shown as before.
+                return uiError_.isEmpty() ? juce::String("Check the audio settings") : uiError_;
+            }});
         inputLabel_.setText("Input device", juce::dontSendNotification);
         outputLabel_.setText("Output device", juce::dontSendNotification);
         input_.setTooltip("The audio interface to play from. System default follows macOS Sound settings.");
@@ -82,6 +109,11 @@ class MainContent final : public juce::Component, private juce::Timer {
         block_.setSelectedId(128);
         routing_.setSelectedId(3);
         fillPorts();
+        // Defaults first (IN1 / OUT1 on channels 1+2, the rest not connected), then the saved choice.
+        for (std::size_t pair = 0; pair < devicePairs; ++pair) {
+            inputRows_[pair].port.setSelectedId(pair == 0 ? 2 : 1, juce::dontSendNotification);
+            outputRows_[pair].port.setSelectedId(pair == 0 ? 2 : 1, juce::dontSendNotification);
+        }
         restore(GlobalSetup().read().device);
         // Global Setup: input trims and the monitor EQ, applied at once and kept.
         trimLabel_.setText("Input trim (dB, -12 to 12), apart from any preset's input level", juce::dontSendNotification);
@@ -130,10 +162,6 @@ class MainContent final : public juce::Component, private juce::Timer {
         };
         settingsPanel_.addAndMakeVisible(tunerDisplay_);
         showGlobal(GlobalSetup().read());
-        for (std::size_t pair = 0; pair < devicePairs; ++pair) {
-            inputRows_[pair].port.setSelectedId(pair == 0 ? 2 : 1, juce::dontSendNotification);
-            outputRows_[pair].port.setSelectedId(pair == 0 ? 2 : 1, juce::dontSendNotification);
-        }
         apply_.setButtonText("Apply settings");
         enable_.setButtonText("Enable audio");
         disable_.setButtonText("Disable audio");

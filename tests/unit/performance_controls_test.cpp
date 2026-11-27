@@ -757,11 +757,18 @@ BESSEL_TEST(modifier_targets_are_checked, "control") {
             if (!d.discrete && d.smoothingFrames && d.unit != "button" && d.unit != "curve")
                 wide.targets.push_back({{eq, d.id}, d.minimum, d.maximum, 1});
     CHECK(wide.targets.size() > 16);
+    // Two parametric EQs and the IN / OUT settings pass the default 64 parameters: a larger
+    // catalogue, as the plug-in has (512), so only the modifier's target count decides.
+    const auto refusedWide = [](const RigPreset &r) {
+        ControlLimits limits;
+        limits.maxParameters = 128;
+        return !compileControl(r, makeBuiltinCatalog(r), limits);
+    };
     many.controls.modifiers = {wide};
-    CHECK(refused(many));
+    CHECK(refusedWide(many));
     wide.targets.resize(16);
     many.controls.modifiers = {wide};
-    CHECK(!refused(many));
+    CHECK(!refusedWide(many));
     auto delayTime = scenesWithChannels();
     ModifierDefinition t;
     t.id = "t";

@@ -218,6 +218,10 @@ inline constexpr double reverbLowCutOffHz = 20.0;
 // hold time, with these fixed attack and release times.
 inline constexpr float inputGateOffDb = -90.f, inputGateTopDb = -20.f;
 inline constexpr double inputGateAttackMs = 1.0, inputGateHoldMs = 50.0, inputGateReleaseMs = 100.0;
+// The output endpoint (utility.output): channel Stereo (0) or Mono (1, the half-sum on both
+// jacks of a two-channel OUT) and mute (0 / 1), ramped over this long. The defaults pass the
+// signal exactly as it is.
+inline constexpr double outputMuteRampMs = 5.0;
 
 // Cab (03) controls around its convolution: microphone A's level (dB), pan (balance), polarity
 // (ramped through zero over cabFadeMs) and delay (0-20 ms, crossfaded over cabDelayFadeFrames),

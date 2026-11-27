@@ -35,6 +35,10 @@ struct RigDocument {
     std::string rigId;
     std::vector<NodeSpec> nodes;
     std::vector<Connection> connections;
+    // The grid row beside which interface pair n's IN / OUT is drawn (presentation and the
+    // cable rules only; the pair, its channels and its endpoint stay). Always a permutation
+    // of 0-3; from preset schema 9, older presets read as each pair on its own row.
+    std::array<std::uint8_t, 4> inputRows{0, 1, 2, 3}, outputRows{0, 1, 2, 3};
     friend bool operator==(const RigDocument &, const RigDocument &) = default;
 };
 

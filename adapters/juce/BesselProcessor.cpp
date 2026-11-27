@@ -304,10 +304,15 @@ RigView inspectRig(const RigPreset &preset, const ControlDocument &controls, Bus
     for (auto &junction : result.junctions)
         for (const auto &node : preset.graph.nodes)
             if (node.instanceId == junction.instanceId) junction.parameters = parametersOf(node);
-    for (auto &marker : result.inputs)
-        for (const auto &node : preset.graph.nodes)
-            if (!marker.endpointId.empty() && node.instanceId == marker.endpointId)
-                marker.parameters = parametersOf(node);
+    for (auto *markers : {&result.inputs, &result.outputs})
+        for (auto &marker : *markers)
+            for (const auto &node : preset.graph.nodes)
+                if (!marker.endpointId.empty() && node.instanceId == marker.endpointId) {
+                    marker.parameters = parametersOf(node);
+                    // A one-channel OUT has no pair to sum: no Stereo / Mono setting shown.
+                    if (node.typeId == "utility.output" && node.channels == 1)
+                        std::erase_if(marker.parameters, [](const EditorParameter &p) { return p.id == "channel"; });
+                }
     auto shownGraph = preset.graph;
     hideLevels(shownGraph);
     const auto layoutSlots = resolveLayout(shownGraph);
@@ -338,6 +343,7 @@ RigView inspectRig(const RigPreset &preset, const ControlDocument &controls, Bus
         for (const auto &node : result.nodes) matches(node.instanceId, node.parameters);
         for (const auto &junction : result.junctions) matches(junction.instanceId, junction.parameters);
         for (const auto &marker : result.inputs) matches(marker.endpointId, marker.parameters);
+        for (const auto &marker : result.outputs) matches(marker.endpointId, marker.parameters);
         if (!shown) return {};
     }
     for (const auto &asset : preset.assets) {
@@ -792,20 +798,24 @@ struct BesselProcessor::Impl {
         tunerCursor.store(cursor, std::memory_order_release);
     }
     std::array<std::atomic<float>, 4> meterValues{};
+    std::array<std::atomic<float>, 8> pairPeaks{}; // IN1-4, then OUT1-4.
     std::atomic<std::uint64_t> meterSequence{};
     std::atomic<bool> metersAvailable{};
+    std::array<float, 8> pendingPairPeaks{}; // Audio thread only: measured before publishMeters.
     void publishMeters(std::pair<float, float> in, std::pair<float, float> out) noexcept {
         meterSequence.fetch_add(1);
         meterValues[0].store(in.first);
         meterValues[1].store(in.second);
         meterValues[2].store(out.first);
         meterValues[3].store(out.second);
+        for (std::size_t i = 0; i < pairPeaks.size(); ++i) pairPeaks[i].store(pendingPairPeaks[i]);
         metersAvailable.store(true);
         meterSequence.fetch_add(1);
     }
     void clearMeters() noexcept {
         meterSequence.fetch_add(1);
         for (auto &value : meterValues) value.store(0);
+        for (auto &value : pairPeaks) value.store(0);
         metersAvailable.store(false);
         meterSequence.fetch_add(1); // Keep epochs monotonic across prepare/release.
     }
@@ -1012,6 +1022,10 @@ struct BesselProcessor::Impl {
     ProcessSpec spec;
     BusLayout layout;
     HostClock clock;
+    // Tap tempo: held here (a clock reset puts the clock back to 120) and handed to the clock
+    // at each block; what the clock used last, and whether the host sent it.
+    std::atomic<double> tappedTempo{0}, lastTempo{0};
+    std::atomic<bool> hostTempo{};
     std::uint64_t revision{};
     std::uint64_t editEpoch{}; // Guarded by mutex; advances with every accepted rig change.
     // Latest requested value per target that the bounded control queue has not
@@ -1813,8 +1827,34 @@ void BesselProcessor::render(juce::AudioBuffer<float> &buffer, bool idle) {
         bool active;
         std::pair<float, float> input;
         const juce::AudioBuffer<float> &output;
-        ~MeterPublication() { if (active) impl.publishMeters(input, measure(output)); }
-    } meterPublication{x, !idle, idle ? std::pair<float, float>{} : measure(meterInput), meterOutput};
+        BesselProcessor &processor;
+        juce::AudioBuffer<float> &buffer;
+        ~MeterPublication() {
+            if (!active) return;
+            // Each OUT pair's bus (output bus n is OUT n+1), after processing; the IN pairs were
+            // measured before it (the buffer is processed in place).
+            for (std::size_t i = 4; i < impl.pendingPairPeaks.size(); ++i) {
+                const bool input = false;
+                const auto bus = static_cast<int>(i % 4);
+                float peak = 0;
+                if (bus < processor.getBusCount(input)) {
+                    const auto view = processor.getBusBuffer(buffer, input, bus);
+                    for (int c = 0; c < view.getNumChannels(); ++c) peak = std::max(peak, view.getMagnitude(c, 0, view.getNumSamples()));
+                }
+                impl.pendingPairPeaks[i] = peak;
+            }
+            impl.publishMeters(input, measure(output));
+        }
+    } meterPublication{x, !idle, idle ? std::pair<float, float>{} : measure(meterInput), meterOutput, *this, buffer};
+    if (!idle) // Each IN pair's bus (input bus n is IN n+1), before the engine writes the buffer.
+        for (int bus = 0; bus < 4; ++bus) {
+            float peak = 0;
+            if (bus < getBusCount(true)) {
+                const auto view = getBusBuffer(buffer, true, bus);
+                for (int c = 0; c < view.getNumChannels(); ++c) peak = std::max(peak, view.getMagnitude(c, 0, view.getNumSamples()));
+            }
+            x.pendingPairPeaks[static_cast<std::size_t>(bus)] = peak;
+        }
     // Tuner mute: a fade over this block whenever it starts or ends. Applied
     // on every way out, before the meters read the output (destroyed first).
     // Never in an offline render, which must not come out silent.
@@ -1926,7 +1966,12 @@ void BesselProcessor::render(juce::AudioBuffer<float> &buffer, bool idle) {
                 x.consumed[i] = revision;
             }
         }
-    x.engine->process(buses.block(), {}, x.clock.resolve(time, static_cast<std::uint32_t>(frames)),
+    if (const auto tapped = x.tappedTempo.load(std::memory_order_relaxed); tapped > 0) x.clock.tap(tapped);
+    const auto context = x.clock.resolve(time, static_cast<std::uint32_t>(frames));
+    x.lastTempo.store(context.tempo, std::memory_order_relaxed);
+    // A host clock (a playhead), with or without a tempo, owns the tempo: Tap is refused then.
+    x.hostTempo.store(time.externalSync, std::memory_order_relaxed);
+    x.engine->process(buses.block(), {}, context,
                       {x.events.data(), count},
                       // Held back during a restore, as host values are.
                       {x.physical.data(), idle || gate ? 0 : x.physicalCount});
@@ -2043,12 +2088,27 @@ std::string BesselProcessor::lastError() const {
     std::lock_guard lock(impl_->mutex);
     return impl_->error;
 }
+void BesselProcessor::setTapTempo(double beatsPerMinute) noexcept {
+    if (std::isfinite(beatsPerMinute) && beatsPerMinute >= 20 && beatsPerMinute <= 300)
+        impl_->tappedTempo.store(beatsPerMinute, std::memory_order_relaxed);
+}
+double BesselProcessor::tempoInForce() const noexcept {
+    if (impl_->hostTempo.load(std::memory_order_relaxed)) return impl_->lastTempo.load(std::memory_order_relaxed);
+    if (const auto tapped = impl_->tappedTempo.load(std::memory_order_relaxed); tapped > 0) return tapped;
+    const auto last = impl_->lastTempo.load(std::memory_order_relaxed);
+    return last > 0 ? last : 120.0;
+}
+bool BesselProcessor::tempoFromHost() const noexcept { return impl_->hostTempo.load(std::memory_order_relaxed); }
 MeterFrame BesselProcessor::readMeters() const noexcept {
     for (int attempt = 0; attempt < 3; ++attempt) {
         const auto before = impl_->meterSequence.load();
         if (!before || before % 2) continue;
         MeterFrame frame{impl_->meterValues[0].load(), impl_->meterValues[1].load(),
-                         impl_->meterValues[2].load(), impl_->meterValues[3].load(), before};
+                         impl_->meterValues[2].load(), impl_->meterValues[3].load(), {}, {}, before};
+        for (std::size_t i = 0; i < 4; ++i) {
+            frame.inputPairPeaks[i] = impl_->pairPeaks[i].load();
+            frame.outputPairPeaks[i] = impl_->pairPeaks[4 + i].load();
+        }
         const auto available = impl_->metersAvailable.load();
         if (before == impl_->meterSequence.load()) return available ? frame : MeterFrame{};
     }
@@ -2239,7 +2299,10 @@ EditorState BesselProcessor::readEditorState() const {
         state.outputId = serial.outputId;
         state.inputs = std::move(serial.inputs);
         state.outputs = std::move(serial.outputs);
-        for (auto &marker : state.inputs) // As for modules: an automated value is the host's.
+        state.inputRows = preset.graph.inputRows;
+        state.outputRows = preset.graph.outputRows;
+        for (auto *markers : {&state.inputs, &state.outputs}) // As for modules: an automated value is the host's.
+          for (auto &marker : *markers)
             for (auto &parameter : marker.parameters)
                 if (parameter.hostSlot >= 0) {
                     const auto mapped = parameter.minimum +
@@ -2622,6 +2685,7 @@ bool BesselProcessor::requestEditorGraphEdit(EditorGraphEdit edit, NativeEditTok
                 : edit.kind == Kind::unbranch ? removeParallelPath(preset, edit.first)
                 : edit.kind == Kind::connect ? drawCable(cabled, edit.first, edit.second, edit.slot, edit.firstPort, edit.secondPort)
                 : edit.kind == Kind::disconnect ? disconnectCable(preset, edit.first, edit.second, edit.firstPort, edit.secondPort)
+                : edit.kind == Kind::assign ? assignInterfaceRow(preset, edit.first == "input", edit.slot, edit.pair)
                 : removeNodeBridging(preset, edit.first);
     // With drawn cables, a module that cannot simply be bridged (several
     // cables, or the bridge would break the cable rules) becomes a shunt that

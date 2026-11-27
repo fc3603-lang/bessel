@@ -5166,3 +5166,204 @@ BESSEL_TEST(editor_menu_bar, "editor_effects") {
     GlobalSetup().file().deleteFile();
     useAppearance(GlobalSettings{});
 }
+
+// A cable point (shunt) is where a branch may leave or join: selecting one
+// shows Branch from here / Join a cable here / Put a module here, and the
+// beads where paths part and meet are worked out from the cables.
+BESSEL_TEST(editor_cable_points_branch_and_join, "editor_effects") {
+    juce::ScopedJuceInitialiser_GUI gui;
+    BesselProcessor p;
+    p.prepareToPlay(48000, 128); CHECK(p.lastError().empty());
+    BesselEditor editor(p);
+    const auto step = [&] { waitEffects(p); settle(p); settle(p); editor.refreshFromProcessor(); };
+    CHECK(editor.requestAddModule(gridSlot(0, 1), "utility.gain")); step();
+    CHECK(editor.requestAddModule(gridSlot(0, 3), "utility.gain")); step();
+    const auto child = [&](const juce::String &id) -> juce::Button & {
+        for (auto *c : editor.getChildren())
+            if (c->getComponentID() == id) return *dynamic_cast<juce::Button *>(c);
+        throw std::runtime_error("no component " + id.toStdString());
+    };
+    const auto quiet = [&] {
+        for (int i = 0; i < 25000 && p.readEditorState().editorBusy; ++i) std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        settle(p); settle(p); editor.refreshFromProcessor();
+    };
+    const auto click = [&](const juce::String &id) { child(id).onClick(); quiet(); };
+    const auto at = [&](std::int32_t slot) {
+        for (const auto &n : p.readEditorState().nodes) if (n.slot == slot) return n.instanceId;
+        return std::string{};
+    };
+    click("module:gain");
+    CHECK(!child("branchHere").isVisible()); // Only on a cable point.
+    CHECK(editor.startCable(true) && editor.finishCable({}, gridSlot(1, 2))); step();
+    const auto s = at(gridSlot(1, 2));
+    click(juce::String("module:") + s);
+    CHECK(child("branchHere").isVisible() && child("joinHere").isVisible() && child("fillHere").isVisible());
+    child("branchHere").onClick();
+    CHECK(editor.cableActive());
+    CHECK(editor.finishCable("gain2")); quiet(); // Split from the point into gain2.
+    child("branchHere").onClick();
+    CHECK(editor.finishCable({}, gridSlot(2, 3))); quiet(); // A second branch, to row C.
+    const auto t = at(gridSlot(2, 3));
+    CHECK(!t.empty());
+    click(juce::String("module:") + t);
+    child("joinHere").onClick();
+    CHECK(editor.finishCable("in")); quiet(); // IN joins the cable at t.
+    std::map<std::string, int> into;
+    for (const auto &c : p.readEditorState().connections) ++into[c.destinationId];
+    CHECK(into[t] == 2);
+    // Beads: where the branch to row C turns off row B, and where it meets IN's run on row C.
+    CHECK(editor.forkPoints().size() >= 2);
+    p.releaseResources();
+}
+
+// IN / OUT ports: each row's marker may show any interface pair. Assigning swaps two rows;
+// undo takes it back; a saved project restores it without any audio block afterwards.
+BESSEL_TEST(editor_interface_ports_follow_their_rows, "editor_effects") {
+    juce::ScopedJuceInitialiser_GUI gui;
+    BesselProcessor p;
+    p.prepareToPlay(48000, 128); CHECK(p.lastError().empty());
+    BesselEditor editor(p);
+    const auto step = [&] { waitEffects(p); settle(p); settle(p); editor.refreshFromProcessor(); };
+    CHECK(editor.requestAddModule(gridSlot(0, 1), "utility.gain")); step();
+    const auto rows = [&] { return p.readEditorState().inputRows; };
+    CHECK((rows() == std::array<std::uint8_t, 4>{0, 1, 2, 3}));
+    // IN2 (the side chain) beside row A: IN1 takes row B. The main bus keeps sounding.
+    CHECK(editor.assignPort(true, 0, 1)); step();
+    CHECK((rows() == std::array<std::uint8_t, 4>{1, 0, 2, 3}));
+    CHECK(p.readEditorState().outputRows == (std::array<std::uint8_t, 4>{0, 1, 2, 3}));
+    CHECK_NEAR(impulse(p)[0], 1, 1e-5);
+    // Wires from IN1 now start beside row B.
+    bool fromRowB = false;
+    for (const auto &wire : editor.shownState().connections) {
+        const auto points = editor.wirePoints(wire);
+        if (!points.empty() && std::abs(points.front().x - 46) < 1)
+            fromRowB = std::abs(points.front().y - (BesselEditor::gridTop + BesselEditor::gridStepY)) < 1;
+    }
+    CHECK(fromRowB);
+    // Undo, then redo.
+    CHECK(editor.requestUndo(false)); step();
+    CHECK((rows() == std::array<std::uint8_t, 4>{0, 1, 2, 3}));
+    CHECK(editor.requestUndo(true)); step();
+    CHECK((rows() == std::array<std::uint8_t, 4>{1, 0, 2, 3}));
+    // Saved with the project; restored with no audio block after it.
+    juce::MemoryBlock project; p.getStateInformation(project);
+    BesselProcessor restored;
+    restored.setStateInformation(project.getData(), static_cast<int>(project.getSize()));
+    CHECK(restored.lastError().empty());
+    CHECK((restored.readEditorState().inputRows == std::array<std::uint8_t, 4>{1, 0, 2, 3}));
+    juce::MemoryBlock again; restored.getStateInformation(again);
+    CHECK(again == project);
+    p.releaseResources();
+}
+
+// OUT settings: Mute silences OUT1 and shows on its marker (Mono is checked in the core tests); it is
+// saved with the project and restored without an audio block.
+BESSEL_TEST(editor_output_mute, "editor_effects") {
+    juce::ScopedJuceInitialiser_GUI gui;
+    BesselProcessor p;
+    p.prepareToPlay(48000, 128); CHECK(p.lastError().empty());
+    BesselEditor editor(p);
+    const auto step = [&] { waitEffects(p); settle(p); settle(p); editor.refreshFromProcessor(); };
+    CHECK(editor.requestAddModule(gridSlot(0, 1), "utility.gain")); step();
+    const auto out = p.readEditorState().outputs[0];
+    CHECK(!out.endpointId.empty());
+    const auto valueOf = [](const BesselProcessor &processor, const char *id) {
+        const auto state = processor.readEditorState(); // Kept: the loop reads into it.
+        for (const auto &parameter : state.outputs[0].parameters) if (parameter.id == id) return parameter.value;
+        return -1.f;
+    };
+    const auto has = [&](const char *id) { return valueOf(p, id) >= 0; };
+    CHECK(has("mute"));
+    CHECK_NEAR(impulse(p)[0], 1, 1e-5);
+    CHECK(p.requestEditorParameter(out.endpointId, "mute", 1)); step();
+    const auto silent = impulse(p);
+    CHECK(std::all_of(silent.begin(), silent.end(), [](float v) { return v == 0; })); // Ramped during the warm-up blocks.
+    CHECK(valueOf(p, "mute") == 1);
+    juce::MemoryBlock project; p.getStateInformation(project);
+    BesselProcessor restored;
+    restored.setStateInformation(project.getData(), static_cast<int>(project.getSize()));
+    CHECK(restored.lastError().empty());
+    CHECK(valueOf(restored, "mute") == 1);
+    // Its first audio block is already silent: no fade of the restored rig gets through.
+    restored.prepareToPlay(48000, 128); CHECK(restored.lastError().empty());
+    {
+        juce::AudioBuffer<float> audio(2, 128); juce::MidiBuffer midi;
+        for (int c = 0; c < 2; ++c) for (int n = 0; n < 128; ++n) audio.setSample(c, n, .5f);
+        restored.processBlock(audio, midi);
+        for (int n = 0; n < 128; ++n) CHECK(audio.getSample(0, n) == 0 && audio.getSample(1, n) == 0);
+    }
+    restored.releaseResources();
+    CHECK(p.requestEditorParameter(out.endpointId, "mute", 0)); step();
+    CHECK_NEAR(impulse(p)[0], 1, 1e-5);
+    p.releaseResources();
+}
+
+// Tap tempo: with no host tempo the taps set it (a 1/8 sync delay follows); taps more than
+// 3 s apart start again, the last five decide, 20-300 BPM. With a host tempo, Tap is off.
+BESSEL_TEST(editor_tap_tempo_drives_a_synced_delay, "editor_effects") {
+    juce::ScopedJuceInitialiser_GUI gui;
+    BesselProcessor p;
+    p.prepareToPlay(48000, 128); CHECK(p.lastError().empty());
+    BesselEditor editor(p);
+    CHECK(insert(p, "delay.digital", "g"));
+    impulse(p); setDelay(p, 10, 0, .5f); impulse(p);
+    CHECK(p.requestEditorParameter("delay", "division", 1)); // 1/8
+    CHECK(p.requestEditorParameter("delay", "mode", 1)); impulse(p);
+    CHECK(firstEcho(p, 20000) == 12000); // 120 BPM until tapped.
+    CHECK(editor.tapTempoAt(1000) == 0);
+    CHECK(editor.tapTempoAt(1600) == 100); // 600 ms apart.
+    CHECK(editor.tapTempoAt(2200) == 100);
+    impulse(p);
+    CHECK(p.tempoInForce() == 100 && !p.tempoFromHost());
+    CHECK(firstEcho(p, 20000) == 14400); // 1/8 at 100 BPM = 300 ms.
+    CHECK(editor.tapTempoAt(9000) == 0);  // A long pause starts again.
+    CHECK(editor.tapTempoAt(9020) == 300); // Clamped.
+    // A clock reset (re-prepare) keeps the tapped tempo.
+    p.releaseResources(); p.prepareToPlay(48000, 128); impulse(p);
+    CHECK(p.tempoInForce() == 300);
+    CHECK(firstEcho(p, 20000) == 4800); // The delay heard it: 1/8 at 300 BPM = 100 ms.
+    // With the host's tempo, the host's wins and Tap is off.
+    Tempo host; host.bpm = 150; p.setPlayHead(&host);
+    impulse(p); editor.refreshFromProcessor();
+    CHECK(p.tempoFromHost() && p.tempoInForce() == 150);
+    for (auto *child : editor.getChildren())
+        if (child->getComponentID() == "tapTempo") CHECK(!child->isEnabled());
+    p.setPlayHead(nullptr);
+    p.releaseResources();
+}
+
+// A click on an empty cell selects it (no menu); the block editor offers Add module.... The
+// design scales evenly: in a wide window circles stay round and clicks land on their cells.
+BESSEL_TEST(editor_empty_cell_selects_and_wide_window_stays_round, "editor_effects") {
+    juce::ScopedJuceInitialiser_GUI gui;
+    BesselProcessor p;
+    p.prepareToPlay(48000, 128); CHECK(p.lastError().empty());
+    BesselEditor editor(p);
+    const auto step = [&] { waitEffects(p); settle(p); settle(p); editor.refreshFromProcessor(); };
+    CHECK(editor.requestAddModule(gridSlot(0, 1), "utility.gain")); step();
+    for (const auto size : {juce::Point<int>{1000, 760}, juce::Point<int>{1600, 950}, juce::Point<int>{700, 1000}}) {
+        editor.setSize(size.x, size.y);
+        const auto scale = std::min(size.x / 1000.f, size.y / 760.f);
+        const juce::Point<float> origin((size.x - 1000 * scale) / 2, (size.y - 760 * scale) / 2);
+        juce::Component *gain = nullptr;
+        for (auto *child : editor.getChildren()) if (child->getComponentID() == "module:gain") gain = child;
+        CHECK(gain && gain->getWidth() == gain->getHeight()); // Round, not stretched.
+        const auto centre = BesselEditor::cellCentre(gridSlot(0, 1));
+        CHECK(std::abs(gain->getBounds().getCentreX() - (origin.x + centre.x * scale)) <= 1.5f);
+        CHECK(std::abs(gain->getBounds().getCentreY() - (origin.y + centre.y * scale)) <= 1.5f);
+        const auto empty = BesselEditor::cellCentre(gridSlot(1, 4));
+        const juce::Point<float> at(origin.x + empty.x * scale, origin.y + empty.y * scale);
+        CHECK(editor.cellAt(at.toInt()) == gridSlot(1, 4));
+        const auto now = juce::Time::getCurrentTime();
+        editor.mouseUp(juce::MouseEvent(juce::Desktop::getInstance().getMainMouseSource(), at, juce::ModifierKeys::leftButtonModifier,
+                                        0, 0, 0, 0, 0, &editor, &editor, now, at, now, 1, false));
+        editor.refreshFromProcessor();
+        CHECK(editor.selectedCell() == gridSlot(1, 4));
+        juce::Component *add = nullptr;
+        for (auto *child : editor.getChildren()) if (child->getComponentID() == "addHere") add = child;
+        CHECK(add && add->isVisible());
+        dynamic_cast<juce::Button *>(gain)->onClick(); editor.refreshFromProcessor(); // Selecting a module clears it.
+        CHECK(editor.selectedCell() == -1 && !add->isVisible());
+    }
+    p.releaseResources();
+}

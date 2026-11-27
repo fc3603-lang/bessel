@@ -53,7 +53,7 @@ M7正式面板已有模型／IR选择与移除，见 `docs/validation/2026-11-10
   - 不同来源不能共用同一个空格；
   - 允许交叉；
   - 跨行连线落在下一列的模块或直通格（`utility.shunt`）上，要绕过占用的格子时用直通格；
-  - 从 IN 直通 OUT 的线沿 A 行走（IN／OUT 标记就在 A 行），所以只在 A 行为空时允许。
+  - 从 IN 直通 OUT 的线沿它的 IN 所在的行走，所以只在那一行为空时允许（IN／OUT 各在哪一行见下面“IN／OUT 行”）。
 - 旧的 Split／Merge 并联仍按上面的旧规则处理，直到第 4 步把它们转成网格连线。
 - **第 2 步：哪种 rig 遵守哪套规则**（`usesDrawnCables`、`cablesBroken`）：
   - **普通链**（一条路径，没有直通格）：照旧。格子只是画的位置，可以折到下一行；拖到空格时仍用 `orderByLayout` 按格子排顺序。
@@ -70,7 +70,7 @@ M7正式面板已有模型／IR选择与移除，见 `docs/validation/2026-11-10
   - 空白预设是 IN 经 A 行 12 个直通格到 OUT。双击直通格打开替换菜单。
   - 旧的长线仍然合法、照旧显示，不做迁移。
 - **2026-11-18 起多路 I/O**（第 1 步结果见 `docs/validation/2026-11-18-multi-io-slice1-results.md`）：
-  - 网格每行旁各有一个 IN／OUT（接口对 n 是通道 2n、2n+1）。额外端点、电平和转换器的命名用 `interfaceEndpointId`／`interfaceLevelId`／`interfaceAdaptorId`，不要手写。
+  - 网格每行旁各有一个 IN／OUT（接口对 n 是通道 2n、2n+1；默认对 n 在第 n 行，可改，见下面“IN／OUT 行”）。额外端点、电平和转换器的命名用 `interfaceEndpointId`／`interfaceLevelId`／`interfaceAdaptorId`，不要手写。
   - 宿主不提供的接口是显示问题，不能导致加载失败：输入读静音，输出不写。
   - 插件里只有 IN1、IN2（侧链）、OUT1 可用（`interfaceAvailable`）。
   - 从网格前直连网格后的线沿它的 IN 所在的行走。
@@ -266,4 +266,31 @@ Scene 见 `docs/validation/2026-11-13-scenes-results.md`：每个 Scene 对每�
 
 ## 菜单栏与布局
 
-结果见 `docs/validation/2026-11-26-menu-bar-layout-results.md`。编辑器顶部是页头（品牌、预设与保存、Scene、IN／OUT 电平）和工具栏（Preset、Block、Tools、Settings 四个菜单，及 Undo／Redo、Tap、Library、MIDI、Live、Tuner），底部状态行显示预设状态与当前外观。菜单一律平铺（分组标题＋分隔线，不用嵌套子菜单），每一项只调用已有命令；没有现成入口的功能（Help、Tap、素材库、清峰值、Scene Revert 菜单项等）不放占位项。菜单项由 `menuEntries` 每次打开时现建，执行前 `runMenuCommand` 再按当时状态校验一次（打开期间模块可能已删或已改）；Block 菜单复用模块右键菜单的 `moduleMenuEntries`／`runModuleCommand`，不要另写一份旁通、替换、删除。Settings 里的外观和窗口大小与 Global Setup 面板走同一条写入路径（`storeGlobal` → `applyDisplay`）。设计坐标仍是 1000×760；网格几何只在 `BesselEditor::gridLeft／gridStepX／gridTop／gridStepY` 定义一次，绘制、命中、连线和测试都从这里取，不要再写死行高。
+结果见 `docs/validation/2026-11-26-menu-bar-layout-results.md` 和 `docs/validation/2026-11-27-layout-tap-glass-results.md`。
+
+- **行的顺序**（设计坐标 1000×760）：最上面一行是品牌、Preset／Block／Tools／Settings 四个菜单、Undo／Redo、Tap 和速度、Library／MIDI／Live、小调音表读数，Tuner 在最右；第二行紧挨网格上方：预设、Save／Save As、Scene、NAM／IR 素材库、IN／OUT 电平表；中间是网格；下面是模块编辑区（身份卡、旋钮、电平与操作三张卡）；最底一行是状态和提示。
+- **等比缩放**：设计按宽高比例中较小的一个等比缩放并居中（`View`／`viewOf`），圆形在任何窗口形状下都保持圆形；色带横跨整个窗口。绘制、`resized`、命中、连线手柄、菜单锚点和调音表层都经过它；不要再用分开的 x／y 比例。网格几何只在 `BesselEditor::gridLeft／gridStepX／gridTop／gridStepY` 定义一次。
+- **菜单**：一律平铺（分组标题＋分隔线，不用嵌套子菜单），每一项只调用已有命令。菜单项每次打开时现建，执行前 `runMenuCommand` 再校验一次；Block 菜单复用模块右键菜单的 `moduleMenuEntries`／`runModuleCommand`。Settings 里的外观和窗口大小与 Global Setup 走同一条写入路径（`storeGlobal` → `applyDisplay`）。
+- **网格点击**：单击空格只选中并高亮它（`selectedCell`），右键或双击打开添加菜单，模块编辑区的 Add module... 也行（Logic 中右键菜单的回传仍未确认，所以不能只靠右键）。画线时单击空格仍是线的终点。未使用的 IN／OUT 标记单击仍开始画线。
+- **Tap tempo**：Tap 键按原型规则（间隔超过 3 秒重新开始，取最近 5 次，20–300 BPM）算速度，处理器在每块处理前交给内部时钟（时钟复位后仍保持）；宿主送速度时用宿主的，Tap 禁用。速度不存进预设。
+- **玻璃外观**：Night／Day 调色板为冷色石墨／雾蓝；按钮、下拉框、旋钮、勾选框和数值框由 `GlassLook` 画（渐变和上沿高光，不做逐帧模糊），面板卡片在 `paint` 里画。仍须通过调色板对比度测试。
+
+## 网格外观、连线点与 IN／OUT 行
+
+结果见 `docs/validation/2026-11-27-glass-cables-ports-results.md`。
+
+- **玻璃模块**：模块是 JUCE 自绘的“玻璃”圆盘（按模块家族着色，`moduleTint`；文字黑白按对比度取，`textOn`），不是 macOS 原生 Liquid Glass 材质。悬停、按下、选中走 `ModuleButton::Spring`，只在有东西在动时以 60 Hz 重绘、静止即停；不要提高编辑器自己的 30 Hz 定时器（它驱动 `refreshFromProcessor` 和空闲应用）。命中测试和测试断言不得依赖动画相位；静止帧必须完整画出选中状态。
+- **连线点（shunt）**：画成线上的“+”槽，不当成模块；箭头只画进模块和 OUT。分叉、合流的圆点由连线推出（`forkPoints`），不存储。选中连线点时显示 Branch from here／Join a cable here／Put a module here：分叉、合流可以在任意连线点上做，模块放进连线点保留它的全部连线（`replaceKeepingCables`）。旧的 Split／Merge rig 不接受画线，这些按钮禁用。
+- **IN／OUT 行**：每行旁的 IN／OUT 可以显示任意一个接口对。行存在 `RigDocument::inputRows／outputRows`（总是 0–3 的排列，预设 schema 9 起保存，旧预设读作各在自己的行）。接口对、端点 ID、电平与通道都不变，宿主参数 001 仍是主对的输入电平。改行只走 `assignInterfaceRow`（处理器 Kind `assign`，计入撤销）：与目标行上的那一对交换，交换后连线违反网格规则就拒绝。所有“标记在哪一行”的计算都经过 `interfaceRow`／`interfacePairAt`（核心）或编辑器的 `markerPoint(state, …)`，不要再把 pair 当行号。
+- **声卡通道**：Standalone 里 IN／OUT 菜单也能选声卡通道，经 `BesselEditor::setDeviceChannels` 交给设备页同一行的选择并按 Apply 应用，仍是本机设置、不进预设；音频开着时拒绝并提示先关闭音频。插件里没有这一组。
+
+## IN／OUT 设置：电平、静音、立体声／单声道、电平表
+
+结果见 `docs/validation/2026-11-27-io-mute-mono-meters-results.md`。
+
+- **一个 IN／OUT 就是一对插孔**（接口对 n = 通道 2n、2n+1），所以“配成立体声”是这个端口自己的设置，不是把 IN1 和 IN2 合起来：IN 用端点的“声道”（左／右／左右平均／立体声），OUT 用 `utility.output` 的 channel（Stereo／Mono：两声道的半和送到两个插孔）。单声道的 OUT 不显示这一项。
+- **静音**：`utility.output` 的 mute（Off／On），约 5 ms 斜坡（`outputMuteRampMs`），停在正好 0 和正好 1。静音随预设保存，和电平一样；Standalone 设备页的 Mute output 是另一回事（本机、全部输出）。被静音的 OUT 在网格上画成红色并写 MUTED。
+- **引擎**：输出端点没有输出端口；引擎给它一块自己的输出缓冲，端点处理器写进去，引擎再拷到接口（计入样本预算）。默认值（Stereo、不静音）逐样本不变，所以没有升预设 schema。不要给输出端点加端口，也不要把这些参数放到 `utility.gain` 上。
+- **电平范围**：IN／OUT 电平仍是 −60 到 +24 dB（不缩到 +12：会截断已有预设，并牵动宿主参数 001 的约定）。
+- **每个端口的电平表**：处理器在 `render` 结束时按总线测峰值（输入总线 n = IN n+1，输出总线 n = OUT n+1），经 `MeterFrame::inputPairPeaks／outputPairPeaks` 交给编辑器；不复用 Standalone 设备页的峰值。
+- 阻抗、幻象电源、话放、表情踏板校准、SEND／RETURN、耳机、USB 路由属于硬件，等硬件阶段；MIDI THRU 与“收到的 MIDI 永远不转发”冲突，未经本人决定不做。
