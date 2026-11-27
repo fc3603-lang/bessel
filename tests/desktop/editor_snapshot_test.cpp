@@ -157,4 +157,34 @@ BESSEL_TEST(editor_snapshot_writes_review_images, "editor_snapshot") {
     save(cableEditor, directory, "13-drawing-a-cable");
     cableEditor.showGlobalPanel(); // Shown as this account's Global Setup reads; nothing is written.
     save(cableEditor, directory, "14-global-setup");
+
+    // A branch from a cable point on row B down to row C, IN2 drawn beside row A and IN1 beside
+    // row B, a cable point selected (its Branch / Join / Put a module buttons shown).
+    BesselProcessor ported;
+    BesselEditor portEditor(ported);
+    CHECK(portEditor.requestAddModule(1, "drive.overdrive")); wait(ported);
+    CHECK(portEditor.requestAddModule(4, "delay.digital")); wait(ported);
+    portEditor.refreshFromProcessor();
+    CHECK(portEditor.requestGraphEdit({Kind::connect, "drive", {}, 10, {}, {}})); wait(ported);
+    CHECK(portEditor.requestGraphEdit({Kind::connect, "shunt", "delay", -1, {}, {}})); wait(ported);
+    CHECK(portEditor.requestGraphEdit({Kind::connect, "shunt", {}, 19, {}, {}})); wait(ported);
+    portEditor.refreshFromProcessor();
+    CHECK(portEditor.assignPort(true, 0, 1)); wait(ported);
+    portEditor.refreshFromProcessor();
+    for (auto *child : portEditor.getChildren())
+        if (child->getComponentID() == "module:shunt") dynamic_cast<juce::Button *>(child)->onClick();
+    portEditor.refreshFromProcessor();
+    save(portEditor, directory, "15-branch-and-ports");
+    // OUT1 muted and selected: its Stereo / Mono and Mute beside its level.
+    CHECK(ported.requestEditorParameter(ported.readEditorState().outputs[0].endpointId, "mute", 1)); wait(ported);
+    portEditor.refreshFromProcessor();
+    for (auto *child : portEditor.getChildren()) // OUT1's level, when the rig has one.
+        if (child->getComponentID() == "module:level") dynamic_cast<juce::Button *>(child)->onClick();
+    portEditor.refreshFromProcessor();
+    save(portEditor, directory, "16-out-muted");
+    // A wide window (as full screen on a 16:10 display): circles stay round, bands span it.
+    portEditor.setSize(1600, 950);
+    portEditor.refreshFromProcessor();
+    save(portEditor, directory, "17-wide-window");
+    portEditor.setSize(1000, 760);
 }

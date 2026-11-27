@@ -124,6 +124,15 @@ std::vector<std::string> signalOrder(const RigDocument &g) {
     return order;
 }
 
+std::int32_t interfaceRow(const RigDocument &g, bool input, std::int32_t pair) {
+    if (pair < 0 || pair >= interfacePairs) return 0;
+    return (input ? g.inputRows : g.outputRows)[static_cast<std::size_t>(pair)];
+}
+std::int32_t interfacePairAt(const RigDocument &g, bool input, std::int32_t row) {
+    for (std::int32_t pair = 0; pair < interfacePairs; ++pair)
+        if (interfaceRow(g, input, pair) == row) return pair;
+    return row;
+}
 std::int32_t markerRow(const RigDocument &g, std::string_view id) {
     // Back to an input endpoint, else on to an output one, through unplaced
     // nodes joined by single cables.
@@ -133,7 +142,8 @@ std::int32_t markerRow(const RigDocument &g, std::string_view id) {
             const auto *n = find(g, at);
             if (!n || !unplaced(*n)) break;
             if (n->typeId == (up ? "utility.input" : "utility.output"))
-                return std::min<std::int32_t>(static_cast<std::int32_t>(n->interfaceChannel / 2), gridRows - 1);
+                return std::min<std::int32_t>(interfaceRow(g, up, static_cast<std::int32_t>(n->interfaceChannel / 2)),
+                                              gridRows - 1);
             const Connection *only = nullptr;
             std::size_t count = 0;
             for (const auto &c : g.connections)
@@ -650,6 +660,21 @@ CodecResult<RigPreset> drawCable(const RigPreset &p, std::string_view from, std:
                                  std::int32_t shuntSlot, std::string_view fromPort, std::string_view toPort) {
     if (!to.empty() && cableDrawn(p, from, to, fromPort, toPort)) return disconnectCable(p, from, to, fromPort, toPort);
     return connectCable(p, from, to, shuntSlot, fromPort, toPort);
+}
+
+CodecResult<RigPreset> assignInterfaceRow(const RigPreset &p, bool input, std::int32_t row, std::int32_t pair) {
+    if (row < 0 || row >= gridRows || pair < 0 || pair >= interfacePairs)
+        return fail<RigPreset>({}, "No such row or interface");
+    auto out = p;
+    auto &rows = input ? out.graph.inputRows : out.graph.outputRows;
+    const auto other = interfacePairAt(p.graph, input, row);
+    if (other == pair) return fail<RigPreset>({}, "That interface is already drawn beside that row");
+    std::swap(rows[static_cast<std::size_t>(pair)], rows[static_cast<std::size_t>(other)]);
+    // A rig whose cables follow the grid rules keeps following them.
+    if (!gridCableProblem(p.graph))
+        if (const auto problem = gridCableProblem(out.graph))
+            return fail<RigPreset>(problem->cable.sourceId, "On that row a cable would break the grid rules: " + problem->reason);
+    return {std::move(out), {}};
 }
 
 CodecResult<RigPreset> placeUnconnected(const RigPreset &p, NodeSpec node, std::optional<AssetReference> asset) {

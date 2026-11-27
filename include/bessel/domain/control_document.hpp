@@ -186,7 +186,7 @@ struct AssetReference {
 // Schema 7 adds module Channels, Scene Ignore, Scene Revert and Modifiers; older states have
 // none (Revert off: edits stay, as Scenes behaved). Schema 7 also adds macro Control Map entries
 // and Scene MIDI.
-inline constexpr std::uint32_t currentPresetSchema = 8;
+inline constexpr std::uint32_t currentPresetSchema = 9;
 inline constexpr std::string_view assetRoleMicB = "b";
 struct RigPreset {
     std::uint32_t schemaVersion{currentPresetSchema};

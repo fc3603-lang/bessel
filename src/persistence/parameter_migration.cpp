@@ -256,7 +256,8 @@ const std::vector<TypeChange> &step(std::uint32_t from) {
     // 3 -> 4 adds the Control Map (ControlDocument::bindings), read as empty: no value changes.
     // 5 -> 6 adds AssetReference::role, read as empty (every older file is a node's main one).
     // 6 -> 7 adds Channels, Scene Ignore / Revert, Modifiers, macro maps and Scene MIDI; 7 -> 8
-    // the Performance page: all read as empty or off.
+    // the Performance page: all read as empty or off. 8 -> 9 adds the IN / OUT rows
+    // (RigDocument::inputRows / outputRows), read as each pair on its own row.
     return from == 1 ? one : from == 2 ? two : from == 4 ? four : none;
 }
 

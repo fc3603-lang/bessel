@@ -50,6 +50,14 @@ bool isInfrastructureNode(const NodeSpec &);
 // "convert2".."convert4".
 inline constexpr std::int32_t interfacePairs = 4;
 std::string interfaceEndpointId(bool input, std::int32_t pair);
+// The grid row interface pair's IN / OUT is drawn beside (RigDocument::inputRows / outputRows),
+// and the pair drawn beside a row. Every row lookup for a marker goes through these.
+std::int32_t interfaceRow(const RigDocument &, bool input, std::int32_t pair);
+std::int32_t interfacePairAt(const RigDocument &, bool input, std::int32_t row);
+// Draws interface pair beside row: the pair drawn there now takes pair's old row (the two
+// swap, with their cables). Refused when a cable would then break the grid rules, or for a
+// row or pair out of range. The pair keeps its endpoint, channels and level.
+CodecResult<RigPreset> assignInterfaceRow(const RigPreset &, bool input, std::int32_t row, std::int32_t pair);
 std::string interfaceAdaptorId(std::int32_t pair);
 // The grid row of the IN / OUT marker an unplaced node belongs to: its own
 // endpoint's, or that of the endpoint it reaches through unplaced nodes (a

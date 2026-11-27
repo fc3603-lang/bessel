@@ -108,7 +108,7 @@ BESSEL_TEST(editor_host_refresh_gestures_meters_and_restore, "editor") {
         restoredEditor.setSize(size, 760);
         auto *gain = findGain(restoredEditor);
         CHECK(restoredEditor.getLocalBounds().contains(gain->getBounds()));
-        CHECK(gain->getWidth() >= 80);
+        CHECK(gain->getWidth() >= 64); // The design scales evenly: 116 design px at the 600 px minimum.
         CHECK(!gain->getBounds().intersects(findComponent(restoredEditor, "gainState")->getBounds()));
     }
     parameter->removeListener(&events);

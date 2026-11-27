@@ -3718,3 +3718,68 @@ BESSEL_TEST(vocoder_change_during_a_fade_and_stereo_modulator, "effects") {
     const auto y = Router("pitch.vocoder", 2).run({{noiseOf(48000, 3), noiseOf(48000, 3)}, {noiseOf(48000, 11), inverted}});
     CHECK(rms(y[0], 24000, 24000) > 1e-2);
 }
+
+// The output endpoint (OUT jacks): the defaults pass every sample unchanged; Mono puts the
+// half-sum of the two channels on both jacks; Mute ramps to exactly 0 within 5 ms and back to
+// exactly 1 (the plain path again). Reference values follow the intent, not the code.
+BESSEL_TEST(output_endpoint_mono_and_mute, "effects") {
+    const double rate = 48000;
+    const auto left = sine(1000, rate, 4800, .5f), right = sine(300, rate, 4800, .25f);
+    const auto out = [](std::string_view id, float value) { return ParameterEvent{"o", id, value, 0, 0}; };
+    Engine plain;
+    plain.prepare({rate, 128, 8});
+    CHECK(plain.loadRig(identity(2), {}).empty());
+    const auto same = run(plain, {left, right}, 2);
+    CHECK(same[0] == left && same[1] == right);
+    Engine mono;
+    mono.prepare({rate, 128, 8});
+    CHECK(mono.loadRig(identity(2), {}).empty());
+    const std::vector<ParameterEvent> toMono{out("channel", 1)};
+    const auto summed = run(mono, {left, right}, 2, toMono);
+    for (std::size_t n = 0; n < left.size(); ++n) {
+        CHECK_NEAR(summed[0][n], (left[n] + right[n]) / 2, 1e-6);
+        CHECK(summed[1][n] == summed[0][n]);
+    }
+    Engine muted;
+    muted.prepare({rate, 128, 8});
+    CHECK(muted.loadRig(identity(2), {}).empty());
+    // Muted before the first block (a preset or project loading): silent from the first sample.
+    const std::vector<ParameterEvent> mute{out("mute", 1)};
+    const auto loaded = run(muted, {left, right}, 2, mute);
+    CHECK(std::all_of(loaded[0].begin(), loaded[0].end(), [](float v) { return v == 0; }));
+    // Muted while playing: a fade of about 5 ms, then exactly 0.
+    Engine playing;
+    playing.prepare({rate, 128, 8});
+    CHECK(playing.loadRig(identity(2), {}).empty());
+    run(playing, {left, right}, 2);
+    const auto quiet = run(playing, {left, right}, 2, mute);
+    const auto ramp = static_cast<std::size_t>(outputMuteRampMs * 0.001 * rate);
+    for (std::size_t n = ramp + 1; n < left.size(); ++n) CHECK(quiet[0][n] == 0 && quiet[1][n] == 0);
+    for (std::size_t n = 1; n < ramp; ++n) CHECK(std::abs(quiet[0][n]) <= std::abs(left[n]) + 1e-7f);
+    bool fading = false; // Not an instant cut: still sounding in the second half of the ramp.
+    for (std::size_t n = ramp / 2; n < ramp; ++n) fading |= quiet[0][n] != 0;
+    CHECK(fading);
+    const std::vector<ParameterEvent> unmute{out("mute", 0)};
+    run(playing, {left, right}, 2, unmute); // Back up within 5 ms.
+    const auto back = run(playing, {left, right}, 2);
+    CHECK(back[0] == left && back[1] == right);
+    // Settings outside the choices are refused; processing allocates nothing.
+    auto module = makeBuiltinRegistry().create(node("o", "output", 2), {48000, 4097, 8});
+    CHECK(module.descriptor.parameters == effectParameters("utility.output"));
+    CHECK(effectParameterChoices("utility.output", "channel").size() == 2 &&
+          effectParameterChoices("utility.output", "mute").size() == 2);
+    std::vector<float> a(4097, .3f), b(4097, -.3f), x(4097), y(4097);
+    const float *inData[] = {a.data(), b.data()};
+    float *outData[] = {x.data(), y.data()};
+    const ConstAudioPort in{{inData, 2}};
+    const AudioPort o{{outData, 2}};
+    {
+        AllocationProbe probe;
+        CHECK(!module.processor->setParameter("mute", 2) && !module.processor->setParameter("channel", .5f));
+        CHECK(module.processor->setParameter("mute", 1) && module.processor->setParameter("channel", 1));
+        module.processor->process({&in, 1}, {&o, 1}, 4097);
+        module.processor->reset();
+    }
+    CHECK(allocationCount == 0 && deallocationCount == 0);
+    CHECK(x[4096] == 0 && y[4096] == 0);
+}
