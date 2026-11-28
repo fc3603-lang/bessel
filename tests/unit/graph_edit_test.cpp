@@ -410,11 +410,13 @@ BESSEL_TEST(graph_edit_grid_cables_follow_the_fm9_rules, "graph_edit") {
     across.graph.connections.push_back(wire("a", "r"));
     auto problem = gridCableProblem(across.graph);
     CHECK(problem && problem->cable == wire("a", "r") && problem->reason.find("empty cells") != std::string::npos);
-    // Right to left is refused.
+    // Right to left along one row is refused (d -> r, back to another row, is allowed; s -> r
+    // runs back along row B).
     auto backwards = dry;
     for (auto &n : backwards.graph.nodes) if (n.instanceId == "r") n.layoutSlot = 8; // Row B, column 1: left of d.
     problem = gridCableProblem(backwards.graph);
-    CHECK(problem && problem->reason.find("left to right") != std::string::npos);
+    CHECK(problem && problem->cable.destinationId == "r" && problem->cable.sourceId == "s" &&
+          problem->reason.find("On one row") != std::string::npos);
     // One source's cables may share the empty cells they leave by; two
     // sources may not.
     RigPreset fan;
@@ -963,4 +965,246 @@ BESSEL_TEST(graph_edit_interface_rows_swap_and_persist, "graph_edit") {
     auto bad = p;
     bad.graph.inputRows = {0, 0, 2, 3};
     CHECK(!encodePreset(bad));
+}
+
+// Split and Merge points (11-28 screenshot): row A carries the main path, IN -> m0 -> m2 ->
+// m3 -> m5 -> OUT; row B a second path, p0 -> p1. Row B's Split dragged to the point right
+// after IN and its Merge to the point after m5 run row B in parallel; dragging a point
+// moves it, its old cable and the shunts left carrying nothing go. Only neighbouring rows,
+// only where a signal of that row runs, never into a loop.
+BESSEL_TEST(graph_edit_split_and_merge_points_join_neighbouring_rows, "graph_edit") {
+    RigPreset p;
+    p.graph = identity();
+    auto trim = node("g", "gain"); trim.layoutSlot = offGridSlot;
+    p.graph.nodes.push_back(trim);
+    const auto place = [&](std::string id, std::int32_t row, std::int32_t column, float gain) {
+        auto m = node(id, "gain");
+        m.layoutSlot = gridSlot(row, column);
+        m.gain = gain;
+        p.graph.nodes.push_back(m);
+    };
+    place("m0", 0, 0, 2.f); place("m2", 0, 2, 7.f); place("m3", 0, 3, 1.f); place("m5", 0, 5, 3.f);
+    place("p0", 1, 0, 5.f); place("p1", 1, 2, 1.f);
+    p.graph.connections = {wire("i", "g"), wire("g", "m0"), wire("m0", "m2"), wire("m2", "m3"),
+                           wire("m3", "m5"), wire("m5", "o")};
+    auto linked = connectCable(p, "p0", "p1");
+    CHECK(linked);
+    const auto at = [](const RigPreset &r, std::int32_t slot) {
+        for (const auto &n : r.graph.nodes) if (n.layoutSlot == slot) return n.instanceId;
+        return std::string{};
+    };
+    const auto pathOf = [](const RigPreset &r, std::int32_t row) {
+        for (const auto &path : gridPaths(r.graph)) if (path.row == row) return path;
+        return GridPath{};
+    };
+    const auto refused = [](const CodecResult<RigPreset> &r, std::string_view why) {
+        return !r && !r.diagnostics.empty() && r.diagnostics.front().message.find(why) != std::string::npos;
+    };
+    // Row A has a point in every gap its cables run through; row B's first and last nodes
+    // are on its own row.
+    const auto main = pathOf(*linked.value, 0);
+    CHECK(main.points.size() == static_cast<std::size_t>(gridColumns + 1));
+    const auto second = pathOf(*linked.value, 1);
+    CHECK(second.first == 0 && second.last == 2 && !second.split && !second.merge);
+    CHECK((second.points == std::vector<std::int32_t>{1, 2}));
+    // Split to the point right after IN: p0 takes the input signal.
+    auto split = joinPath(*linked.value, 1, true, 0, 0);
+    CHECK(split && pathOf(*split.value, 1).split == (PathJoint{0, 0}));
+    checkSignal(render(*split.value, {1}), {42}); // 2 x 7 x 3; row B goes nowhere yet.
+    // Merge to the point after m5 (gap 6): a new shunt at (A, 6) on m5's cable to OUT,
+    // shunts along row B up to it.
+    auto merged = joinPath(*split.value, 1, false, 0, 6);
+    CHECK(merged && !gridCableProblem(merged.value->graph));
+    CHECK(merged && pathOf(*merged.value, 1).merge == (PathJoint{0, 6}));
+    CHECK(merged && !at(*merged.value, gridSlot(0, 6)).empty() && !at(*merged.value, gridSlot(1, 5)).empty());
+    checkSignal(render(*merged.value, {1}), {47}); // 42 + 5.
+    // Moved to the point between m2 and m3: straight into m3, row B's shunts after p1 go.
+    auto moved = joinPath(*merged.value, 1, false, 0, 3);
+    CHECK(moved && pathOf(*moved.value, 1).merge == (PathJoint{0, 3}));
+    for (std::int32_t column = 3; column <= 5; ++column)
+        CHECK(moved && at(*moved.value, gridSlot(1, column)).empty());
+    checkSignal(render(*moved.value, {1}), {57}); // (2 x 7 + 5) x 3.
+    // Moved back to the point between m0 and m2: one cable back in the lane, onto a new
+    // shunt at (A, 1).
+    auto back = joinPath(*moved.value, 1, false, 0, 1);
+    CHECK(back && pathOf(*back.value, 1).merge == (PathJoint{0, 1}));
+    checkSignal(render(*back.value, {1}), {147}); // (2 + 5) x 7 x 3.
+    // The same point again, a row two away, a row with nothing on it, or a loop: refused.
+    CHECK(refused(joinPath(*back.value, 1, false, 0, 1), "already there"));
+    CHECK(refused(joinPath(*back.value, 1, true, 3, 0), "neighbouring"));
+    CHECK(refused(joinPath(*back.value, 1, true, 2, 3), "Nothing runs"));
+    CHECK(refused(joinPath(*back.value, 1, true, 0, 4), "back into itself"));
+    // Back to its own row (no IN there): row B's Split is unconnected again.
+    auto home = joinPath(*back.value, 1, true, 1, 0);
+    CHECK(home && !pathOf(*home.value, 1).split);
+    checkSignal(render(*home.value, {1}), {42});
+}
+
+// Review cases: moving one row's Split or Merge keeps the other rows' joins on the same node,
+// and an empty main row (IN straight to OUT) has points a Split and Merge can take.
+BESSEL_TEST(graph_edit_path_ends_keep_other_rows_joins, "graph_edit") {
+    RigPreset p;
+    p.graph = identity();
+    auto trim = node("g", "gain"); trim.layoutSlot = offGridSlot;
+    p.graph.nodes.push_back(trim);
+    const auto place = [](RigPreset &r, std::string id, std::int32_t row, std::int32_t column, float gain) {
+        auto m = node(id, "gain");
+        m.layoutSlot = gridSlot(row, column);
+        m.gain = gain;
+        r.graph.nodes.push_back(m);
+    };
+    const auto direct = [](const RigPreset &r, std::string from, std::string to) {
+        return std::any_of(r.graph.connections.begin(), r.graph.connections.end(),
+                           [&](const Connection &c) { return c.sourceId == from && c.destinationId == to; });
+    };
+    const auto pathOf = [](const RigPreset &r, std::int32_t row) {
+        for (const auto &path : gridPaths(r.graph)) if (path.row == row) return path;
+        return GridPath{};
+    };
+    auto rig = p;
+    place(rig, "a", 0, 1, 2.f); place(rig, "b", 0, 3, 1.f); place(rig, "q", 1, 4, 5.f);
+    rig.graph.connections = {wire("i", "g"), wire("g", "a"), wire("a", "b"), wire("b", "o")};
+    // Row B fed from after b, sent on into OUT: b now feeds OUT and row B.
+    auto split = joinPath(rig, 1, true, 0, 4);
+    CHECK(split && direct(*split.value, "b", "q"));
+    auto merged = joinPath(*split.value, 1, false, 0, gridColumns);
+    CHECK(merged && pathOf(*merged.value, 1).merge == (PathJoint{0, gridColumns}));
+    // Row A's Merge (b's cable to OUT) moved onto row B: b -> q, row B's Split, stays.
+    auto rowA = joinPath(*merged.value, 0, false, 1, 6);
+    CHECK(rowA && direct(*rowA.value, "b", "q") && pathOf(*rowA.value, 0).merge == (PathJoint{1, 6}));
+    CHECK(rowA && pathOf(*rowA.value, 1).split == (PathJoint{0, 4}));
+    if (rowA) checkSignal(render(*rowA.value, {1}), {12}); // 2 x 5 + 2.
+    // Row B's Split moved: row A's Merge into row B stays.
+    auto rowB = rowA ? joinPath(*rowA.value, 1, true, 0, 2) : rowA;
+    CHECK(rowB && pathOf(*rowB.value, 1).split == (PathJoint{0, 2}) && pathOf(*rowB.value, 0).merge == (PathJoint{1, 6}));
+    // An empty main row: IN straight to OUT has a point in every gap.
+    auto empty = p;
+    place(empty, "x", 1, 3, 3.f);
+    empty.graph.connections = {wire("i", "g"), wire("g", "o")};
+    CHECK(pathOf(empty, 0).points.size() == static_cast<std::size_t>(gridColumns + 1));
+    auto in = joinPath(empty, 1, true, 0, 0);
+    CHECK(in && pathOf(*in.value, 1).split == (PathJoint{0, 0}));
+    auto out = in ? joinPath(*in.value, 1, false, 0, gridColumns) : in;
+    CHECK(out && pathOf(*out.value, 1).merge == (PathJoint{0, gridColumns}));
+    if (out) checkSignal(render(*out.value, {1}), {4}); // 1 + 3.
+    // With an output level too (IN -> input level -> output level -> OUT): the Split takes
+    // the signal before the output level, never after it.
+    auto levels = p;
+    auto outLevel = node("lo", "gain"); outLevel.layoutSlot = offGridSlot; outLevel.gain = 7.f;
+    levels.graph.nodes.push_back(outLevel);
+    place(levels, "x", 1, 3, 3.f);
+    levels.graph.connections = {wire("i", "g"), wire("g", "lo"), wire("lo", "o")};
+    CHECK(!gridCableProblem(levels.graph));
+    auto tapped = joinPath(levels, 1, true, 0, 0);
+    CHECK(tapped && cableDrawn(*tapped.value, "g", "x") && !cableDrawn(*tapped.value, "lo", "x"));
+    CHECK(tapped && pathOf(*tapped.value, 1).split == (PathJoint{0, 0}));
+    auto joined = tapped ? joinPath(*tapped.value, 1, false, 0, gridColumns) : tapped;
+    CHECK(joined && cableDrawn(*joined.value, "x", "lo"));
+    if (joined) checkSignal(render(*joined.value, {1}), {28}); // (1 + 3) x 7.
+}
+
+// The 11-27 evening screenshots. A cable drawn from the first of several loose modules on
+// a row to the last runs through them all (chained in series), not around them; with
+// 1 -> 2 already drawn, the cable from 1 carries on from 2. And cables may run back to an
+// earlier column when they change rows: six effects on row B in parallel with Amp and
+// Cab, fed from Amp's input (Drive's output, column 2) into column 1 and joining Cab's
+// output (Delay's input, column 5) from column 6. Back along one row, or into a loop,
+// stays refused.
+BESSEL_TEST(graph_edit_chains_loose_modules_and_runs_back_between_rows, "graph_edit") {
+    RigPreset p;
+    p.graph = identity();
+    auto trim = node("g", "gain"); trim.layoutSlot = offGridSlot;
+    p.graph.nodes.push_back(trim);
+    const auto place = [&](std::string id, std::int32_t row, std::int32_t column, float gain = 1.f) {
+        auto m = node(id, "gain");
+        m.layoutSlot = gridSlot(row, column);
+        m.gain = gain;
+        p.graph.nodes.push_back(m);
+    };
+    place("drive", 0, 2, 2.f); place("amp", 0, 3, 3.f); place("cab", 0, 4); place("delay", 0, 5);
+    for (int i = 1; i <= 6; ++i) place("e" + std::to_string(i), 1, i, i == 1 ? 5.f : 1.f);
+    place("y", 2, 2); place("z", 2, 5);
+    place("a", 3, 1); place("b", 3, 2); place("c", 3, 3);
+    p.graph.connections = {wire("i", "g"), wire("g", "drive"), wire("drive", "amp"), wire("amp", "cab"),
+                           wire("cab", "delay"), wire("delay", "o")};
+    CHECK(!gridCableProblem(p.graph));
+    const auto nodes = p.graph.nodes.size();
+    // First to sixth: chained through the four between, no shunt added.
+    auto chained = connectCable(p, "e1", "e6");
+    CHECK(chained && !gridCableProblem(chained.value->graph));
+    CHECK(chained && chained.value->graph.nodes.size() == nodes);
+    const auto direct = [](const RigPreset &r, std::string from, std::string to) {
+        return std::any_of(r.graph.connections.begin(), r.graph.connections.end(),
+                           [&](const Connection &c) { return c.sourceId == from && c.destinationId == to; });
+    };
+    for (int i = 1; i < 6; ++i)
+        CHECK(chained && direct(*chained.value, "e" + std::to_string(i), "e" + std::to_string(i + 1)));
+    // Row B's Split to the point before Amp: the branch leaves Drive's output and runs back
+    // to column 1.
+    auto branched = joinPath(*chained.value, 1, true, 0, 3);
+    CHECK(branched && direct(*branched.value, "drive", "e1"));
+    // Its Merge to the point after Cab: e6 joins Delay's input, back from column 6 to column 5.
+    auto joined = joinPath(*branched.value, 1, false, 0, 5);
+    CHECK(joined && direct(*joined.value, "e6", "delay") && !gridCableProblem(joined.value->graph));
+    checkSignal(render(*joined.value, {1}), {16}); // 2 x 3 + 2 x 5.
+    // Back along one row: refused, saying so.
+    const auto row = connectCable(*joined.value, "z", "y");
+    CHECK(!row && row.diagnostics.front().message.find("On one row") != std::string::npos);
+    // e3 back into Drive, which feeds it: a loop, refused.
+    const auto loop = connectCable(*joined.value, "e3", "drive");
+    CHECK(!loop && loop.diagnostics.front().message.find("back into itself") != std::string::npos);
+    // With a -> b drawn, a -> c carries on from b.
+    auto first = connectCable(*joined.value, "a", "b");
+    CHECK(first);
+    auto on = connectCable(*first.value, "a", "c");
+    CHECK(on && direct(*on.value, "b", "c") && !direct(*on.value, "a", "c"));
+}
+
+// Review cases for chaining: a module this cable feeds but that already sends its output on
+// is never chained in, and a loose module is chained in only with both ends on its row, not
+// when the cable merely passes along that row to a module on another.
+BESSEL_TEST(graph_edit_chains_only_what_the_cable_crosses_on_its_own_row, "graph_edit") {
+    RigPreset p;
+    p.graph = identity();
+    auto trim = node("g", "gain"); trim.layoutSlot = offGridSlot;
+    p.graph.nodes.push_back(trim);
+    const auto place = [&](RigPreset &r, std::string id, std::int32_t row, std::int32_t column, float gain = 1.f) {
+        auto m = node(id, "gain");
+        m.layoutSlot = gridSlot(row, column);
+        m.gain = gain;
+        r.graph.nodes.push_back(m);
+    };
+    // A module the cable passes that this signal feeds but that sends on elsewhere is never
+    // chained in (the cable would carry its output): the cable takes another row.
+    auto sending = p;
+    place(sending, "s", 0, 1); place(sending, "m", 0, 3, 2.f); place(sending, "b", 1, 4);
+    place(sending, "t", 0, 5, 5.f);
+    sending.graph.connections = {wire("i", "g"), wire("g", "s"), wire("s", "m"), wire("m", "b"), wire("b", "o")};
+    CHECK(!gridCableProblem(sending.graph));
+    auto around = connectCable(sending, "s", "t");
+    CHECK(around && std::none_of(around.value->graph.connections.begin(), around.value->graph.connections.end(),
+                                 [](const Connection &c) { return c.sourceId == "m" && c.destinationId == "t"; }));
+    auto toOut = around ? connectCable(*around.value, "t", "o") : around;
+    CHECK(toOut);
+    if (toOut) checkSignal(render(*toOut.value, {1}), {7}); // 1 x 2 + 1 x 5.
+    // A chain drawn across loose modules, with the next row empty: drawing it again, or
+    // extending 1 -> 2 -> 3 to 1 -> 5, adds no cable along the empty row beside it.
+    auto row = p;
+    for (int i = 1; i <= 5; ++i) place(row, "m" + std::to_string(i), 2, i);
+    auto chain = connectCable(row, "m1", "m5");
+    CHECK(chain);
+    const auto again = connectCable(*chain.value, "m1", "m5");
+    CHECK(!again && again.diagnostics.front().message.find("already connected") != std::string::npos);
+    auto part = connectCable(row, "m1", "m3");
+    CHECK(part);
+    auto longer = connectCable(*part.value, "m1", "m5");
+    CHECK(longer && longer.value->graph.nodes.size() == row.graph.nodes.size());
+    CHECK(longer && longer.value->graph.connections.size() == row.graph.connections.size() + 4); // m1 -> ... -> m5.
+    auto passing = p;
+    place(passing, "a", 0, 0); place(passing, "l", 0, 3); place(passing, "e", 1, 6);
+    passing.graph.connections = {wire("i", "g"), wire("g", "a")};
+    CHECK(!gridCableProblem(passing.graph));
+    auto drawn = connectCable(passing, "a", "e");
+    CHECK(drawn && std::none_of(drawn.value->graph.connections.begin(), drawn.value->graph.connections.end(),
+                                [](const Connection &c) { return c.sourceId == "l" || c.destinationId == "l"; }));
 }

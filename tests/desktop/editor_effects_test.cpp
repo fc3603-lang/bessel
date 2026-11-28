@@ -2501,12 +2501,14 @@ BESSEL_TEST(editor_cables_are_drawn_summed_undone_and_kept, "editor_effects") {
     CHECK_NEAR(impulse(p)[0], 6, 1e-5);
     CHECK(edit({Kind::disconnect, "shunt", "out", -1, {}, {}}));
     CHECK_NEAR(impulse(p)[0], 4, 1e-5);
-    // Against the rules: right to left, refused with the reason, nothing changes.
+    // Against the rules: gain2 back into gain on the same row (row A). Refused with the
+    // reason, nothing changes.
     CHECK(!edit({Kind::connect, "gain2", "gain", -1, {}, {}}));
-    CHECK(p.lastError().find("left to right") != std::string::npos);
+    CHECK(p.lastError().find("On one row") != std::string::npos);
     CHECK_NEAR(impulse(p)[0], 4, 1e-5);
-    // Dragging gain2 left of its sources is refused the same way.
-    CHECK(!edit({Kind::place, "gain2", {}, gridSlot(3, 0), {}, {}}));
+    // Dragging gain2 left of its source on the same row is refused (signal runs left to
+    // right along a row).
+    CHECK(!edit({Kind::place, "gain2", {}, gridSlot(1, 1), {}, {}}));
     // Replacing gain (two cables out) keeps both cables: a unity gain in its
     // place gives 1 + 1.
     CHECK(edit({Kind::replace, "gain", {}, -1, "utility.gain", {}}));
@@ -2734,10 +2736,11 @@ BESSEL_TEST(editor_cable_mode_follows_the_pointer_and_the_rig, "editor_effects")
     CHECK(editor.startCable(true));
     clickAt(cellPoint(gridSlot(1, 2)));
     CHECK(shunts() == 1 && !editor.cableActive());
-    // shunt -> gain2, clicked off gain2's circle but in its cell.
+    // shunt -> gain2, clicked off gain2's circle but in its cell (its input half: the
+    // output half would join the shunt's output instead).
     child("module:shunt").onClick(); quiet();
     CHECK(editor.startCable(true));
-    clickAt(cellPoint(gridSlot(0, 3)) + juce::Point<float>(30, 28));
+    clickAt(cellPoint(gridSlot(0, 3)) + juce::Point<float>(-30, 28));
     {
         const auto wires = p.readEditorState().connections;
         CHECK(std::any_of(wires.begin(), wires.end(), [](const Connection &c) { return c.sourceId == "shunt" && c.destinationId == "gain2"; }));
@@ -2816,8 +2819,26 @@ BESSEL_TEST(editor_cables_fill_shunts_and_modules_start_unconnected, "editor_eff
         });
         CHECK(cab != shown.nodes.end());
     }
-    // A cable never runs back to the same or an earlier column.
-    CHECK(!editor.requestGraphEdit({EditorGraphEdit::Kind::connect, "gain2", "gain", -1, {}, {}}));
+    // Back to an earlier column on another row: one cable, drawn out to the right, along the
+    // lane between the two rows and in from the left.
+    CHECK(editor.requestGraphEdit({EditorGraphEdit::Kind::connect, "gain2", "gain", -1, {}, {}})); step();
+    {
+        const auto wires = editor.shownState().connections;
+        const auto back = std::find_if(wires.begin(), wires.end(), [](const Connection &c) {
+            return c.sourceId == "gain2" && c.destinationId == "gain";
+        });
+        CHECK(back != wires.end());
+        const auto points = editor.wirePoints(*back);
+        CHECK(points.size() == 6);
+        if (points.size() == 6) {
+            CHECK(points[1].x > points[0].x && points[4].x < points[5].x);
+            CHECK(points[2].y > points[5].y && points[2].y < points[0].y); // Between rows A and B.
+            for (std::size_t i = 1; i < points.size(); ++i)
+                CHECK(points[i - 1].x == points[i].x || points[i - 1].y == points[i].y);
+        }
+    }
+    // Now gain is fed by gain2: gain's output into gain2 would loop, and is refused.
+    CHECK(!editor.requestGraphEdit({EditorGraphEdit::Kind::connect, "gain", "gain2", -1, {}, {}}));
     // Blank preset: Replace on a shunt of row A puts a module on the path.
     std::string why;
     CHECK(p.requestEditorBlankRig(&why)); step();
@@ -5365,5 +5386,258 @@ BESSEL_TEST(editor_empty_cell_selects_and_wide_window_stays_round, "editor_effec
         dynamic_cast<juce::Button *>(gain)->onClick(); editor.refreshFromProcessor(); // Selecting a module clears it.
         CHECK(editor.selectedCell() == -1 && !add->isVisible());
     }
+    p.releaseResources();
+}
+
+// Dragging a + handle draws the cable: released on a module it connects, on an empty cell it
+// ends on a new shunt there, elsewhere nothing changes. A click on the handle still starts a
+// cable to be ended with a second click.
+// The 11-27 evening screenshot: two neighbours' ports were drawn on top of each other. Now
+// a module's O and the next one's I sit side by side at the gap's middle (one O|I), and a
+// real drag from the first's O released on the second's I draws the usual cable.
+BESSEL_TEST(editor_neighbour_ports_sit_side_by_side, "editor_effects") {
+    juce::ScopedJuceInitialiser_GUI gui;
+    BesselProcessor p;
+    p.prepareToPlay(48000, 128); CHECK(p.lastError().empty());
+    BesselEditor editor(p);
+    const auto quiet = [&] {
+        for (int i = 0; i < 25000 && p.readEditorState().editorBusy; ++i) std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        settle(p); settle(p); editor.refreshFromProcessor();
+    };
+    CHECK(editor.requestAddModule(gridSlot(1, 2), "utility.gain")); quiet(); // No cable.
+    CHECK(editor.requestAddModule(gridSlot(1, 3), "utility.gain")); quiet(); // Its neighbour, no cable.
+    const auto child = [&](const juce::String &id) -> juce::Button & {
+        for (auto *c : editor.getChildren())
+            if (c->getComponentID() == id) return *dynamic_cast<juce::Button *>(c);
+        throw std::runtime_error("no component " + id.toStdString());
+    };
+    const auto screen = [&](juce::Point<float> design) {
+        return juce::Point<float>(design.x * editor.getWidth() / 1000.f, design.y * editor.getHeight() / 760.f);
+    };
+    const auto out = BesselEditor::portChip(BesselEditor::cellCentre(gridSlot(1, 2)), false);
+    const auto in = BesselEditor::portChip(BesselEditor::cellCentre(gridSlot(1, 3)), true);
+    CHECK(!out.intersects(in) && std::abs(out.getRight() - in.getX()) < .01f); // Touching, not overlapping.
+    child("module:gain").onClick(); quiet();
+    auto &handle = child("cableOut");
+    CHECK(handle.getButtonText() == "O" && child("cableIn").getButtonText() == "I");
+    CHECK(handle.getRight() <= juce::roundToInt(screen(in.getTopLeft()).x) + 1);
+    const auto start = handle.getLocalBounds().toFloat().getCentre();
+    const auto end = screen(in.getCentre()) - handle.getPosition().toFloat();
+    const auto time = juce::Time::getCurrentTime();
+    const auto source = juce::Desktop::getInstance().getMainMouseSource();
+    const auto event = [&](juce::Point<float> at, bool down) {
+        return juce::MouseEvent(source, at, down ? juce::ModifierKeys::leftButtonModifier : juce::ModifierKeys{},
+            1.f, 0.f, 0.f, 0.f, 0.f, &handle, &handle, time, start, time, 1, at != start);
+    };
+    auto &component = static_cast<juce::Component &>(handle);
+    component.mouseDown(event(start, true));
+    component.mouseDrag(event(start + (end - start) * .5f, true));
+    component.mouseDrag(event(end, true));
+    component.mouseUp(event(end, false));
+    quiet();
+    CHECK(!editor.cableActive());
+    const auto wires = p.readEditorState().connections;
+    CHECK(std::any_of(wires.begin(), wires.end(), [](const Connection &c) {
+        return c.sourceId == "gain" && c.destinationId == "gain2";
+    }));
+    p.releaseResources();
+}
+
+// The 11-28 screenshot: no Split / Merge from a module's I / O any more (a cable released on
+// another module's right half is the usual cable into its input). Each row's path has a grey
+// Split and Merge point, dragged with the real mouse onto a point of the row above or below.
+BESSEL_TEST(editor_drag_split_and_merge_points, "editor_effects") {
+    juce::ScopedJuceInitialiser_GUI gui;
+    BesselProcessor p;
+    p.prepareToPlay(48000, 128); CHECK(p.lastError().empty());
+    BesselEditor editor(p);
+    const auto quiet = [&] {
+        for (int i = 0; i < 25000 && p.readEditorState().editorBusy; ++i) std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        settle(p); settle(p); editor.refreshFromProcessor();
+    };
+    CHECK(editor.requestAddModule(gridSlot(0, 2), "utility.gain")); quiet(); // On the main path.
+    CHECK(editor.requestAddModule(gridSlot(1, 1), "utility.gain")); quiet(); // Row B, no cable.
+    CHECK(editor.requestAddModule(gridSlot(1, 4), "utility.gain")); quiet(); // Row B, no cable.
+    CHECK(editor.requestGraphEdit({EditorGraphEdit::Kind::connect, "gain2", "gain3", -1, {}, {}})); quiet();
+    // Row D, two rows below row B, has points of its own (gaps 3 and 4).
+    CHECK(editor.requestAddModule(gridSlot(3, 2), "utility.gain")); quiet();
+    CHECK(editor.requestAddModule(gridSlot(3, 4), "utility.gain")); quiet();
+    CHECK(editor.requestGraphEdit({EditorGraphEdit::Kind::connect, "gain4", "gain5", -1, {}, {}})); quiet();
+    const auto child = [&](const juce::String &id) -> juce::Component & {
+        for (auto *c : editor.getChildren())
+            if (c->getComponentID() == id) return *c;
+        throw std::runtime_error("no component " + id.toStdString());
+    };
+    const auto screen = [&](juce::Point<float> design) {
+        return juce::Point<float>(design.x * editor.getWidth() / 1000.f, design.y * editor.getHeight() / 760.f);
+    };
+    const auto drag = [&](juce::Component &from, juce::Point<float> editorTarget) {
+        const auto start = from.getLocalBounds().toFloat().getCentre();
+        const auto end = editorTarget - from.getPosition().toFloat();
+        const auto time = juce::Time::getCurrentTime();
+        const auto source = juce::Desktop::getInstance().getMainMouseSource();
+        const auto event = [&](juce::Point<float> at, bool down) {
+            return juce::MouseEvent(source, at, down ? juce::ModifierKeys::leftButtonModifier : juce::ModifierKeys{},
+                1.f, 0.f, 0.f, 0.f, 0.f, &from, &from, time, start, time, 1, at != start);
+        };
+        from.mouseDown(event(start, true));
+        from.mouseDrag(event(start + (end - start) * .5f, true));
+        from.mouseDrag(event(end, true));
+        from.mouseUp(event(end, false));
+        quiet();
+    };
+    const auto feeds = [&](const std::string &id) {
+        std::size_t n = 0;
+        for (const auto &c : p.readEditorState().connections) n += c.sourceId == id;
+        return n;
+    };
+    const auto rowB = [&] {
+        for (const auto &path : p.readEditorState().paths) if (path.row == 1) return path;
+        return GridPath{};
+    };
+    // gain's O released on gain3's right half: the usual cable into gain3, not a join.
+    dynamic_cast<juce::Button &>(child("module:gain")).onClick(); quiet();
+    const auto before = feeds("gain");
+    drag(child("cableOut"), screen(BesselEditor::cellCentre(gridSlot(1, 4)) + juce::Point<float>(20, 0)));
+    CHECK(feeds("gain3") == 0 && feeds("gain") == before + 1);
+    CHECK(editor.requestUndo(false)); quiet();
+    // Row B's path runs from column 1 to 4, its Split and Merge on its own row.
+    CHECK(rowB().first == 1 && rowB().last == 4 && !rowB().split && !rowB().merge);
+    auto &split = child("split_1");
+    auto &merge = child("merge_1");
+    CHECK(split.isVisible() && merge.isVisible() && !child("split_2").isVisible());
+    // The Split onto row A's point before gain (gap 2): row B takes the signal there.
+    drag(split, screen(BesselEditor::gapPoint(0, 2)));
+    CHECK(rowB().split == (PathJoint{0, 2}));
+    // The Merge onto row A's point after gain (gap 5): gain3 sends into row A there.
+    drag(merge, screen(BesselEditor::gapPoint(0, 5)));
+    CHECK(rowB().merge == (PathJoint{0, 5}) && feeds("gain3") == 1);
+    // The handle now sits by that point; dragged on to gap 7 it moves there.
+    CHECK(merge.getBounds().getCentre().toFloat().getDistanceFrom(screen(BesselEditor::gapPoint(0, 5))) < 20);
+    drag(merge, screen(BesselEditor::gapPoint(0, 7)));
+    CHECK(rowB().merge == (PathJoint{0, 7}));
+    // Undo takes the move back.
+    CHECK(editor.requestUndo(false)); quiet();
+    CHECK(rowB().merge == (PathJoint{0, 5}));
+    // Released away from any point, or on a point of row D (two rows away): nothing changes.
+    const auto rig = p.readEditorState().connections;
+    drag(merge, screen(BesselEditor::cellCentre(gridSlot(3, 9))));
+    CHECK(std::any_of(p.readEditorState().paths.begin(), p.readEditorState().paths.end(), [](const GridPath &path) {
+        return path.row == 3 && std::find(path.points.begin(), path.points.end(), 3) != path.points.end();
+    }));
+    drag(split, screen(BesselEditor::gapPoint(3, 3)));
+    CHECK(p.readEditorState().connections == rig);
+    // Back onto its own row's end: row B's Merge is its own again (no OUT there: unconnected).
+    drag(merge, screen(BesselEditor::gapPoint(1, 5)));
+    CHECK(!rowB().merge && feeds("gain3") == 0);
+    p.releaseResources();
+}
+
+BESSEL_TEST(editor_drag_a_handle_to_draw_a_cable, "editor_effects") {
+    juce::ScopedJuceInitialiser_GUI gui;
+    BesselProcessor p;
+    p.prepareToPlay(48000, 128); CHECK(p.lastError().empty());
+    BesselEditor editor(p);
+    const auto quiet = [&] {
+        for (int i = 0; i < 25000 && p.readEditorState().editorBusy; ++i) std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        settle(p); settle(p); editor.refreshFromProcessor();
+    };
+    CHECK(editor.requestAddModule(gridSlot(0, 1), "utility.gain")); quiet();
+    CHECK(editor.requestAddModule(gridSlot(0, 3), "utility.gain")); quiet();
+    const auto child = [&](const juce::String &id) -> juce::Button & {
+        for (auto *c : editor.getChildren())
+            if (c->getComponentID() == id) return *dynamic_cast<juce::Button *>(c);
+        throw std::runtime_error("no component " + id.toStdString());
+    };
+    const auto screen = [&](juce::Point<float> design) { // The default window is the design size.
+        return juce::Point<float>(design.x * editor.getWidth() / 1000.f, design.y * editor.getHeight() / 760.f);
+    };
+    const auto drag = [&](juce::Component &from, juce::Point<float> editorTarget) {
+        const auto start = from.getLocalBounds().toFloat().getCentre();
+        const auto end = editorTarget - from.getPosition().toFloat();
+        const auto time = juce::Time::getCurrentTime();
+        const auto source = juce::Desktop::getInstance().getMainMouseSource();
+        const auto event = [&](juce::Point<float> at, bool down) {
+            return juce::MouseEvent(source, at, down ? juce::ModifierKeys::leftButtonModifier : juce::ModifierKeys{},
+                1.f, 0.f, 0.f, 0.f, 0.f, &from, &from, time, start, time, 1, at != start);
+        };
+        from.mouseDown(event(start, true));
+        from.mouseDrag(event(start + (end - start) * .5f, true)); // Past 6 px: the cable follows.
+        CHECK(editor.cableActive());
+        from.mouseDrag(event(end, true));
+        from.mouseUp(event(end, false));
+        quiet();
+    };
+    const auto shunts = [&] {
+        const auto nodes = p.readEditorState().nodes;
+        return std::count_if(nodes.begin(), nodes.end(), [](const EditorNode &n) { return n.typeId == "utility.shunt"; });
+    };
+    child("module:gain").onClick(); quiet();
+    // To an empty cell in row B: a shunt lands there.
+    drag(child("cableOut"), screen(BesselEditor::cellCentre(gridSlot(1, 2))));
+    CHECK(!editor.cableActive() && shunts() == 1);
+    // Released outside the grid: cancelled, nothing changes.
+    const auto before = p.readEditorState().connections;
+    drag(child("cableOut"), screen({500, 20}));
+    CHECK(!editor.cableActive() && p.readEditorState().connections == before);
+    // From the shunt into gain2: connected (gain2 now takes two cables).
+    for (const auto &n : p.readEditorState().nodes)
+        if (n.typeId == "utility.shunt") { child(juce::String("module:") + n.instanceId).onClick(); quiet(); }
+    drag(child("cableOut"), screen(BesselEditor::cellCentre(gridSlot(0, 3))));
+    std::size_t intoGain2 = 0;
+    for (const auto &c : p.readEditorState().connections) intoGain2 += c.destinationId == "gain2";
+    CHECK(intoGain2 == 2);
+    // A click still starts a cable for a second click.
+    child("cableOut").onClick();
+    CHECK(editor.cableActive());
+    CHECK(editor.keyPressed(juce::KeyPress(juce::KeyPress::escapeKey)) && !editor.cableActive());
+    p.releaseResources();
+}
+
+// Changing your mind mid-drag: released back on the + handle or the module's own cell, the
+// cable is cancelled and the rig is unchanged (the chain cable next to it stays, no refusal).
+BESSEL_TEST(editor_drag_back_onto_the_start_cancels, "editor_effects") {
+    juce::ScopedJuceInitialiser_GUI gui;
+    BesselProcessor p;
+    p.prepareToPlay(48000, 128); CHECK(p.lastError().empty());
+    BesselEditor editor(p);
+    const auto quiet = [&] {
+        for (int i = 0; i < 25000 && p.readEditorState().editorBusy; ++i) std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        settle(p); settle(p); editor.refreshFromProcessor();
+    };
+    CHECK(editor.requestAddModule(gridSlot(0, 1), "utility.gain")); quiet();
+    CHECK(editor.requestAddModule(gridSlot(0, 2), "utility.gain")); quiet(); // Right next to it.
+    const auto child = [&](const juce::String &id) -> juce::Button & {
+        for (auto *c : editor.getChildren())
+            if (c->getComponentID() == id) return *dynamic_cast<juce::Button *>(c);
+        throw std::runtime_error("no component " + id.toStdString());
+    };
+    const auto drag = [&](juce::Component &from, std::vector<juce::Point<float>> editorPath) {
+        const auto start = from.getLocalBounds().toFloat().getCentre();
+        const auto time = juce::Time::getCurrentTime();
+        const auto source = juce::Desktop::getInstance().getMainMouseSource();
+        const auto event = [&](juce::Point<float> at, bool down) {
+            return juce::MouseEvent(source, at, down ? juce::ModifierKeys::leftButtonModifier : juce::ModifierKeys{},
+                1.f, 0.f, 0.f, 0.f, 0.f, &from, &from, time, start, time, 1, at != start);
+        };
+        from.mouseDown(event(start, true));
+        juce::Point<float> at = start;
+        for (const auto point : editorPath) { at = point - from.getPosition().toFloat(); from.mouseDrag(event(at, true)); }
+        from.mouseUp(event(at, false));
+        quiet();
+    };
+    child("module:gain").onClick(); quiet();
+    auto &out = child("cableOut");
+    const auto before = p.readEditorState().connections;
+    const auto handleCentre = out.getBounds().toFloat().getCentre();
+    // Out 40 px and back onto the handle itself.
+    drag(out, {handleCentre + juce::Point<float>(0, 40), handleCentre + juce::Point<float>(1, 1)});
+    CHECK(!editor.cableActive() && p.readEditorState().connections == before);
+    // Out and back onto the module's own cell.
+    const auto own = BesselEditor::cellCentre(gridSlot(0, 1));
+    const juce::Point<float> ownScreen(own.x * editor.getWidth() / 1000.f, (own.y + 20) * editor.getHeight() / 760.f);
+    drag(out, {handleCentre + juce::Point<float>(0, 40), ownScreen});
+    CHECK(!editor.cableActive() && p.readEditorState().connections == before);
+    CHECK(p.readEditorState().error.empty());
     p.releaseResources();
 }

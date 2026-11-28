@@ -2295,6 +2295,9 @@ EditorState BesselProcessor::readEditorState() const {
     if (serial.supported) {
         state.connections = preset.graph.connections;
         state.junctions = std::move(serial.junctions);
+        auto tidy = preset.graph; // As edits see it: the level trims off the grid.
+        hideLevels(tidy);
+        state.paths = gridPaths(tidy);
         state.inputId = serial.inputId;
         state.outputId = serial.outputId;
         state.inputs = std::move(serial.inputs);
@@ -2474,7 +2477,7 @@ bool BesselProcessor::requestEditorGraphEdit(EditorGraphEdit edit, NativeEditTok
                                      (edit.kind == Kind::move && outputLevel(edit.source));
     // Cables may start at the input trim and end at the output trim: those
     // stand for the IN / OUT markers and are not moved.
-    const bool cable = edit.kind == Kind::connect || edit.kind == Kind::disconnect;
+    const bool cable = edit.kind == Kind::connect || edit.kind == Kind::disconnect || edit.kind == Kind::joinPath;
     // An add names, for its fallback insert, the wire into the output level.
     const bool add = edit.kind == Kind::add || edit.kind == Kind::insert;
     if ((!cable && !add && level(edit.first)) || insertsBehindOutput ||
@@ -2649,7 +2652,24 @@ bool BesselProcessor::requestEditorGraphEdit(EditorGraphEdit edit, NativeEditTok
     }
     // A cable from IN2-4 or to OUT2-4 that the rig has no endpoint for yet
     // adds it (with its level trim) first; one no cable uses afterwards goes.
-    RigPreset cabled = edit.kind == Kind::connect ? preset : RigPreset{};
+    RigPreset cabled = edit.kind == Kind::connect || edit.kind == Kind::joinPath ? preset : RigPreset{};
+    // A path's Split (Merge) taken back home to its row's IN2-4 (OUT2-4): that endpoint comes
+    // back too, where this plug-in carries it (else the end is left unconnected).
+    if (edit.kind == Kind::joinPath && edit.targetRow == edit.row && edit.row >= 0 && edit.row < gridRows) {
+        const bool input = edit.first == "split";
+        const auto pair = interfacePairAt(cabled.graph, input, edit.row);
+        const auto id = interfaceEndpointId(input, pair);
+        const bool present = std::any_of(cabled.graph.nodes.begin(), cabled.graph.nodes.end(),
+                                         [&](const NodeSpec &n) { return n.instanceId == id; });
+        if (pair > 0 && !present && interfaceAvailable(input, pair, buses)) {
+            try {
+                addInterface(cabled, input, pair, buses);
+            } catch (const std::exception &failure) {
+                x.error = failure.what();
+                return false;
+            }
+        }
+    }
     if (edit.kind == Kind::connect)
         for (std::int32_t pair = 1; pair < interfacePairs; ++pair)
             for (const bool input : {true, false}) {
@@ -2685,6 +2705,8 @@ bool BesselProcessor::requestEditorGraphEdit(EditorGraphEdit edit, NativeEditTok
                 : edit.kind == Kind::unbranch ? removeParallelPath(preset, edit.first)
                 : edit.kind == Kind::connect ? drawCable(cabled, edit.first, edit.second, edit.slot, edit.firstPort, edit.secondPort)
                 : edit.kind == Kind::disconnect ? disconnectCable(preset, edit.first, edit.second, edit.firstPort, edit.secondPort)
+                : edit.kind == Kind::joinPath
+                    ? joinPath(cabled, edit.row, edit.first == "split", edit.targetRow, edit.gap)
                 : edit.kind == Kind::assign ? assignInterfaceRow(preset, edit.first == "input", edit.slot, edit.pair)
                 : removeNodeBridging(preset, edit.first);
     // With drawn cables, a module that cannot simply be bridged (several
@@ -3345,11 +3367,18 @@ void BesselProcessor::startProgramChanges() {
             };
             for (auto read = x.edgeRead.load(std::memory_order_relaxed);
                  read != x.edgeWrite.load(std::memory_order_acquire); ++read) {
+                // The page and layout the press is judged on must be the ones shown now: a busy
+                // processor answers with its last cached state, which may be a page behind, so
+                // the press waits (queued) for the next tick instead.
+                // One press at a time: while an action waits, later presses stay queued (in order,
+                // each judged on the page the one before it left).
+                if (action) break;
+                const auto s = current();
+                if (s.contended) break;
                 const auto edge = x.switchEdges[read % Impl::edgeCapacity];
                 x.edgeRead.store(read + 1, std::memory_order_release);
                 const std::size_t k = edge & 0x7fu;
                 if (k >= switchesPerPage) continue;
-                const auto s = current();
                 if (s.performance && s.performance->switchLatching[k]) { // Each change is a press.
                     take(bindingOf(s, k, false));
                     held[k] = false;
@@ -3362,9 +3391,11 @@ void BesselProcessor::startProgramChanges() {
                     held[k] = false;
                 }
             }
-            for (std::size_t k = 0; k < switchesPerPage; ++k)
+            for (std::size_t k = 0; action ? false : k < switchesPerPage; ++k) // Not while a press waits: its release may be queued.
                 if (held[k] && !fired[k] && now - downAt[k] >= std::chrono::milliseconds(holdMilliseconds)) {
-                    take(bindingOf(current(), k, true));
+                    const auto s = current();
+                    if (s.contended) continue; // As for a press: judged on the page shown, next tick.
+                    take(bindingOf(s, k, true));
                     fired[k] = true;
                 }
             if (action) {
@@ -3383,6 +3414,7 @@ void BesselProcessor::startProgramChanges() {
                 attempts = 0;
             };
             const auto shown = readEditorState();
+            if (shown.contended) { if (++attempts > 100) drop(); continue; } // Cached state: next tick.
             if (slot >= presetBankSlotCount || !shown.bank || !shown.bank->slots[slot]) { drop(); continue; }
             std::string refusal;
             if (requestEditorLoadPreset(slot, shown.bank->slots[slot]->token, &refusal)) {
@@ -4055,9 +4087,24 @@ bool BesselProcessor::requestEditorLoadPreset(std::uint32_t slot, PresetSlotToke
             x.showPresetLayout(slot);
         });
 }
+namespace {
+// The state as it is now, not a busy moment's cached copy: waits briefly (at most ~0.1 s) for
+// the processor to answer. Still contended after that: the caller refuses as busy.
+EditorState freshState(const BesselProcessor &p) {
+    auto state = p.readEditorState();
+    for (int i = 0; state.contended && i < 100; ++i) {
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        state = p.readEditorState();
+    }
+    return state;
+}
+} // namespace
 bool BesselProcessor::requestEditorRecall(std::uint32_t slot, std::int32_t scene, std::string *refusal) {
     const auto refuse = [&](std::string why) { if (refusal) *refusal = std::move(why); return false; };
-    const auto shown = readEditorState();
+    const auto shown = freshState(*this);
+    // A busy processor answers with its cached state, which may be out of date: refused as
+    // busy (a footswitch tries again), never judged on it.
+    if (shown.contended) return refuse("the current sound is busy. Try again.");
     if (slot >= presetBankSlotCount || scene < -1 || scene >= static_cast<std::int32_t>(editorSceneCount))
         return refuse("no such preset position or Scene");
     if (!shown.bank) return refuse("Choose a library first");
@@ -4171,7 +4218,10 @@ bool BesselProcessor::requestEditorSetlistPosition(SetlistPosition position, std
 }
 bool BesselProcessor::requestEditorNavigate(SwitchAction action, std::string *refusal) {
     const auto refuse = [&](std::string why) { if (refusal) *refusal = std::move(why); return false; };
-    const auto shown = readEditorState();
+    const auto shown = freshState(*this);
+    // A busy processor answers with its cached state, which may be out of date: refused as
+    // busy (a footswitch tries again), never judged on it.
+    if (shown.contended) return refuse("the current sound is busy. Try again.");
     if (!shown.performance || shown.performance->setlists.empty()) return refuse("No Setlist");
     // Before any section is played: the first Setlist's first Song.
     const auto from = shown.setlistPosition.value_or(SetlistPosition{});
@@ -4201,7 +4251,8 @@ bool BesselProcessor::requestEditorSwitchAction(const SwitchBinding &b, std::str
     }
     case SwitchAction::bypass:
     case SwitchAction::channel: {
-        const auto shown = readEditorState();
+        const auto shown = freshState(*this);
+        if (shown.contended) return refuse(busy); // Cached state: never judged on it.
         const auto node = std::find_if(shown.nodes.begin(), shown.nodes.end(),
                                        [&](const EditorNode &n) { return n.instanceId == b.instanceId; });
         if (node == shown.nodes.end()) return refuse("This sound has no module " + b.instanceId);
@@ -4264,7 +4315,8 @@ void BesselProcessor::toggleHostBypass(std::string instanceId, std::size_t slot,
     });
 }
 bool BesselProcessor::requestEditorSwitch(std::size_t index, bool hold, std::string *refusal) {
-    const auto shown = readEditorState();
+    const auto shown = freshState(*this); // The binding of the page shown now.
+    if (shown.contended) { if (refusal) *refusal = "the current sound is busy. Try again."; return false; }
     if (!footPageOf(shown) || index >= switchesPerPage) { if (refusal) *refusal = "No such switch"; return false; }
     return requestEditorSwitchAction(
         switchBinding(shown.performance->layouts[shown.footLayout], shown.footPage, index, hold), refusal);

@@ -191,12 +191,7 @@ void BesselEditor::ModuleButton::timerCallback() {
     repaint();
 }
 void BesselEditor::ModuleButton::mouseMove(const juce::MouseEvent &event) {
-    const auto area = getLocalBounds().toFloat();
-    if (!area.isEmpty())
-        pointer_ = {juce::jlimit(0.f, 1.f, event.position.x / area.getWidth()),
-                    juce::jlimit(0.f, 1.f, event.position.y / area.getHeight())};
     owner_.trackPointer(event.getEventRelativeTo(&owner_).getPosition());
-    repaint();
     juce::Button::mouseMove(event);
 }
 void BesselEditor::ModuleButton::paintButton(juce::Graphics &g, bool over, bool down) {
@@ -222,79 +217,32 @@ void BesselEditor::ModuleButton::paintButton(juce::Graphics &g, bool over, bool 
         }
         return;
     }
-    // A glass disc: tinted body, a soft shadow below, a bright rim on top, a specular
-    // highlight that leans towards the pointer, and a caustic glow at the bottom.
+    // A flat disc in its family's calm colour: hover lifts it a little and tints it, a press
+    // presses it in, selection grows a ring around it (springs, as the controls below ease).
     const auto *node = owner_.shownNode(instanceId);
     const bool level = isLevel(instanceId);
-    // Opaque throughout, so the label colour is judged on what is really drawn: bypassed takes
-    // the palette's bypassed colour (Custom included), disabled is faded towards the window.
     auto tint = level || !node ? accent : moduleTint(node->typeId, pal);
-    if (level) // A muted OUT shows it on its disc: a silent saved project is never a mystery.
+    if (level) // A muted OUT shows it on its disc.
         if (const auto marker = markerOf(owner_.state_, instanceId); marker && !marker->input)
             for (const auto &parameter : marker->shown.parameters)
                 if (parameter.id == "mute" && parameter.value != 0) tint = pal.danger;
     if (bypassed) tint = pal.bypassed;
     if (!isEnabled()) tint = tint.interpolatedWith(paper, .45f);
     const auto base = juce::jmin(area.getWidth(), area.getHeight()) * .5f - 6;
-    const auto r = base * (1 + .05f * hover - .06f * press);
+    const auto r = base * (1 + .04f * hover - .06f * press);
     const auto disc = juce::Rectangle<float>(r * 2, r * 2).withCentre(centre);
-    // Shadow.
-    {
-        const auto shadow = disc.translated(0, 2.5f + 1.5f * hover - press).expanded(1.5f);
-        juce::ColourGradient fall(juce::Colours::black.withAlpha(pal.dark ? .45f : .22f), shadow.getCentre(),
-                                  juce::Colours::transparentBlack, shadow.getCentre().translated(r + 3, 0), true);
-        g.setGradientFill(fall);
-        g.fillEllipse(shadow.expanded(2));
-    }
-    // Selection: a ring that grows in, with a soft glow.
-    // Selected: always fully drawn (a still frame shows it); the spring only grows it in.
     if (getToggleState() || select > .01f) {
-        const auto shown = getToggleState() ? 1.f : juce::jmin(1.f, select);
-        const auto grow = .4f + .6f * juce::jmin(1.2f, getToggleState() ? juce::jmax(select, .0f) : select);
-        for (int k = 3; k >= 1; --k) {
-            g.setColour(tint.withAlpha(.10f * shown));
-            g.drawEllipse(disc.expanded(2.f + 2.f * static_cast<float>(k) * grow), 2.f * static_cast<float>(k));
-        }
-        g.setColour(ink.withAlpha(shown));
+        const auto grow = .4f + .6f * juce::jmin(1.2f, select);
+        g.setColour(ink.withAlpha(getToggleState() ? 1.f : juce::jmin(1.f, select)));
         g.drawEllipse(disc.expanded(3.f * grow + 1), 2.f);
     } else if (hasKeyboardFocus(true)) {
         g.setColour(ink.withAlpha(.6f));
         g.drawEllipse(disc.expanded(3), 1.5f);
     }
-    // Body: lit from the pointer's side.
-    const auto light = juce::Point<float>(disc.getX() + disc.getWidth() * (.25f + .5f * pointer_.x),
-                                          disc.getY() + disc.getHeight() * (.15f + .3f * pointer_.y));
-    {
-        juce::ColourGradient body(tint.brighter(.35f + .15f * hover), light, tint.darker(.45f),
-                                  centre.translated(0, r * 1.1f), true);
-        body.addColour(.55, tint);
-        g.setGradientFill(body);
-        g.fillEllipse(disc);
-    }
-    // Caustic: light gathered at the bottom edge, as through a lens.
-    {
-        juce::ColourGradient caustic(juce::Colours::white.withAlpha(0.f), centre.translated(0, r * .2f),
-                                     juce::Colours::white.withAlpha(.28f), centre.translated(0, r), false);
-        g.setGradientFill(caustic);
-        g.fillEllipse(disc.reduced(r * .12f).translated(0, r * .08f));
-    }
-    // Specular highlight, leaning towards the pointer.
-    {
-        const auto lean = (pointer_.x - .5f) * r * .35f * juce::jmin(1.f, .4f + hover);
-        const auto spot = juce::Rectangle<float>(r * 1.3f, r * .78f).withCentre({centre.x + lean, centre.y - r * .48f});
-        juce::ColourGradient shine(juce::Colours::white.withAlpha(.62f + .18f * hover), spot.getCentreX(), spot.getY(),
-                                   juce::Colours::white.withAlpha(0.f), spot.getCentreX(), spot.getBottom(), false);
-        g.setGradientFill(shine);
-        g.fillEllipse(spot);
-    }
-    // Rim: bright above, darker below.
-    {
-        juce::ColourGradient rim(juce::Colours::white.withAlpha(.7f), centre.x, disc.getY(),
-                                 juce::Colours::black.withAlpha(pal.dark ? .35f : .2f), centre.x, disc.getBottom(), false);
-        rim.addColour(.5, juce::Colours::white.withAlpha(.12f));
-        g.setGradientFill(rim);
-        g.drawEllipse(disc.reduced(.75f), 1.5f);
-    }
+    g.setColour(tint.brighter(.08f * hover));
+    g.fillEllipse(disc);
+    g.setColour(tint.darker(.25f));
+    g.drawEllipse(disc.reduced(.5f), 1);
     g.setColour(bypassed && isEnabled() ? pal.onBypassed : textOn(tint));
     g.setFont(juce::FontOptions(juce::jlimit(9.f, 12.f, getWidth() * .18f), juce::Font::bold));
     g.drawText(getButtonText(), disc.reduced(3), juce::Justification::centred);
@@ -432,8 +380,8 @@ BesselEditor::BesselEditor(BesselProcessor &processor)
     }
     cableOut_.setComponentID("cableOut");
     cableIn_.setComponentID("cableIn");
-    cableOut_.setTooltip("Draw a cable from this module (click its end: a module, an empty cell or OUT)");
-    cableIn_.setTooltip("Draw a cable into this module (click its start: a module or IN)");
+    cableOut_.setTooltip("Draw a cable from this module's output: end on a module, an empty cell or OUT");
+    cableIn_.setTooltip("Draw a cable into this module's input: end on a module or IN");
     cableOut_.onClick = [this] { startCable(true); };
     cableIn_.onClick = [this] { startCable(false); };
     branchHere_.setComponentID("branchHere");
@@ -2021,7 +1969,10 @@ void BesselEditor::selectOutputLevel() {
 }
 void BesselEditor::selectModule(const std::string &id) {
     // While a cable is being drawn, a click on another module ends it there.
-    if (cable_ && cable_->id != id) { finishCable(id); return; }
+    if (cable_ && cable_->id != id) {
+        finishCable(id);
+        return;
+    }
     if (cable_) { cable_.reset(); repaint(); }
     const auto current = processor_.readEditorState();
     const bool exists = std::any_of(current.nodes.begin(), current.nodes.end(),
@@ -2250,6 +2201,11 @@ std::optional<juce::Point<float>> BesselEditor::pointOf(const std::string &id, b
     // The output endpoint and its bus adaptor share the output marker.
     return source && id != state_.outputId ? std::optional<juce::Point<float>>{} : markerPoint(state_, false, 0);
 }
+juce::Rectangle<float> BesselEditor::portChip(juce::Point<float> centre, bool input) {
+    // Ends at the middle of the gap beside the cell, so neighbours' chips meet there.
+    const auto edge = centre.x + (input ? -gridStepX / 2 : gridStepX / 2);
+    return {input ? edge : edge - 13.f, centre.y - 8.f, 13.f, 16.f};
+}
 std::vector<juce::Point<float>> BesselEditor::wirePoints(const Connection &wire) const {
     if (wire.kind != PortKind::audio) return {};
     const auto from = pointOf(wire.sourceId, true), to = pointOf(wire.destinationId, false);
@@ -2262,7 +2218,18 @@ std::vector<juce::Point<float>> BesselEditor::wirePoints(const Connection &wire)
     // Drawn cables follow the cable rules: along the source's row (from IN,
     // the destination's), stepping rows in the gap just before the
     // destination (into OUT, in the gap after the last column).
+    // Wires sharing a gap or lane are drawn a few pixels apart.
+    const auto index = static_cast<int>(&wire - state_.connections.data());
+    const auto apart = index >= 0 && index < static_cast<int>(state_.connections.size())
+        ? static_cast<float>(index % 5 - 2) * 3 : 0.f;
     if (!fromJunction && !toJunction && cablesDrawn()) {
+        // Back to the same or an earlier column (on another row): out to the right, along
+        // the lane below the upper row, and in from the left.
+        if (to->x <= from->x + 1 && !atInputMarker(*from) && !atOutputMarker(*to)) {
+            const auto lane = std::min(from->y, to->y) + gridStepY / 2 + apart;
+            const auto leave = from->x + gridStepX / 2, enter = to->x - gridStepX / 2;
+            return {*from, {leave, from->y}, {leave, lane}, {enter, lane}, {enter, to->y}, *to};
+        }
         if (from->y == to->y) return {*from, *to};
         const auto gap = atInputMarker(*from) ? gridLeft - gridStepX / 2
                        : atOutputMarker(*to) ? gridLeft + (static_cast<float>(gridColumns) - .5f) * gridStepX
@@ -2305,10 +2272,6 @@ std::vector<juce::Point<float>> BesselEditor::wirePoints(const Connection &wire)
     const auto enter = atOutputMarker(*to) ? gridLeft + (static_cast<float>(gridColumns) - .5f) * gridStepX : to->x - gridStepX / 2;
     if (std::abs(leave - enter) < 1 && from->y != to->y)
         return {*from, {leave, from->y}, {leave, to->y}, *to};
-    // Wires sharing a gap are drawn a few pixels apart.
-    const auto index = static_cast<int>(&wire - state_.connections.data());
-    const auto apart = index >= 0 && index < static_cast<int>(state_.connections.size())
-        ? static_cast<float>(index % 5 - 2) * 3 : 0.f;
     const auto gap = from->y + (to->y < from->y ? -gridStepY / 2 : gridStepY / 2) + apart;
     return {*from, {leave, from->y}, {leave, gap}, {enter, gap}, {enter, to->y}, *to};
 }
@@ -2448,6 +2411,7 @@ bool BesselEditor::requestUndo(bool redo) {
 }
 bool BesselEditor::keyPressed(const juce::KeyPress &key) {
     if (cable_ && key.isKeyCode(juce::KeyPress::escapeKey)) { cable_.reset(); syncCableHandles(); repaint(); return true; }
+    if (pathDrag_ && key.isKeyCode(juce::KeyPress::escapeKey)) { pathDrag_.reset(); repaint(); return true; }
     if (learning_ && key.isKeyCode(juce::KeyPress::escapeKey)) {
         learning_.reset(); // The earlier map, if any, stays.
         assetNote_ = "MIDI Learn cancelled";
@@ -2774,6 +2738,7 @@ bool BesselEditor::finishCable(const std::string &target, std::int32_t emptySlot
     return true;
 }
 void BesselEditor::syncCableHandles() {
+    const bool pathsMoved = syncPathHandles(); // Beneath the O / I handles where they meet.
     const auto *node = shownNode(selected_);
     // Not on an older Split / Merge layout, which takes no drawn cables.
     const bool editable = state_.supportedGain && !state_.editorBusy && !state_.pending && node &&
@@ -2789,15 +2754,192 @@ void BesselEditor::syncCableHandles() {
     if (!out && !in) return;
     const auto centre = marker ? markerPoint(state_, marker->input, marker->pair) : cellCentre(node->slot);
     const auto view = viewOf(static_cast<float>(getWidth()), static_cast<float>(getHeight()));
-    const float reach = isShunt(selected_) ? 16.f : marker ? 30.f : 33.f;
-    const auto place = [&](juce::Component &handle, float x) {
-        const auto bounds = view.toScreen(juce::Rectangle<float>(x - 9, centre.y - 9, 18, 18));
-        if (handle.getBounds() == bounds) return; // Unchanged: no reordering on every refresh.
+    // A module's O and I sit as the ports drawn while a cable is drawn (portChip), so they
+    // meet a neighbour's as one O|I; a cable point's and a marker's beside them.
+    const auto place = [&](juce::Component &handle, bool input) {
+        const auto chip = !marker && !isShunt(selected_)
+            ? portChip(centre, input)
+            : juce::Rectangle<float>(18, 18).withCentre({centre.x + (input ? -1.f : 1.f) * (marker ? 30.f : 16.f), centre.y});
+        const auto bounds = view.toScreen(chip);
+        if (handle.getBounds() == bounds && !pathsMoved) return; // Unchanged: no reordering on every refresh.
         handle.setBounds(bounds);
         handle.toFront(false); // Above the module buttons around it.
     };
-    place(cableOut_, centre.x + reach);
-    place(cableIn_, centre.x - reach);
+    place(cableOut_, false);
+    place(cableIn_, true);
+}
+bool BesselEditor::endCableAt(juce::Point<int> position) {
+    if (!cable_) return false;
+    presetNote_ = {};
+    const auto cancel = [this] { cable_.reset(); pointer_.reset(); syncCableHandles(); repaint(); };
+    // Back on the start (its + handle, its own cell or marker): cancelled, nothing is edited.
+    for (auto *handle : {static_cast<juce::Component *>(&cableOut_), static_cast<juce::Component *>(&cableIn_)})
+        if (handle->isVisible() && handle->getBounds().contains(position)) { cancel(); return true; }
+    const auto startMarker = markerOf(state_, cable_->id);
+    const auto design = viewOf(static_cast<float>(getWidth()), static_cast<float>(getHeight())).toDesign(position.toFloat());
+    // An IN / OUT marker: its endpoint (added with the cable where the pair has none yet).
+    for (std::int32_t pair = 0; pair < interfacePairs; ++pair)
+        for (const bool input : {true, false}) {
+            if (markerPoint(state_, input, pair).getDistanceFrom(design) > 22) continue;
+            const Marker marker{input, pair, (input ? state_.inputs : state_.outputs)[static_cast<std::size_t>(pair)]};
+            if (startMarker && startMarker->input == input && startMarker->pair == pair) { cancel(); return true; }
+            if (pair > 0 && !marker.shown.available && marker.shown.endpointId.empty()) {
+                assetNote_ = marker.title() + " carries no audio in this plug-in (Standalone will offer it)";
+                cancel();
+                return true;
+            }
+            finishCable(marker.endpoint());
+            return true;
+        }
+    // Anywhere in a module's cell is that module, as for a drop.
+    const auto slot = cellAt(position);
+    const auto at = std::find_if(state_.nodes.begin(), state_.nodes.end(),
+                                 [&](const EditorNode &n) { return slot >= 0 && n.slot == slot; });
+    if (at != state_.nodes.end() && at->instanceId == cable_->id) cancel(); // Its own cell.
+    else if (at != state_.nodes.end()) finishCable(at->instanceId);
+    else if (slot >= 0) finishCable({}, slot);
+    else cancel(); // Elsewhere.
+    return true;
+}
+void BesselEditor::CableHandle::mouseDown(const juce::MouseEvent &event) {
+    dragged_ = false;
+    juce::TextButton::mouseDown(event);
+}
+void BesselEditor::CableHandle::mouseDrag(const juce::MouseEvent &event) {
+    juce::TextButton::mouseDrag(event);
+    if (!dragged_ && event.getDistanceFromDragStart() > 6 && isEnabled()) {
+        dragged_ = true;
+        // Started by the drag unless this handle's cable is already being drawn.
+        if (!owner_.cable_ || owner_.cable_->outgoing != outgoing_ || owner_.cable_->id != owner_.selected_)
+            owner_.startCable(outgoing_);
+    }
+    if (dragged_) owner_.trackPointer(event.getEventRelativeTo(&owner_).getPosition());
+}
+void BesselEditor::CableHandle::paintButton(juce::Graphics &g, bool over, bool down) {
+    // Drawn as the port chips are (a text button squeezes the letter out at this size); the
+    // handle of the cable being drawn, hover and press fill it fully.
+    const auto area = getLocalBounds().toFloat().reduced(.5f);
+    const bool on = getToggleState() || over || down;
+    g.setColour(accent.withAlpha(isEnabled() ? (on ? 1.f : .85f) : .4f));
+    g.fillRoundedRectangle(area, 3.f * area.getHeight() / 16.f);
+    if (on) {
+        g.setColour(ink.withAlpha(.8f));
+        g.drawRoundedRectangle(area, 3.f * area.getHeight() / 16.f, 1.f);
+    }
+    g.setColour(pal.onAccent);
+    g.setFont(juce::FontOptions(area.getHeight() * .62f, juce::Font::bold));
+    g.drawText(getButtonText(), getLocalBounds(), juce::Justification::centred, false);
+}
+void BesselEditor::CableHandle::mouseUp(const juce::MouseEvent &event) {
+    if (!dragged_) { juce::TextButton::mouseUp(event); return; } // A click: as before.
+    dragged_ = false;
+    setState(juce::Button::buttonNormal); // Released after a drag: no click.
+    owner_.endCableAt(event.getEventRelativeTo(&owner_).getPosition());
+}
+juce::Point<float> BesselEditor::gapPoint(std::int32_t row, std::int32_t gap) {
+    return {gridLeft + (static_cast<float>(gap) - .5f) * gridStepX, gridTop + static_cast<float>(row) * gridStepY};
+}
+std::optional<juce::Point<float>> BesselEditor::pathHandlePoint(std::int32_t row, bool split) const {
+    for (const auto &path : state_.paths) {
+        if (path.row != row || path.first < 0) continue;
+        // Joined to another row: on that row's point, set a little towards its own row so the
+        // point stays visible. On its own row: right before its first node (after its last).
+        if (const auto &joint = split ? path.split : path.merge) {
+            // Split a little left, Merge a little right: both on one point stay reachable.
+            const auto at = gapPoint(joint->row, joint->gap);
+            return juce::Point<float>(at.x + (split ? -5.f : 5.f), at.y + (joint->row > row ? -14.f : 14.f));
+        }
+        return gapPoint(row, split ? path.first : path.last + 1);
+    }
+    return std::nullopt;
+}
+bool BesselEditor::syncPathHandles() {
+    // Like the O / I handles: only while the shown rig takes drawn cables and is editable.
+    const bool editable = state_.supportedGain && !state_.editorBusy && !state_.pending && state_.editToken &&
+                          state_.junctions.empty() && !chooserActive_ && !presetDialogOpen_;
+    if (pathHandles_.empty())
+        for (std::int32_t row = 0; row < gridRows; ++row)
+            for (const bool split : {true, false}) {
+                auto &handle = *pathHandles_.emplace_back(std::make_unique<PathHandle>(*this, row, split));
+                handle.setComponentID(juce::String(split ? "split_" : "merge_") + juce::String(row));
+                handle.setTooltip(split ? "Split: drag onto a point of the row above or below to feed this row from there"
+                                        : "Merge: drag onto a point of the row above or below to send this row in there");
+                addChildComponent(handle);
+            }
+    const auto view = viewOf(static_cast<float>(getWidth()), static_cast<float>(getHeight()));
+    bool moved = false;
+    for (auto &handle : pathHandles_) {
+        const auto point = editable ? pathHandlePoint(handle->row(), handle->split()) : std::nullopt;
+        handle->setVisible(point.has_value());
+        if (!point && pathDrag_ && pathDrag_->row == handle->row() && pathDrag_->split == handle->split())
+            pathDrag_.reset(); // Its handle went away mid-drag: no preview left behind.
+        if (!point) continue;
+        const auto bounds = view.toScreen(juce::Rectangle<float>(14, 14).withCentre(*point));
+        if (handle->getBounds() == bounds) continue;
+        handle->setBounds(bounds);
+        handle->toFront(false);
+        moved = true;
+    }
+    return moved;
+}
+bool BesselEditor::endPathAt(std::int32_t row, bool split, juce::Point<int> position) {
+    const auto token = pathDrag_ && pathDrag_->token ? pathDrag_->token : state_.editToken;
+    pathDrag_.reset();
+    repaint();
+    if (!state_.supportedGain || !token) return false;
+    const auto design = viewOf(static_cast<float>(getWidth()), static_cast<float>(getHeight())).toDesign(position.toFloat());
+    // The nearest point within reach: a neighbouring row's, or this path's own end (back home).
+    std::optional<std::pair<std::int32_t, std::int32_t>> target;
+    float best = 16;
+    const auto consider = [&](std::int32_t onRow, std::int32_t gap) {
+        const auto distance = gapPoint(onRow, gap).getDistanceFrom(design);
+        if (distance < best) { best = distance; target = std::pair{onRow, gap}; }
+    };
+    for (const auto &path : state_.paths) {
+        if (std::abs(path.row - row) == 1)
+            for (const auto gap : path.points) consider(path.row, gap);
+        if (path.row == row && path.first >= 0 && (split ? path.split : path.merge))
+            consider(row, split ? path.first : path.last + 1);
+    }
+    if (!target) return false;
+    // Let go where it already is: nothing to change, nothing to report.
+    for (const auto &path : state_.paths)
+        if (path.row == row) {
+            const auto &joint = split ? path.split : path.merge;
+            if (joint ? (joint->row == target->first && joint->gap == target->second) : target->first == row)
+                return false;
+        }
+    EditorGraphEdit edit{EditorGraphEdit::Kind::joinPath, split ? "split" : "merge", {}, -1, {}, {}};
+    edit.row = row;
+    edit.targetRow = target->first;
+    edit.gap = target->second;
+    presetNote_ = {};
+    return sendGraphEdit(std::move(edit), token);
+}
+void BesselEditor::PathHandle::mouseDown(const juce::MouseEvent &) { dragged_ = false; }
+void BesselEditor::PathHandle::mouseDrag(const juce::MouseEvent &event) {
+    if (!dragged_ && event.getDistanceFromDragStart() < 4) return;
+    if (dragged_ && !owner_.pathDrag_) return; // Cancelled (Esc, or the handle went away).
+    const auto token = dragged_ && owner_.pathDrag_ ? owner_.pathDrag_->token : owner_.state_.editToken;
+    dragged_ = true;
+    const auto at = event.getEventRelativeTo(&owner_).getPosition().toFloat();
+    owner_.pathDrag_ = PathDrag{row_, split_,
+        viewOf(static_cast<float>(owner_.getWidth()), static_cast<float>(owner_.getHeight())).toDesign(at), token};
+    owner_.repaint();
+}
+void BesselEditor::PathHandle::mouseUp(const juce::MouseEvent &event) {
+    if (!dragged_ || !owner_.pathDrag_) { dragged_ = false; return; } // A click (or a cancelled drag) changes nothing.
+    dragged_ = false;
+    owner_.endPathAt(row_, split_, event.getEventRelativeTo(&owner_).getPosition());
+}
+void BesselEditor::PathHandle::paint(juce::Graphics &g) {
+    // A grey point with a ring: the path's own Split (start) or Merge (end).
+    const auto area = getLocalBounds().toFloat().reduced(1.5f);
+    const bool on = isMouseOverOrDragging();
+    g.setColour(juce::Colour(0xff9a9a9a).withAlpha(on ? 1.f : .9f));
+    g.fillEllipse(area);
+    g.setColour(ink.withAlpha(on ? .9f : .6f));
+    g.drawEllipse(area, on ? 1.6f : 1.f);
 }
 std::vector<juce::Point<float>> BesselEditor::forkPoints() const {
     // A node feeding several cables splits where a branch turns off its row; a node taking
@@ -2885,6 +3027,8 @@ void BesselEditor::mouseUp(const juce::MouseEvent &event) {
     if (event.eventComponent != this || !event.mouseWasClicked() || !state_.editToken ||
         chooserActive_ || presetDialogOpen_) return;
     const auto design = viewOf(static_cast<float>(getWidth()), static_cast<float>(getHeight())).toDesign(event.getPosition().toFloat());
+    // While a cable is being drawn, a click ends it: the same rules as a drop.
+    if (cable_) { endCableAt(event.getPosition()); return; }
     // The IN and OUT markers hold their level; while a cable is being drawn
     // they are its other end. A marker with no endpoint yet starts a cable
     // (the processor adds the endpoint with it).
@@ -2902,7 +3046,6 @@ void BesselEditor::mouseUp(const juce::MouseEvent &event) {
                 repaint();
                 return;
             }
-            if (cable_) { finishCable(marker.endpoint()); return; }
             if (pair == 0) {
                 if (input) selectModule(inputLevelId);
                 else selectOutputLevel();
@@ -2917,16 +3060,6 @@ void BesselEditor::mouseUp(const juce::MouseEvent &event) {
             }
             return;
         }
-    if (cable_) {
-        // Anywhere in a module's cell is that module, as for a drop.
-        const auto slot = cellAt(event.getPosition());
-        const auto at = std::find_if(state_.nodes.begin(), state_.nodes.end(),
-                                     [&](const EditorNode &n) { return slot >= 0 && n.slot == slot; });
-        if (at != state_.nodes.end()) finishCable(at->instanceId);
-        else if (slot >= 0) finishCable({}, slot);
-        else { cable_.reset(); syncCableHandles(); repaint(); } // A click elsewhere ends it.
-        return;
-    }
     // A click on a fork or join offers to remove that parallel path.
     for (const auto &junction : state_.junctions)
         if (const auto point = pointOf(junction.instanceId, junction.split);
@@ -3002,13 +3135,15 @@ BesselEditor::ModuleButton *BesselEditor::moduleAt(juce::Point<int> position,
     return nullptr;
 }
 void BesselEditor::beginDrag(ModuleButton &button) {
-    if (cable_) { cable_.reset(); syncCableHandles(); repaint(); } // A drag is not a cable's end.
+    // A press alone may be a click that ends a cable here (selectModule); only a
+    // drag that starts (dragTo) ends the cable instead.
     dragId_ = button.instanceId;
     dragToken_ = state_.editToken;
     dragging_ = false;
 }
 void BesselEditor::dragTo(ModuleButton &button, juce::Point<int> position) {
     if (dragId_ != button.instanceId || !dragToken_) return;
+    if (cable_) { cable_.reset(); syncCableHandles(); } // A drag is not a cable's end.
     dragging_ = true;
     dragAt_ = position;
     repaint();
@@ -3431,7 +3566,7 @@ void BesselEditor::resized() {
     bounds(meterOut_, 880, 66, 104, 22);
     bounds(presetState_, 16, 740, 360, 18);
     // Block editor. Identity card (12-182): the module, its model or port, its file.
-    bounds(inspectorTitle_, 196, 530, 650, 16); // The knob card's header: name, Channel, status.
+    bounds(inspectorTitle_, 196, 536, 650, 16); // The knob card's header: name, Channel, status.
     bounds(model_, 16, 630, 162, 24);
     bounds(port_, 16, 630, 162, 24);
     bounds(ampFile_, 16, 660, 162, 22);
@@ -3505,23 +3640,17 @@ void BesselEditor::paint(juce::Graphics &g) {
         g.addTransform(juce::AffineTransform::translation(-view.x, -view.y).scaled(1.0f / view.scale));
         const auto y = [&](float design) { return view.y + design * view.scale; };
         const auto w = static_cast<float>(getWidth()), h = static_cast<float>(getHeight());
-        juce::ColourGradient chrome(pal.raised, 0, 0, pal.panel, 0, y(40), false);
-        g.setGradientFill(chrome);
-        g.fillRect(juce::Rectangle<float>(0, 0, w, y(40)));
         g.setColour(pal.panel);
+        g.fillRect(juce::Rectangle<float>(0, 0, w, y(40)));
         g.fillRect(juce::Rectangle<float>(0, y(40), w, y(92) - y(40)));
         g.fillRect(juce::Rectangle<float>(0, y(525), w, h - y(525)));
-        // The grid: a faint glow from the top, the glass blocks sit on it.
-        juce::ColourGradient glow(accent.withAlpha(pal.dark ? .06f : .05f), w / 2, y(92), paper.withAlpha(0.f), w / 2, y(420), true);
-        g.setGradientFill(glow);
-        g.fillRect(juce::Rectangle<float>(0, y(92), w, y(525) - y(92)));
         g.setColour(line.withAlpha(.7f));
         for (float at : {40.f, 92.f, 525.f, 738.f}) g.fillRect(juce::Rectangle<float>(0, y(at), w, 1));
     }
     for (float x : {372.f, 490.f, 606.f}) { g.setColour(line); g.drawVerticalLine(juce::roundToInt(x), 12, 28); }
     text("BESSEL", 16, 3, 90, 22, 17, true);
     g.setColour(accent);
-    g.fillEllipse(83, 16, 5, 5);
+    g.fillEllipse(71, 16, 5, 5);
     caption("HANKEL DSP", 16, 22, 110);
     // Tap tempo: the tempo in force (the host's when it sends one).
     text(juce::String(shownTempo_, 1), 545, 8, 44, 24, 13, true);
@@ -3540,19 +3669,15 @@ void BesselEditor::paint(juce::Graphics &g) {
     // The hint sits on the status line.
     g.setColour(pal.muted);
     g.setFont(juce::FontOptions(juce::jmax(9.0f, 9.0f / view.scale)));
-    g.drawText(state_.supportedGain ? cable_ ? "Click a module, empty cell, IN or OUT to end the cable  |  Esc: cancel"
-                                    : "Click: select  |  right-click: menu  |  +: draw a cable  |  drag: move"
+    g.drawText(state_.supportedGain ? cable_ ? "End on a module, a cell, IN or OUT  |  Esc: cancel"
+                                    : "Click: select  |  drag O or I: cable  |  drag a grey point: Split / Merge  |  drag a module: move"
                : waiting ? "Waiting for audio from the host to finish loading"
                          : "Rig controls unavailable while loading or unsupported",
                juce::Rectangle<float>(380, 740, 370, 18), juce::Justification::centred, true);
     // Four rows are spatial cells, never simulated physical input/output buses.
     // A cell's position never implies a connection: wires come from the rig.
-    if (selectedCell_ >= 0) { // The selected empty cell: a glowing ring.
+    if (selectedCell_ >= 0) { // The selected empty cell: an accent ring.
         const auto c = cellCentre(selectedCell_);
-        for (int k = 3; k >= 1; --k) {
-            g.setColour(accent.withAlpha(.08f));
-            g.drawEllipse(c.x - 16 - 2.f * k, c.y - 16 - 2.f * k, 32 + 4.f * k, 32 + 4.f * k, 2.f * k);
-        }
         g.setColour(accent);
         g.drawEllipse(c.x - 17, c.y - 17, 34, 34, 2);
     }
@@ -3573,11 +3698,8 @@ void BesselEditor::paint(juce::Graphics &g) {
             path.startNewSubPath(points.front());
             for (std::size_t i = 1; i < points.size(); ++i) path.lineTo(points[i]);
             path = path.createPathWithRoundedCorners(9);
-            // A soft glow under the cable, then the cable.
-            g.setColour((waiting ? accent.withAlpha(.55f) : accent).withMultipliedAlpha(.18f));
-            g.strokePath(path, juce::PathStrokeType(6, juce::PathStrokeType::curved, juce::PathStrokeType::rounded));
             g.setColour(waiting ? accent.withAlpha(.55f) : accent);
-            g.strokePath(path, juce::PathStrokeType(2.5f, juce::PathStrokeType::curved, juce::PathStrokeType::rounded));
+            g.strokePath(path, juce::PathStrokeType(2, juce::PathStrokeType::curved, juce::PathStrokeType::rounded));
             // Arrowhead where the wire meets a module or OUT: direction is explicit. A cable
             // point (shunt) only carries the cable on, so it takes none.
             const auto end = points.back(), before = points[points.size() - 2];
@@ -3593,35 +3715,11 @@ void BesselEditor::paint(juce::Graphics &g) {
                 g.fillPath(head);
             }
         }
-        // Where a branch leaves or joins a cable: a small glass bead.
+        // Where a branch leaves or joins a cable: a dot.
         for (const auto point : forkPoints()) {
-            const auto bead = juce::Rectangle<float>(11, 11).withCentre(point);
             g.setColour(waiting ? accent.withAlpha(.55f) : accent);
-            g.fillEllipse(bead);
-            g.setColour(juce::Colours::white.withAlpha(.55f));
-            g.fillEllipse(bead.reduced(3).translated(-1, -1.5f));
+            g.fillEllipse(juce::Rectangle<float>(9, 9).withCentre(point));
         }
-        // With drawn cables, a module or shunt missing its input or output
-        // cable is marked where the signal stops.
-        if (cablesDrawn())
-            for (const auto &node : state_.nodes) {
-                if (node.slot < 0) continue;
-                const auto c = cellCentre(node.slot);
-                const auto has = [&](bool in) {
-                    return std::any_of(state_.connections.begin(), state_.connections.end(), [&](const Connection &w) {
-                        return (in ? w.destinationId : w.sourceId) == node.instanceId;
-                    });
-                };
-                const float r = node.typeId == "utility.shunt" ? 9.f : 27.f;
-                g.setColour(pal.danger);
-                for (const bool in : {true, false})
-                    if (!has(in)) {
-                        const auto x = c.x + (in ? -r : r);
-                        g.drawLine(x - 4, c.y - 4, x + 4, c.y + 4, 2);
-                        g.drawLine(x - 4, c.y + 4, x + 4, c.y - 4, 2);
-                    }
-                g.setColour(accent);
-            }
         // While a cable is drawn, the cells it may end in are ringed.
         if (cable_) {
             const auto *from = shownNode(cable_->id);
@@ -3632,22 +3730,33 @@ void BesselEditor::paint(juce::Graphics &g) {
             const auto occupied = [&](std::int32_t slot) {
                 return std::any_of(state_.nodes.begin(), state_.nodes.end(), [&](const EditorNode &n) { return n.slot == slot; });
             };
-            // Outgoing: any later cell (an empty one takes a shunt); incoming:
-            // only modules in earlier cells. The rules decide the rest.
-            // A module shows the port the cable takes: its input on the
-            // left, or its output on the right.
-            for (std::int32_t slot = 0; slot < gridSlots; ++slot)
-                if (cable_->outgoing ? gridColumn(slot) > column : gridColumn(slot) < column && occupied(slot)) {
-                    const auto c = cellCentre(slot);
-                    if (!occupied(slot)) { g.drawEllipse(c.x - 17, c.y - 17, 34, 34, 1.5f); continue; }
-                    const auto x = c.x + (cable_->outgoing ? -31.f : 31.f);
-                    g.setColour(accent.withAlpha(.85f));
-                    g.fillEllipse(x - 6, c.y - 6, 12, 12);
-                    g.setColour(pal.onAccent);
-                    g.drawLine(x - 3.5f, c.y, x + 3.5f, c.y, 1.5f);
-                    g.drawLine(x, c.y - 3.5f, x, c.y + 3.5f, 1.5f);
-                    g.setColour(accent.withAlpha(.3f));
+            // Outgoing: any later cell (an empty one takes a shunt), or any cell on
+            // another row (a cable back runs in the lane between rows); incoming: the
+            // same, mirrored, for modules. The rules decide the rest. (Split and Merge
+            // are the paths' own points, not drawn from a module's ports.) A module shows the ports the cable may take: I
+            // (input) on its left, O (output) on its right, at the gap's middle so two
+            // neighbours' ports sit side by side as one O|I.
+            const auto port = [&](juce::Point<float> c, bool input) {
+                const auto chip = portChip(c, input);
+                g.setColour(accent.withAlpha(.85f));
+                g.fillRoundedRectangle(chip, 3);
+                g.setColour(pal.onAccent);
+                g.setFont(juce::FontOptions(10.f, juce::Font::bold));
+                g.drawText(input ? "I" : "O", chip, juce::Justification::centred, false);
+                g.setColour(accent.withAlpha(.3f));
+            };
+            const bool fromModule = !marker && from && from->slot >= 0 && from->typeId != "utility.shunt";
+            for (std::int32_t slot = 0; slot < gridSlots; ++slot) {
+                if (fromModule && slot == from->slot) continue;
+                const bool usual = (cable_->outgoing ? gridColumn(slot) > column : gridColumn(slot) < column) ||
+                                   (!marker && from && from->slot >= 0 && gridRow(slot) != gridRow(from->slot));
+                const auto c = cellCentre(slot);
+                if (!occupied(slot)) {
+                    if (usual && cable_->outgoing) g.drawEllipse(c.x - 17, c.y - 17, 34, 34, 1.5f);
+                    continue;
                 }
+                if (usual) port(c, cable_->outgoing);
+            }
             g.setColour(accent);
         }
         // The cable being started follows the pointer.
@@ -3666,6 +3775,29 @@ void BesselEditor::paint(juce::Graphics &g) {
                 g.setColour(accent.withAlpha(.75f));
                 g.fillPath(dashed);
                 g.fillEllipse(juce::Rectangle<float>(8, 8).withCentre(*pointer_));
+            }
+        }
+        // The paths' points: a small dot in each gap a row's own cables run through. While
+        // a Split / Merge handle is dragged, the points it may take are ringed and a line
+        // follows the pointer.
+        for (const auto &path : state_.paths)
+            for (const auto gap : path.points) {
+                g.setColour(ink.withAlpha(waiting ? .3f : .6f));
+                g.fillEllipse(juce::Rectangle<float>(6, 6).withCentre(gapPoint(path.row, gap)));
+            }
+        if (pathDrag_) {
+            g.setColour(accent);
+            for (const auto &path : state_.paths)
+                if (std::abs(path.row - pathDrag_->row) == 1)
+                    for (const auto gap : path.points)
+                        g.drawEllipse(juce::Rectangle<float>(14, 14).withCentre(gapPoint(path.row, gap)), 1.5f);
+            if (const auto from = pathHandlePoint(pathDrag_->row, pathDrag_->split)) {
+                juce::Path rubber, dashed;
+                rubber.startNewSubPath(*from);
+                rubber.lineTo(pathDrag_->pointer);
+                const float dashes[] = {5, 4};
+                juce::PathStrokeType(1.5f).createDashedStroke(dashed, rubber, dashes, 2);
+                g.fillPath(dashed);
             }
         }
         // Forks and joins: a dot where the paths part and meet.
@@ -3729,22 +3861,18 @@ void BesselEditor::paint(juce::Graphics &g) {
                        juce::Justification::centred, true);
         }
     } else text("The loaded rig cannot be edited here yet.", 30, 301, 700, 30, 16);
-    // Block editor: three glass cards (identity, knobs, level and actions).
-    const auto card = [&](juce::Rectangle<float> r) {
-        g.setColour(juce::Colours::white.withAlpha(pal.dark ? .035f : .55f));
-        g.fillRoundedRectangle(r, 10);
-        juce::ColourGradient rim(juce::Colours::white.withAlpha(pal.dark ? .16f : .9f), r.getX(), r.getY(),
-                                 juce::Colours::white.withAlpha(pal.dark ? .03f : .2f), r.getX(), r.getBottom(), false);
-        g.setGradientFill(rim);
-        g.drawRoundedRectangle(r.reduced(.5f), 10, 1);
-        g.setColour(juce::Colours::black.withAlpha(pal.dark ? .25f : .06f));
-        g.drawRoundedRectangle(r.expanded(.5f), 10.5f, 1);
+    // Block editor: three flat cards (identity, knobs, level and actions).
+    const auto card = [&](juce::Rectangle<float> r) { // Flat: the window colour, a hairline.
+        g.setColour(paper);
+        g.fillRoundedRectangle(r, 8);
+        g.setColour(line);
+        g.drawRoundedRectangle(r.reduced(.5f), 8, 1);
     };
     card({12, 532, 170, 200});
     card({188, 532, 666, 200});
     card({860, 532, 128, 200});
     {
-        // The identity: the selected module's glass colour and name, or the empty cell.
+        // The identity: the selected module's colour and name, or the empty cell.
         const auto *node = shownNode(selected_);
         const auto marker = markerOf(state_, selected_);
         juce::Colour tint = accent;
@@ -3755,14 +3883,8 @@ void BesselEditor::paint(juce::Graphics &g) {
         else if (selectedCell_ >= 0) badge = "+";
         if (badge.isNotEmpty()) {
             const juce::Rectangle<float> disc(24, 542, 44, 44);
-            juce::ColourGradient body(tint.brighter(.35f), disc.getX() + 12, disc.getY() + 8, tint.darker(.45f),
-                                      disc.getCentreX(), disc.getBottom() + 4, true);
-            g.setGradientFill(body);
+            g.setColour(tint);
             g.fillEllipse(disc);
-            juce::ColourGradient shine(juce::Colours::white.withAlpha(.6f), disc.getCentreX(), disc.getY(),
-                                       juce::Colours::white.withAlpha(0.f), disc.getCentreX(), disc.getCentreY(), false);
-            g.setGradientFill(shine);
-            g.fillEllipse(disc.reduced(7, 0).withHeight(22).translated(0, 2));
             g.setColour(textOn(tint));
             g.setFont(juce::FontOptions(juce::jmax(9.0f, 9.0f / view.scale), juce::Font::bold));
             g.drawText(badge.substring(0, 6), disc, juce::Justification::centred, false);
@@ -3780,7 +3902,7 @@ void BesselEditor::paint(juce::Graphics &g) {
     g.setFont(juce::FontOptions(juce::jmax(11.0f, 10.0f / view.scale)));
     for (std::size_t i = 0; i < knobCount; ++i)
         if (knobs_[i].isVisible())
-            g.drawText(knobs_[i].getName(), juce::Rectangle<float>(196.f + static_cast<float>(i) * 110, 546, 78, 16),
+            g.drawText(knobs_[i].getName(), juce::Rectangle<float>(196.f + static_cast<float>(i) * 110, 552, 78, 14),
                        juce::Justification::centredLeft, true);
     {
         static constexpr std::array<const char *, 4> names{"Night", "Day", "Follow system", "Custom"};

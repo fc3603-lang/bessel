@@ -86,9 +86,12 @@ RigPreset normalizeLayout(const RigPreset &);
 // Placeable nodes in signal (topological) order; ties keep document order.
 std::vector<std::string> signalOrder(const RigDocument &);
 
-// FM9-style grid cables. A cell is gridColumn(slot), gridRow(slot). A cable runs left to right, from a cell to a cell in a later
-// column: along its own row it crosses only empty cells, then steps to the
+// FM9-style grid cables. A cell is gridColumn(slot), gridRow(slot). A cable mostly runs left to right, from a cell to a cell in a
+// later column (see below for cables back to another row): along its own row it crosses only empty cells, then steps to the
 // destination's row in the gap just before it (crossing other cables is fine).
+// A cable from one row to another may also run back, to the same or an earlier
+// column: it is drawn in the lane between the rows and crosses no cell. On one row
+// signal always runs left to right. Cables never loop back into themselves.
 // Cables from different sources never share an empty cell. The nodes that take
 // no cell count as column -1 (before the grid: the input endpoint and input
 // trim) or gridColumns (after it), by whether a grid node feeds them; their
@@ -111,11 +114,15 @@ std::optional<GridCableProblem> gridCableProblem(const RigDocument &);
 // Draws a cable from one module to another (or from the input marker, or to
 // the output marker, given as any node at that end: an input / output
 // endpoint is taken as the trim or adaptor next to it). The end lies in a
-// later column. As on the FM9, cables join neighbouring columns only: every
+// later column, or (on another row) the same or an earlier one, as below. As on the FM9, cables join neighbouring columns only: every
 // empty cell between the two ends takes a shunt, along the start's row, else
 // the end's, else the nearest other row. Shunts that already carry the same
-// signal are followed; a module or a shunt carrying another signal in the
-// way rules that row out. With to empty, the cable ends on a new shunt in the
+// signal are followed. With both ends on one row, a module in the way there with no
+// cable yet (or one this cable already feeds and that sends nothing on) is chained in: drawn across
+// several loose modules, the cable runs through them all. Any other module, or a
+// shunt carrying another signal, in the way rules that row out. An end on another
+// row in the same or an earlier column takes one direct cable back (no shunts).
+// A cable that would feed the signal back into itself is refused. With to empty, the cable ends on a new shunt in the
 // empty cell shuntSlot. The same cable twice is refused.
 //
 // A module with several ports (effectPorts) is wired port by port: fromPort names the output
@@ -136,6 +143,44 @@ CodecResult<RigPreset> disconnectCable(const RigPreset &, std::string_view from,
 CodecResult<RigPreset> drawCable(const RigPreset &, std::string_view from, std::string_view to,
                                  std::int32_t shuntSlot = -1, std::string_view fromPort = {},
                                  std::string_view toPort = {});
+// Paths and their Split / Merge points. Each grid row is a path: from its first placed
+// node (a module or shunt, by column) to its last. Its Split is the cable into that first
+// node's first input, its Merge the cable out of the last node's first output; another
+// row's Merge into that first node (or Split from that last node) is that row's, not this
+// one's, unless it is the only cable there. Points
+// lie in the gaps of a row: gap g between column g - 1 and column g, 0 right after IN,
+// gridColumns right before OUT; a row has a point wherever its own cables run left to
+// right (not a cable only stepping onto it from another row).
+struct PathJoint {
+    std::int32_t row{}, gap{};
+    bool operator==(const PathJoint &) const = default;
+};
+struct GridPath {
+    std::int32_t row{};
+    std::int32_t first{-1}, last{-1}; // Columns of the first and last node; -1: no node.
+    std::vector<std::int32_t> points; // Gaps where the row's own cables run.
+    // Where the Split (Merge) joins another row: the path has exactly one such cable and it
+    // comes from (goes to) a node on another row. Else on its own row.
+    std::optional<PathJoint> split, merge;
+    bool operator==(const GridPath &) const = default;
+};
+// Rows with a node or a point, in row order. Empty for a rig whose cables do not follow
+// the grid rules.
+std::vector<GridPath> gridPaths(const RigDocument &);
+// The editor's Split / Merge drag: row's Split (split true) or Merge goes to the point gap
+// of targetRow, a neighbouring row (row +/- 1; any other is refused). A Split there feeds
+// the path's first node the signal at that point; a Merge sends the path's last node into
+// it, summed. The path's old cable at that end goes (only its own: other rows' joins on the
+// same node and the module's other ports stay; with several, the edit is refused), with the shunts left carrying nothing
+// (and the unfed shunts before its first module, or unused ones after its last). Empty
+// cells between take shunts, so the joining cable leaves (meets) the other row exactly at
+// the point; a point past the path's end is one cable back in the lane between the rows.
+// targetRow == row takes the end back to the row's own IN (Split) or OUT (Merge), where
+// that row has one, else leaves it unconnected. Refused where no single signal of
+// targetRow's own runs through the point, where a loop would result, or where the end is
+// already there.
+CodecResult<RigPreset> joinPath(const RigPreset &, std::int32_t row, bool split, std::int32_t targetRow,
+                                std::int32_t gap);
 // Places node (a fresh instanceId, plain in/out ports or a module with several ports,
 // layoutSlot an empty cell) on the grid with no cable, to be connected by drawing (FM9-style).
 // The rig then follows the grid cable rules.

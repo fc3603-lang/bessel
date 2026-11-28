@@ -38,14 +38,14 @@ void followSystemAppearance();
 std::uint64_t appearanceGeneration();
 // The WCAG contrast ratio of two colours (1 to 21).
 float contrastRatio(juce::Colour, juce::Colour);
-// A module's glass colour by its family (the type id's prefix: head, cab, drive, delay...),
+// A module's calm colour by its family (the type id's prefix: head, cab, drive, delay...),
 // tuned to the palette: brighter on Night, deeper on Day. Unknown families take the accent.
 juce::Colour moduleTint(std::string_view typeId, const Palette &);
 // Black or white, whichever reads better on this colour.
 juce::Colour textOn(juce::Colour);
-// Glass controls: buttons, combo boxes, knobs and tick boxes drawn as lit glass over the
-// palette (gradients and a bright top rim; no blur). Colours still come from applyPalette.
-class GlassLook : public juce::LookAndFeel_V4 {
+// Flat controls: buttons, combo boxes, knobs, tick boxes and value boxes as one fill and a
+// hairline, with hover and press eased over a few frames (as the grid's blocks move).
+class FlatLook : public juce::LookAndFeel_V4 {
   public:
     void drawButtonBackground(juce::Graphics &, juce::Button &, const juce::Colour &, bool over, bool down) override;
     void drawComboBox(juce::Graphics &, int width, int height, bool down, int, int, int, int, juce::ComboBox &) override;

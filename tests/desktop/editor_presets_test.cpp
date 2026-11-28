@@ -42,6 +42,8 @@ void waitEditor(BesselProcessor &p) {
     while ((p.readEditorState().editorBusy || p.readEditorState().assetLoading) &&
            std::chrono::steady_clock::now() < end)
         std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    // On a timeout, say what the processor was still doing (an intermittent one is open).
+    { const auto st = p.readEditorState(); if (st.editorBusy || st.assetLoading) std::fprintf(stderr, "waitEditor timeout: busy=%d loading=%d pending=%d contended=%d status=%s error=%s\n", (int)st.editorBusy, (int)st.assetLoading, (int)st.pending, (int)st.contended, std::string(st.presetStatus).c_str(), st.error.c_str()); }
     CHECK(!p.readEditorState().editorBusy && !p.readEditorState().assetLoading);
 }
 void chooseBank(BesselProcessor &p, const std::filesystem::path &path) {
