@@ -23,3 +23,6 @@ dist/
 
 # Locally supplied authorized audio/model assets; no automatic publication
 assets/local/
+
+# Private reference material (catalogues, manuals): never committed
+product info/

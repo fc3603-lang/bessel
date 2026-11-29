@@ -6,7 +6,9 @@
 #include "support/test_modules.hpp"
 
 #include <cmath>
+#include <cstdio>
 #include <numbers>
+#include <set>
 #include <tuple>
 
 using namespace bessel;
@@ -14,6 +16,10 @@ using namespace bessel::test;
 
 namespace {
 double db(double ratio); // Defined with the other measuring helpers below.
+std::vector<std::string> representativeHeads(); // Defined below.
+std::vector<std::string> representativeDrives();
+std::vector<std::string> representativeReverbs();
+float defaultOf(const char *type, std::string_view id);
 float dbToGainForTest(float db) { return std::pow(10.f, db / 20.f); }
 RigDocument effectRig(const std::string &type, std::uint32_t channels = 1) {
     auto rig = identity(channels);
@@ -63,7 +69,8 @@ double gainDb(Rendered &r, double hz, double rate, std::vector<ParameterEvent> e
 // The descriptor, the static definitions and the builtin catalog must agree,
 // or an editor would show ranges the audio module does not accept.
 BESSEL_TEST(effects_catalog_matches_compiled_descriptors, "effects") {
-    CHECK(effectTypes().size() == 42);
+    CHECK(effectTypes().size() == 42 + headModels().size() + driveModels().size() + reverbModels().size() + delayModels().size() +
+                                  chorusModels().size() + flangerModels().size() + phaserModels().size() + presetModels().size());
     CHECK(effectParameters("eq.three_band").empty()); // Became eq.parametric (schema 5).
     CHECK(effectParameters("utility.gain").empty() && effectParameters("unknown").empty());
     for (const auto &type : effectTypes()) {
@@ -802,7 +809,28 @@ BESSEL_TEST(effects_gate_opens_holds_releases_and_links_channels, "effects") {
 // Catch any allocation or release on the audio path, including parameter
 // changes, bypass, reset and blocks larger than the prepared size.
 BESSEL_TEST(effects_process_parameters_and_reset_do_not_allocate, "effects") {
+    const auto heads = representativeHeads(), drives = representativeDrives(), reverbs = representativeReverbs(); // The catalogue models share a class each.
     for (const auto &type : effectTypes()) {
+        if (type.typeId.rfind("head.m", 0) == 0 && std::find(heads.begin(), heads.end(), type.typeId) == heads.end()) continue;
+        if (type.typeId.rfind("drive.m", 0) == 0 && std::find(drives.begin(), drives.end(), type.typeId) == drives.end()) continue;
+        if (type.typeId.rfind("reverb.m", 0) == 0 && std::find(reverbs.begin(), reverbs.end(), type.typeId) == reverbs.end()) continue;
+        // The catalogue delays share one class; every voicing feature is a branch: all of them run (28).
+        // Modulation models: one per kind of voicing; preset models: one per family (the base's class).
+        if (findModulationModel(type.typeId) || findPhaserModel(type.typeId) || findPresetModel(type.typeId)) {
+            static const auto picked = [] {
+                std::set<std::string> out, seen;
+                for (const auto set : {chorusModels(), flangerModels()})
+                    for (const auto &m : set)
+                        if (seen.insert(std::to_string(m.kind) + "/" + std::to_string(m.waveform) + (m.thruZero ? "z" : "") +
+                                        (m.lowKeepHz > 0 ? "l" : "") + (m.drive > 0 ? "d" : "")).second) out.emplace(m.typeId);
+                for (const auto &m : phaserModels())
+                    if (seen.insert("p" + std::to_string(m.waveform) + (m.staggered ? "s" : "") + (m.spread > 0 ? "w" : "")).second) out.emplace(m.typeId);
+                for (const auto &m : presetModels())
+                    if (seen.insert(std::string(m.base)).second) out.emplace(m.typeId);
+                return out;
+            }();
+            if (!picked.count(std::string(type.typeId))) continue;
+        }
         NodeSpec spec = node("fx", "gain", 2);
         spec.typeId = std::string(type.typeId);
         auto module = makeBuiltinRegistry().create(spec, {48000, 128, 8});
@@ -854,6 +882,52 @@ double component(const std::vector<float> &signal, double hz, double rate, std::
         im += signal[n] * std::sin(phase);
     }
     return 2 * std::hypot(re, im) / static_cast<double>(window);
+}
+// Catalogue heads that stand for the rest (they share one class): for each tone-stack position,
+// the first model of each preamp voice the original heads do not already cover with that
+// position (a one-stage voice cannot sit between stages).
+std::vector<std::string> representativeHeads() {
+    std::vector<std::string> out;
+    for (int at = 0; at <= 2; ++at)
+        for (std::size_t voice = 0; voice < headStyles.size(); ++voice) {
+            if ((at == 0 && voice < 3) || (at == 1 && headStyles[voice].stages < 2)) continue;
+            for (const auto &m : headModels())
+                if (m.tone == at && m.voice == voice) { out.emplace_back(m.typeId); break; }
+        }
+    return out;
+}
+// Catalogue drives that stand for the rest (they share one class): the first model of each
+// clip kind, and the first with a fixed peak after the Tone, with an uneven bias on the soft and
+// on the hard curve, and with a clean blend on a hard clipper.
+std::vector<std::string> representativeDrives() {
+    std::vector<std::string> out;
+    for (int clip = 0; clip <= 5; ++clip)
+        for (const auto &m : driveModels())
+            if (m.clip == clip) { out.emplace_back(m.typeId); break; }
+    const auto first = [&](auto pick) {
+        for (const auto &m : driveModels()) if (pick(m)) { out.emplace_back(m.typeId); return; }
+        CHECK(false); // Each kind is in the catalogue.
+    };
+    first([](const DriveModel &m) { return m.postMidDb != 0; });
+    first([](const DriveModel &m) { return m.bias != 0 && m.clip == 0; });
+    first([](const DriveModel &m) { return m.bias != 0 && m.clip == 2; });
+    first([](const DriveModel &m) { return m.blend != 0 && m.clip == 2; });
+    return out;
+}
+// Catalogue reverbs that stand for the rest (they share reverb.room's class): the first of each
+// structure, the first with an echo and the first with a high cut, and the longest lines.
+std::vector<std::string> representativeReverbs() {
+    std::vector<std::string> out;
+    const auto first = [&](auto pick) {
+        for (const auto &m : reverbModels()) if (pick(m)) { out.emplace_back(m.typeId); return; }
+    };
+    for (int base = 0; base <= 3; ++base) first([&](const ReverbModel &m) { return m.base == base; });
+    first([](const ReverbModel &m) { return m.echoMs > 0; });
+    first([](const ReverbModel &m) { return m.highCutHz > 0; });
+    const auto longest = std::max_element(reverbModels().begin(), reverbModels().end(),
+                                          [](const ReverbModel &a, const ReverbModel &b) { return a.lineScale < b.lineScale; });
+    out.emplace_back(longest->typeId);
+    return out;
 }
 double db(double ratio) { return 20 * std::log10(ratio); }
 double rms(const std::vector<float> &signal, std::size_t begin, std::size_t count) {
@@ -1357,6 +1431,249 @@ BESSEL_TEST(effects_drive_knobs_change_distortion_not_mainly_loudness, "effects"
         }
         CHECK(loudest - quietest < 5);
         CHECK(loudest < 4 && quietest > -4);
+    }
+}
+
+// The catalogue drives: IDs and numbers in catalogue order, distinct names and voicings, the
+// model's own defaults, listed after the four original drives (088-091), right after the
+// compressor. Every model, at a guitar's level (a 1 kHz sine at the reference peak, tone open):
+// finite, about as loud as bypassed at Drive 0 and 10 (within 9 dB: the fixed peaks and tone
+// filters are not counted in the output scaling; a boost is louder at 10, by more than 12 dB),
+// and more distorted at 10 than at 0 (the octave fuzz: a strong octave at once). An uneven bias
+// makes even harmonics.
+BESSEL_TEST(drive_models_catalogue_is_complete_and_voiced, "effects") {
+    const auto models = driveModels();
+    CHECK(models.size() == 87);
+    std::size_t first = 0;
+    while (first < effectTypes().size() && effectTypes()[first].typeId != "drive.overdrive") ++first;
+    CHECK(first > 0); // After the compressor and its preset models.
+    const auto *before = findPresetModel(effectTypes()[first - 1].typeId);
+    CHECK(before && before->base == "dynamics.compressor");
+    std::set<std::string> names;
+    for (std::size_t i = 0; i < legacyDriveModels().size(); ++i) {
+        const auto &legacy = legacyDriveModels()[i];
+        CHECK(effectTypes()[first + i].typeId == legacy.typeId && effectTypes()[first + i].title == legacy.title);
+        CHECK(modelNumber(legacy.title) == 88 + static_cast<int>(i));
+        CHECK(names.insert(std::string(modelName(legacy.title))).second);
+    }
+    std::set<std::tuple<int, float, float, float, float, float, float, float, float, float, float, float>> voicings;
+    for (std::size_t i = 0; i < models.size(); ++i) {
+        const auto &m = models[i];
+        char id[16];
+        std::snprintf(id, sizeof id, "drive.m%03zu", i + 1);
+        CHECK(m.typeId == id && findDriveModel(id) == &m && modelNumber(m.title) == static_cast<int>(i) + 1);
+        CHECK(names.insert(std::string(modelName(m.title))).second && modelName(m.title).size() <= 23);
+        CHECK(voicings.insert({m.clip, m.preHighpassHz, m.preMidHz, m.preMidDb, m.gainMinDb, m.gainMaxDb, m.bias, m.blend,
+                               m.toneLowHz, m.toneHighHz, m.postMidHz, m.postMidDb}).second);
+        CHECK(m.family < driveModelFamilies.size() && m.group < driveModelGroups.size() && m.clip <= 5);
+        CHECK(m.toneLowHz > 100 && m.toneHighHz > m.toneLowHz && m.gainMaxDb >= m.gainMinDb);
+        CHECK(defaultOf(id, "drive") == m.drive && defaultOf(id, "tone") == m.tone && defaultOf(id, "level") == m.level);
+        const auto &type = effectTypes()[first + legacyDriveModels().size() + i];
+        CHECK(type.typeId == m.typeId && type.title == m.title && type.category == "Drive");
+        // Its sound.
+        const auto in = sine(1000, 48000, 12000, driveReferencePeak);
+        double thd[2]{}, octave = 0;
+        for (int k = 0; k < 2; ++k) {
+            Rendered r(std::string(m.typeId), 1, 48000);
+            const auto out = r.run({in}, {set("drive", k * 10.f), set("tone", 100), set("level", 0)})[0];
+            const std::size_t span = 4800, from = out.size() - span;
+            double power = 0;
+            for (std::size_t n = from; n < out.size(); ++n) { CHECK(std::isfinite(out[n])); power += double(out[n]) * out[n]; }
+            const double loudness = db(std::sqrt(power / span) / (driveReferencePeak / std::sqrt(2.0)));
+            if (!(loudness > -9 && loudness < 9)) std::printf("  %s drive %d: %.1f dB\n", std::string(m.title).c_str(), k * 10, loudness);
+            if (m.group == 0 && k == 1) CHECK(loudness > 12); // A boost is louder with Drive up.
+            else CHECK(loudness > -9 && loudness < 9);
+            const std::vector<float> tail(out.begin() + static_cast<std::ptrdiff_t>(from), out.end());
+            double harmonics = 0;
+            for (int h = 2; h <= 9; ++h) harmonics += std::pow(component(tail, 1000.0 * h, 48000, span), 2);
+            thd[k] = std::sqrt(harmonics) / component(tail, 1000, 48000, span);
+            if (k == 0) octave = component(tail, 2000, 48000, span) / component(tail, 1000, 48000, span);
+        }
+        if (m.clip == 4) { CHECK(octave > .3); continue; } // The octave is there from the start.
+        if (m.bias >= .1f && m.clip != 5) { // Uneven: a second harmonic at its own Drive.
+            Rendered r(std::string(m.typeId), 1, 48000);
+            const auto out = r.run({in}, {set("tone", 100)})[0];
+            const std::vector<float> tail(out.end() - 4800, out.end());
+            const double h2 = component(tail, 2000, 48000, 4800) / component(tail, 1000, 48000, 4800);
+            if (!(h2 > .02)) std::printf("  %s: H2 %.4f\n", std::string(m.title).c_str(), h2);
+            CHECK(h2 > .02);
+        }
+        if (!(thd[1] > thd[0])) std::printf("  %s: THD %.4f at 0, %.4f at 10\n", std::string(m.title).c_str(), thd[0], thd[1]);
+        CHECK(thd[1] > thd[0]);
+    }
+}
+
+// The catalogue reverbs: IDs and numbers in catalogue order, distinct names, the model's own
+// defaults and no space switch, listed after reverb.room (080). Every model: an impulse leaves a
+// finite tail that is there 50 ms after the pre-delay and then falls at least 60 % as fast as its
+// decay time says (60 dB per decay time), judged up to 1.5 s or three decay times, whichever is
+// sooner (a short window keeps the sanitizer runs within their time).
+BESSEL_TEST(reverb_models_catalogue_is_complete_and_decays, "effects") {
+    const auto models = reverbModels();
+    CHECK(models.size() == 79);
+    std::size_t room = 0;
+    while (room < effectTypes().size() && effectTypes()[room].typeId != "reverb.room") ++room;
+    CHECK(effectTypes()[room].title == reverbRoomTitle && modelNumber(reverbRoomTitle) == 80);
+    std::set<std::string> names;
+    for (std::size_t i = 0; i < models.size(); ++i) {
+        const auto &m = models[i];
+        char id[16];
+        std::snprintf(id, sizeof id, "reverb.m%03zu", i + 1);
+        CHECK(m.typeId == id && findReverbModel(id) == &m && modelNumber(m.title) == static_cast<int>(i) + 1);
+        CHECK(names.insert(std::string(modelName(m.title))).second && modelName(m.title).size() <= 23);
+        CHECK(effectTypes()[room + 1 + i].typeId == m.typeId && effectTypes()[room + 1 + i].category == "Reverb");
+        CHECK(m.group < reverbModelGroups.size() && m.base <= 3 && m.decay >= .2f && m.decay <= 20);
+        CHECK(defaultOf(id, "decay") == m.decay && defaultOf(id, "mix") == m.mix && defaultOf(id, "type") == -1000);
+        const double rate = 16000, until = std::min(3.0 * m.decay, 1.5) + m.predelay / 1000.0;
+        const auto frames = static_cast<std::size_t>(rate * (until + .4));
+        std::vector<float> impulse(frames, 0.f);
+        impulse[0] = 1;
+        Rendered r(std::string(m.typeId), 1, rate);
+        const auto out = r.run({impulse}, {set("mix", 100)})[0];
+        const auto level = [&](double from, double span) {
+            double sum = 0;
+            const auto a = static_cast<std::size_t>(from * rate), n = static_cast<std::size_t>(span * rate);
+            for (std::size_t k = a; k < std::min(out.size(), a + n); ++k) { CHECK(std::isfinite(out[k])); sum += double(out[k]) * out[k]; }
+            return 10 * std::log10(sum / static_cast<double>(n) + 1e-30);
+        };
+        const double start = m.predelay / 1000.0 + .05, early = level(start, .05), late = level(until, .3);
+        const double wanted = .6 * 60 * (until + .15 - start - .025) / m.decay; // Window centres apart.
+        if (!(early > -60 && late < early - wanted)) std::printf("  %s: %.1f dB, then %.1f dB (wanted %.1f lower)\n", std::string(m.title).c_str(), early, late, wanted);
+        CHECK(early > -60 && late < early - wanted);
+    }
+}
+
+// The catalogue delays: IDs and numbers (the catalogue's Reverse Delay skipped), distinct names,
+// their own defaults on delay.digital's controls, listed after delay.digital (030). Every model:
+// an impulse (feedback 0, mix 100) first comes back at its time (a second tap's, when earlier),
+// give or take its swing, finite, and nothing comes back before.
+BESSEL_TEST(delay_models_catalogue_is_complete_and_repeats_on_time, "effects") {
+    const auto models = delayModels();
+    CHECK(models.size() == 28);
+    std::size_t digital = 0;
+    while (digital < effectTypes().size() && effectTypes()[digital].typeId != "delay.digital") ++digital;
+    CHECK(effectTypes()[digital].title == digitalDelayTitle && modelNumber(digitalDelayTitle) == 30);
+    std::set<std::string> names;
+    int previous = 0;
+    for (std::size_t i = 0; i < models.size(); ++i) {
+        const auto &m = models[i];
+        const int number = modelNumber(m.title);
+        char id[16];
+        std::snprintf(id, sizeof id, "delay.m%03d", number);
+        CHECK(m.typeId == id && findDelayModel(id) == &m && number > previous && number != 17 && number < 30);
+        previous = number;
+        CHECK(names.insert(std::string(modelName(m.title))).second && modelName(m.title).size() <= 23);
+        CHECK(effectTypes()[digital + 1 + i].typeId == m.typeId && effectTypes()[digital + 1 + i].category == "Delay");
+        CHECK(m.group < delayModelGroups.size() && defaultOf(id, "time") == m.time && defaultOf(id, "mix") == m.mix);
+        CHECK(effectParameterChoices(id, "division").size() == delayDivisionBeats.size());
+        const double rate = 24000;
+        std::vector<float> impulse(static_cast<std::size_t>(rate * .8), 0.f);
+        impulse[0] = 1;
+        Rendered r(std::string(m.typeId), 1, rate);
+        const auto out = r.run({impulse}, {set("feedback", 0), set("mix", 100)})[0];
+        std::size_t first = 0;
+        for (std::size_t k = 2; k < out.size() && first == 0; ++k) {
+            CHECK(std::isfinite(out[k]));
+            if (std::abs(out[k]) > .01f) first = k;
+        }
+        const double expected = m.time / 1000.0 * (m.tap2Gain > 0 ? std::min(1.f, m.tap2Ratio) : 1.f);
+        const double arrived = static_cast<double>(first) / rate;
+        if (!(arrived > expected - .002 && arrived < expected + 2 * m.modDepthMs / 1000.0 + .003))
+            std::printf("  %s: first at %.4f s, expected %.4f s\n", std::string(m.title).c_str(), arrived, expected);
+        CHECK(arrived > expected - .002 && arrived < expected + 2 * m.modDepthMs / 1000.0 + .003);
+    }
+}
+
+// The catalogue choruses, flangers and phasers: IDs and numbers, distinct names, their own
+// defaults on their module's controls, listed after the original type (028, 033, 020). Every
+// model at its defaults, a 440 Hz sine in: finite, not the input unchanged, and its loudness
+// between 18 dB below (a comb notch may sit on the tone) and 12 dB above it.
+BESSEL_TEST(modulation_models_catalogue_is_complete_and_moves, "effects") {
+    CHECK(chorusModels().size() == 27 && flangerModels().size() == 32 && phaserModels().size() == 19);
+    const auto check = [](std::string_view original, std::string_view title, int number, const char *prefix, auto models) {
+        std::size_t at = 0;
+        while (at < effectTypes().size() && effectTypes()[at].typeId != original) ++at;
+        CHECK(effectTypes()[at].title == title && modelNumber(title) == number);
+        std::set<std::string> names;
+        for (std::size_t i = 0; i < models.size(); ++i) {
+            const auto &m = models[i];
+            char id[40];
+            std::snprintf(id, sizeof id, "%s%03zu", prefix, i + 1);
+            CHECK(m.typeId == id && modelNumber(m.title) == static_cast<int>(i) + 1);
+            CHECK(names.insert(std::string(modelName(m.title))).second && modelName(m.title).size() <= 23);
+            CHECK(effectTypes()[at + 1 + i].typeId == m.typeId);
+            CHECK(defaultOf(id, "rate") == m.rate && defaultOf(id, "mix") == m.mix);
+            const double rate = 24000;
+            const auto in = sine(440, rate, static_cast<std::size_t>(rate * 1.5), .25f);
+            Rendered r(std::string(m.typeId), 1, rate);
+            const auto out = r.run({in})[0];
+            double inPower = 0, outPower = 0, change = 0;
+            for (std::size_t k = 0; k < out.size(); ++k) {
+                CHECK(std::isfinite(out[k]));
+                inPower += double(in[k]) * in[k]; outPower += double(out[k]) * out[k];
+                change = std::max(change, double(std::abs(out[k] - in[k])));
+            }
+            const double loudness = 10 * std::log10(outPower / inPower);
+            if (!(loudness > -18 && loudness < 12 && change > .01)) std::printf("  %s: %.1f dB, change %.4f\n", std::string(m.title).c_str(), loudness, change);
+            CHECK(loudness > -18 && loudness < 12 && change > .01);
+        }
+    };
+    check("modulation.chorus", chorusTitle, 28, "modulation.chorus.m", chorusModels());
+    check("modulation.flanger", flangerTitle, 33, "modulation.flanger.m", flangerModels());
+    check("modulation.phaser", phaserTitle, 20, "modulation.phaser.m", phaserModels());
+    for (const auto &m : chorusModels()) CHECK(findModulationModel(m.typeId) == &m);
+    for (const auto &m : flangerModels()) CHECK(findModulationModel(m.typeId) == &m);
+    for (const auto &m : phaserModels()) CHECK(findPhaserModel(m.typeId) == &m && effectParameterChoices(m.typeId, "stages").size() == 5);
+}
+
+// Preset models (wah, compressor, tremolo, gate, enhancer, multitap, matrix, dense, pitch): numbered in
+// catalogue order after which the base follows with its numbered title; each takes all its
+// settings (they are its defaults, every one accepted by the base structure), shares the base's
+// choices, and passes a guitar-like signal through finitely. Distinct settings within a family.
+BESSEL_TEST(preset_models_take_their_settings, "effects") {
+    CHECK(presetModels().size() == 154 && presetFamilies().size() == 9);
+    for (const auto &family : presetFamilies()) {
+        std::size_t at = 0;
+        while (at < effectTypes().size() && effectTypes()[at].typeId != family.base) ++at;
+        CHECK(at < effectTypes().size() && effectTypes()[at].title == family.title);
+        int count = 0, previous = 0;
+        std::set<std::vector<float>> settings;
+        for (const auto &m : presetModels()) {
+            if (m.base != family.base) continue;
+            ++count;
+            CHECK(effectTypes()[at + static_cast<std::size_t>(count)].typeId == m.typeId);
+            // Catalogue numbers, rising; an entry this structure cannot make is skipped (pitch).
+            CHECK(modelNumber(m.title) > previous && findPresetModel(m.typeId) == &m && m.group < family.groups.size());
+            previous = modelNumber(m.title);
+            CHECK(modelName(m.title).size() <= 23);
+            const auto definitions = effectParameters(m.typeId);
+            CHECK(definitions.size() == effectParameters(m.base).size());
+            std::vector<float> values;
+            for (const auto &v : m.values) {
+                bool found = false;
+                for (const auto &d : definitions)
+                    if (d.id == v.id) { found = true; CHECK(d.defaultValue == v.value && v.value >= d.minimum && v.value <= d.maximum); }
+                CHECK(found);
+                values.push_back(v.value);
+            }
+            CHECK(settings.insert(values).second);
+            // Not the base itself: at least one setting differs from the base's default.
+            bool differs = false;
+            for (const auto &v : m.values)
+                for (const auto &d : effectParameters(m.base)) differs = differs || (d.id == v.id && d.defaultValue != v.value);
+            CHECK(differs);
+            NodeSpec spec = node("fx", "gain", 2);
+            spec.typeId = std::string(m.base);
+            auto plain = makeBuiltinRegistry().create(spec, {48000, 128, 8});
+            for (const auto &v : m.values) CHECK(plain.processor->setParameter(v.id, v.value));
+            for (const auto &d : definitions)
+                if (!effectParameterChoices(m.base, d.id).empty()) CHECK(effectParameterChoices(m.typeId, d.id).size() == effectParameterChoices(m.base, d.id).size());
+            Rendered r(std::string(m.typeId), 1, 24000);
+            const auto out = r.run({sine(220, 24000, 6000, .1f)})[0];
+            for (const float x : out) CHECK(std::isfinite(x));
+        }
+        CHECK(count > 0 && previous < modelNumber(family.title));
+        if (family.base != "pitch.shifter") CHECK(count + 1 == modelNumber(family.title));
     }
 }
 
@@ -2305,7 +2622,14 @@ BESSEL_TEST(head_changes_do_not_click, "effects") {
                                               set("master", 10), set("presence", 10), set("depth", 0), set("feedback", 0),
                                               set("bias", 100), set("sag", 100), set("speaker", 0), set("speaker", 2),
                                               set("level", -60), set("level", 12)};
-    for (const char *type : headTypes)
+    // The original heads, the two new preamp voices, and a model with the tone stack between
+    // and before the stages (the slowest test in the group under the sanitizers: keep it short).
+    std::vector<std::string> types(headTypes.begin(), headTypes.end());
+    for (const auto [at, voice] : {std::pair{0, 3}, {0, 4}, {1, 4}, {2, 2}})
+        for (const auto &m : headModels())
+            if (m.tone == at && m.voice == voice) { types.emplace_back(m.typeId); break; }
+    CHECK(types.size() == headTypes.size() + 4);
+    for (const auto &type : types)
         for (const auto &change : changes) {
             Rendered r(type);
             const auto before = r.run({sine(220, 48000, 24000, .1f)})[0];
@@ -2316,10 +2640,95 @@ BESSEL_TEST(head_changes_do_not_click, "effects") {
             for (std::size_t n = 0; n < before.size(); ++n) settled = std::max({settled, std::abs(before[n]), n >= 12000 ? std::abs(after[n]) : 0.f});
             for (std::size_t n = 0; n < 12000; ++n) peak = std::max(peak, std::abs(after[n]));
             const bool ok = largestStep(after, 0, 12000) < baseline * 8 + 1e-4f && peak < settled * 1.5f + 1e-4f;
-            if (!ok) std::fprintf(stderr, "%s %s: step %g baseline %g peak %g settled %g\n", type, std::string(change.parameterId).c_str(),
+            if (!ok) std::fprintf(stderr, "%s %s: step %g baseline %g peak %g settled %g\n", type.c_str(), std::string(change.parameterId).c_str(),
                                   largestStep(after, 0, 12000), baseline, peak, settled);
             CHECK(ok);
         }
+}
+
+// The catalogue models: IDs in order and never reused, distinct titles and voicings, defaults
+// that are the model's own, listed after the three original heads as Amp types.
+BESSEL_TEST(head_models_catalogue_is_complete_and_distinct, "effects") {
+    const auto models = headModels();
+    CHECK(models.size() == 335);
+    std::set<std::string_view> titles;
+    std::set<std::tuple<int, int, float, float, float, float, float, float, float, float, float, float, float, int>> voicings;
+    for (std::size_t i = 0; i < models.size(); ++i) {
+        const auto &m = models[i];
+        char id[16];
+        std::snprintf(id, sizeof id, "head.m%03zu", i + 1);
+        CHECK(m.typeId == id && findHeadModel(id) == &m);
+        CHECK(headModelNumber(m) == static_cast<int>(i) + 1 && std::string(m.title.substr(0, 4)) == std::string(id + 6) + " ");
+        CHECK(!m.title.empty() && titles.insert(m.title).second);
+        for (const auto &legacy : legacyHeadModels()) CHECK(legacy.title != m.title);
+        CHECK(voicings.insert({m.voice, m.tone, m.gainOffsetDb, m.lowDb, m.brightDb, m.midHz, m.midDb, m.interstageHz, m.topHz,
+                               m.bias, m.gain, m.master, m.sag, m.speaker}).second);
+        CHECK(m.style < headModelStyles.size() && m.voice < headStyles.size() && m.tone <= 2 && m.speaker >= 0 && m.speaker <= 2);
+        CHECK(m.gain >= 0 && m.gain <= 10 && m.master >= 0 && m.master <= 10 && m.sag >= 0 && m.sag <= 100);
+        CHECK(m.midHz > 100 && m.midHz < 4000 && m.interstageHz > 20 && m.interstageHz < 400 && m.topHz > 3000);
+        CHECK(defaultOf(id, "gain") == m.gain && defaultOf(id, "master") == m.master);
+        CHECK(defaultOf(id, "sag") == m.sag && defaultOf(id, "speaker") == static_cast<float>(m.speaker));
+        CHECK(effectTypes()[3 + i].typeId == m.typeId && effectTypes()[3 + i].title == m.title);
+        CHECK(effectTypes()[3 + i].category == "Amp");
+    }
+    // The original heads are numbered after the catalogue, and keep every fixed stage neutral
+    // (their sound predates the table).
+    for (std::size_t i = 0; i < legacyHeadModels().size(); ++i) CHECK(headModelNumber(legacyHeadModels()[i]) == 336 + static_cast<int>(i));
+    CHECK(headModelName(legacyHeadModels()[0]) == "Clean Head");
+    for (const auto &legacy : legacyHeadModels())
+        CHECK(legacy.style == headModelStyles.size() - 1 && legacy.tone == 0 && legacy.gainOffsetDb == 0 && legacy.lowDb == 0 && legacy.brightDb == 0 &&
+              legacy.midDb == 0 && legacy.interstageHz == 150 && legacy.topHz == 6500 && legacy.bias == 0);
+    CHECK(effectTypes()[0].typeId == "head.clean" && findHeadModel("head.m336") == nullptr && findHeadModel("drive.fuzz") == nullptr);
+}
+// Voicings do what their design says: a Bright (or Treble, Brilliant) channel has more top than
+// its Normal sibling; the high-gain models distort more than the clean ones at their own
+// defaults; the tone stack works wherever the model puts it.
+BESSEL_TEST(head_models_follow_their_voicing, "effects") {
+    const auto models = headModels();
+    const auto quiet = sine(3000, 48000, 12000, .002f);
+    std::size_t pairs = 0;
+    for (const auto &bright : models)
+        for (const std::string_view word : {" Bright", " Treble", " Brilliant", " Brt", " Treb", " Brill"}) {
+            const auto title = std::string(headModelName(bright)); // The names: the numbers differ.
+            if (!title.ends_with(word)) continue;
+            const auto normal = title.substr(0, title.size() - word.size()) + " Normal";
+            for (const auto &other : models)
+                if (headModelName(other) == normal) {
+                    const auto a = headRun(std::string(bright.typeId).c_str(), quiet, {});
+                    const auto b = headRun(std::string(other.typeId).c_str(), quiet, {});
+                    CHECK(goertzel(a, 6000, 12000, 3000) > goertzel(b, 6000, 12000, 3000) * 1.5);
+                    ++pairs;
+                }
+        }
+    CHECK(pairs == 6);
+    // A quarter second, measured over its second half.
+    const auto tone = sine(220, 48000, 12000, .1f);
+    const auto shortDistortion = [](const std::vector<float> &y) {
+        double harmonics = 0;
+        for (int k = 2; k <= 5; ++k) harmonics += goertzel(y, 6000, 12000, 220.0 * k);
+        return harmonics / goertzel(y, 6000, 12000, 220);
+    };
+    double clean = 0, high = 0;
+    std::size_t cleanCount = 0, highCount = 0;
+    for (const auto &m : models) {
+        if (m.voice != 0 && m.voice != 2) continue;
+        const double d = shortDistortion(headRun(std::string(m.typeId).c_str(), tone, {}));
+        (m.voice == 0 ? clean : high) += d;
+        ++(m.voice == 0 ? cleanCount : highCount);
+    }
+    CHECK(cleanCount > 30 && highCount > 30);
+    CHECK(high / static_cast<double>(highCount) > 4 * clean / static_cast<double>(cleanCount));
+    // Bass 10 against 0 on a quiet 80 Hz tone, the stack before, between and after the stages.
+    for (int at = 0; at <= 2; ++at) {
+        const HeadModel *model = nullptr;
+        for (const auto &m : models)
+            if (m.tone == at && m.voice != 0 && !model) model = &m;
+        CHECK(model != nullptr);
+        const auto low = sine(80, 48000, 24000, .002f);
+        const auto up = headRun(std::string(model->typeId).c_str(), low, {set("bass", 10), set("power", 0)});
+        const auto down = headRun(std::string(model->typeId).c_str(), low, {set("bass", 0), set("power", 0)});
+        CHECK(goertzel(up, 12000, 24000, 80) > goertzel(down, 12000, 24000, 80) * 4);
+    }
 }
 
 // ---------------------------------------------------------------- Cab controls (03)

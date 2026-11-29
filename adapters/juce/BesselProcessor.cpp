@@ -2502,7 +2502,7 @@ bool BesselProcessor::requestEditorGraphEdit(EditorGraphEdit edit, NativeEditTok
         return false;
     }
     if (edit.kind == Kind::insert || edit.kind == Kind::replace || loose) {
-        const auto types = editorModuleTypes();
+        const auto &types = editorModuleTypes();
         RigPreset base = preset;
         const auto type = std::find_if(types.begin(), types.end(),
             [&](const EditorModuleType &t) { return t.typeId == edit.typeId; });
@@ -2798,13 +2798,15 @@ juce::String editorParameterCaption(const std::string &id) {
     auto words = juce::String(id).replaceCharacter('_', ' ');
     return words.substring(0, 1).toUpperCase() + words.substring(1);
 }
-std::vector<EditorModuleType> BesselProcessor::editorModuleTypes() {
-    std::vector<EditorModuleType> types{{"amp", "NAM Amp", "Amp", "nam"}, {"cab", "Cab IR", "Cab", "wav"},
-                                        {"ir.player", "IR Player", "Cab", "wav"}};
-    for (const auto &effect : effectTypes())
-        types.push_back({std::string(effect.typeId), std::string(effect.title),
-                         std::string(effect.category), {}});
-    types.push_back({"utility.gain", "Gain", "Utility", {}});
+const std::vector<EditorModuleType> &BesselProcessor::editorModuleTypes() {
+    static const std::vector<EditorModuleType> types = [] {
+        std::vector<EditorModuleType> all{{"amp", "NAM Amp", "Amp", "nam"}, {"cab", "Cab IR", "Cab", "wav"},
+                                          {"ir.player", "IR Player", "Cab", "wav"}};
+        for (const auto &effect : effectTypes())
+            all.push_back({std::string(effect.typeId), std::string(effect.title), std::string(effect.category), {}});
+        all.push_back({"utility.gain", "Gain", "Utility", {}});
+        return all;
+    }();
     return types;
 }
 namespace {

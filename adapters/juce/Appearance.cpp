@@ -179,8 +179,10 @@ void FlatLook::drawLabel(juce::Graphics &g, juce::Label &label) {
         g.setColour(p.line.withAlpha(.9f));
         g.drawRoundedRectangle(r, r.getHeight() * .5f, 1);
         g.setColour(label.findColour(juce::Label::textColourId).withMultipliedAlpha(label.isEnabled() ? 1.f : .5f));
-        g.setFont(getLabelFont(label));
-        g.drawFittedText(label.getText(), r.toNearestInt(), juce::Justification::centred, 1, 1.f);
+        // The box follows the window's scale (the knob card is laid out in scaled units), so its
+        // text does too.
+        g.setFont(getLabelFont(label).withHeight(juce::jmax(8.0f, r.getHeight() * .85f)));
+        g.drawFittedText(label.getText(), r.toNearestInt(), juce::Justification::centred, 1, .8f);
         return;
     }
     juce::LookAndFeel_V4::drawLabel(g, label);

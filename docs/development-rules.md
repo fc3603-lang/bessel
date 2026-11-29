@@ -92,7 +92,11 @@ M7正式面板已有模型／IR选择与移除，见 `docs/validation/2026-11-10
 
 ## Drive 型号
 
-具体单块型号见 `docs/validation/2026-11-12-drive-models-results.md`：每个型号是独立的模块类型，按电路家族的公开拓扑做行为模型，测试参考值由电路取值手算；文档和界面不得把它们说成对某个实物的仿真或已与实物对比，名称不指向具体产品。
+具体单块型号见 `docs/validation/2026-11-12-drive-models-results.md`：原有四种（`drive.overdrive`／`mid_boost`／`hard_clip`／`fuzz`）各是独立结构，按电路家族的公开拓扑做行为模型，测试参考值由电路取值手算，必须逐样本不变。文档和界面不得把任何驱动说成对某个实物的仿真或已与实物对比。
+
+**目录驱动（11-29）**：见 `docs/validation/2026-11-29-drive-models-results.md`。目录 06 的 87 个 Drive 条目是 `drive.m001`…`drive.m087`（编号 = 目录中 Drive 行的顺序，永不重排、不复用），共用一个 `VoicedDrive` 结构，按 `DriveModel` 表（`src/modules/effects/drive_models.cpp`，由私人目录脚本生成，不要手改）配音；原有四种编号 088–091。命名同箱头（品牌谐音、型号音节缩写、原型数字和短型号代码照原样，名称不超过 23 字符）。编辑器：Drive 和箱头共用 `ModelBrowser`（`modelCatalogueFor` 给出各自的分组、风格筛选），卡片上是 MODEL 按钮，不再用下拉框。对照表在私人目录 `product info/13-驱动型号对照表.md`。
+
+**目录效果型号（11-29 起）**：目录 07 的条目按模块逐个做成型号（先做混响，见 `docs/validation/2026-11-29-reverb-models-results.md`）：`<模块>.m###`，编号 = 该模块在目录中的行序，用模块现有结构加一行配音（`effect_models.hpp`／生成的 `effect_models.cpp`，私人脚本 `product info/14-…py`），原有类型逐样本不变、编号排在目录之后。只有在现有结构上能做出差别的条目才做；需要新算法或素材（箱体 IR、NAM 捕获）的不进选择器。
 
 ## 宿主自动化
 
@@ -123,7 +127,7 @@ M7正式面板已有模型／IR选择与移除，见 `docs/validation/2026-11-10
 - **对数参数**：频率参数设 `ParameterDefinition::logarithmic`（最小值必须大于 0，且不能是离散值）。旋钮、宿主槽和 MIDI 映射都在对数刻度上移动。不要把原有的线性参数直接改成对数，那会改变旧宿主槽和旧绑定的含义，必须先做迁移。
 - **迁移中的类型变化**：迁移步骤可以改变模块类型（`TypeChange::newType`）。从线性参数移到对数参数的绑定，要设 `BindingTarget::linear`，保持原来的扫动曲线。
 - **参数名 `gain`**：只有 `utility.gain` 的 `gain` 从节点上存的值起步。效果模块可以用 `gain` 作参数名。
-- **检查器分页**：每页 6 个旋钮。参数多的模块按页排布，PEQ 每段一页。
+- **检查器旋钮（11-29 本人要求）**：小旋钮，两行各 8 个，一页 16 个；放得下就全部放在一页、不分页（箱头 15 个一页）。放不下的模块按功能分标签页（`knobPages`）：同组参数（`b1_` 段、`t2_` 抽头、`v3_` 声部；其余为 Main，排最前）不拆开、从有空位的行开始，一个标签页放得下几组就放几组，按组命名（“Band 1-2”“Main, Tap 1-2”）。数值框随窗口缩放。不要回到固定 6 个一页或上一页／下一页按钮。
 - **三段 EQ**：`eq.three_band` 已经不存在，读取旧文件时转成 `eq.parametric`。新代码不要再引用它。
 
 ## 动态模块与参数平滑
@@ -156,7 +160,8 @@ M7正式面板已有模型／IR选择与移除，见 `docs/validation/2026-11-10
 - **平滑计时**：每 16 帧重算滤波器的计数要跨调用累计，不要每次 render 从 0 开始，否则过渡速度随宿主块长变化。
 - **一个节点多个素材**：素材按（节点、角色）区分，空角色为主文件，`b` 为 Cab 的 B 麦。处理节点素材的地方（替换、删除、复制、排序、编辑器视图）都要按角色处理，不要假设每个节点只有一个文件。
 - **IR 播放器与 Cab**：IR 播放器按文件原样播放；Cab 归一到单位能量。不要把两者合成一个类型。
-- **箱头**：输出要隔直；名称和说明不指向具体产品；实例名用 `head`，不要用编辑器特殊处理的 `amp`、`cab`。
+- **箱头**：输出要隔直；说明不得说成对某个实物的仿真或已与实物对比（名称规则见下一条“箱头型号”）；实例名用 `head`，不要用编辑器特殊处理的 `amp`、`cab`。
+- **箱头型号（11-28，11-29 改名）**：见 `docs/validation/2026-11-28-amp-head-models-results.md`。每个型号是独立类型（`head.m001`…`head.m335`，编号等于手册目录序号，永不重排、不复用），同一个 `Head` 结构按 `HeadModel` 表（`src/modules/amp/head_models.cpp`）配音；表由仓库外的私人目录生成，不要手改。**命名（11-29 本人要求）**：名称前三位是编号（原有三种箱头为 336–338），后面以本人索引表的展示名为底：品牌名取谐音，型号名取音节缩写，原型的型号数字照原样保留（含 JCM 800、AC 30、SLO 100、SVT、DR103 这类短型号代码，本人 11-29 确认），通道词照目录。对照表在私人目录 `product info/10-箱头型号对照表.md`（由脚本生成）。`head.clean`／`edge`／`high_gain` 的各固定级保持中性，必须逐样本不变。编辑器：添加菜单里箱头只有一项“Amp”（NAM Amp 不进这个族）；选中箱头后，卡片里的型号按钮打开型号浏览器（`ModelBrowser`：按名称自然排序，编号范围和增益、风格筛选，模糊搜索，搜索框里输入编号或编号范围按编号定位；一页 16×4 铺满；各页并排、随手势或拖动连续滑动，松手停在整页上，滚轮一格一页；滚轮上滑／手势左滑到下一页、下滑／右滑到上一页，与系统滚动方向设置无关；左键选中不关、右键选中并关闭），不要换回下拉框或翻页按钮。名称（编号之后）不超过 23 个字符：太长的家族整体按 `WORD_SHORT` 缩写（Bright→Brt 等），数字不缩。
 
 ## 路由与工具模块
 
@@ -259,7 +264,7 @@ Scene 见 `docs/validation/2026-11-13-scenes-results.md`：每个 Scene 对每�
 
 ## 电平与型号选择
 
-电平与型号选择见 `docs/validation/2026-11-14-levels-drive-models-replace-results.md`：输入电平 `g` 与输出电平 `level` 是不上网格的模块（`offGridSlot`），显示在 IN／OUT 圆圈里，不可移动、交换、替换或删除；界面一律用分贝，宿主参数 001 的线性映射与文字往返约定不变。同一类别下的多个型号（目前只有 Drive）在检查器的 MODEL 下拉框里切换，走 `replace` 图编辑。暂不用嵌套子菜单：右键 Replace 在 Logic 中无反应，原因推断为嵌套子菜单不回传选择，改为平铺菜单后尚未得到本人确认。检查器标题等纯文字组件不接收鼠标点击（`setInterceptsMouseClicks(false, false)`），并由 `editor_every_visible_control_is_reachable_by_the_pointer` 守住“看得见的控件点得到”。Drive 型号的输出按参考电平自动补偿，见 `docs/validation/2026-11-17-model-menu-and-drive-calibration-results.md`。
+电平与型号选择见 `docs/validation/2026-11-14-levels-drive-models-replace-results.md`：输入电平 `g` 与输出电平 `level` 是不上网格的模块（`offGridSlot`），显示在 IN／OUT 圆圈里，不可移动、交换、替换或删除；界面一律用分贝，宿主参数 001 的线性映射与文字往返约定不变。同一类别下的多个型号（Drive、箱头）在卡片的 MODEL 按钮打开的型号浏览器里切换（11-29 起，原为下拉框），走 `replace` 图编辑。暂不用嵌套子菜单：右键 Replace 在 Logic 中无反应，原因推断为嵌套子菜单不回传选择，改为平铺菜单后尚未得到本人确认。检查器标题等纯文字组件不接收鼠标点击（`setInterceptsMouseClicks(false, false)`），并由 `editor_every_visible_control_is_reachable_by_the_pointer` 守住“看得见的控件点得到”。Drive 型号的输出按参考电平自动补偿，见 `docs/validation/2026-11-17-model-menu-and-drive-calibration-results.md`。
 
 ## 外观（Night／Day／跟随系统／自定义）
 

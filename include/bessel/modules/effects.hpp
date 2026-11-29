@@ -2,6 +2,9 @@
 #include <array>
 #include <optional>
 #include "bessel/engine/engine.hpp"
+#include "bessel/modules/drive_models.hpp"
+#include "bessel/modules/effect_models.hpp"
+#include "bessel/modules/head_models.hpp"
 
 #include <memory>
 #include <span>
@@ -237,21 +240,26 @@ inline constexpr float cabMicBDefaultDb = -6;
                                                std::optional<ModuleDefinition> micB = std::nullopt);
 [[nodiscard]] std::uint64_t cabControlsStateSamples(std::uint32_t channels, const ProcessSpec &);
 
-// Amp heads (02): "head.clean", "head.edge", "head.high_gain", one structure (see effects.cpp).
-// Per style: preamp stages; preamp gain in dB = baseDb + Gain x dbPerStep, shared by the stages;
-// each stage's bias (asymmetry, even harmonics); the style's defaults for Gain, Master, Sag and
-// Speaker (spec 02 footnote 1: Gain 2 / 4 / 6, Master 5 / 5 / 3, Sag 30 / 45 / 20 %, Speaker
-// open / open / closed back). Speaker: 0 flat, 1 open back, 2 closed back.
+// Amp heads (02): one structure (see effects.cpp) voiced by a HeadModel (head_models.hpp):
+// "head.clean", "head.edge", "head.high_gain" and the catalogue models "head.m001"...
+// Per preamp voice: stages; preamp gain in dB = baseDb (+ the model's offset) + Gain x dbPerStep,
+// shared by the stages; each stage's bias (asymmetry, even harmonics); the style template's
+// defaults for Gain, Master, Sag and Speaker (spec 02 footnote 1: Gain 2 / 4 / 6, Master 5 / 5 / 3,
+// Sag 30 / 45 / 20 %, Speaker open / open / closed back; a model's own defaults come first).
+// Voices 0-2 are the clean, edge and high-gain styles; 3 is crunch (two hotter stages), 4 is
+// mid gain (three gentler stages). Speaker: 0 flat, 1 open back, 2 closed back.
 struct HeadStyle {
     std::uint32_t stages;
     float baseDb, dbPerStep, stageBias, gain, master, sag;
     int speaker;
 };
-inline constexpr std::array<HeadStyle, 3> headStyles{{{1, 0, 3.f, .1f, 2, 5, 30, 1},
+inline constexpr std::array<HeadStyle, 5> headStyles{{{1, 0, 3.f, .1f, 2, 5, 30, 1},
                                                       {2, 6, 3.6f, .15f, 4, 5, 45, 1},
-                                                      {3, 10, 4.6f, .2f, 6, 3, 20, 2}}};
+                                                      {3, 10, 4.6f, .2f, 6, 3, 20, 2},
+                                                      {2, 8, 3.6f, .17f, 5, 5, 40, 1},
+                                                      {3, 6, 4.2f, .18f, 5, 4, 30, 2}}};
 inline constexpr std::uint32_t headOversampling = 4;
-inline constexpr double headCouplingHz = 30, headInterstageHz = 150, headStageTopHz = 6500;
+inline constexpr double headCouplingHz = 30; // Interstage and top low-pass: per model (head_models.hpp).
 inline constexpr double headBrightHz = 2500, headBassHz = 100, headMidHz = 700, headMidQ = .7,
                         headTrebleHz = 2500, headPresenceHz = 3500, headDepthHz = 90;
 inline constexpr float headBrightDb = 6, headToneDbPerStep = 2.4f; // Tone controls: (value - 5) x this.

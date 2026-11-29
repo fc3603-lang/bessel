@@ -3,6 +3,7 @@
 //   BESSEL_EDITOR_SNAPSHOT_DIR=/some/dir bessel_editor_tests --group editor_snapshot
 // A picture cannot prove sound or host behaviour.
 #include "BesselEditor.hpp"
+#include "ModelBrowser.hpp"
 #include "bessel/application/graph_edit.hpp"
 #include <cmath>
 #include "support/test_harness.hpp"
@@ -246,4 +247,29 @@ BESSEL_TEST(editor_snapshot_writes_review_images, "editor_snapshot") {
     portEditor.refreshFromProcessor();
     save(portEditor, directory, "17-wide-window");
     portEditor.setSize(1000, 760);
+
+    // An amp head selected (its model button in the card), then the amp browser over it.
+    BesselProcessor amped;
+    BesselEditor ampEditor(amped);
+    CHECK(ampEditor.requestAddModule(3, "head.m014")); wait(amped);
+    ampEditor.refreshFromProcessor();
+    for (auto *child : ampEditor.getChildren())
+        if (child->getComponentID() == "module:head") dynamic_cast<juce::Button *>(child)->onClick();
+    ampEditor.refreshFromProcessor();
+    save(ampEditor, directory, "22-amp-selected");
+    for (auto *child : ampEditor.getChildren())
+        if (child->getComponentID() == "moduleModelBrowse") dynamic_cast<juce::Button *>(child)->onClick();
+    save(ampEditor, directory, "23-amp-browser");
+    for (auto *child : ampEditor.getChildren())
+        if (auto *browser = dynamic_cast<ModelBrowser *>(child)) { browser->setGroup(4); browser->setQuery("red"); }
+    save(ampEditor, directory, "24-amp-browser-filtered");
+    // A drive selected, then the same browser with the drive catalogue.
+    CHECK(ampEditor.requestAddModule(1, "drive.m074")); wait(amped);
+    ampEditor.refreshFromProcessor();
+    for (auto *child : ampEditor.getChildren())
+        if (child->getComponentID() == "module:drive") dynamic_cast<juce::Button *>(child)->onClick();
+    ampEditor.refreshFromProcessor();
+    for (auto *child : ampEditor.getChildren())
+        if (child->getComponentID() == "moduleModelBrowse") dynamic_cast<juce::Button *>(child)->onClick();
+    save(ampEditor, directory, "25-drive-browser");
 }

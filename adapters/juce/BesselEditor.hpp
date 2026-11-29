@@ -3,6 +3,7 @@
 #include "AnalyserView.hpp"
 #include "PresetSaveForm.hpp"
 #include "LivePanel.hpp"
+#include "ModelBrowser.hpp"
 #include "GlobalPanel.hpp"
 #include "Appearance.hpp"
 #include <array>
@@ -315,7 +316,7 @@ class BesselEditor final : public juce::AudioProcessorEditor, private juce::Time
     double lastFullReadMs_{};
     // Generic inspector: one knob per continuous parameter of the selected
     // module (reconfigured when the selection changes) plus its bypass.
-    static constexpr std::size_t knobCount = 6;
+    static constexpr std::size_t knobCount = 16, knobColumns = 8; // Two rows of eight.
     std::array<juce::Slider, knobCount> knobs_;
     std::array<std::string, knobCount> knobIds_;
     // Per knob: assigns or releases a host automation slot ("A" / "A2").
@@ -333,10 +334,9 @@ class BesselEditor final : public juce::AudioProcessorEditor, private juce::Time
     void checkLearn();
     std::string knobsFor_;
     std::string knobsTarget_; // The instance the knobs are for.
-    std::size_t knobPage_{};  // Shown page of its knobs, for knobPageFor_.
+    std::size_t knobPage_{};  // Shown tab of its knobs, for knobPageFor_.
     std::string knobPageFor_;
-    juce::TextButton pagePrev_{"<"}, pageNext_{">"};
-    juce::Label pageLabel_;
+    std::array<juce::TextButton, 6> knobTabs_; // A module with more knobs than fit: its tabs by function.
     EditorNode markerKnobs_;  // A selected IN marker's endpoint, as the knobs see it.
     int knobShift_{};         // Knob columns left free (for the level fader).
     juce::ToggleButton bypass_{"Bypass"};
@@ -350,8 +350,8 @@ class BesselEditor final : public juce::AudioProcessorEditor, private juce::Time
     // Replaces a module and keeps its cell selected (the replacement has a new identity).
     bool replaceAndSelect(const std::string &instanceId, const std::string &typeId, const std::string &file);
     std::int32_t pendingSlot_{-1};
-    juce::ComboBox model_;              // Model of the selected module, for families that have several.
-    std::vector<std::string> modelTypes_;
+    juce::TextButton modelButton_;      // The selected module's model (a head, a drive): opens the model browser.
+    bool modelEditable_{};              // Whether the module shown may be replaced now.
     // Calls then with a chosen file, or at once with "" for types that need none.
     void withModuleFile(const EditorModuleType &, std::function<void(std::string)> then);
     std::array<juce::TextButton, menuNames.size()> menus_;
@@ -493,6 +493,9 @@ class BesselEditor final : public juce::AudioProcessorEditor, private juce::Time
     MapPanel mapPanel_{*this};
     // Live: footswitches, Setlist, Songs and the Performance page.
     LivePanel livePanel_{processor_, [this] { refreshFromProcessor(); }};
+    ModelBrowser modelBrowser_{[this](const std::string &type) {
+        if (const auto *node = shownNode(selected_); node && node->typeId != type) replaceAndSelect(selected_, type, {});
+    }};
     juce::TextButton live_{"Live"};
     GlobalPanel globalPanel_{processor_, [this](const GlobalSettings &g) { applyDisplay(g); }};
     void applyDisplay(const GlobalSettings &); // Window size (when it changed) and the small tuner.

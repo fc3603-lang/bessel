@@ -318,23 +318,26 @@ ModuleDefinition makeUtility(const NodeSpec &node, Operation operation, bool inp
 void ModuleRegistry::add(std::string typeId, ModuleFactory factory, ModuleStateEstimator estimator) {
     if (typeId.empty() || !factory)
         throw std::invalid_argument("module registration requires ID and factory");
-    estimators_.insert_or_assign(typeId, std::move(estimator));
-    factories_.insert_or_assign(std::move(typeId), std::move(factory));
+    if (tables_.use_count() > 1) tables_ = std::make_shared<Tables>(*tables_); // Copy on write.
+    tables_->estimators.insert_or_assign(typeId, std::move(estimator));
+    tables_->factories.insert_or_assign(std::move(typeId), std::move(factory));
 }
 
 std::uint64_t ModuleRegistry::stateSamples(const NodeSpec &node, const ProcessSpec &spec) const {
-    const auto found = estimators_.find(node.typeId);
-    return found == estimators_.end() || !found->second ? 0 : found->second(node, spec);
+    const auto found = tables_->estimators.find(node.typeId);
+    return found == tables_->estimators.end() || !found->second ? 0 : found->second(node, spec);
 }
 
 ModuleDefinition ModuleRegistry::create(const NodeSpec &node, const ProcessSpec &spec) const {
-    const auto found = factories_.find(node.typeId);
-    if (found == factories_.end())
+    const auto found = tables_->factories.find(node.typeId);
+    if (found == tables_->factories.end())
         throw std::invalid_argument("unsupported module type: " + node.typeId);
     return found->second(node, spec);
 }
 
 ModuleRegistry makeBuiltinRegistry() {
+    // Made once (over a thousand types): every caller gets a copy sharing the tables.
+    static const ModuleRegistry builtin = [] {
     ModuleRegistry registry;
     registry.add("utility.input", [](const NodeSpec &n, const ProcessSpec &spec) {
         return makeUtility(n, Operation::copy, true, false, spec.sampleRate);
@@ -358,5 +361,7 @@ ModuleRegistry makeBuiltinRegistry() {
     }
     registerEffects(registry);
     return registry;
+    }();
+    return builtin;
 }
 } // namespace bessel

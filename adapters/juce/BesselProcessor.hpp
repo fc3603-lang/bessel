@@ -364,7 +364,7 @@ class BesselProcessor final : public juce::AudioProcessor {
     // Scene); off, each Scene's stored values come back. A graph edit.
     bool requestEditorSceneIgnore(const std::string &instanceId, bool on, NativeEditToken expected);
     // Module types offered by the add menu, in menu order.
-    static std::vector<EditorModuleType> editorModuleTypes();
+    static const std::vector<EditorModuleType> &editorModuleTypes(); // Built once.
     // Non-RT: sets one module parameter in physical units. Prepared rigs post a
     // manual control applied at the next audio block (latest value per target
     // wins while the bounded control queue is busy); unprepared rigs store the

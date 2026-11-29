@@ -5,6 +5,7 @@
 #include "HostState.hpp"
 #include "AssetLibrary.hpp"
 #include "AnalyserView.hpp"
+#include "ModelBrowser.hpp"
 #include "bessel/application/graph_edit.hpp"
 #include "bessel/modules/effects.hpp"
 #include "bessel/engine/pitch.hpp"
@@ -119,6 +120,30 @@ BESSEL_TEST(editor_effects_catalog_lists_addable_modules, "editor_effects") {
     const auto types = BesselProcessor::editorModuleTypes();
     std::vector<std::string> ids;
     for (const auto &type : types) ids.push_back(type.typeId);
+    // The catalogue heads follow the three original ones.
+    CHECK(ids.size() > 6 + bessel::headModels().size());
+    for (std::size_t i = 0; i < bessel::headModels().size(); ++i) CHECK(ids[6 + i] == bessel::headModels()[i].typeId);
+    ids.erase(ids.begin() + 6, ids.begin() + 6 + static_cast<std::ptrdiff_t>(bessel::headModels().size()));
+    // Each catalogue's models follow its original type.
+    const auto follow = [&](const std::string &original, auto models) {
+        const auto at = static_cast<std::size_t>(std::find(ids.begin(), ids.end(), original) - ids.begin());
+        CHECK(at + models.size() < ids.size());
+        for (std::size_t i = 0; i < models.size(); ++i) CHECK(ids[at + 1 + i] == models[i].typeId);
+        ids.erase(ids.begin() + static_cast<std::ptrdiff_t>(at) + 1, ids.begin() + static_cast<std::ptrdiff_t>(at + 1 + models.size()));
+    };
+    for (const auto &family : bessel::presetFamilies()) {
+        std::vector<bessel::PresetModel> members;
+        for (const auto &m : bessel::presetModels()) if (m.base == family.base) members.push_back(m);
+        follow(std::string(family.base), members);
+    }
+    // The catalogue drives follow the four original ones.
+    for (std::size_t i = 0; i < bessel::driveModels().size(); ++i) CHECK(ids[12 + i] == bessel::driveModels()[i].typeId);
+    ids.erase(ids.begin() + 12, ids.begin() + 12 + static_cast<std::ptrdiff_t>(bessel::driveModels().size()));
+    follow("delay.digital", bessel::delayModels());
+    follow("reverb.room", bessel::reverbModels());
+    follow("modulation.chorus", bessel::chorusModels());
+    follow("modulation.phaser", bessel::phaserModels());
+    follow("modulation.flanger", bessel::flangerModels());
     CHECK(ids == std::vector<std::string>({"amp", "cab", "ir.player", "head.clean", "head.edge", "head.high_gain", "dynamics.gate", "dynamics.compressor",
                                            "drive.overdrive", "drive.mid_boost", "drive.hard_clip",
                                            "drive.fuzz", "eq.parametric", "eq.graphic", "filter.basic",
@@ -129,15 +154,22 @@ BESSEL_TEST(editor_effects_catalog_lists_addable_modules, "editor_effects") {
                                            "modulation.chorus",
                                            "modulation.tremolo", "modulation.phaser", "modulation.flanger",
                                            "delay.digital", "reverb.room", "routing.crossover", "routing.mixer", "routing.multiplexer", "analysis.rta", "tool.looper", "routing.send", "routing.return", "pitch.shifter", "pitch.synth", "pitch.vocoder", "eq.tonematch", "utility.gain"}));
-    CHECK(types[0].file == "nam" && types[1].file == "wav" && types[2].file == "wav" && types[6].file.empty());
+    const auto h = bessel::headModels().size(); // The catalogue heads after the original three.
+    CHECK(types[6].title == bessel::headModels()[0].title && types[6].category == "Amp" && types[6].file.empty());
+    CHECK(types[0].file == "nam" && types[1].file == "wav" && types[2].file == "wav" && types[6 + h].file.empty());
     CHECK(types[2].title == "IR Player" && types[2].category == "Cab");
-    CHECK(types[3].title == "Clean Head" && types[3].category == "Amp" && types[3].file.empty());
-    CHECK(types[5].title == "High Gain Head" && types[5].category == "Amp");
-    CHECK(types[32].title == "Digital Delay" && types[32].category == "Delay");
-    CHECK(types[33].title == "Reverb" && types[33].category == "Reverb");
-    CHECK(types[21].title == "Multitap Delay" && types[21].category == "Delay");
-    CHECK(types[14].title == "Filter" && types[14].category == "Filter");
-    CHECK(types[9].title == "Mid Boost Overdrive" && types[9].category == "Drive");
+    CHECK(types[3].title == "336 Clean Head" && types[3].category == "Amp" && types[3].file.empty());
+    CHECK(types[5].title == "338 High Gain Head" && types[5].category == "Amp");
+    const auto titled = [&](const std::string &id) -> const EditorModuleType & {
+        return *std::find_if(types.begin(), types.end(), [&](const auto &t) { return t.typeId == id; });
+    };
+    CHECK(titled("delay.digital").title == "030 Digital Delay" && titled("delay.digital").category == "Delay");
+    CHECK(titled("reverb.room").title == "080 Reverb" && titled("reverb.room").category == "Reverb");
+    CHECK(titled("modulation.chorus").title == "028 Chorus" && titled("modulation.flanger").title == "033 Flanger");
+    CHECK(titled("modulation.phaser").title == "020 Phaser" && titled("modulation.phaser").category == "Modulation");
+    CHECK(titled("delay.multitap").title == "040 Multitap Delay" && titled("filter.basic").title == "Filter");
+    CHECK(titled("dynamics.compressor").title == "020 Compressor" && titled("filter.wah").title == "010 Wah");
+    CHECK(titled("drive.mid_boost").title == "089 Mid Boost Overdrive" && titled("drive.mid_boost").category == "Drive");
 }
 
 // Unprepared edits live in the configured document and must reach the DSP on
@@ -311,11 +343,14 @@ BESSEL_TEST(editor_effects_add_module_knobs_bypass_and_remove_controls, "editor_
     CHECK(shownValue(p, "delay", "bypass") == 1);
     // Selecting another module rebuilds the knobs for it without sending values.
     dynamic_cast<juce::Button *>(find("module:peq"))->onClick();
-    CHECK(find("param:b1_freq") && !find("param:b2_freq") && !find("param:time")); // Page "Band 1".
-    CHECK(dynamic_cast<juce::Label *>(find("pageLabel"))->getText() == "Band 1");
-    dynamic_cast<juce::Button *>(find("pageNext"))->onClick();
-    CHECK(find("param:b2_freq") && !find("param:b1_freq"));
-    CHECK(dynamic_cast<juce::Label *>(find("pageLabel"))->getText() == "Band 2");
+    // Thirty knobs: tabs by band, two bands a tab, a band to a row.
+    CHECK(find("param:b1_freq") && find("param:b2_freq") && !find("param:b3_freq") && !find("param:time"));
+    CHECK(dynamic_cast<juce::Button *>(find("knobTab0"))->getButtonText() == "Band 1-2");
+    CHECK(dynamic_cast<juce::Button *>(find("knobTab2"))->getButtonText() == "Band 5" && !find("knobTab3")->isVisible());
+    CHECK(find("param:b2_on")->getY() > find("param:b1_on")->getY() && find("param:b2_on")->getX() == find("param:b1_on")->getX());
+    dynamic_cast<juce::Button *>(find("knobTab1"))->onClick();
+    CHECK(find("param:b3_freq") && find("param:b4_freq") && !find("param:b2_freq"));
+    dynamic_cast<juce::Button *>(find("knobTab0"))->onClick();
     // A log knob (frequency): its middle is 632 Hz. The same knob slot showing a linear
     // parameter afterwards has its middle at the middle of the range again.
     auto *freqKnob = dynamic_cast<juce::Slider *>(find("param:b2_freq"));
@@ -326,7 +361,6 @@ BESSEL_TEST(editor_effects_add_module_knobs_bypass_and_remove_controls, "editor_
             knob->getComponentID().startsWith("param:") && knob->getComponentID() != "param:high_cut")
             CHECK_NEAR(knob->proportionOfLengthToValue(.5), (knob->getMinimum() + knob->getMaximum()) / 2, 1e-6);
     dynamic_cast<juce::Button *>(find("module:peq"))->onClick();
-    dynamic_cast<juce::Button *>(find("pageNext"))->onClick();
     CHECK(dynamic_cast<juce::Slider *>(find("param:b2_gain"))->getValue() == 0);
     CHECK_NEAR(shownValue(p, "delay", "mix"), 80, 1e-6);
     CHECK(shownValue(p, "peq", "b2_gain") == 0 && shownValue(p, "peq", "b2_freq") == 250);
@@ -373,10 +407,10 @@ BESSEL_TEST(editor_effects_add_module_knobs_bypass_and_remove_controls, "editor_
     CHECK(p.readEditorState().nodes.size() == 3);
     editor.setSize(600, 600);
     dynamic_cast<juce::Button *>(find("module:peq"))->onClick(); // Back at its first page.
-    for (const auto *id : {"param:b1_gain", "param:b1_freq", "param:b1_q", "pageNext", "moduleBypass", "removeModule"})
+    for (const auto *id : {"param:b1_gain", "param:b1_freq", "param:b2_q", "knobTab2", "moduleBypass", "removeModule"})
         CHECK(find(id) && find(id)->isVisible() && editor.getLocalBounds().contains(find(id)->getBounds()));
-    for (int page = 1; page < 5; ++page) dynamic_cast<juce::Button *>(find("pageNext"))->onClick();
-    CHECK(find("param:b5_gain") && find("param:b5_gain")->isVisible() && !find("pageNext")->isEnabled());
+    dynamic_cast<juce::Button *>(find("knobTab2"))->onClick();
+    CHECK(find("param:b5_gain") && find("param:b5_gain")->isVisible() && !find("param:b1_gain"));
 }
 
 // A whole pedalboard: every effect type in one chain, named from its caption,
@@ -720,7 +754,7 @@ BESSEL_TEST(editor_delay_sync_follows_host_tempo_with_a_named_choice_knob, "edit
     // Automated: the host parameter names the positions and steps between them.
     CHECK(p.requestEditorAutomation("delay", "division", true)); settle(p);
     auto *host = p.getParameters()[1];
-    CHECK(host->getName(64) == "Digital Delay Division");
+    CHECK(host->getName(64) == "030 Digital Delay Division");
     CHECK(host->getText(host->getValue(), 64) == "1/4" && host->getText(0, 64) == "1/16" &&
           host->getText(1, 64) == "1/8 triplet");
     CHECK_NEAR(host->getValueForText("1/2"), .8f, 1e-6);
@@ -1056,8 +1090,8 @@ BESSEL_TEST(editor_older_rig_with_gain_mid_chain_opens_and_is_tidied_by_the_next
     old.releaseResources();
 }
 
-// Drive is one entry in the add menu; which drive it is, is chosen in the
-// inspector and replaces the module in its cell.
+// Drive is one entry in the add menu; which drive it is, is chosen in the model browser (the
+// four original drives and the 87 catalogue ones) and replaces the module in its cell.
 BESSEL_TEST(editor_drive_model_is_chosen_in_the_inspector, "editor_effects") {
     juce::ScopedJuceInitialiser_GUI gui;
     BesselProcessor p;
@@ -1068,36 +1102,196 @@ BESSEL_TEST(editor_drive_model_is_chosen_in_the_inspector, "editor_effects") {
         return nullptr;
     };
     const auto step = [&] { waitEffects(p); settle(p); settle(p); editor.refreshFromProcessor(); };
-    auto *model = dynamic_cast<juce::ComboBox *>(find("moduleModel"));
-    CHECK(model && !model->isVisible());              // The input level has no models.
+    auto *model = dynamic_cast<juce::Button *>(find("moduleModelBrowse"));
+    auto *browser = dynamic_cast<ModelBrowser *>(find("modelBrowser"));
+    CHECK(model && browser && !model->isVisible()); // The input level has no models.
     CHECK(editor.requestAddModule(3, "drive.overdrive")); step();
     CHECK(editor.requestAddModule(5, "delay.digital")); step();
     dynamic_cast<juce::Button *>(find("module:delay"))->onClick(); editor.refreshFromProcessor();
-    CHECK(!model->isVisible());
+    CHECK(model->isVisible() && model->getButtonText() == "030 Digital Delay  ..." && !find("moduleModel")); // A delay has models too.
     dynamic_cast<juce::Button *>(find("module:drive"))->onClick(); editor.refreshFromProcessor();
-    CHECK(model->isVisible() && model->isEnabled() && model->getNumItems() == 4);
-    std::vector<std::string> names;
-    for (int i = 0; i < model->getNumItems(); ++i) names.push_back(model->getItemText(i).toStdString());
-    std::vector<std::string> expected;
-    for (const auto &type : BesselProcessor::editorModuleTypes())
-        if (type.category == "Drive") expected.push_back(type.title);
-    CHECK(names == expected && model->getSelectedItemIndex() == 0);
-    // Choosing another model replaces the module in place and keeps it selected.
-    for (const int choice : {3, 1, 2, 0}) {
-        model->setSelectedItemIndex(choice, juce::sendNotificationSync); step();
-        const auto shown = p.readEditorState();
-        CHECK(p.lastError().empty() && shown.nodes.size() == 3);
+    CHECK(model->isVisible() && model->isEnabled() && model->getButtonText() == "088 Overdrive  ...");
+    model->onClick();
+    CHECK(browser->isVisible() && browser->catalogue() && browser->catalogue()->heading == "Drive model");
+    std::size_t drives = 0;
+    for (const auto &type : BesselProcessor::editorModuleTypes()) drives += type.category == "Drive" ? 1 : 0;
+    CHECK(browser->shown().size() == drives && drives == 91 && browser->pages() == 2 && browser->ranges() == 2);
+    // Filters: the groups (Boost...Special) and the families.
+    browser->setGroup(4); // Fuzz.
+    CHECK(!browser->shown().empty());
+    for (const auto *m : browser->shown()) CHECK(m->group == 4);
+    browser->setGroup(-1);
+    browser->setQuery("ds-1");
+    CHECK(browser->shown().size() == 2);
+    browser->setQuery("");
+    // Choosing another model replaces the module in place and keeps it selected; the browser
+    // follows it, a right click closes it.
+    for (const char *choice : {"drive.m074", "drive.fuzz", "drive.m006", "drive.m048"}) {
+        const auto &shown = browser->shown();
+        const auto at = static_cast<std::size_t>(std::find_if(shown.begin(), shown.end(), [&](const auto *m) { return m->typeId == choice; }) - shown.begin());
+        CHECK(at < shown.size());
+        browser->choose(at, std::string(choice) == "drive.m048"); step();
+        const auto state = p.readEditorState();
+        CHECK(p.lastError().empty() && state.nodes.size() == 3);
         std::string type, id;
-        for (const auto &node : shown.nodes) if (node.slot == 3) { type = node.typeId; id = node.instanceId; }
-        std::vector<std::string> types;
-        for (const auto &t : BesselProcessor::editorModuleTypes()) if (t.category == "Drive") types.push_back(t.typeId);
-        CHECK(type == types[static_cast<std::size_t>(choice)]);
-        CHECK(shown.nodes[1].instanceId == id && shown.nodes[2].instanceId == "delay"); // Same place in the chain.
-        CHECK(model->isVisible() && model->getSelectedItemIndex() == choice);
+        for (const auto &node : state.nodes) if (node.slot == 3) { type = node.typeId; id = node.instanceId; }
+        CHECK(type == choice);
+        CHECK(state.nodes[1].instanceId == id && state.nodes[2].instanceId == "delay"); // Same place in the chain.
         auto *button = dynamic_cast<juce::Button *>(find("module:" + juce::String(id)));
-        CHECK(button && button->isVisible() && button->getToggleState());
+        CHECK(button && button->isVisible() && button->getToggleState() && model->isVisible());
+        CHECK(model->getButtonText().startsWith(juce::String(std::string(bessel::findDriveModel(choice)->title))));
     }
+    CHECK(!browser->isVisible());
+    // A head opens the amp catalogue in the same browser, its filters its own.
+    CHECK(editor.requestAddModule(7, "head.clean")); step();
+    dynamic_cast<juce::Button *>(find("module:head"))->onClick(); editor.refreshFromProcessor();
+    model->onClick();
+    CHECK(browser->catalogue()->heading == "Amp model" && browser->shown().size() == 3 + bessel::headModels().size());
+    dynamic_cast<juce::Button *>(find("module:delay"))->onClick(); editor.refreshFromProcessor();
+    CHECK(!browser->isVisible());
     p.releaseResources();
+}
+
+// The amp heads are a model family too, but too many for a list box: the head's card has a
+// button that opens the amp browser (every head, the NAM Amp not among them, in name order, a
+// page at a time, with filters and a fuzzy search). A choice replaces the head in place and the
+// browser stays open; selecting another module closes it.
+BESSEL_TEST(editor_head_model_is_chosen_in_the_amp_browser, "editor_effects") {
+    juce::ScopedJuceInitialiser_GUI gui;
+    BesselProcessor p;
+    p.prepareToPlay(48000, 128); CHECK(p.lastError().empty());
+    BesselEditor editor(p);
+    const auto find = [&](const juce::String &id) -> juce::Component * {
+        for (auto *child : editor.getChildren()) if (child->getComponentID() == id) return child;
+        return nullptr;
+    };
+    const auto step = [&] { waitEffects(p); settle(p); settle(p); editor.refreshFromProcessor(); };
+    const auto headAt3 = [&] {
+        for (const auto &node : p.readEditorState().nodes) if (node.slot == 3) return node.typeId;
+        return std::string{};
+    };
+    CHECK(!find("moduleModel")); // No list box: the model browser.
+    auto *button = dynamic_cast<juce::TextButton *>(find("moduleModelBrowse"));
+    auto *browser = dynamic_cast<ModelBrowser *>(find("modelBrowser"));
+    CHECK(button && browser && !browser->isVisible());
+    CHECK(editor.requestAddModule(3, "head.clean")); step();
+    CHECK(editor.requestAddModule(5, "delay.digital")); step();
+    dynamic_cast<juce::Button *>(find("module:head"))->onClick(); editor.refreshFromProcessor();
+    CHECK(button->isVisible() && button->getButtonText() == "336 Clean Head  ...");
+    // All fifteen of a head's knobs on one page of two rows, no tabs.
+    CHECK(!find("knobTab0")->isVisible());
+    for (const auto *id : {"param:input", "param:gain", "param:speaker", "param:level"}) CHECK(find(id) && find(id)->isVisible());
+    CHECK(find("param:level")->getY() > find("param:input")->getY());
+    button->onClick();
+    CHECK(browser->isVisible());
+    const auto &all = browser->shown();
+    CHECK(all.size() == 3 + bessel::headModels().size() && browser->pages() == 6);
+    // It opens on the page that holds the current head.
+    const auto at = std::find_if(all.begin(), all.end(), [](const auto *m) { return m->typeId == "head.clean"; }) - all.begin();
+    CHECK(browser->page() == static_cast<int>(at) / ModelBrowser::perPage);
+    const auto name = [](const auto *m) { return juce::String(std::string(bessel::modelName(m->title))); };
+    for (std::size_t i = 1; i < all.size(); ++i) CHECK(name(all[i - 1]).compareNatural(name(all[i]), false) <= 0); // By name, not number.
+    for (const auto *m : all) CHECK(juce::String(std::string(m->title)).startsWith(juce::String(m->number).paddedLeft('0', 3) + " "));
+    for (const auto *m : all) CHECK(m->typeId.rfind("head.", 0) == 0);
+    browser->setPage(5); CHECK(browser->page() == 5);
+    browser->setPage(9); CHECK(browser->page() == 5);
+    browser->setPage(0); browser->turn(1); CHECK(browser->page() == 1); // Settling on the next page.
+    browser->turn(-1); browser->turn(-1); CHECK(browser->page() == 0);
+    browser->setPage(2); CHECK(browser->position() == 2.0f);
+    // Wheel up and a leftward swipe go on, whichever way the system scrolls; down and right go back.
+    CHECK(ModelBrowser::pagewards({0, .1f, false, false, false}) > 0 && ModelBrowser::pagewards({0, -.1f, true, false, false}) > 0);
+    CHECK(ModelBrowser::pagewards({0, -.1f, false, false, false}) < 0 && ModelBrowser::pagewards({0, .1f, true, false, false}) < 0);
+    CHECK(ModelBrowser::pagewards({-.1f, .01f, true, true, false}) > 0 && ModelBrowser::pagewards({.1f, 0, true, true, false}) < 0);
+    CHECK(ModelBrowser::pagewards({.1f, .01f, false, true, false}) > 0);
+    CHECK(!browser->findChildWithID("ampPagePrev") && !browser->findChildWithID("ampPageNext"));
+    // Number ranges, and numbers typed in the search: in number order.
+    CHECK(browser->ranges() == 7);
+    auto *lastRange = dynamic_cast<juce::Button *>(browser->findChildWithID("modelRange7"));
+    CHECK(lastRange && lastRange->getButtonText() == "301-338");
+    browser->setRange(2);
+    CHECK(browser->shown().size() == 50 && browser->pages() == 1);
+    for (std::size_t i = 0; i < browser->shown().size(); ++i) CHECK(browser->shown()[i]->number == 51 + static_cast<int>(i));
+    browser->setRange(7);
+    CHECK(browser->shown().size() == 38 && browser->shown().back()->typeId == "head.high_gain");
+    browser->setRange(0);
+    browser->setQuery("100-105");
+    CHECK(browser->shown().size() == 6 && browser->shown()[0]->number == 100 && browser->shown()[5]->typeId == "head.m105");
+    browser->setQuery("93");
+    CHECK(!browser->shown().empty() && browser->shown()[0]->typeId == "head.m093");
+    browser->setQuery("0-3");
+    CHECK(browser->shown().size() == 3 && browser->shown()[2]->typeId == "head.m003");
+    // Model numbers in names are found too, and the title as shown.
+    browser->setQuery("5150");
+    CHECK(browser->shown().size() >= 10 && bessel::modelName(browser->shown()[0]->title).find("5150") != std::string_view::npos);
+    browser->setQuery("093 Rkrvb 50 MKII");
+    CHECK(!browser->shown().empty() && browser->shown()[0]->typeId == "head.m093");
+    browser->setQuery("336 clean");
+    CHECK(!browser->shown().empty() && browser->shown()[0]->typeId == "head.clean");
+    browser->setQuery("");
+    // Filters and search.
+    browser->setGroup(4);
+    CHECK(!browser->shown().empty() && browser->page() == 0);
+    for (const auto *m : browser->shown()) CHECK(m->group == 4);
+    browser->setGroup(2); browser->setStyle(7); // Crunch bass: the catalogue has one.
+    CHECK(!browser->shown().empty());
+    for (const auto *m : browser->shown()) CHECK(m->style == 7 && m->group == 2);
+    browser->setGroup(-1); browser->setStyle(-1);
+    browser->setQuery("bsmn");
+    CHECK(!browser->shown().empty() && bessel::modelName(browser->shown()[0]->title).starts_with("Bsmn"));
+    browser->setQuery("zzqq");
+    CHECK(browser->shown().empty());
+    // Choosing the best match replaces the head.
+    browser->setQuery("1987x treb");
+    CHECK(!browser->shown().empty() && browser->shown()[0]->typeId == "head.m019");
+    const std::string chosen(browser->shown()[0]->typeId);
+    CHECK(browser->findChildWithID("modelPage") && browser->findChildWithID("modelPage")->isVisible());
+    browser->choose(0, false); step(); // A click.
+    CHECK(p.lastError().empty() && headAt3() == chosen && browser->isVisible());
+    CHECK(button->getButtonText().startsWith(juce::String(std::string(bessel::findHeadModel(chosen)->title))));
+    // The replaced head's new grid button (and any cable handle) stays under the open browser:
+    // after the replacement the browser is still the frontmost visible child.
+    // A module added meanwhile (a new grid button, as a replacement under a new instance name gets).
+    CHECK(editor.requestAddModule(7, "reverb.room")); step();
+    CHECK(find("module:reverb") && browser->isVisible());
+    editor.setSize(1000, 760);
+    editor.refreshFromProcessor();
+    int front = -1;
+    for (int i = editor.getNumChildComponents(); --i >= 0;)
+        if (editor.getChildComponent(i)->isVisible() && !editor.getChildComponent(i)->isAlwaysOnTop()) { front = i; break; } // Not the resize corner.
+    CHECK(front == editor.getIndexOfChildComponent(browser));
+    std::string headId;
+    for (const auto &node : p.readEditorState().nodes) if (node.slot == 3) headId = node.instanceId;
+    auto *head = find("module:" + juce::String(headId));
+    CHECK(head && editor.getIndexOfChildComponent(head) < editor.getIndexOfChildComponent(browser));
+    // At the smallest window the filters keep usable widths.
+    editor.setSize(600, 600);
+    auto *styleList = browser->findChildWithID("modelStyle");
+    CHECK(styleList && styleList->getWidth() >= 120 && browser->findChildWithID("modelGroup5")->getRight() <= styleList->getX());
+    editor.setSize(1000, 760);
+    // A right click chooses and closes.
+    browser->setQuery("");
+    const std::string closing(browser->shown()[1]->typeId);
+    browser->choose(1, true); step();
+    CHECK(!browser->isVisible() && headAt3() == closing);
+    button->onClick(); CHECK(browser->isVisible());
+    // Another module selected: the browser closes.
+    dynamic_cast<juce::Button *>(find("module:delay"))->onClick(); editor.refreshFromProcessor();
+    CHECK(!browser->isVisible() && button->getButtonText().startsWith("030 ")); // The delay's own models.
+    p.releaseResources();
+}
+
+// Fuzzy name search: every word must match, whole, across spaces or with its letters in order;
+// a match at the start of the name ranks first.
+BESSEL_TEST(editor_amp_browser_search_matches_loosely, "editor_effects") {
+    CHECK(ModelBrowser::match("brit 100", "Britannic 100 Treble") > 0);
+    CHECK(ModelBrowser::match("trrnt", "Torrent 100 Red") > 0);
+    CHECK(ModelBrowser::match("leadrhythm", "Indigo Lead/Rhythm") > 0);
+    CHECK(ModelBrowser::match("xyz", "Ember") == 0 && ModelBrowser::match("ember bass", "Ember") == 0);
+    CHECK(ModelBrowser::match("", "Ember") > 0);
+    CHECK(ModelBrowser::match("ember", "Ember Plus") > ModelBrowser::match("ember", "Studio Ember"));
+    CHECK(ModelBrowser::match("red", "Torrent 100 Red") > ModelBrowser::match("red", "Shredder"));
+    CHECK(ModelBrowser::match("red", "Quadrant S Lead Orange") == 0);     // Short words: whole only.
+    CHECK(ModelBrowser::match("trnt", "Quadrant S Lead Orange Tint") == 0); // Letters too far apart.
 }
 
 // Every control a user can see must be the thing under the pointer at its own
@@ -1153,9 +1347,9 @@ BESSEL_TEST(editor_every_visible_control_is_reachable_by_the_pointer, "editor_ef
         click(id);
         both(id);
     }
-    CHECK(!find("moduleModel")->isVisible()); // Cab selected last.
+    CHECK(!find("moduleModelBrowse")->isVisible()); // Cab selected last.
     click("module:drive");
-    CHECK(find("moduleModel")->isVisible() && find("moduleModel")->isEnabled());
+    CHECK(find("moduleModelBrowse")->isVisible() && find("moduleModelBrowse")->isEnabled());
     CHECK(p.requestEditorOutputLevel(*p.readEditorState().editToken)); step();
     click("module:level");
     both("output level");
@@ -1194,7 +1388,7 @@ BESSEL_TEST(editor_busy_moments_do_not_flicker_controls_off, "editor_effects") {
     editor.refreshFromProcessor();
     juce::Component *model = nullptr, *drive = nullptr;
     for (auto *child : editor.getChildren()) {
-        if (child->getComponentID() == "moduleModel") model = child;
+        if (child->getComponentID() == "moduleModelBrowse") model = child;
         if (child->getComponentID() == "module:drive") drive = child;
     }
     CHECK(model && drive);

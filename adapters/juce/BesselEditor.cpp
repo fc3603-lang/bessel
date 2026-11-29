@@ -12,6 +12,74 @@
 
 namespace bessel::desktop {
 namespace {
+// The knob pages of a module: one page when its knobs fit (slots in order, rows of `columns`).
+// Otherwise tabs by function: the parameters of one group ("b1_..." a band, "t2_..." a tap,
+// "v3_..." a voice; the others together as Main, first) stay together and start on a row with
+// room for them, and as many groups as fit go on a tab, named by them ("Band 1-2").
+struct KnobPage {
+    juce::String name;
+    std::vector<const EditorParameter *> slots; // nullptr: an empty slot.
+};
+// Where knob slot i sits on the knob card (layout units): its caption above, the knob and its
+// value below; two rows of eight. The A and M buttons sit at its top right.
+juce::Rectangle<int> knobSlot(std::size_t i) {
+    return {196 + static_cast<int>(i % 8) * 82, 566 + static_cast<int>(i / 8) * 72, 80, 56};
+}
+std::vector<KnobPage> knobPages(const std::vector<const EditorParameter *> &all, std::size_t perPage, std::size_t columns) {
+    if (all.size() <= perPage) return {{{}, all}};
+    const auto keyOf = [](const std::string &id) {
+        return id.size() > 3 && std::isalpha(static_cast<unsigned char>(id[0])) && std::isdigit(static_cast<unsigned char>(id[1])) && id[2] == '_'
+                   ? id.substr(0, 2) : std::string{};
+    };
+    std::vector<std::pair<std::string, std::vector<const EditorParameter *>>> groups{{std::string{}, {}}};
+    for (const auto *p : all) {
+        const auto key = keyOf(p->id);
+        auto it = std::find_if(groups.begin(), groups.end(), [&](const auto &g) { return g.first == key; });
+        if (it == groups.end()) it = groups.insert(groups.end(), {key, {}});
+        it->second.push_back(p);
+    }
+    if (groups.front().second.empty()) groups.erase(groups.begin());
+    const auto title = [](const std::string &key) {
+        if (key.empty()) return juce::String("Main");
+        const auto kind = key[0] == 'b' ? juce::String("Band") : key[0] == 't' ? juce::String("Tap") : key[0] == 'v' ? juce::String("Voice")
+                                                                                                                    : juce::String(key.substr(0, 1)).toUpperCase();
+        return kind + " " + juce::String(key.substr(1));
+    };
+    std::vector<KnobPage> pages;
+    std::vector<juce::String> names;
+    std::size_t at = perPage; // Next free slot on the last page (full: a new page).
+    const auto finish = [&] {
+        if (pages.empty()) return;
+        // "Band 1", "Band 2" -> "Band 1-2"; otherwise joined.
+        juce::String name;
+        for (std::size_t i = 0; i < names.size(); ++i) {
+            const auto kind = names[i].upToLastOccurrenceOf(" ", false, false);
+            std::size_t j = i;
+            while (j + 1 < names.size() && names[j + 1].upToLastOccurrenceOf(" ", false, false) == kind && kind != "Main") ++j;
+            name << (name.isEmpty() ? "" : ", ") << names[i] << (j > i ? "-" + names[j].fromLastOccurrenceOf(" ", false, false) : juce::String{});
+            i = j;
+        }
+        pages.back().name = name;
+        names.clear();
+    };
+    for (const auto &[key, members] : groups) {
+        for (std::size_t m = 0; m < members.size();) {
+            const std::size_t left = members.size() - m;
+            // A group starts where its row (or, longer than a row, the page) still has room.
+            const std::size_t rowLeft = columns - at % columns;
+            if (at < perPage && left <= columns && left > rowLeft) at += rowLeft;
+            if (at >= perPage) {
+                finish();
+                pages.push_back({{}, std::vector<const EditorParameter *>(perPage, nullptr)});
+                at = 0;
+            }
+            if (names.empty() || names.back() != title(key)) names.push_back(title(key));
+            while (m < members.size() && at < perPage) pages.back().slots[at++] = members[m++];
+        }
+    }
+    finish();
+    return pages;
+}
 // Colours by role from the appearance in use (they follow its changes: Global Setup > Display).
 const Palette &pal = currentPalette();
 const juce::Colour &paper = pal.background, &ink = pal.text, &line = pal.line, &accent = pal.accent;
@@ -337,20 +405,15 @@ BesselEditor::BesselEditor(BesselProcessor &processor)
     addHere_.setComponentID("addHere");
     addHere_.onClick = [this] { if (selectedCell_ >= 0) showAddMenu(selectedCell_); };
     addChildComponent(addHere_);
-    pagePrev_.setComponentID("pagePrev");
-    pageNext_.setComponentID("pageNext");
-    pageLabel_.setComponentID("pageLabel");
-    pageLabel_.setJustificationType(juce::Justification::centred);
-    pagePrev_.setTooltip("Previous page of this module's controls");
-    pageNext_.setTooltip("Next page of this module's controls");
-    const auto flip = [this](int by) {
-        knobPage_ = static_cast<std::size_t>(std::max(0, static_cast<int>(knobPage_) + by));
-        learning_.reset(); // Learn was for a knob of the other page.
-        refreshFromProcessor();
-    };
-    pagePrev_.onClick = [flip] { flip(-1); };
-    pageNext_.onClick = [flip] { flip(1); };
-    for (auto *c : std::initializer_list<juce::Component *>{&pagePrev_, &pageLabel_, &pageNext_}) addChildComponent(c);
+    for (std::size_t t = 0; t < knobTabs_.size(); ++t) {
+        knobTabs_[t].setComponentID("knobTab" + juce::String(static_cast<int>(t)));
+        knobTabs_[t].onClick = [this, t] {
+            knobPage_ = t;
+            learning_.reset(); // Learn was for a knob of the other tab.
+            refreshFromProcessor();
+        };
+        addChildComponent(knobTabs_[t]);
+    }
     midi_.setComponentID("midi");
     midi_.setTooltip("Control Map: the MIDI controls mapped to this rig's knobs");
     midi_.onClick = [this] { toggleMapPanel(); };
@@ -451,17 +514,15 @@ BesselEditor::BesselEditor(BesselProcessor &processor)
         resized();
     };
     addChildComponent(analyser_);
-    model_.setComponentID("moduleModel");
-    model_.setTooltip("The model of this module. Choosing another replaces it in place; "
-                      "the new model starts from its own default settings.");
-    model_.onChange = [this] {
-        const auto *node = shownNode(selected_);
-        const auto index = model_.getSelectedItemIndex();
-        if (!node || index < 0 || index >= static_cast<int>(modelTypes_.size()) ||
-            modelTypes_[static_cast<std::size_t>(index)] == node->typeId) return;
-        replaceAndSelect(selected_, modelTypes_[static_cast<std::size_t>(index)], {});
+    modelButton_.setComponentID("moduleModelBrowse");
+    modelButton_.setTooltip("Choose the model from all of them, a page at a time, with filters and search; "
+                            "the new model starts from its own default settings.");
+    modelButton_.onClick = [this] {
+        if (const auto *node = shownNode(selected_))
+            if (const auto *catalogue = modelCatalogueFor(node->typeId)) modelBrowser_.open(*catalogue, node->typeId, modelEditable_);
     };
-    addChildComponent(model_);
+    addChildComponent(modelButton_);
+    addChildComponent(modelBrowser_);
     port_.setComponentID("interfacePort");
     port_.setTooltip("Which interface this IN / OUT is: the one shown in its row now takes the other's row");
     port_.onChange = [this] {
@@ -495,7 +556,7 @@ BesselEditor::BesselEditor(BesselProcessor &processor)
     for (std::size_t i = 0; i < knobCount; ++i) {
         auto &knob = knobs_[i];
         knob.setSliderStyle(juce::Slider::RotaryVerticalDrag);
-        knob.setTextBoxStyle(juce::Slider::TextBoxBelow, false, 96, 20);
+        knob.setTextBoxStyle(juce::Slider::TextBoxBelow, false, 78, 16);
         knob.setColour(juce::Slider::textBoxTextColourId, ink);
         knob.setColour(juce::Slider::textBoxBackgroundColourId, pal.field);
         knob.setColour(juce::Slider::textBoxOutlineColourId, line);
@@ -2050,30 +2111,24 @@ void BesselEditor::configureKnobs(const EditorNode *selected, bool show, int shi
                      (!parameter.discrete || !parameter.choices.empty() || parameter.maximum - parameter.minimum > 1))
                 all.push_back(&parameter);
         }
-    // Pages of knobCount knobs (a Parametric EQ band each); a newly selected module starts at
-    // its first page.
-    const std::size_t pages = std::max<std::size_t>(1, (all.size() + knobCount - 1) / knobCount);
+    // Every knob on one page of two rows of eight when they fit; otherwise tabs by function
+    // (a newly selected module starts at its first tab).
+    const auto pages = knobPages(all, knobCount, knobColumns);
     if (knobsTarget_ != knobPageFor_) {
         knobPageFor_ = knobsTarget_;
         knobPage_ = 0;
     }
-    knobPage_ = std::min(knobPage_, pages - 1);
-    std::vector<const EditorParameter *> continuous;
-    for (std::size_t i = knobPage_ * knobCount; i < std::min(all.size(), (knobPage_ + 1) * knobCount); ++i)
-        continuous.push_back(all[i]);
-    juce::String pageName = juce::String(static_cast<int>(knobPage_) + 1) + " / " + juce::String(static_cast<int>(pages));
-    if (!continuous.empty()) {
-        const auto &first = continuous.front()->id;
-        const bool band = first.size() > 3 && (first[0] == 'b' || first[0] == 't' || first[0] == 'v') && first[2] == '_' &&
-                          std::all_of(continuous.begin(), continuous.end(),
-                                      [&](const EditorParameter *p) { return p->id.compare(0, 3, first, 0, 3) == 0; });
-        if (band) pageName = (first[0] == 'b' ? "Band " : first[0] == 't' ? "Tap " : "Voice ") + juce::String::charToString(first[1]);
+    knobPage_ = std::min(knobPage_, pages.size() - 1);
+    const auto &continuous = pages[knobPage_].slots; // By slot: empty slots are gaps.
+    for (std::size_t t = 0; t < knobTabs_.size(); ++t) {
+        const bool used = pages.size() > 1 && t < pages.size();
+        knobTabs_[t].setVisible(used);
+        if (!used) continue;
+        knobTabs_[t].setButtonText(pages[t].name);
+        knobTabs_[t].setToggleState(t == knobPage_, juce::dontSendNotification);
+        knobTabs_[t].setColour(juce::TextButton::buttonColourId, t == knobPage_ ? currentPalette().accent : currentPalette().raised);
+        knobTabs_[t].setColour(juce::TextButton::textColourOffId, t == knobPage_ ? currentPalette().onAccent : currentPalette().text);
     }
-    pageLabel_.setText(pageName, juce::dontSendNotification);
-    for (auto *c : std::initializer_list<juce::Component *>{&pagePrev_, &pageLabel_, &pageNext_})
-        c->setVisible(pages > 1);
-    pagePrev_.setEnabled(knobPage_ > 0);
-    pageNext_.setEnabled(knobPage_ + 1 < pages);
     std::string signature = selected && show ? selected->instanceId + "/" + selected->typeId + "#" +
                                                    std::to_string(knobPage_) : std::string{};
     const bool reconfigure = signature != knobsFor_;
@@ -2081,7 +2136,7 @@ void BesselEditor::configureKnobs(const EditorNode *selected, bool show, int shi
     const bool enabled = state_.supportedGain && !state_.editorBusy && !chooserActive_ && !presetDialogOpen_;
     for (std::size_t i = 0; i < knobCount; ++i) {
         auto &knob = knobs_[i];
-        if (i >= continuous.size()) {
+        if (i >= continuous.size() || continuous[i] == nullptr) {
             knobIds_[i].clear();
             knob.setComponentID({}); // An unused knob must not answer to a parameter.
             knob.setVisible(false);
@@ -2330,24 +2385,21 @@ void BesselEditor::withModuleFile(const EditorModuleType &type, std::function<vo
         });
 }
 namespace {
-bool isModelFamily(const std::string &category) { return category == "Drive"; }
 void addModuleTypes(juce::PopupMenu &menu, const std::vector<EditorModuleType> &types, bool nam,
                     const std::string &except = {}) {
-    // A family whose members are models of one kind of module (Drive) is one
-    // entry: the model is chosen in the inspector, not here.
-    const auto exceptFamily = [&] {
-        for (const auto &type : types)
-            if (type.typeId == except && isModelFamily(type.category)) return type.category;
-        return std::string{};
-    }();
-    std::vector<std::string> listed;
+    // A family whose members are models of one kind of module (a model catalogue: the amp heads,
+    // the drives, reverbs, delays, choruses...) is one entry, its first type (the original one):
+    // the model is chosen in the model browser, not here. Named by its category, or "category /
+    // kind" where a category has several kinds (Modulation / Chorus).
+    const auto *exceptFamily = modelCatalogueFor(except);
+    std::vector<const ModelCatalogue *> listed;
     for (std::size_t i = 0; i < types.size(); ++i) {
         if (types[i].typeId == except) continue;
-        if (isModelFamily(types[i].category)) {
-            if (types[i].category == exceptFamily ||
-                std::find(listed.begin(), listed.end(), types[i].category) != listed.end()) continue;
-            listed.push_back(types[i].category);
-            menu.addItem(static_cast<int>(i + 1), juce::String(types[i].category));
+        if (const auto *family = modelCatalogueFor(types[i].typeId)) {
+            if (family == exceptFamily || std::find(listed.begin(), listed.end(), family) != listed.end()) continue;
+            listed.push_back(family);
+            const auto kind = juce::String(std::string(family->menuName));
+            menu.addItem(static_cast<int>(i + 1), kind == juce::String(types[i].category) ? kind : juce::String(types[i].category) + "  /  " + kind);
             continue;
         }
         menu.addItem(static_cast<int>(i + 1), juce::String(types[i].category) + "  /  " +
@@ -2357,7 +2409,7 @@ void addModuleTypes(juce::PopupMenu &menu, const std::vector<EditorModuleType> &
 }
 }
 void BesselEditor::showAddMenu(std::int32_t slot) {
-    const auto types = BesselProcessor::editorModuleTypes();
+    const auto &types = BesselProcessor::editorModuleTypes();
     juce::PopupMenu menu;
     menu.addSectionHeader("Add module");
     addModuleTypes(menu, types, state_.namAvailable);
@@ -2633,7 +2685,7 @@ void BesselEditor::storeGlobal(const std::function<void(GlobalSettings &)> &chan
 void BesselEditor::showReplaceMenu(const std::string &id) {
     const auto *node = shownNode(id);
     if (!node || !state_.editToken || chooserActive_ || presetDialogOpen_) return;
-    const auto types = BesselProcessor::editorModuleTypes();
+    const auto &types = BesselProcessor::editorModuleTypes();
     juce::PopupMenu menu;
     menu.addSectionHeader("Replace " + moduleTitle(*node) + " with");
     addModuleTypes(menu, types, state_.namAvailable, node->typeId);
@@ -3425,25 +3477,19 @@ void BesselEditor::refreshFromProcessor() {
             }
     configureKnobs(knobNode, showChain, knobShift);
     const bool generic = showChain && selected && !levelSelected && !selectedAmp && !selectedCab;
-    // Models of the selected module's family, when it has one.
-    std::vector<std::string> models;
-    juce::StringArray modelNames;
-    if (generic)
+    // A module with models (a head, a drive, a reverb): its card has a button that opens the
+    // model browser (too many for a list box).
+    const bool head = generic && modelCatalogueFor(selected->typeId) != nullptr;
+    modelEditable_ = canEdit;
+    modelButton_.setVisible(head);
+    modelButton_.setEnabled(true); // The browser shows the list even when no choice can be made now.
+    if (head)
         for (const auto &type : BesselProcessor::editorModuleTypes())
-            if (type.typeId == selected->typeId && isModelFamily(type.category))
-                for (const auto &other : BesselProcessor::editorModuleTypes())
-                    if (other.category == type.category) { models.push_back(other.typeId); modelNames.add(other.title); }
-    model_.setVisible(!models.empty());
-    model_.setEnabled(canEdit);
-    if (!models.empty()) {
-        if (models != modelTypes_) {
-            modelTypes_ = models;
-            model_.clear(juce::dontSendNotification);
-            model_.addItemList(modelNames, 1);
-        }
-        const auto current = std::find(models.begin(), models.end(), selected->typeId);
-        model_.setSelectedItemIndex(static_cast<int>(current - models.begin()), juce::dontSendNotification);
-    } else modelTypes_.clear();
+            if (type.typeId == selected->typeId) modelButton_.setButtonText(juce::String(type.title) + "  ...");
+    if (modelBrowser_.isVisible()) {
+        if (head && modelCatalogueFor(selected->typeId) == modelBrowser_.catalogue()) modelBrowser_.sync(selected->typeId, canEdit);
+        else modelBrowser_.setVisible(false); // Its module is gone or no longer selected.
+    }
     removeModule_.setVisible(generic);
     addHere_.setVisible(showChain && selected_.empty() && selectedCell_ >= 0);
     addHere_.setEnabled(state_.editToken.has_value() && !state_.editorBusy && !state_.pending);
@@ -3566,8 +3612,9 @@ void BesselEditor::resized() {
     bounds(meterOut_, 880, 66, 104, 22);
     bounds(presetState_, 16, 740, 360, 18);
     // Block editor. Identity card (12-182): the module, its model or port, its file.
-    bounds(inspectorTitle_, 196, 536, 650, 16); // The knob card's header: name, Channel, status.
-    bounds(model_, 16, 630, 162, 24);
+    // The knob card's header (name, Channel, status) is laid out with the knob tabs below.
+    bounds(modelButton_, 16, 630, 162, 24);
+    modelBrowser_.setBounds(getLocalBounds());
     bounds(port_, 16, 630, 162, 24);
     bounds(ampFile_, 16, 660, 162, 22);
     bounds(cabFile_, 16, 660, 162, 22);
@@ -3581,10 +3628,24 @@ void BesselEditor::resized() {
     bounds(removeCab_, 100, 688, 78, 26);
     // Knobs (186-856): name above, value below; a cable point's actions, an empty cell's Add.
     for (std::size_t i = 0; i < knobCount; ++i) {
-        const auto x = 196 + static_cast<int>(i) * 110;
-        bounds(knobs_[i], x, 566, 100, 110);
-        bounds(automate_[i], x + 78, 562, 24, 16);
-        bounds(learn_[i], x + 78, 580, 24, 16);
+        const auto slot = knobSlot(i);
+        // The value box scales with the window, as the rest of the card does.
+        knobs_[i].setTextBoxStyle(juce::Slider::TextBoxBelow, false, juce::roundToInt(78 * view.scale),
+                                  juce::jmax(10, juce::roundToInt(16 * view.scale)));
+        bounds(knobs_[i], slot.getX(), slot.getY(), slot.getWidth(), slot.getHeight());
+        bounds(automate_[i], slot.getRight() - 18, slot.getY() - 2, 20, 13);
+        bounds(learn_[i], slot.getRight() - 18, slot.getY() + 12, 20, 13);
+    }
+    // The tabs, right of the card's header.
+    {
+        int right = 850, count = 0;
+        for (const auto &tab : knobTabs_) count += tab.isVisible() ? 1 : 0;
+        const int each = count > 0 ? juce::jmin(110, 420 / count) : 0;
+        for (int t = count; t-- > 0;) {
+            bounds(knobTabs_[static_cast<std::size_t>(t)], right - each, 535, each - 4, 18);
+            right -= each;
+        }
+        bounds(inspectorTitle_, 196, 536, count > 0 ? right - 200 : 650, 16);
     }
     bounds(branchHere_, 196, 586, 170, 30);
     bounds(joinHere_, 376, 586, 170, 30);
@@ -3592,15 +3653,12 @@ void BesselEditor::resized() {
     bounds(addHere_, 196, 586, 190, 30);
     for (std::size_t b = 0; b < looper_.size(); ++b) bounds(looper_[b], 196 + static_cast<int>(b) * 64, 704, 60, 24);
     for (std::size_t b = 0; b < toneMatch_.size(); ++b) bounds(toneMatch_[b], 196 + static_cast<int>(b) * 104, 704, 100, 24);
-    bounds(assetState_, 196, 680, 650, 22);
-    bounds(stateLabel_, 196, 706, 650, 22);
+    bounds(assetState_, 196, 698, 650, 16); // Under the second knob row, above the status.
+    bounds(stateLabel_, 196, 714, 650, 16);
     // Level and actions (860-988): an IN / OUT's level, else Channels, pages, extras,
     // bypass, move and remove.
     bounds(gain_, 866, 548, 116, 122);
     for (std::size_t b = 0; b < channels_.size(); ++b) bounds(channels_[b], 864 + static_cast<int>(b) * 30, 548, 28, 24);
-    bounds(pagePrev_, 864, 578, 24, 24);
-    bounds(pageLabel_, 890, 578, 68, 24);
-    bounds(pageNext_, 960, 578, 24, 24);
     bounds(micB_, 864, 608, 120, 24);
     bounds(spectrum_, 864, 608, 120, 24);
     bounds(bypass_, 864, 638, 120, 24);
@@ -3618,6 +3676,9 @@ void BesselEditor::resized() {
         button->setBounds(juce::roundToInt(at.x) - side / 2, juce::roundToInt(at.y) - side / 2, side, side);
     }
     syncCableHandles();
+    // A replaced head gets a new grid button, and cable handles come forward when they move:
+    // keep the open amp browser above them (every refresh ends here).
+    if (modelBrowser_.isVisible()) modelBrowser_.toFront(false);
 }
 void BesselEditor::paint(juce::Graphics &g) {
     g.fillAll(paper);
@@ -3894,16 +3955,18 @@ void BesselEditor::paint(juce::Graphics &g) {
             text(name, 16, 594, 162, 22, 14, true);
         }
     }
-    if (model_.isVisible()) caption("MODEL", 16, 616, 100);
+    if (modelButton_.isVisible()) caption("MODEL", 16, 616, 100);
     if (port_.isVisible()) caption("PORT", 16, 616, 100);
     if (ampFile_.isVisible() || cabFile_.isVisible()) caption("FILE", 16, 646, 100);
     if (gain_.isVisible()) caption("LEVEL", 868, 534, 100);
     g.setColour(ink);
     g.setFont(juce::FontOptions(juce::jmax(11.0f, 10.0f / view.scale)));
     for (std::size_t i = 0; i < knobCount; ++i)
-        if (knobs_[i].isVisible())
-            g.drawText(knobs_[i].getName(), juce::Rectangle<float>(196.f + static_cast<float>(i) * 110, 552, 78, 14),
+        if (knobs_[i].isVisible()) {
+            const auto slot = knobSlot(i).toFloat();
+            g.drawText(knobs_[i].getName(), juce::Rectangle<float>(slot.getX(), slot.getY() - 13, 60, 12),
                        juce::Justification::centredLeft, true);
+        }
     {
         static constexpr std::array<const char *, 4> names{"Night", "Day", "Follow system", "Custom"};
         g.setColour(pal.muted);
