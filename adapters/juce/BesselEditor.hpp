@@ -3,6 +3,7 @@
 #include "AnalyserView.hpp"
 #include "PresetSaveForm.hpp"
 #include "LivePanel.hpp"
+#include "ModelBrowser.hpp"
 #include "GlobalPanel.hpp"
 #include "Appearance.hpp"
 #include <array>
@@ -65,12 +66,27 @@ class BesselEditor final : public juce::AudioProcessorEditor, private juce::Time
     // cable the same gesture removes it. False when nothing was sent.
     bool startCable(bool outgoing);
     bool finishCable(const std::string &target, std::int32_t emptySlot = -1);
+    // Ends the cable being drawn at this point of the window: an IN / OUT marker, the module in
+    // that cell, a new shunt in an empty cell; elsewhere it is cancelled. False with no cable.
+    bool endCableAt(juce::Point<int> position);
+    // Split / Merge points (graph_edit gridPaths / joinPath): each row's path has a Split
+    // handle (its start) and a Merge handle (its end), dragged onto a point of a
+    // neighbouring row, or back onto the path's own end. The point nearest the release
+    // (within 16 design px) takes it; elsewhere nothing changes. False when nothing was sent.
+    bool endPathAt(std::int32_t row, bool split, juce::Point<int> position);
+    // The middle of gap `gap` of a row (between column gap - 1 and gap), and where a path's
+    // Split / Merge handle sits, in design coordinates.
+    static juce::Point<float> gapPoint(std::int32_t row, std::int32_t gap);
+    std::optional<juce::Point<float>> pathHandlePoint(std::int32_t row, bool split) const;
     bool cableActive() const { return cable_.has_value(); }
     // The shown rig uses drawn cables: a shunt, or a module feeding or taking
     // several cables. Its wires follow the cable rules' geometry.
     bool cablesDrawn() const { return cablesDrawn_; }
     // A grid cell's centre in design coordinates; the cell under a point of this window.
     static juce::Point<float> cellCentre(std::int32_t slot);
+    // Where a module's input (left, I) or output (right, O) port is drawn: a chip ending at the
+    // middle of the gap beside its cell (design coordinates).
+    static juce::Rectangle<float> portChip(juce::Point<float> centre, bool input);
     std::int32_t cellAt(juce::Point<int> position) const;
     // Steps back or forward through this session's rig edits.
     bool requestUndo(bool redo);
@@ -117,7 +133,7 @@ class BesselEditor final : public juce::AudioProcessorEditor, private juce::Time
 
   private:
     // One button per module of the shown rig, identified by instance ID.
-    // A module drawn as a glass disc (a shunt as a "+" point on its cable). Hover, press and
+    // A module drawn as a flat disc (a shunt as a "+" point on its cable). Hover, press and
     // selection move it on springs, repainting at 60 Hz only while one is moving; hit-testing
     // never depends on them.
     class ModuleButton final : public juce::Button, private juce::Timer {
@@ -146,7 +162,6 @@ class BesselEditor final : public juce::AudioProcessorEditor, private juce::Time
         bool menuClick_{};
         Spring hover_, press_, select_;
         bool overTarget_{}, downTarget_{};
-        juce::Point<float> pointer_{.5f, .25f}; // Where the light falls, 0-1 across the disc.
     };
     void timerCallback() override;
     // Colours from the appearance in use: the look-and-feel and the colours set on components.
@@ -187,7 +202,7 @@ class BesselEditor final : public juce::AudioProcessorEditor, private juce::Time
     void chooseEmptySlot(std::uint32_t slot);
     void showSaveAs(std::optional<std::uint32_t> slot = {});
     BesselProcessor &processor_;
-    GlassLook look_;
+    FlatLook look_;
     juce::Slider gain_;
     std::vector<std::unique_ptr<ModuleButton>> modules_;
     std::string selected_{"g"};
@@ -218,7 +233,42 @@ class BesselEditor final : public juce::AudioProcessorEditor, private juce::Time
     // Shown while a cable point (shunt) is selected: branch from it, join a cable into it, or
     // put a module in its cell (which keeps its cables).
     juce::TextButton branchHere_{"Branch from here"}, joinHere_{"Join a cable here"}, fillHere_{"Put a module here..."};
-    juce::TextButton cableOut_{"+"}, cableIn_{"+"};
+    // The O / I handles: a click starts a cable (then click its other end); dragged, the cable
+    // follows the pointer and ends where it is released.
+    class CableHandle final : public juce::TextButton {
+      public:
+        CableHandle(BesselEditor &owner, bool outgoing) : juce::TextButton(outgoing ? "O" : "I"), owner_(owner), outgoing_(outgoing) {}
+      private:
+        void mouseDown(const juce::MouseEvent &) override;
+        void mouseDrag(const juce::MouseEvent &) override;
+        void mouseUp(const juce::MouseEvent &) override;
+        void paintButton(juce::Graphics &, bool over, bool down) override; // A chip: O or I.
+        BesselEditor &owner_;
+        const bool outgoing_;
+        bool dragged_{};
+    };
+    CableHandle cableOut_{*this, true}, cableIn_{*this, false};
+    // A path's Split or Merge handle: dragged onto a point (endPathAt).
+    class PathHandle final : public juce::Component, public juce::SettableTooltipClient {
+      public:
+        PathHandle(BesselEditor &owner, std::int32_t row, bool split) : owner_(owner), row_(row), split_(split) {}
+        std::int32_t row() const { return row_; }
+        bool split() const { return split_; }
+      private:
+        void mouseDown(const juce::MouseEvent &) override;
+        void mouseDrag(const juce::MouseEvent &) override;
+        void mouseUp(const juce::MouseEvent &) override;
+        void paint(juce::Graphics &) override;
+        BesselEditor &owner_;
+        const std::int32_t row_;
+        const bool split_;
+        bool dragged_{};
+    };
+    std::vector<std::unique_ptr<PathHandle>> pathHandles_; // Rows x {Split, Merge}.
+    // The token is the rig's when the drag began: a rig changed meanwhile refuses the drop.
+    struct PathDrag { std::int32_t row; bool split; juce::Point<float> pointer; std::optional<NativeEditToken> token; };
+    std::optional<PathDrag> pathDrag_; // While a handle is dragged (design coordinates).
+    bool syncPathHandles(); // True when a handle moved (it then lies above the others).
     bool isShunt(std::string_view instanceId) const;
     void syncCableHandles(); // Shows and places the + handles.
     juce::TextButton undo_{"Undo"}, redo_{"Redo"};
@@ -266,7 +316,7 @@ class BesselEditor final : public juce::AudioProcessorEditor, private juce::Time
     double lastFullReadMs_{};
     // Generic inspector: one knob per continuous parameter of the selected
     // module (reconfigured when the selection changes) plus its bypass.
-    static constexpr std::size_t knobCount = 6;
+    static constexpr std::size_t knobCount = 16, knobColumns = 8; // Two rows of eight.
     std::array<juce::Slider, knobCount> knobs_;
     std::array<std::string, knobCount> knobIds_;
     // Per knob: assigns or releases a host automation slot ("A" / "A2").
@@ -284,10 +334,9 @@ class BesselEditor final : public juce::AudioProcessorEditor, private juce::Time
     void checkLearn();
     std::string knobsFor_;
     std::string knobsTarget_; // The instance the knobs are for.
-    std::size_t knobPage_{};  // Shown page of its knobs, for knobPageFor_.
+    std::size_t knobPage_{};  // Shown tab of its knobs, for knobPageFor_.
     std::string knobPageFor_;
-    juce::TextButton pagePrev_{"<"}, pageNext_{">"};
-    juce::Label pageLabel_;
+    std::array<juce::TextButton, 6> knobTabs_; // A module with more knobs than fit: its tabs by function.
     EditorNode markerKnobs_;  // A selected IN marker's endpoint, as the knobs see it.
     int knobShift_{};         // Knob columns left free (for the level fader).
     juce::ToggleButton bypass_{"Bypass"};
@@ -301,8 +350,8 @@ class BesselEditor final : public juce::AudioProcessorEditor, private juce::Time
     // Replaces a module and keeps its cell selected (the replacement has a new identity).
     bool replaceAndSelect(const std::string &instanceId, const std::string &typeId, const std::string &file);
     std::int32_t pendingSlot_{-1};
-    juce::ComboBox model_;              // Model of the selected module, for families that have several.
-    std::vector<std::string> modelTypes_;
+    juce::TextButton modelButton_;      // The selected module's model (a head, a drive): opens the model browser.
+    bool modelEditable_{};              // Whether the module shown may be replaced now.
     // Calls then with a chosen file, or at once with "" for types that need none.
     void withModuleFile(const EditorModuleType &, std::function<void(std::string)> then);
     std::array<juce::TextButton, menuNames.size()> menus_;
@@ -444,6 +493,9 @@ class BesselEditor final : public juce::AudioProcessorEditor, private juce::Time
     MapPanel mapPanel_{*this};
     // Live: footswitches, Setlist, Songs and the Performance page.
     LivePanel livePanel_{processor_, [this] { refreshFromProcessor(); }};
+    ModelBrowser modelBrowser_{[this](const std::string &type) {
+        if (const auto *node = shownNode(selected_); node && node->typeId != type) replaceAndSelect(selected_, type, {});
+    }};
     juce::TextButton live_{"Live"};
     GlobalPanel globalPanel_{processor_, [this](const GlobalSettings &g) { applyDisplay(g); }};
     void applyDisplay(const GlobalSettings &); // Window size (when it changed) and the small tuner.

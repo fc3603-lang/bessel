@@ -3,6 +3,8 @@
 //   BESSEL_EDITOR_SNAPSHOT_DIR=/some/dir bessel_editor_tests --group editor_snapshot
 // A picture cannot prove sound or host behaviour.
 #include "BesselEditor.hpp"
+#include "ModelBrowser.hpp"
+#include "bessel/application/graph_edit.hpp"
 #include <cmath>
 #include "support/test_harness.hpp"
 #include <bit>
@@ -10,6 +12,7 @@
 #include <cstdlib>
 #include <thread>
 
+using namespace bessel;
 using namespace bessel::desktop;
 namespace {
 void save(BesselEditor &editor, const juce::File &directory, const char *name) {
@@ -108,6 +111,63 @@ BESSEL_TEST(editor_snapshot_writes_review_images, "editor_snapshot") {
     parallelEditor.refreshFromProcessor();
     save(parallelEditor, directory, "9-parallel-paths");
 
+    // 11-27 evening / 11-28: a chain across loose modules, and six on row B in parallel with
+    // two on row A, its Split and Merge points on row A; a cable being drawn shows the O|I ports.
+    {
+        BesselProcessor lanes;
+        BesselEditor lanesEditor(lanes);
+        const auto idAt = [&](std::int32_t slot) {
+            for (const auto &n : lanes.readEditorState().nodes) if (n.slot == slot) return n.instanceId;
+            return std::string{};
+        };
+        for (std::int32_t column = 2; column <= 5; ++column) {
+            CHECK(lanesEditor.requestAddModule(gridSlot(0, column), column == 2 ? "drive.overdrive" : "utility.gain"));
+            wait(lanes);
+        }
+        for (std::int32_t column = 1; column <= 6; ++column) {
+            CHECK(lanesEditor.requestAddModule(gridSlot(1, column), "modulation.chorus")); wait(lanes);
+        }
+        CHECK(lanesEditor.requestGraphEdit({Kind::connect, idAt(gridSlot(1, 1)), idAt(gridSlot(1, 6)), -1, {}, {}})); wait(lanes);
+        // Row B's Split to the point before column 3 of row A, its Merge to the point before column 5.
+        for (const auto &[split, gap] : {std::pair{true, 3}, std::pair{false, 5}}) {
+            EditorGraphEdit join{Kind::joinPath, split ? "split" : "merge", {}, -1, {}, {}};
+            join.row = 1; join.targetRow = 0; join.gap = gap;
+            CHECK(lanesEditor.requestGraphEdit(join)); wait(lanes);
+        }
+        lanesEditor.refreshFromProcessor();
+        for (auto *child : lanesEditor.getChildren())
+            if (child->getComponentID() == juce::String("module:" + idAt(gridSlot(0, 3))))
+                dynamic_cast<juce::Button *>(child)->onClick();
+        save(lanesEditor, directory, "18-lanes-and-chain");
+        { // Row B's Merge being dragged towards row A's point after column 6 (released elsewhere: no edit).
+            juce::Component *handle = nullptr;
+            for (auto *child : lanesEditor.getChildren())
+                if (child->getComponentID() == "merge_1") handle = child;
+            CHECK(handle && handle->isVisible());
+            if (handle) {
+                const auto start = handle->getLocalBounds().toFloat().getCentre();
+                const auto target = BesselEditor::gapPoint(0, 7);
+                const auto end = juce::Point<float>(target.x * lanesEditor.getWidth() / 1000.f,
+                                                    target.y * lanesEditor.getHeight() / 760.f) - handle->getPosition().toFloat();
+                const auto time = juce::Time::getCurrentTime();
+                const auto source = juce::Desktop::getInstance().getMainMouseSource();
+                const auto event = [&](juce::Point<float> at, bool down) {
+                    return juce::MouseEvent(source, at, down ? juce::ModifierKeys::leftButtonModifier : juce::ModifierKeys{},
+                        1.f, 0.f, 0.f, 0.f, 0.f, handle, handle, time, start, time, 1, at != start);
+                };
+                handle->mouseDown(event(start, true));
+                handle->mouseDrag(event(end, true));
+                save(lanesEditor, directory, "21-merge-dragging");
+                handle->mouseUp(event(start + juce::Point<float>(0, 400), false));
+            }
+        }
+        for (auto *child : lanesEditor.getChildren())
+            if (child->getComponentID() == "cableOut") dynamic_cast<juce::Button *>(child)->onClick();
+        save(lanesEditor, directory, "19-ports-while-drawing");
+        lanesEditor.setSize(600, 600);
+        save(lanesEditor, directory, "20-ports-minimum-window");
+    }
+
     // The tuner over the grid, hearing a slightly sharp A.
     BesselProcessor tuned;
     tuned.prepareToPlay(48000, 256);
@@ -187,4 +247,29 @@ BESSEL_TEST(editor_snapshot_writes_review_images, "editor_snapshot") {
     portEditor.refreshFromProcessor();
     save(portEditor, directory, "17-wide-window");
     portEditor.setSize(1000, 760);
+
+    // An amp head selected (its model button in the card), then the amp browser over it.
+    BesselProcessor amped;
+    BesselEditor ampEditor(amped);
+    CHECK(ampEditor.requestAddModule(3, "head.m014")); wait(amped);
+    ampEditor.refreshFromProcessor();
+    for (auto *child : ampEditor.getChildren())
+        if (child->getComponentID() == "module:head") dynamic_cast<juce::Button *>(child)->onClick();
+    ampEditor.refreshFromProcessor();
+    save(ampEditor, directory, "22-amp-selected");
+    for (auto *child : ampEditor.getChildren())
+        if (child->getComponentID() == "moduleModelBrowse") dynamic_cast<juce::Button *>(child)->onClick();
+    save(ampEditor, directory, "23-amp-browser");
+    for (auto *child : ampEditor.getChildren())
+        if (auto *browser = dynamic_cast<ModelBrowser *>(child)) { browser->setGroup(4); browser->setQuery("red"); }
+    save(ampEditor, directory, "24-amp-browser-filtered");
+    // A drive selected, then the same browser with the drive catalogue.
+    CHECK(ampEditor.requestAddModule(1, "drive.m074")); wait(amped);
+    ampEditor.refreshFromProcessor();
+    for (auto *child : ampEditor.getChildren())
+        if (child->getComponentID() == "module:drive") dynamic_cast<juce::Button *>(child)->onClick();
+    ampEditor.refreshFromProcessor();
+    for (auto *child : ampEditor.getChildren())
+        if (child->getComponentID() == "moduleModelBrowse") dynamic_cast<juce::Button *>(child)->onClick();
+    save(ampEditor, directory, "25-drive-browser");
 }

@@ -1,5 +1,6 @@
 #pragma once
 #include "bessel/application/rig_service.hpp"
+#include "bessel/application/graph_edit.hpp"
 #include "bessel/application/preset_bank.hpp"
 #include "bessel/application/serial_asset_order.hpp"
 #include "PerformanceSet.hpp"
@@ -111,6 +112,8 @@ struct EditorGraphEdit {
                     // empty cells between with shunts. With second empty it
                     // lands on a new shunt in the empty cell slot.
         disconnect, // Remove the cable first -> second.
+        joinPath,   // Move grid row `row`'s Split (first "split") or Merge (first "merge")
+                    // point to point `gap` of row `targetRow` (graph_edit joinPath).
         assign,     // Draw interface pair `pair` beside grid row slot, on the input side when
                     // first is "input", else the output side (the pair there takes its old row).
         add         // Add a typeId module at the empty cell slot with no
@@ -127,6 +130,7 @@ struct EditorGraphEdit {
     std::string typeId, assetPath;
     std::string source; // move: the source of the connection to move onto.
     std::int32_t pair{-1}; // assign: the interface pair.
+    std::int32_t row{-1}, targetRow{-1}, gap{-1}; // joinPath.
     // connect / disconnect: the ports of a module with several (empty: its first, as on every
     // other module): the output first's cable leaves, the input it enters on second.
     std::string firstPort, secondPort;
@@ -182,6 +186,8 @@ struct EditorState {
     std::vector<EditorNode> nodes;
     std::vector<Connection> connections;
     std::vector<EditorJunction> junctions;
+    // Each grid row's path: its points and where its Split / Merge join (graph_edit gridPaths).
+    std::vector<GridPath> paths;
     std::string inputId, outputId; // Main interface endpoints, drawn beside the grid.
     // IN 1-4 and OUT 1-4, one per grid row (index = interface pair).
     std::array<EditorInterface, 4> inputs, outputs;
@@ -358,7 +364,7 @@ class BesselProcessor final : public juce::AudioProcessor {
     // Scene); off, each Scene's stored values come back. A graph edit.
     bool requestEditorSceneIgnore(const std::string &instanceId, bool on, NativeEditToken expected);
     // Module types offered by the add menu, in menu order.
-    static std::vector<EditorModuleType> editorModuleTypes();
+    static const std::vector<EditorModuleType> &editorModuleTypes(); // Built once.
     // Non-RT: sets one module parameter in physical units. Prepared rigs post a
     // manual control applied at the next audio block (latest value per target
     // wins while the bounded control queue is busy); unprepared rigs store the

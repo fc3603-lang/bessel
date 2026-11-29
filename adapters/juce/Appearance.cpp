@@ -35,7 +35,7 @@ void use(const Palette &palette) {
 
 Palette nightPalette() {
     return {true,
-            // Cool graphite under a sky-cyan accent: the glass blocks read as lit from within.
+            // Cool graphite under a sky-cyan accent: calm, flat blocks on it.
             juce::Colour(0xff0d1016), juce::Colour(0xff141922), juce::Colour(0xff0a0d12), juce::Colour(0xff1c2230),
             juce::Colour(0xff2e3646), juce::Colour(0xffe8ecf2), juce::Colour(0xff98a2b3),
             juce::Colour(0xff64c8f0), juce::Colour(0xff071018),
@@ -53,73 +53,77 @@ Palette dayPalette() {
 }
 juce::Colour moduleTint(std::string_view typeId, const Palette &p) {
     const auto family = typeId.substr(0, typeId.find('.'));
-    // Hue in degrees per family: amps warm, cabinets cool, drives hot, time effects blue to violet.
-    struct Hue { std::string_view family; float degrees; };
+    // Calm colours: every family a muted tone within a narrow band around the accent's hue, so
+    // blocks are told apart without a rainbow. Routing and utility modules stay grey.
+    struct Hue { std::string_view family; float offset; };
     static constexpr Hue hues[] = {
-        {"head", 38}, {"cab", 188}, {"ir", 188}, {"drive", 18}, {"distortion", 8},
-        {"dynamics", 140}, {"volume", 140}, {"eq", 96}, {"filter", 96}, {"modulation", 278},
-        {"delay", 214}, {"reverb", 248}, {"pitch", 326}, {"analysis", 168}};
+        {"head", -30}, {"cab", -8}, {"ir", -8}, {"drive", -44}, {"distortion", -44},
+        {"dynamics", 20}, {"volume", 20}, {"eq", 10}, {"filter", 10}, {"modulation", 40},
+        {"delay", 0}, {"reverb", 30}, {"pitch", 54}, {"analysis", -18}};
+    // A grey Custom accent has no hue to follow: a neutral blue then.
+    const auto base = p.accent.getSaturation() < .15f ? 210.0f : p.accent.getHue() * 360.0f;
     for (const auto &h : hues)
-        if (h.family == family)
-            return juce::Colour::fromHSV(h.degrees / 360.0f, p.dark ? .62f : .70f, p.dark ? .86f : .62f, 1.0f);
-    // Routing, utility and tool modules: a quiet grey-blue.
+        if (h.family == family) {
+            const auto hue = std::fmod(base + h.offset + 360.0f, 360.0f) / 360.0f;
+            return juce::Colour::fromHSV(hue, p.dark ? .36f : .42f, p.dark ? .78f : .60f, 1.0f);
+        }
     if (family == "routing" || family == "utility" || family == "tool" || family == "stereo")
-        return juce::Colour::fromHSV(210.0f / 360.0f, .14f, p.dark ? .66f : .50f, 1.0f);
+        return juce::Colour::fromHSV(base / 360.0f, .08f, p.dark ? .62f : .52f, 1.0f);
     return p.accent;
 }
 namespace {
-// A rounded glass surface: base colour, a soft top-to-bottom sheen, a bright upper rim.
-void glass(juce::Graphics &g, juce::Rectangle<float> r, juce::Colour base, float radius, bool over, bool down) {
+// Hover and press eased over a few frames: the amount lives on the component, and the look
+// asks for one more repaint until it settles (no timer is kept). A first paint shows the
+// settled state.
+float eased(juce::Component &c, const char *key, float target) {
+    auto &properties = c.getProperties();
+    const juce::Identifier id(key);
+    const float value = properties.contains(id) ? static_cast<float>(properties[id]) : target;
+    const float next = std::abs(target - value) < .03f ? target : value + (target - value) * .35f;
+    properties.set(id, next);
+    if (next != target)
+        juce::Timer::callAfterDelay(16, [safe = juce::Component::SafePointer<juce::Component>(&c)] {
+            if (safe) safe->repaint();
+        });
+    return next;
+}
+// A flat surface: one fill, a hairline border; hover tints it towards the accent, press darkens it.
+void surface(juce::Graphics &g, juce::Rectangle<float> r, juce::Colour base, float radius, float hover, float press,
+             bool enabled) {
     const auto &p = currentPalette();
-    // On a coloured base (a toggled button, a swatch) the sheen stays faint, so its label keeps
-    // its contrast; on the plain surface it is the glass's light.
     const bool plain = base == p.raised;
-    auto fill = base;
-    if (over) fill = fill.brighter(.08f);
-    if (down) fill = fill.darker(.12f);
-    g.setColour(juce::Colours::black.withAlpha(p.dark ? .28f : .08f));
-    g.fillRoundedRectangle(r.translated(0, 1), radius);
-    juce::ColourGradient body(fill.brighter(p.dark ? .10f : .02f), r.getX(), r.getY(), fill.darker(p.dark ? .10f : .03f),
-                              r.getX(), r.getBottom(), false);
-    g.setGradientFill(body);
+    auto fill = plain ? base.interpolatedWith(p.accent, .12f * hover) : base.brighter(.10f * hover);
+    fill = fill.darker(.12f * press);
+    if (!enabled) fill = fill.interpolatedWith(p.panel, .5f);
+    g.setColour(fill);
     g.fillRoundedRectangle(r, radius);
-    juce::ColourGradient sheen(juce::Colours::white.withAlpha(plain ? (p.dark ? .10f : .55f) : .10f), r.getX(), r.getY(),
-                               juce::Colours::white.withAlpha(0.f), r.getX(), r.getCentreY(), false);
-    g.setGradientFill(sheen);
-    g.fillRoundedRectangle(r.reduced(1).withHeight(r.getHeight() * .5f), radius - 1);
-    juce::ColourGradient rim(juce::Colours::white.withAlpha(p.dark ? .22f : .9f), r.getX(), r.getY(),
-                             juce::Colours::white.withAlpha(p.dark ? .04f : .3f), r.getX(), r.getBottom(), false);
-    g.setGradientFill(rim);
+    g.setColour(plain ? p.line.interpolatedWith(p.accent, .5f * hover) : fill.darker(.15f));
     g.drawRoundedRectangle(r.reduced(.5f), radius, 1);
-    g.setColour(p.line.withAlpha(p.dark ? .6f : .9f));
-    g.drawRoundedRectangle(r.expanded(.5f), radius + .5f, .8f);
 }
 } // namespace
-void GlassLook::drawButtonBackground(juce::Graphics &g, juce::Button &button, const juce::Colour &background, bool over,
+void FlatLook::drawButtonBackground(juce::Graphics &g, juce::Button &button, const juce::Colour &background, bool over,
                                      bool down) {
-    const auto &p = currentPalette();
-    const auto r = button.getLocalBounds().toFloat().reduced(1.5f);
     // The button's own colour (palette raised / accent, or one a panel set: a footswitch, a
-    // swatch, MIDI Learn) under the glass.
-    glass(g, r, background, juce::jmin(8.f, r.getHeight() * .35f), over && button.isEnabled(), down);
-    if (!button.isEnabled()) {
-        g.setColour(p.panel.withAlpha(.45f));
-        g.fillRoundedRectangle(r, juce::jmin(8.f, r.getHeight() * .35f));
-    }
+    // swatch, MIDI Learn), flat.
+    const auto r = button.getLocalBounds().toFloat().reduced(1.5f);
+    const auto hover = eased(button, "flatHover", over && button.isEnabled() ? 1.f : 0.f);
+    const auto press = eased(button, "flatPress", down ? 1.f : 0.f);
+    surface(g, r.reduced(press), background, juce::jmin(6.f, r.getHeight() * .3f), hover, press, button.isEnabled());
 }
-void GlassLook::drawComboBox(juce::Graphics &g, int width, int height, bool down, int, int, int, int, juce::ComboBox &box) {
+void FlatLook::drawComboBox(juce::Graphics &g, int width, int height, bool down, int, int, int, int, juce::ComboBox &box) {
     const auto &p = currentPalette();
     const auto r = juce::Rectangle<float>(0, 0, static_cast<float>(width), static_cast<float>(height)).reduced(1.5f);
-    glass(g, r, p.raised, juce::jmin(8.f, r.getHeight() * .35f), box.isMouseOver(true) && box.isEnabled(), down);
-    const auto arrow = juce::Rectangle<float>(r.getRight() - r.getHeight(), r.getY(), r.getHeight(), r.getHeight()).reduced(r.getHeight() * .33f);
+    const auto hover = eased(box, "flatHover", box.isMouseOver(true) && box.isEnabled() ? 1.f : 0.f);
+    surface(g, r, p.raised, juce::jmin(6.f, r.getHeight() * .3f), hover, down ? 1.f : 0.f, box.isEnabled());
+    const auto arrow = juce::Rectangle<float>(r.getRight() - r.getHeight(), r.getY(), r.getHeight(), r.getHeight()).reduced(r.getHeight() * .34f);
     juce::Path chevron;
     chevron.startNewSubPath(arrow.getX(), arrow.getY() + arrow.getHeight() * .3f);
     chevron.lineTo(arrow.getCentreX(), arrow.getBottom() - arrow.getHeight() * .2f);
     chevron.lineTo(arrow.getRight(), arrow.getY() + arrow.getHeight() * .3f);
     g.setColour(box.isEnabled() ? p.text : p.muted);
-    g.strokePath(chevron, juce::PathStrokeType(1.6f, juce::PathStrokeType::curved, juce::PathStrokeType::rounded));
+    g.strokePath(chevron, juce::PathStrokeType(1.5f, juce::PathStrokeType::curved, juce::PathStrokeType::rounded));
 }
-void GlassLook::drawRotarySlider(juce::Graphics &g, int x, int y, int width, int height, float position, float start,
+void FlatLook::drawRotarySlider(juce::Graphics &g, int x, int y, int width, int height, float position, float start,
                                  float end, juce::Slider &slider) {
     const auto &p = currentPalette();
     const auto bounds = juce::Rectangle<float>(static_cast<float>(x), static_cast<float>(y), static_cast<float>(width),
@@ -127,44 +131,37 @@ void GlassLook::drawRotarySlider(juce::Graphics &g, int x, int y, int width, int
     const auto radius = juce::jmin(bounds.getWidth(), bounds.getHeight()) * .5f;
     const auto centre = bounds.getCentre();
     const auto angle = start + position * (end - start);
+    const auto hover = eased(slider, "flatHover", slider.isMouseOverOrDragging() && slider.isEnabled() ? 1.f : 0.f);
     const auto track = radius - 3;
+    const auto stroke = 3.f + .8f * hover;
     juce::Path back;
     back.addCentredArc(centre.x, centre.y, track, track, 0, start, end, true);
     g.setColour(p.line);
-    g.strokePath(back, juce::PathStrokeType(4, juce::PathStrokeType::curved, juce::PathStrokeType::rounded));
+    g.strokePath(back, juce::PathStrokeType(stroke, juce::PathStrokeType::curved, juce::PathStrokeType::rounded));
     if (slider.isEnabled()) {
         juce::Path value;
         value.addCentredArc(centre.x, centre.y, track, track, 0, start, angle, true);
-        g.setColour(p.accent.withAlpha(.25f));
-        g.strokePath(value, juce::PathStrokeType(8, juce::PathStrokeType::curved, juce::PathStrokeType::rounded));
         g.setColour(p.accent);
-        g.strokePath(value, juce::PathStrokeType(4, juce::PathStrokeType::curved, juce::PathStrokeType::rounded));
+        g.strokePath(value, juce::PathStrokeType(stroke, juce::PathStrokeType::curved, juce::PathStrokeType::rounded));
     }
-    // The knob: a glass dome with a pointer.
-    const auto dome = radius * .62f;
-    const juce::Rectangle<float> body(centre.x - dome, centre.y - dome, dome * 2, dome * 2);
-    g.setColour(juce::Colours::black.withAlpha(p.dark ? .35f : .12f));
-    g.fillEllipse(body.translated(0, 2));
-    juce::ColourGradient fill(p.raised.brighter(p.dark ? .25f : .02f), centre.x - dome * .4f, centre.y - dome * .6f,
-                              p.raised.darker(p.dark ? .25f : .08f), centre.x, centre.y + dome, true);
-    g.setGradientFill(fill);
+    // A flat disc with a pointer; hover draws its border in the accent.
+    const auto disc = radius * (.60f + .03f * hover);
+    const juce::Rectangle<float> body(centre.x - disc, centre.y - disc, disc * 2, disc * 2);
+    g.setColour(p.raised);
     g.fillEllipse(body);
-    juce::ColourGradient shine(juce::Colours::white.withAlpha(p.dark ? .22f : .8f), centre.x, body.getY(),
-                               juce::Colours::white.withAlpha(0.f), centre.x, centre.y, false);
-    g.setGradientFill(shine);
-    g.fillEllipse(body.reduced(dome * .2f, 0).withHeight(dome).translated(0, 1));
-    g.setColour(juce::Colours::white.withAlpha(p.dark ? .18f : .9f));
+    g.setColour(p.line.interpolatedWith(p.accent, hover));
     g.drawEllipse(body.reduced(.5f), 1);
-    const juce::Point<float> tip(centre.x + std::sin(angle) * dome * .8f, centre.y - std::cos(angle) * dome * .8f);
-    const juce::Point<float> from(centre.x + std::sin(angle) * dome * .3f, centre.y - std::cos(angle) * dome * .3f);
+    const juce::Point<float> tip(centre.x + std::sin(angle) * disc * .78f, centre.y - std::cos(angle) * disc * .78f);
+    const juce::Point<float> from(centre.x + std::sin(angle) * disc * .25f, centre.y - std::cos(angle) * disc * .25f);
     g.setColour(slider.isEnabled() ? p.text : p.muted);
-    g.drawLine({from, tip}, 2.2f);
+    g.drawLine({from, tip}, 2.f);
 }
-void GlassLook::drawTickBox(juce::Graphics &g, juce::Component &, float x, float y, float w, float h, bool ticked,
+void FlatLook::drawTickBox(juce::Graphics &g, juce::Component &c, float x, float y, float w, float h, bool ticked,
                             bool enabled, bool over, bool down) {
     const auto &p = currentPalette();
     const juce::Rectangle<float> r(x, y, w, h);
-    glass(g, r.reduced(1), ticked ? p.accent : p.raised, 5, over && enabled, down);
+    const auto hover = eased(c, "flatHover", over && enabled ? 1.f : 0.f);
+    surface(g, r.reduced(1), ticked ? p.accent : p.raised, 4, hover, down ? 1.f : 0.f, enabled);
     if (ticked) {
         juce::Path tick;
         tick.startNewSubPath(r.getX() + w * .28f, r.getCentreY());
@@ -174,18 +171,18 @@ void GlassLook::drawTickBox(juce::Graphics &g, juce::Component &, float x, float
         g.strokePath(tick, juce::PathStrokeType(2, juce::PathStrokeType::curved, juce::PathStrokeType::rounded));
     }
 }
-void GlassLook::drawLabel(juce::Graphics &g, juce::Label &label) {
-    // A slider's value box: a small frosted pill instead of a square field.
+void FlatLook::drawLabel(juce::Graphics &g, juce::Label &label) {
+    // A slider's value box: a flat pill with a hairline border.
     if (dynamic_cast<juce::Slider *>(label.getParentComponent()) != nullptr && !label.isBeingEdited()) {
         const auto &p = currentPalette();
         const auto r = label.getLocalBounds().toFloat().reduced(2, 1);
-        g.setColour((p.dark ? juce::Colours::white : juce::Colours::black).withAlpha(p.dark ? .05f : .04f));
-        g.fillRoundedRectangle(r, r.getHeight() * .5f);
-        g.setColour(p.line.withAlpha(.8f));
-        g.drawRoundedRectangle(r, r.getHeight() * .5f, .8f);
+        g.setColour(p.line.withAlpha(.9f));
+        g.drawRoundedRectangle(r, r.getHeight() * .5f, 1);
         g.setColour(label.findColour(juce::Label::textColourId).withMultipliedAlpha(label.isEnabled() ? 1.f : .5f));
-        g.setFont(getLabelFont(label));
-        g.drawFittedText(label.getText(), r.toNearestInt(), juce::Justification::centred, 1, 1.f);
+        // The box follows the window's scale (the knob card is laid out in scaled units), so its
+        // text does too.
+        g.setFont(getLabelFont(label).withHeight(juce::jmax(8.0f, r.getHeight() * .85f)));
+        g.drawFittedText(label.getText(), r.toNearestInt(), juce::Justification::centred, 1, .8f);
         return;
     }
     juce::LookAndFeel_V4::drawLabel(g, label);
