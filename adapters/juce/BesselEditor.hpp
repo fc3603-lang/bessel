@@ -12,9 +12,22 @@
 namespace bessel::desktop {
 class BesselEditor final : public juce::AudioProcessorEditor, private juce::Timer {
   public:
+    // Reads that find the processor busy within this long of the last full
+    // one leave the shown state as it was: showing one would disable every
+    // control for a frame, which closes any open menu.
+    static constexpr double contendedHoldMs = 500;
     explicit BesselEditor(BesselProcessor &);
     ~BesselEditor() override;
     void refreshFromProcessor();
+    // When the last refresh found the processor free (Time::getMillisecondCounterHiRes).
+    // Busy reads within contendedHoldMs of it keep the shown state. Public for tests.
+    double lastFullReadMs() const { return lastFullReadMs_; }
+    // Whether a refresh keeps what is shown instead of a read: a busy read (cached state, no
+    // edit token) over a shown free state within contendedHoldMs of the last free read.
+    static constexpr bool holdsBusyRead(bool readContended, bool shownContended, double readAtMs,
+                                        double lastFullReadAtMs) {
+        return readContended && !shownContended && readAtMs - lastFullReadAtMs <= contendedHoldMs;
+    }
     void setGlobalSetupCallback(std::function<void()> callback);
     // Standalone only: the sound card channels behind each IN / OUT (a local device setting,
     // never in the preset). choices lists them (index 0: not connected, index k + 1: from
@@ -309,10 +322,6 @@ class BesselEditor final : public juce::AudioProcessorEditor, private juce::Time
     void showTuner(bool shown);
     static constexpr double tunerInTuneCents = 3.0;
     std::optional<TunerReading> tunerReading_;
-    // Reads that find the processor busy within this long of the last full
-    // one leave the shown state as it was: showing one would disable every
-    // control for a frame, which closes any open menu.
-    static constexpr double contendedHoldMs = 500;
     double lastFullReadMs_{};
     // Generic inspector: one knob per continuous parameter of the selected
     // module (reconfigured when the selection changes) plus its bypass.

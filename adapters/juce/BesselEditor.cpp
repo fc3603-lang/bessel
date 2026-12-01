@@ -3250,7 +3250,7 @@ void BesselEditor::refreshFromProcessor() {
     // processor); a processor busy for longer than the limit is shown as such.
     const auto readAt = juce::Time::getMillisecondCounterHiRes();
     if (!read.contended) lastFullReadMs_ = readAt;
-    const bool held = read.contended && !state_.contended && readAt - lastFullReadMs_ <= contendedHoldMs;
+    const bool held = holdsBusyRead(read.contended, state_.contended, readAt, lastFullReadMs_);
     if (!held) state_ = std::move(read);
     cablesDrawn_ = drawnCables(state_);
     // A cable being drawn ends when its rig changed (another token) or its

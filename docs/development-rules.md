@@ -1,14 +1,16 @@
 # BESSEL 分区域开发细则
 
-本文件承接根 `AGENTS.md` 中按区域划分的细则与里程碑背景。`AGENTS.md` 只保留通用规则、每个区域的硬性禁令和指向这里的指针；改动某个区域前先读对应小节。两处冲突时以 `AGENTS.md` 和用户最新指令为准。
+本文件是各区域细则的单一事实源：承接根 `AGENTS.md` 中按区域划分的细则与里程碑背景。`AGENTS.md` 只保留通用规则、每个区域的硬性禁令和指向这里的指针；改动某个区域前先读对应小节。两处冲突时以 `AGENTS.md` 和用户最新指令为准。`docs/design/` 下 2026-11-04、11-06、11-17 的文件是历史设计基线，不再更新，与本文件冲突时以本文件为准；`docs/validation/` 下的记录是当时的证据，规则以本文件的最新写法为准。
 
 ## 里程碑现状
 
-当前已有 M0／M1 独立离线核心、M2 并发准备／提交／退役、M3 参数／Scene／控制所有权／状态持久化，以及 M4 内部 Utility 桌面薄适配。2026-11-10 新增 M7 首个共用正式面板切片：默认 Gain 串行图、宿主参数与真实主总线峰值／RMS，见 `docs/validation/2026-11-10-m7-first-editor-results.md`。随后接入 M5 可选 NAM 与 Cab 离线链，实际用户模型支持范围、依赖、资产、命令与验收见 `docs/validation/2026-11-10-m5-first-audio-results.md`。模型／IR 选择已接入正式 UI，见 `docs/validation/2026-11-10-m7-editor-assets-results.md`；实际 DAW／设备及实琴听音仍待完成，设计默认提案不视为逐项获批。
+当前基线（2026-12-01，提交 `53f56ca` 之后）：M0–M5 与 M7 已有实现切片；产品路线图（`docs/design/2026-11-19-product-target-roadmap.md`）第 0–12 步已在离线与组件测试层面完成，其后又做了外观、菜单栏布局、扁平模块与连线点、IN／OUT 行（schema 9）、Split／Merge 点，以及箱头、驱动、混响、延迟、调制、预置族的目录型号。各步证据见下面各小节指向的 `docs/validation/` 记录。实际 DAW／设备及实琴听音仍待完成，设计默认提案不视为逐项获批。
+
+早期里程碑：M0／M1 独立离线核心、M2 并发准备／提交／退役、M3 参数／Scene／控制所有权／状态持久化、M4 桌面薄适配；M7 首个正式面板见 `docs/validation/2026-11-10-m7-first-editor-results.md`，M5 可选 NAM 与 Cab 见 `docs/validation/2026-11-10-m5-first-audio-results.md`，模型／IR 选择见 `docs/validation/2026-11-10-m7-editor-assets-results.md`。
 
 ## 入口与文档
 
-设计文档见 `docs/design/`；原型和 Node 检查见 `docs/prototypes/README.md`；当前音频源码在 `include/`、`src/`，构建／渲染／验收入口见 `docs/validation/audio-entrypoints.md`。技能中的“无音频入口”描述属于此前基线，以当前实际入口及验收记录为准。
+设计文档见 `docs/design/`（11-19 路线图与 11-25 第 12 步设计仍在用，其余为历史基线）；原型和 Node 检查见 `docs/prototypes/README.md`，浏览器原型不是正式实现的证据；当前音频源码在 `include/`、`src/`，桌面适配在 `adapters/juce/`，构建／渲染／验收入口见 `docs/validation/audio-entrypoints.md` 和 `docs/validation/desktop-entrypoints.md`，验收选择见 `docs/validation/acceptance-matrix.md`。`.superpowers/` 是本机工作快照（已忽略、不在 Git 中），旧记录里指向它的路径只在原机器上有效。
 
 ## 实时引擎（M1／M2）
 
@@ -31,6 +33,8 @@ M5 NAM 默认关闭；按锁定清单预先 stage 依赖，配置不联网。用
 ## 正式面板、预设库与检查器（M7）
 
 M7正式面板已有模型／IR选择与移除，见 `docs/validation/2026-11-10-m7-editor-assets-results.md`。后台任务由processor拥有；生命周期先失效／join再取主锁，UI快照不等大型准备。原生120位置库入口见 `docs/validation/preset-bank-entrypoints.md`，矩阵／AU／真实窗口见 `docs/validation/2026-11-10-m7-preset-bank-results.md`。最新模块选择／底部详情及键盘已接入，五配置矩阵、AU和真实窗口限定验证见 `docs/validation/2026-11-11-m7-module-inspector-results.md`；不能把组件测试或浏览器原型当作原生窗口通过。
+
+编辑器读到处理器忙（`EditorState::contended`，缓存状态、无编辑令牌）时，若当前显示的不是忙碌状态，且距上次空闲读取不超过 `contendedHoldMs`（500 ms），就保持当前显示，否则显示为忙；规则在 `BesselEditor::holdsBusyRead`（11-17 起，12-01 抽成纯函数）。测试这类时序时按编辑器自己的读取判定（`lastFullReadMs()`），不要用测试自己另读一次处理器的结果来判定：它和编辑器那次读取不是同一次（还可能和宿主线程抢锁、加剧编辑器读不到的情况），见 `docs/validation/2026-12-01-phase1-cleanup-tsan-results.md`。
 
 ## 信号图与图编辑
 
@@ -88,7 +92,7 @@ M7正式面板已有模型／IR选择与移除，见 `docs/validation/2026-11-10
 
 ## 效果模块与参数
 
-无素材效果模块在 `src/modules/effects/`，见 `docs/validation/2026-11-12-effects-and-parameters-results.md`。改变已有参数的含义、范围或默认值时，把 `currentPresetSchema` 加一，并在 `src/persistence/parameter_migration.cpp` 加一步（旧定义＋换算函数），旧工程和预设打开后声音必须不变；`tests/fixtures/v1-state*`、`v2-state` 是 schema 1、2 的旧版样本，不能重新生成；已经安装给本人试用的版本用过的 schema 号不能再赋予新含义。见 `docs/validation/2026-11-19-parameter-migration-compressor-results.md`。新增效果时：参数只在 `effectParameters()` 定义一次；继承共用的旁路基类；用按设计意图推导的参考信号测试（不是复算自己的公式），并加入无分配检查。编辑器参数一律走 `requestEditorParameter`，不要为某个模块手写面板或直接触碰 DSP 对象。
+无素材效果模块在 `src/modules/effects/`，见 `docs/validation/2026-11-12-effects-and-parameters-results.md`。改变已有参数的含义、范围或默认值时，把 `currentPresetSchema` 加一，并在 `src/persistence/parameter_migration.cpp` 加一步（旧定义＋换算函数），旧工程和预设打开后声音必须不变；`tests/fixtures/v1-state*`、`v2-state` 是 schema 1、2 的旧版样本，不能重新生成；已经安装给本人试用的版本用过的 schema 号不能再赋予新含义。见 `docs/validation/2026-11-19-parameter-migration-compressor-results.md`。各版本含义见下面“预设 Schema 演进”。新增效果时：参数只在 `effectParameters()` 定义一次；继承共用的旁路基类；用按设计意图推导的参考信号测试（不是复算自己的公式），并加入无分配检查。编辑器参数一律走 `requestEditorParameter`，不要为某个模块手写面板或直接触碰 DSP 对象。
 
 ## Drive 型号
 
@@ -137,6 +141,24 @@ M7正式面板已有模型／IR选择与移除，见 `docs/validation/2026-11-10
 - 会改变滤波器或增益的参数（交越频率、驱动、门限）必须平滑，或者由模块自己平滑过渡。滤波器沿用旧状态却立即换成新系数，会产生很大的爆音。
 - 新模块的测试要包含“参数突变不产生咔嗒声”的检查，见 `effects_dynamics_parameter_changes_do_not_click`。
 - 电平参数的最低值用作静音（`volumeMuteDb`）。
+
+## 预设 Schema 演进
+
+`currentPresetSchema`（`include/bessel/domain/control_document.hpp`）当前为 9。预设和 DAW 状态都带写入时的 schema；解码时 `parameter_migration.cpp` 逐步升到当前版本，其余代码只见当前版本。正式编码器只写当前版本；读取旧版本时，它出现之前的字段不读、取默认值（`state_codec.cpp` 的 `Reader`）。测试专用的 `encodePresetAsSchema`／`encodeDawStateAsSchema` 可以按旧版本写出，写之前检查该版本还没有的字段为空，否则拒绝。
+
+| Schema | 新增或改变 | 旧文件读入时 | 迁移步骤 | 记录 |
+| --- | --- | --- | --- | --- |
+| 1 | 首个保存格式 | — | — | `docs/validation/2026-11-08-m3-results.md` |
+| 2 | Compressor 改用参数索引的范围与默认值 | 换算值，声音不变 | 1→2 换算 | `2026-11-19-parameter-migration-compressor-results.md` |
+| 3 | 其余模块改用参数索引的范围与默认值（如 Gate 加 Expander 模式） | 换算值，旧模块行为不变 | 2→3 换算 | `2026-11-19-step1b-parameter-index-results.md` |
+| 4 | Control Map（`ControlDocument::bindings`） | 读作空 | 3→4 无换算 | `2026-11-19-midi-control-map-results.md` |
+| 5 | 三段 EQ 改为 Parametric EQ（`eq.three_band`→`eq.parametric`，类型变化）；绑定的 `linear` | 换类型并换算，声音不变；线性扫动保持 | 4→5 换算 | `2026-11-19-filters-eq-results.md` |
+| 6 | `AssetReference::role`（Cab 的 B 麦） | 读作空（主文件） | 5→6 无换算 | `2026-11-19-amp-cab-results.md` |
+| 7 | Channel、Scene Ignore／Revert、Modifier、宏 Control Map 条目、场景 MIDI | 读作空或关闭（Revert 关） | 6→7 无换算 | `2026-11-25-performance-controls-results.md` |
+| 8 | Performance 页（`ControlDocument::performance`） | 读作空 | 7→8 无换算 | `2026-11-25-performance-global-results.md` |
+| 9 | IN／OUT 行（`RigDocument::inputRows／outputRows`） | 各接口对在自己的行 | 8→9 无换算 | `2026-11-27-glass-cables-ports-results.md` |
+
+以下改动没有升 schema，因为默认值逐样本不变：输入端点的声道与门限（11-19）、输出端点的 Stereo／Mono 与静音（11-27）、目录型号（新类型 ID，旧类型逐样本不变）。
 
 ## 延迟、调制与空间模块
 
@@ -283,13 +305,13 @@ Scene 见 `docs/validation/2026-11-13-scenes-results.md`：每个 Scene 对每�
 - **Split／Merge 点（11-28 本人要求，取代 11-27 的“同类端口相连”）**：不再用模块旁的 I／O 做分叉合流（输入连输入、输出连输出、`connectAlongside`、Kind `shareInput`／`shareOutput` 已删除；落在模块哪一半都是通常的输出→输入）。每一行是一条路径（`gridPaths`）：从它第一个放置的节点（模块或直通格，按列）到最后一个；行内自己的线经过的每个格间间隙都画一个小点（不含只是从别的行拐进来的线）。每条路径有一个灰色 Split 把手（起点之前）和一个 Merge 把手（终点之后）：拖到上一行或下一行的某个点，Split＝路径第一个节点改由该点的信号喂入，Merge＝路径最后一个节点并入该点（求和）；拖已接上的把手就是移动它；拖回本行自己的端点＝回到本行的 IN／OUT（该行有的话），否则断开。路径的 Split 是首节点第一个输入上的线、Merge 是末节点第一个输出上的线；别的行接在这个节点上的 Merge／Split 属于那一行（只有这一根时除外），移动时保留，模块的其他端口也不动，这一端有几根自己的线时拒绝。拖回本行时该行的 IN2–4／OUT2–4 若已被回收，处理器按需加回（电平是新的默认值）。空主行（IN 直连 OUT）上每个间隙也是点，Split 取在输出电平之前。纯命令 `joinPath`（Kind `joinPath`，一次编辑一条撤销记录）：旧的那一端的线及因此不再承载信号的直通格、路径首端前没输入／末端后没输出的直通格一并去掉；点所在的线若直接跨空格，就在点旁的空格插入直通格，让接线正好在那个间隙离开（汇入）那一行；本行路径与点之间的空格放直通格；点在路径另一侧时是一根回线。只允许相邻两行；该点没有本行信号、有多路不同信号、会成环、已经在那里时拒绝并说明原因。不建 Split／Merge 节点（11-19 的自动求和决定不变）。
 - **网格点击**：单击空格只选中并高亮它（`selectedCell`），右键或双击打开添加菜单，模块编辑区的 Add module... 也行（Logic 中右键菜单的回传仍未确认，所以不能只靠右键）。画线时单击空格仍是线的终点。未使用的 IN／OUT 标记单击仍开始画线。
 - **Tap tempo**：Tap 键按原型规则（间隔超过 3 秒重新开始，取最近 5 次，20–300 BPM）算速度，处理器在每块处理前交给内部时钟（时钟复位后仍保持）；宿主送速度时用宿主的，Tap 禁用。速度不存进预设。
-- **扁平外观**（11-27 起，替代玻璃效果）：模块圆盘、旋钮、按钮、下拉框、勾选框、数值框和面板卡片都是单色填充加细边，没有渐变、高光或阴影；按钮等由 `FlatLook` 画。悬停／按下在网格模块（`ModuleButton::Spring`）和下方控件（`FlatLook` 的 `eased`，每次只多要一次重绘、不保留定时器）上都有短暂过渡，首次绘制即为静止状态。模块颜色由 `moduleTint` 在强调色色相附近的窄范围内取低饱和色调，路由／工具类为灰色，不用彩虹色。仍须通过调色板对比度测试。
+- **扁平外观**（11-27 起，替代玻璃效果；这是现行外观）：模块圆盘、旋钮、按钮、下拉框、勾选框、数值框和面板卡片都是单色填充加细边，没有渐变、高光或阴影；按钮等由 `FlatLook` 画。悬停／按下在网格模块（`ModuleButton::Spring`）和下方控件（`FlatLook` 的 `eased`，每次只多要一次重绘、不保留定时器）上都有短暂过渡，首次绘制即为静止状态。模块颜色由 `moduleTint` 在强调色色相附近的窄范围内取低饱和色调，路由／工具类为灰色，不用彩虹色。仍须通过调色板对比度测试。
 
-## 网格外观、连线点与 IN／OUT 行
+## 网格动画、连线点与 IN／OUT 行
 
-结果见 `docs/validation/2026-11-27-glass-cables-ports-results.md`。
+结果见 `docs/validation/2026-11-27-glass-cables-ports-results.md`（11-27 的“玻璃模块”外观已被同日的“扁平外观”取代，见上一节；下面只保留仍有效的动画规则）。
 
-- **玻璃模块**：模块是 JUCE 自绘的“玻璃”圆盘（按模块家族着色，`moduleTint`；文字黑白按对比度取，`textOn`），不是 macOS 原生 Liquid Glass 材质。悬停、按下、选中走 `ModuleButton::Spring`，只在有东西在动时以 60 Hz 重绘、静止即停；不要提高编辑器自己的 30 Hz 定时器（它驱动 `refreshFromProcessor` 和空闲应用）。命中测试和测试断言不得依赖动画相位；静止帧必须完整画出选中状态。
+- **模块动画**：模块圆盘的外观见上一节“扁平外观”（`moduleTint` 着色，文字黑白按对比度取，`textOn`）。悬停、按下、选中走 `ModuleButton::Spring`，只在有东西在动时以 60 Hz 重绘、静止即停；不要提高编辑器自己的 30 Hz 定时器（它驱动 `refreshFromProcessor` 和空闲应用）。命中测试和测试断言不得依赖动画相位；静止帧必须完整画出选中状态。
 - **连线点（shunt）**：画成线上的“+”槽，不当成模块；箭头只画进模块和 OUT。分叉、合流的圆点由连线推出（`forkPoints`），不存储。选中连线点时显示 Branch from here／Join a cable here／Put a module here：分叉、合流可以在任意连线点上做，模块放进连线点保留它的全部连线（`replaceKeepingCables`）。旧的 Split／Merge rig 不接受画线，这些按钮禁用。
 - **IN／OUT 行**：每行旁的 IN／OUT 可以显示任意一个接口对。行存在 `RigDocument::inputRows／outputRows`（总是 0–3 的排列，预设 schema 9 起保存，旧预设读作各在自己的行）。接口对、端点 ID、电平与通道都不变，宿主参数 001 仍是主对的输入电平。改行只走 `assignInterfaceRow`（处理器 Kind `assign`，计入撤销）：与目标行上的那一对交换，交换后连线违反网格规则就拒绝。所有“标记在哪一行”的计算都经过 `interfaceRow`／`interfacePairAt`（核心）或编辑器的 `markerPoint(state, …)`，不要再把 pair 当行号。
 - **声卡通道**：Standalone 里 IN／OUT 菜单也能选声卡通道，经 `BesselEditor::setDeviceChannels` 交给设备页同一行的选择并按 Apply 应用，仍是本机设置、不进预设；音频开着时拒绝并提示先关闭音频。插件里没有这一组。

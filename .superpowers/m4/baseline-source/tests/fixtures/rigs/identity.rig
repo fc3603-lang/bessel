@@ -1,6 +1,0 @@
-bessel-rig 1
-rig identity
-io 1 1
-node i utility.input
-node o utility.output
-connect i:out o:in

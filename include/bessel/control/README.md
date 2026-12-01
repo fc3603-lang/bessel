@@ -31,7 +31,7 @@ Stomp overlay. Compilation therefore rejects Scene physical/macro bindings that
 share a target with a Stomp action. Stomps are temporary discrete bypass actions;
 configuration saves exclude temporary activation while DAW snapshots include it.
 
-Validation evidence and limitations are in `.superpowers/m3/control-report.md`.
+Validation evidence and limitations are in `docs/validation/2026-11-08-m3-results.md`; the earlier working report `.superpowers/m3/control-report.md` is local-only (not tracked).
 
 At controlRevision UINT64_MAX, apply/applyParameter reject before mutating state
 or output events. Same-Rig activation saturates revision at UINT64_MAX while

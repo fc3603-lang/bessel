@@ -1,5 +1,7 @@
 # BESSEL 工作流、网格交互与首批模块设计
 
+> **历史设计基线**（2026-12-01 标注）：本文件记录写作当时的设计意图，之后不再随实现更新，其中“待审阅”“未实现”等状态描述也停留在当时。当前规则以 `AGENTS.md`、`docs/development-rules.md`（单一事实源）和 `docs/validation/` 下最新的验收记录为准；与本文件冲突时以它们为准。
+
 HANKEL DSP · BESSEL · Amp Modeling & Multi-Effects
 
 日期：2026-11-05 · 文档版本：v0.2 · 状态：设计草案，只有无音频交互原型。

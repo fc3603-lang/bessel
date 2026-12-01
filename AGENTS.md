@@ -4,12 +4,12 @@
 
 ## 项目方向
 
-软件综合效果器：AU（Logic Pro）、VST3（Cubase）与 Standalone，后续硬件。路线为独立音频核心＋JUCE 桌面适配。先读 `docs/design/2026-11-04-bessel-platform-design.md`。M0–M5 与 M7 已有实现切片，范围与验收状态见 `docs/development-rules.md`；实际 DAW／设备及实琴听音仍待完成，设计默认提案不视为逐项获批。
+软件综合效果器：AU（Logic Pro）、VST3（Cubase）与 Standalone，后续硬件。路线为独立音频核心＋JUCE 桌面适配。现行规则的单一事实源是 `docs/development-rules.md`（含里程碑现状与 schema 演进）；`docs/design/2026-11-04-bessel-platform-design.md` 等 11-04／11-06／11-17 设计是历史基线，只作背景。M0–M5 与 M7 已有实现切片，范围与验收状态见 `docs/development-rules.md`；实际 DAW／设备及实琴听音仍待完成，设计默认提案不视为逐项获批。
 
 ## 开始工作
 
 - 查看工作目录、Git 状态、任务范围及实际构建／测试入口，保护已有未提交改动。
-- 做功能开发或验收时加载 `.agents/skills/bessel-development/SKILL.md`，使用 `docs/validation/acceptance-matrix.md` 选择相关验收。技能中的“无音频入口”描述属于此前基线，以当前实际入口及验收记录为准。
+- 做功能开发或验收时加载 `.agents/skills/bessel-development/SKILL.md`，使用 `docs/validation/acceptance-matrix.md` 选择相关验收。
 - 音频源码在 `include/`、`src/`；构建／渲染／验收入口见 `docs/validation/audio-entrypoints.md`。
 - 改动某个区域前，先读 `docs/development-rules.md` 的对应小节（含完整细则和验收记录指针）。下面只列各区域的硬性禁令，不能代替细则。
 - 复用已有规划、调试、测试和审查技能；简单任务不叠加无意义步骤。并行仅用于独立任务并明确文件归属。

@@ -1403,22 +1403,30 @@ BESSEL_TEST(editor_busy_moments_do_not_flicker_controls_off, "editor_effects") {
             std::this_thread::sleep_for(std::chrono::microseconds(200));
         }
     });
-    // Only busy moments shorter than the editor's hold (500 ms) must not
-    // flicker; a processor busy for longer is shown as busy on purpose. A
-    // slow (sanitizer) build can make the host's saves overlap for that long.
-    int contended = 0, flickers = 0;
-    double lastFree = juce::Time::getMillisecondCounterHiRes();
+    // A busy read leaves lastFullReadMs as it was. Within the hold (500 ms;
+    // 400 here for the time between the read and this check) the controls
+    // must stay on; a processor busy for longer is shown as busy on purpose.
+    int contended = 0, held = 0, flickers = 0;
     for (int i = 0; i < 400; ++i) {
-        const bool busy = p.readEditorState().contended;
-        contended += busy ? 1 : 0;
-        const auto now = juce::Time::getMillisecondCounterHiRes();
-        if (!busy) lastFree = now;
+        const auto before = editor.lastFullReadMs();
+//
+// Judged by the editor's own reads (lastFullReadMs), not by a read of the
+// test's own: that one took the processor lock just before each refresh, the
+// host thread waiting on it got the lock next, and the editor's read lost. In
+// a slow (TSan) build the editor then went past its hold time and showed busy,
+// as designed, while the test's read had been free: a "flicker" that was not.
         editor.refreshFromProcessor();
-        if (now - lastFree < 400) flickers += model->isEnabled() && drive->isEnabled() ? 0 : 1;
+        const bool busy = editor.lastFullReadMs() == before;
+        const auto age = juce::Time::getMillisecondCounterHiRes() - editor.lastFullReadMs();
+        const bool on = model->isEnabled() && drive->isEnabled();
+        contended += busy ? 1 : 0;
+        if (busy && age < 400) { ++held; flickers += on ? 0 : 1; }
+        else if (!busy) flickers += on ? 0 : 1; // A free read shows the rig as it is: available.
     }
     stop = true; host.join();
     CHECK(saves.load() > 0);
-    CHECK(contended > 0); // The busy moments did happen.
+    CHECK(contended > 0); // The busy moments did happen,
+    CHECK(held > 0);      // and some fell within the hold.
     CHECK(flickers == 0);
     p.releaseResources();
 }
@@ -1457,6 +1465,34 @@ BESSEL_TEST(editor_tuner_closes_on_outside_click_and_mutes_or_passes, "editor_ef
     const auto press = [&](const char *id) {
         auto *button = dynamic_cast<juce::Button *>(find(id, overlay));
         if (button->isEnabled()) button->onClick(); // As a click would: a disabled button takes none.
+// The rule behind the test above, with the clock given: deterministic, and it
+// covers the long-busy branch the threaded test cannot count on reaching.
+BESSEL_TEST(editor_busy_read_hold_rule, "editor_effects") {
+    constexpr auto hold = BesselEditor::holdsBusyRead;
+    // A free read is always shown.
+    CHECK(!hold(false, false, 1000, 1000));
+    CHECK(!hold(false, true, 1000, 1000));
+    // Busy within 500 ms of the last free read, over a shown free state: held.
+    CHECK(hold(true, false, 1000, 1000));
+    CHECK(hold(true, false, 1500, 1000));
+    // Busy for longer: shown as busy.
+    CHECK(!hold(true, false, 1500.5, 1000));
+    // Once busy is shown, later busy reads replace it (nothing fresh to keep).
+    CHECK(!hold(true, true, 1100, 1000));
+    // The first reading (the editor starts with a busy state) is shown, busy or not.
+    CHECK(!hold(true, true, 0, 0));
+    // A run of busy reads 30 times a second: held up to 500 ms, then shown.
+    int heldFrames = 0;
+    bool shownBusy = false;
+    for (int frame = 0; frame < 30; ++frame) {
+        const bool h = hold(true, shownBusy, 1000 + frame * 1000.0 / 30, 1000);
+        heldFrames += h ? 1 : 0;
+        if (!h) shownBusy = true;
+    }
+    CHECK(heldFrames == 16); // Frames 0-15: 1000 to 1500 ms.
+    CHECK(shownBusy);
+}
+
     };
     const auto clickAt = [&](juce::Point<float> at) {
         const auto now = juce::Time::getCurrentTime();
