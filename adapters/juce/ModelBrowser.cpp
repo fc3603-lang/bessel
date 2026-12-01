@@ -145,7 +145,10 @@ int ModelBrowser::match(const juce::String &query, const juce::String &name) {
     return score;
 }
 
-int ModelBrowser::ranges() const { return catalogue_ ? (catalogue_->lastNumber + rangeSize - 1) / rangeSize : 0; }
+int ModelBrowser::ranges() const {
+    // A catalogue that fits on one page (every one since the 12-01 selection) has no ranges.
+    return catalogue_ && catalogue_->lastNumber > perPage ? (catalogue_->lastNumber + rangeSize - 1) / rangeSize : 0;
+}
 
 std::vector<const ModelEntry *> ModelBrowser::list(const juce::String &query, int group, int style, int range) const {
     struct Scored { const ModelEntry *model; int score; };
@@ -163,8 +166,8 @@ std::vector<const ModelEntry *> ModelBrowser::list(const juce::String &query, in
             if (number >= from && number <= to) found.push_back({m, 1});
             continue;
         }
-        // The name, or the title with its number ("093 rkrvb", "336 clean"); a model whose
-        // number is the query ("93") first. Numbers in names ("5150", "800") match as words.
+        // The name, or the title with its number ("23 rkrvb", "58 clean"); a model whose
+        // number is the query ("23") first. Numbers in names ("5152", "801") match as words.
         const int score = juce::jmax(match(query, juce::String(std::string(modelName(m->title)))),
                                      match(query, juce::String(std::string(m->title))));
         if (number == exact) found.push_back({m, score + 1000});
@@ -385,18 +388,26 @@ void ModelBrowser::rebuild() {
     rangeButtons_.clear();
     styleBox_.clear(juce::dontSendNotification);
     if (!catalogue_) return;
+    // Only groups and styles that have models (the 12-01 selection left some empty): no button
+    // that would show an empty page. A button keeps its group's index.
+    const auto used = [this](bool style, int index) {
+        return std::any_of(catalogue_->entries.begin(), catalogue_->entries.end(),
+                           [&](const ModelEntry &e) { return (style ? e.style : e.group) == index; });
+    };
     for (int i = 0; i <= static_cast<int>(catalogue_->groups.size()); ++i) {
+        if (i > 0 && !used(false, i - 1)) continue;
         auto b = std::make_unique<juce::TextButton>(i == 0 ? juce::String("All") : juce::String(std::string(catalogue_->groups[static_cast<std::size_t>(i - 1)])));
         b->setComponentID("modelGroup" + juce::String(i));
         b->onClick = [this, i] { setGroup(i - 1); };
+        b->getProperties().set("group", i - 1);
         addAndMakeVisible(*b);
         groupButtons_.push_back(std::move(b));
     }
-    for (int r = 0; r <= ranges(); ++r) {
+    for (int r = 0; ranges() > 0 && r <= ranges(); ++r) {
         auto b = std::make_unique<juce::TextButton>(
             r == 0 ? juce::String("All Nos.")
-                   : juce::String((r - 1) * rangeSize + 1).paddedLeft('0', 3) + "-" +
-                         juce::String(juce::jmin(r * rangeSize, catalogue_->lastNumber)).paddedLeft('0', 3));
+                   : juce::String((r - 1) * rangeSize + 1).paddedLeft('0', 2) + "-" +
+                         juce::String(juce::jmin(r * rangeSize, catalogue_->lastNumber)).paddedLeft('0', 2));
         b->setComponentID("modelRange" + juce::String(r));
         b->onClick = [this, r] { setRange(r); };
         addAndMakeVisible(*b);
@@ -404,7 +415,7 @@ void ModelBrowser::rebuild() {
     }
     styleBox_.addItem("All styles", 1);
     for (std::size_t s = 0; s < catalogue_->styles.size(); ++s)
-        styleBox_.addItem(juce::String(std::string(catalogue_->styles[s])), static_cast<int>(s) + 2);
+        if (used(true, static_cast<int>(s))) styleBox_.addItem(juce::String(std::string(catalogue_->styles[s])), static_cast<int>(s) + 2);
     styleBox_.setSelectedId(1, juce::dontSendNotification);
     styleBox_.setVisible(!catalogue_->styles.empty());
     resized();
@@ -462,7 +473,7 @@ void ModelBrowser::update() {
 void ModelBrowser::relabel() {
     const auto &pal = currentPalette();
     for (std::size_t i = 0; i < groupButtons_.size(); ++i) {
-        const bool on = static_cast<int>(i) - 1 == group_;
+        const bool on = static_cast<int>(groupButtons_[i]->getProperties()["group"]) == group_;
         groupButtons_[i]->setColour(juce::TextButton::buttonColourId, on ? pal.accent : pal.raised);
         groupButtons_[i]->setColour(juce::TextButton::textColourOffId, on ? pal.onAccent : pal.text);
     }
@@ -519,12 +530,12 @@ void ModelBrowser::resized() {
         search_.setBounds(top.removeFromLeft(juce::jmin(320, top.getWidth())).reduced(2, 0));
     }
     area.removeFromTop(8);
-    {
+    if (!rangeButtons_.empty()) { // No row for a catalogue without number ranges.
         auto numbers = area.removeFromTop(28);
         const int each = numbers.getWidth() / juce::jmax(1, static_cast<int>(rangeButtons_.size()));
         for (auto &b : rangeButtons_) b->setBounds(numbers.removeFromLeft(each).reduced(2, 0));
+        area.removeFromTop(6);
     }
-    area.removeFromTop(6);
     {
         auto filters = area.removeFromTop(28);
         // The style list keeps its width; the group buttons share the rest (narrow windows too).

@@ -1606,7 +1606,7 @@ class DigitalDelay final : public Effect {
 };
 
 
-// ---------------------------------------------------------------- delay.m001... (07 catalogue)
+// ---------------------------------------------------------------- delay.m### (07 catalogue)
 // delay.digital's controls on a voiced structure (DelayModel): per channel a fractional line read
 // at the time (the second channel at rightRatio of it; a second tap at tap2Ratio), swung by an LFO
 // (modRateHz / modDepthMs); the repeats pass a high-pass, the High cut low-pass, saturation and
@@ -2825,7 +2825,7 @@ template <DriveKind kind> class ClassicDrive final : public Effect {
 };
 
 
-// ---------------------------------------------------------------- drive.m001... (08 catalogue)
+// ---------------------------------------------------------------- drive.m### (08 catalogue)
 // One structure for the catalogue's drive models, voiced by its DriveModel row: low cut -> (at
 // 4x, 8x for the harder clippers) pre high-pass -> pre peak -> gain -> clipper -> down -> DC block
 // (uneven clippers) -> Tone low-pass -> post peak -> level. The output is scaled as for the

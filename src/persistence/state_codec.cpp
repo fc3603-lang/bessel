@@ -1,4 +1,5 @@
 #include "bessel/modules/effects.hpp"
+#include "bessel/modules/retired_models.hpp"
 #include "bessel/persistence/state_codec.hpp"
 #include "parameter_migration.hpp"
 #include <algorithm>
@@ -723,6 +724,16 @@ template <class T> CodecResult<std::string> encodeAs(T input, char kind, std::ui
         return failure<std::string>(e);
     }
 }
+// Catalogue models taken out of the catalogue open as the kept model listed for them
+// (retired_models.hpp): the node and its manifest entry take that type, every stored value stays.
+bool replaceRetiredModels(RigPreset &p) {
+    bool replaced = false;
+    for (auto &n : p.graph.nodes)
+        if (const auto kept = retiredModelReplacement(n.typeId); !kept.empty()) { n.typeId = std::string{kept}; replaced = true; }
+    for (auto &m : p.modules)
+        if (const auto kept = retiredModelReplacement(m.typeId); !kept.empty()) { m.typeId = std::string{kept}; replaced = true; }
+    return replaced;
+}
 template <class T> CodecResult<T> decode(std::string_view bytes, char kind) {
     try {
         require(bytes.size() <= maxStateBytes && bytes.size() >= 74, "invalid state size");
@@ -735,10 +746,14 @@ template <class T> CodecResult<T> decode(std::string_view bytes, char kind) {
         r(out);
         require(r.pos == payload.size(), "trailing payload");
         bool migrated;
-        if constexpr (std::is_same_v<T, RigPreset>)
+        if constexpr (std::is_same_v<T, RigPreset>) {
             migrated = migratePreset(out);
-        else
+            migrated = replaceRetiredModels(out) || migrated;
+        } else {
             migrated = migrateDawState(out);
+            migrated = replaceRetiredModels(out.committed) || migrated;
+            if (out.recoveryDraft) migrated = replaceRetiredModels(*out.recoveryDraft) || migrated;
+        }
         semantic(out);
         Writer bounded;
         bounded(out);

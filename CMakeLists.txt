@@ -38,7 +38,7 @@ endif()
 find_package(Threads REQUIRED)
 file(GLOB _bessel_engine_sources CONFIGURE_DEPENDS src/engine/*.cpp src/application/*.cpp src/control/*.cpp src/persistence/*.cpp)
 add_library(bessel_core STATIC ${_bessel_engine_sources} src/modules/utility/modules.cpp
-    src/modules/cab/cab.cpp src/modules/effects/effects.cpp src/modules/amp/head_models.cpp src/modules/effects/drive_models.cpp src/modules/effects/effect_models.cpp src/assets/prepared_assets.cpp)
+    src/modules/cab/cab.cpp src/modules/effects/effects.cpp src/modules/amp/head_models.cpp src/modules/effects/drive_models.cpp src/modules/effects/effect_models.cpp src/modules/retired_models.cpp src/assets/prepared_assets.cpp)
 target_include_directories(bessel_core PUBLIC include)
 target_link_libraries(bessel_core PUBLIC Threads::Threads)
 target_compile_definitions(bessel_core PUBLIC BESSEL_ENABLE_NAM=$<BOOL:${BESSEL_ENABLE_NAM}>)

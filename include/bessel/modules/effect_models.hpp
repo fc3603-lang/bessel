@@ -1,5 +1,6 @@
 #pragma once
 
+#include "bessel/modules/retired_models.hpp"
 #include <array>
 #include <cstdint>
 #include <span>
@@ -8,9 +9,11 @@
 namespace bessel {
 
 // Effect models (07 catalogue): each is its own module type on the module's existing structure,
-// voiced by a row here and chosen in the model browser under the grid. A title is the model's
-// number (three digits: its row among the module's catalogue entries, the same as in its type ID)
-// and its name. A voicing is a design target: none is an emulation of, or has been compared with,
+// voiced by a row here and chosen in the model browser under the grid. The catalogue is the
+// private selection (131 models over 14 modules, 2026-12-01). A model keeps its catalogue type ID
+// ("reverb.m042": its row among the module's catalogue entries; never changed, never reused); its
+// title is a number with no gaps within the module (01, 02, ...; the module's original type comes
+// right after its models) and its BESSEL name. A voicing is a design target: none is an emulation of, or has been compared with,
 // any particular unit.
 
 // Reverb (30). base: the structure (0 room, 1 hall, 2 plate, 3 spring, as reverb.room's types).
@@ -26,10 +29,10 @@ struct ReverbModel {
 };
 inline constexpr std::array<std::string_view, 9> reverbModelGroups{"Room", "Chamber", "Hall", "Huge", "Plate",
                                                                    "Spring", "Cloud", "Echo", "Sfx"};
-// The 79 catalogue reverbs ("reverb.m001"...); reverb.room (its four switchable spaces) is 080.
+// The selected reverbs (01-15); reverb.room (its four switchable spaces) is 16.
 [[nodiscard]] std::span<const ReverbModel> reverbModels();
 [[nodiscard]] const ReverbModel *findReverbModel(std::string_view typeId);
-inline constexpr std::string_view reverbRoomTitle = "080 Reverb";
+inline constexpr std::string_view reverbRoomTitle = "16 Reverb";
 
 // Delay (07). On delay.digital's controls (mode, time, division, feedback, high cut, mix), with
 // fixed voicing: rightRatio (the second channel's time against the first: a stereo offset, 1 for
@@ -51,11 +54,10 @@ struct DelayModel {
 };
 inline constexpr std::array<std::string_view, 7> delayModelGroups{"Digital", "Analog", "Tape", "Stereo", "Modulated",
                                                                   "Ambient", "Special"};
-// The catalogue delays ("delay.m001"...; the catalogue's Reverse Delay, which needs its own
-// algorithm, is not among them: its number is skipped). delay.digital is 030.
+// The selected delays (01-14); delay.digital is 15.
 [[nodiscard]] std::span<const DelayModel> delayModels();
 [[nodiscard]] const DelayModel *findDelayModel(std::string_view typeId);
-inline constexpr std::string_view digitalDelayTitle = "030 Digital Delay";
+inline constexpr std::string_view digitalDelayTitle = "15 Digital Delay";
 
 // Chorus (04) and Flanger (12): one modulated-delay structure (VoicedChorus). kind: 0 chorus
 // (modulation.chorus's controls: voices 1-8, rate, depth, phase, mix; the delay swings around
@@ -76,12 +78,12 @@ inline constexpr std::array<std::string_view, 6> chorusModelGroups{"Digital", "A
                                                                    "Ensemble", "Pedal"};
 inline constexpr std::array<std::string_view, 6> flangerModelGroups{"Classic", "Stereo", "Thru-zero", "Cancel",
                                                                     "Signature", "Special"};
-// The catalogue choruses ("modulation.chorus.m001"...; modulation.chorus is 028) and flangers
-// ("modulation.flanger.m001"...; modulation.flanger is 033).
+// The selected choruses (01-12; modulation.chorus is 13) and flangers (01-11; modulation.flanger
+// is 12).
 [[nodiscard]] std::span<const ModulationModel> chorusModels();
 [[nodiscard]] std::span<const ModulationModel> flangerModels();
 [[nodiscard]] const ModulationModel *findModulationModel(std::string_view typeId);
-inline constexpr std::string_view chorusTitle = "028 Chorus", flangerTitle = "033 Flanger";
+inline constexpr std::string_view chorusTitle = "13 Chorus", flangerTitle = "12 Flanger";
 
 // Phaser (25): modulation.phaser's controls (stages, rate, centre, depth, feedback, mix) with
 // fixed voicing. waveform: 0 sine, 1 triangle, 2 photocell (a quick rise, a slow fall), 3 rising
@@ -96,17 +98,17 @@ struct PhaserModel {
     bool staggered;
 };
 inline constexpr std::array<std::string_view, 4> phaserModelGroups{"Classic", "Vibe", "Stereo", "Special"};
-// The catalogue phasers ("modulation.phaser.m001"...); modulation.phaser is 020.
+// The selected phasers (01-09); modulation.phaser is 10.
 [[nodiscard]] std::span<const PhaserModel> phaserModels();
 [[nodiscard]] const PhaserModel *findPhaserModel(std::string_view typeId);
-inline constexpr std::string_view phaserTitle = "020 Phaser";
+inline constexpr std::string_view phaserTitle = "10 Phaser";
 
 // Preset models: a base module's own structure started from a catalogue entry's settings (the
 // catalogue calls these types presets, or they differ mainly in their settings): wah, compressor,
-// tremolo, gate, enhancer, multitap, matrix and dense delays, pitch (the entries its one voice can
-// make; the others' numbers are skipped). values: the settings that differ
+// tremolo, gate, enhancer, multitap, matrix and dense delays, pitch (the selected entries).
+// values: the settings that differ
 // from the base module's defaults (they become the model's defaults). A family: the base, its
-// numbered title (the original type keeps its structure and comes after the catalogue's), the
+// numbered title (the original type keeps its structure and comes after the family's models), the
 // browser's heading, the add menu's entry and the groups.
 struct PresetValue {
     std::string_view id;

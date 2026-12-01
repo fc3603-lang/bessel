@@ -9,9 +9,11 @@
 namespace bessel {
 
 // Drive models (08). The catalogue models share one structure (effects.cpp, VoicedDrive) voiced
-// per row; each model is its own module type, chosen in the model browser under the grid. A
-// title is the model's number (three digits: its catalogue row, the same as in its type ID; the
-// four original drives, which keep their own structures, are 088-091) and its name. A voicing is
+// per row; each model is its own module type, chosen in the model browser under the grid. The
+// catalogue is the private selection (20 models, 2026-12-01). A model keeps its catalogue type ID
+// ("drive.m074": the catalogue row; never changed, never reused); its title is a number with no
+// gaps (01-20; the four original drives, which keep their own structures, 21-24) and its BESSEL
+// name. A voicing is
 // a design target set from the catalogue family and channel words: none is an emulation of, or
 // has been compared with, any particular pedal.
 //
@@ -38,7 +40,7 @@ inline constexpr std::array<std::string_view, 10> driveModelFamilies{
 inline constexpr std::array<std::string_view, 7> driveModelGroups{"Boost", "Overdrive", "Mid drive", "Distortion",
                                                                   "Fuzz", "Bass", "Special"};
 
-// The 87 catalogue models ("drive.m001"...), in catalogue order. IDs are never renumbered.
+// The selected catalogue models, in title order (01-20). Their type IDs keep the catalogue row.
 [[nodiscard]] std::span<const DriveModel> driveModels();
 // The four original drives ("drive.overdrive", "drive.mid_boost", "drive.hard_clip", "drive.fuzz"):
 // only their titles, filters and defaults (Drive, Tone, Level) are used.

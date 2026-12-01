@@ -37,7 +37,7 @@ const ModelCatalogue *modelCatalogueFor(std::string_view typeId);
 class ModelBrowser final : public juce::Component {
   public:
     static constexpr int columns = 4, rows = 16, perPage = columns * rows;
-    static constexpr int rangeSize = 50; // The number ranges: 1-50, 51-100...
+    static constexpr int rangeSize = 50; // The number ranges (1-50, 51-100...) of a catalogue larger than a page.
     // The models that pass the filters (group / style: an index into the catalogue's, or -1 for
     // all; range: 1 for the first number range..., or 0 for all), in
     // name order. A query of a number range ("100-150") picks by number, in number order, as a
@@ -45,7 +45,7 @@ class ModelBrowser final : public juce::Component {
     // title, as a whole or, from four letters, with its letters in order and close together;
     // a query of one number puts the model of that number first), name order among equals.
     std::vector<const ModelEntry *> list(const juce::String &query, int group, int style, int range = 0) const;
-    int ranges() const; // How many number ranges.
+    int ranges() const; // How many number ranges (0 when the catalogue fits on one page).
     // How well the query matches the name: 0 is no match, higher is better.
     static int match(const juce::String &query, const juce::String &name);
     // The page movement a wheel event asks for (positive: towards later pages): the larger of its
@@ -93,7 +93,7 @@ class ModelBrowser final : public juce::Component {
     std::vector<const ModelEntry *> shown_;
     int group_{-1}, style_{-1}, range_{};
     juce::TextEditor search_;
-    std::vector<std::unique_ptr<juce::TextButton>> groupButtons_; // All, then each group.
+    std::vector<std::unique_ptr<juce::TextButton>> groupButtons_; // All, then each group that has models.
     std::vector<std::unique_ptr<juce::TextButton>> rangeButtons_; // All, then each range.
     juce::ComboBox styleBox_;
     juce::TextButton close_{"Close"};

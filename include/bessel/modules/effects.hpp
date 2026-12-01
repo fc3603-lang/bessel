@@ -241,7 +241,7 @@ inline constexpr float cabMicBDefaultDb = -6;
 [[nodiscard]] std::uint64_t cabControlsStateSamples(std::uint32_t channels, const ProcessSpec &);
 
 // Amp heads (02): one structure (see effects.cpp) voiced by a HeadModel (head_models.hpp):
-// "head.clean", "head.edge", "head.high_gain" and the catalogue models "head.m001"...
+// "head.clean", "head.edge", "head.high_gain" and the selected catalogue models ("head.m###")
 // Per preamp voice: stages; preamp gain in dB = baseDb (+ the model's offset) + Gain x dbPerStep,
 // shared by the stages; each stage's bias (asymmetry, even harmonics); the style template's
 // defaults for Gain, Master, Sag and Speaker (spec 02 footnote 1: Gain 2 / 4 / 6, Master 5 / 5 / 3,
