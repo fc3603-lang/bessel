@@ -16,8 +16,11 @@
 | 演出（第 12 步）：在 aufx 版中打开 Live，用屏幕上的开关走 Setlist（aufx 不收 MIDI，外接脚踏只能在 aumf 试验版或独立版用）；给一个预设的 Performance 页加两个参数并设上下限，保存预设再载入 | 段落切换正确；Performance 页的滑杆只在上下限内动，随预设保存与载入；关闭工程再打开，Song 和布局仍在库里。待本人验证 |
 | 菜单栏：依次打开 Preset、Block、Tools、Settings，各选一项（如 Settings → Day、Block → Bypass、Tools → Tuner） | 菜单平铺、无子菜单；所选项生效（宿主把选择回传给插件）；打勾与当前状态一致 | 待本人验证 |
 | Settings 菜单 → Global Setup…：打开编辑器里的 Global Setup 页，改 A4、Mute／Thru、窗口大小 125%、打开小调音表；关闭编辑器再打开另一个工程的 BESSEL | 设置在所有窗口里一致；新窗口按 125% 打开；顶栏显示小调音表读数；Restore defaults 恢复。宿主自动化的旁通参数用脚踏切换时（Cubase／aumf），宿主的自动化读数随之改变。待本人验证 |
-| 玻璃模块与连线点：悬停、按下、选中模块；选中线上的“+”，用 Branch from here 画一条分支到别的行，再用 Join a cable here 并回 | 动画流畅、静止后不再耗 CPU；分叉／合流处出现圆点；声音为两路之和 | 待本人验证 |
-| IN／OUT 行：右键 IN1，选 IN2；再撤销 | IN2（侧链）显示在 A 行、IN1 移到 B 行，连线跟着走，主输入照常出声；撤销恢复；保存工程重开后保持 | 待本人验证 |
+| 玻璃模块：悬停、按下、选中模块 | 动画流畅、静止后不再耗 CPU | 待本人验证 |
+| 四条轨道（12-01）：在 A 轨道两个模块之间的间隙单击，选 Split to track B；把一个模块拖到 B 轨道；拖动 M 菱形到更右的间隙；选中 S，Mode 切到 Crossover，拧 Crossover；右键 S 选 Remove Split, keep track B modules；再撤销 | 菜单平铺且所选生效；B 轨道出现 “from A”／“to A”；加 Split 时音量不突跳（新 Merge 两路各 0.5），双击 Merge 电平旋钮回到 0.5；M 拖不到 S 左边；Crossover 切换无爆音；移除后模块回到 A 轨道、声音连续；撤销恢复；保存工程重开后保持 | 待本人验证 |
+| 轨道输入／输出：右键 B 轨道的 IN 标记选 IN 2（侧链），再右键它的 OUT 标记选 OUT 2 或 Merge into track above；右键 A 轨道 OUT 选 To track below；再撤销 | IN 2 画在 B 轨道旁，主输入照常出声；串联时 A 的末端接 B 开头、OUT 移到 B；撤销恢复；保存工程重开后保持 | 待本人验证 |
+| 辅助输入：插一个 Vocoder，在卡片里把 Mod 选 IN 2（侧链） | 模块上方出现 “SC: IN 2”，网格上不画线；侧链说话时出声 | 待本人验证 |
+| 旧工程：打开 12-01 之前保存、用过画线／Split／Merge 的 Logic 工程；选中整理出来的 Split／Merge，点 Convert，再撤销 | 声音与以前相同、工程不算修改；能整理的显示为轨道，整理出来的 Split／Merge 旋钮变灰、显示 “Older routing format …” 和 Convert，Convert 后旋钮可用、声音不变，撤销一步回去；整理不了的显示 “Routing locked …” 并照原样播放，仍可换模块文件 | 待本人验证 |
 | OUT 静音与单声道：选中 OUT1，把 Mute 拧到 On，再拧回；Stereo／Mono 切到 Mono（立体声轨） | 静音时无声、OUT1 变红并写 MUTED，恢复时无爆音；Mono 时左右相同；保存工程重开后保持 | 待本人验证 |
 | 新布局：全屏或拉宽窗口；单击空格再右键；点 Tap 四下 | 圆形不变形、色带铺满；单击只高亮空格，右键（及双击、Add module...）出添加菜单且所选生效；宿主播放时 Tap 不可用并显示宿主速度 | 待本人验证 |
 | 有延迟测试 Rig，双轨同源比较 | 宿主补偿对齐；主动处理期间延迟变化按当前拒绝策略报告，不把 Gain 的零延迟代替此项 |

@@ -108,8 +108,12 @@ using Kind = EditorGraphEdit::Kind;
 // second gain module ("gain", 1 x) is the swap partner here.
 namespace {
 void addGain(BesselProcessor &p) {
-    const auto shown = p.readEditorState(); CHECK(shown.editToken);
-    // Cell 0 is left of the cab's cell, so the chain is g -> gain -> cab.
+    // The picker put the cab in track A's first cell: it moves to cell 2, and a gain goes in cell
+    // 0, left of it, so the chain is g -> gain -> cab.
+    auto shown = p.readEditorState(); CHECK(shown.editToken);
+    CHECK(p.requestEditorGraphEdit({Kind::place, "cab", {}, 2, {}, {}, {}}, *shown.editToken));
+    waitRouting(p);
+    shown = p.readEditorState(); CHECK(shown.editToken);
     CHECK(p.requestEditorGraphEdit({Kind::insert, "g", {}, 0, "utility.gain", {}, {}}, *shown.editToken));
     waitRouting(p);
 }
@@ -134,7 +138,6 @@ BESSEL_TEST(editor_routing_generic_swap_place_remove_off_and_stale_tokens, "edit
     // The input level is not moved, swapped, placed, branched or removed.
     CHECK(!p.requestEditorGraphEdit({Kind::swap, "g", "cab", -1, {}, {}}, first));
     CHECK(!p.requestEditorGraphEdit({Kind::place, "g", {}, 30, {}, {}}, first));
-    CHECK(!p.requestEditorGraphEdit({Kind::branch, "g", {}, -1, {}, {}}, first));
     CHECK(!p.requestEditorGraphEdit({Kind::remove, "g", {}, -1, {}, {}}, first));
     CHECK(shownIds(p.readEditorState()) == std::vector<std::string>({"g", "gain", "cab"}));
     CHECK(p.requestEditorGraphEdit({Kind::swap, "gain", "cab", -1, {}, {}}, first)); waitRouting(p);
@@ -144,17 +147,17 @@ BESSEL_TEST(editor_routing_generic_swap_place_remove_off_and_stale_tokens, "edit
     CHECK(shown.cabPath == ir.file.string());
     CHECK(shown.editToken && !(*shown.editToken == first));
     CHECK(!p.requestEditorGraphEdit({Kind::swap, "gain", "cab", -1, {}, {}}, first)); // Stale.
-    // Cell 23 is in the last column, later than gain's: cab moves behind it.
-    CHECK(p.requestEditorGraphEdit({Kind::place, "cab", {}, 23, {}, {}}, *shown.editToken)); waitRouting(p);
+    // Cell 7 lies later on track A than gain's: cab moves behind it.
+    CHECK(p.requestEditorGraphEdit({Kind::place, "cab", {}, 7, {}, {}}, *shown.editToken)); waitRouting(p);
     shown = p.readEditorState();
     CHECK(shownIds(shown) == std::vector<std::string>({"g", "gain", "cab"}));
-    CHECK(shownSlot(shown, "cab") == 23 && shownSlot(shown, "gain") == cabCell);
+    CHECK(shownSlot(shown, "cab") == 7 && shownSlot(shown, "gain") == cabCell);
     CHECK_NEAR(p.getParameters()[0]->getValue(), .5625f, 1e-7);
     // Project state keeps order, cells and the level host value in a new instance.
     BesselProcessor restored; routingRestore(restored, routingSaved(p));
     CHECK(restored.lastError().empty());
     auto again = restored.readEditorState();
-    CHECK(shownIds(again) == std::vector<std::string>({"g", "gain", "cab"}) && shownSlot(again, "cab") == 23);
+    CHECK(shownIds(again) == std::vector<std::string>({"g", "gain", "cab"}) && shownSlot(again, "cab") == 7);
     restored.prepareToPlay(48000, 128); CHECK(restored.lastError().empty());
     CHECK_NEAR(settled(restored), .25f, 1e-6); // .25 x half IR x 2
     CHECK(p.requestEditorGraphEdit({Kind::remove, "cab", {}, -1, {}, {}}, *shown.editToken)); waitRouting(p);
@@ -244,12 +247,11 @@ BESSEL_TEST(editor_routing_drag_and_move_buttons_use_the_graph_command, "editor_
     drag(*cab, gain->getBounds().toFloat().getCentre()); waitRouting(p); editor.refreshFromProcessor();
     CHECK(shownIds(p.readEditorState()) == std::vector<std::string>({"g", "cab", "gain"}));
     CHECK(find("moduleCab")->getX() < find(gainId)->getX());
-    // Dropping on an empty cell (row C) moves the layout only.
-    const auto cellBefore = shownSlot(p.readEditorState(), "gain");
-    drag(*find(gainId), {find(gainId)->getBounds().toFloat().getCentreX(),
-                         editor.getHeight() * (BesselEditor::gridTop + 2 * BesselEditor::gridStepY) / 760});
+    // Dropping on an empty cell further along track A moves it there (still after the cab).
+    drag(*find(gainId), {editor.getWidth() * (BesselEditor::gridLeft + 10 * BesselEditor::gridStepX) / 1000,
+                         editor.getHeight() * BesselEditor::gridTop / 760});
     waitRouting(p); editor.refreshFromProcessor();
-    CHECK(shownSlot(p.readEditorState(), "gain") == cellBefore + 16);
+    CHECK(shownSlot(p.readEditorState(), "gain") == gridSlot(0, 10));
     CHECK(shownIds(p.readEditorState()) == std::vector<std::string>({"g", "cab", "gain"}));
     // A press and release without movement only selects.
     drag(*find("moduleCab"), find("moduleCab")->getBounds().toFloat().getCentre());

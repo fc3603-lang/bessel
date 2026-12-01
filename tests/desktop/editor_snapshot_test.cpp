@@ -95,31 +95,62 @@ BESSEL_TEST(editor_snapshot_writes_review_images, "editor_snapshot") {
             dynamic_cast<juce::Button *>(child)->onClick();
     save(boardEditor, directory, "8-full-board-compressor-selected");
 
-    // Parallel routing: delay and reverb side by side after the drive, and an
-    // empty second path beside the gate.
+    // Tracks (12-01): a Split before the delay sends track B down beside the delay and EQ, a
+    // reverb on it, the Merge after the EQ; a gate first on track A.
     BesselProcessor parallel;
     BesselEditor parallelEditor(parallel);
     using Kind = EditorGraphEdit::Kind;
     CHECK(parallelEditor.requestAddModule(2, "drive.overdrive")); wait(parallel);
     CHECK(parallelEditor.requestAddModule(4, "delay.digital")); wait(parallel);
     CHECK(parallelEditor.requestAddModule(6, "eq.parametric")); wait(parallel);
-    CHECK(parallelEditor.requestGraphEdit({Kind::branch, "delay", {}, -1, {}, {}})); wait(parallel);
+    {
+        EditorGraphEdit split{Kind::split, {}, {}, -1, {}, {}};
+        split.row = 0;
+        split.gap = 4;
+        CHECK(parallelEditor.requestGraphEdit(split)); wait(parallel);
+    }
     parallelEditor.refreshFromProcessor();
     CHECK(parallelEditor.requestAddModule(12, "reverb.room")); wait(parallel);
     CHECK(parallelEditor.requestAddModule(0, "dynamics.gate")); wait(parallel);
-    CHECK(parallelEditor.requestGraphEdit({Kind::branch, "gate", {}, -1, {}, {}})); wait(parallel);
     parallelEditor.refreshFromProcessor();
     save(parallelEditor, directory, "9-parallel-paths");
+    { // The Merge being dragged towards gap 9 (released far away: no edit).
+        const auto merge = parallelEditor.junctionPoint("merge");
+        CHECK(merge.has_value());
+        if (merge) {
+            const auto scaleX = parallelEditor.getWidth() / 1000.f, scaleY = parallelEditor.getHeight() / 760.f;
+            const juce::Point<float> start(merge->x * scaleX, merge->y * scaleY);
+            const auto target = BesselEditor::gapPoint(0, 9);
+            const juce::Point<float> end(target.x * scaleX, target.y * scaleY);
+            const auto time = juce::Time::getCurrentTime();
+            const auto source = juce::Desktop::getInstance().getMainMouseSource();
+            const auto event = [&](juce::Point<float> at, bool down) {
+                return juce::MouseEvent(source, at, down ? juce::ModifierKeys::leftButtonModifier : juce::ModifierKeys{},
+                    1.f, 0.f, 0.f, 0.f, 0.f, &parallelEditor, &parallelEditor, time, start, time, 1, at != start);
+            };
+            parallelEditor.mouseDown(event(start, true));
+            parallelEditor.mouseDrag(event(end, true));
+            save(parallelEditor, directory, "21-merge-dragging");
+            parallelEditor.mouseUp(event(start + juce::Point<float>(0, 400), false));
+        }
+        // The Split selected: its mode, balance and crossover below.
+        const auto split = parallelEditor.junctionPoint("split");
+        if (split) {
+            const juce::Point<float> at(split->x * parallelEditor.getWidth() / 1000.f, split->y * parallelEditor.getHeight() / 760.f);
+            const auto time = juce::Time::getCurrentTime();
+            parallelEditor.mouseUp(juce::MouseEvent(juce::Desktop::getInstance().getMainMouseSource(), at, juce::ModifierKeys::leftButtonModifier,
+                                                    0, 0, 0, 0, 0, &parallelEditor, &parallelEditor, time, at, time, 1, false));
+        }
+        parallelEditor.refreshFromProcessor();
+        save(parallelEditor, directory, "19-split-selected");
+        parallelEditor.setSize(600, 600);
+        save(parallelEditor, directory, "20-split-minimum-window");
+    }
 
-    // 11-27 evening / 11-28: a chain across loose modules, and six on row B in parallel with
-    // two on row A, its Split and Merge points on row A; a cable being drawn shows the O|I ports.
+    // Track A running on into track B: four modules on A, six on B, one chain of 24 cells.
     {
         BesselProcessor lanes;
         BesselEditor lanesEditor(lanes);
-        const auto idAt = [&](std::int32_t slot) {
-            for (const auto &n : lanes.readEditorState().nodes) if (n.slot == slot) return n.instanceId;
-            return std::string{};
-        };
         for (std::int32_t column = 2; column <= 5; ++column) {
             CHECK(lanesEditor.requestAddModule(gridSlot(0, column), column == 2 ? "drive.overdrive" : "utility.gain"));
             wait(lanes);
@@ -127,45 +158,9 @@ BESSEL_TEST(editor_snapshot_writes_review_images, "editor_snapshot") {
         for (std::int32_t column = 1; column <= 6; ++column) {
             CHECK(lanesEditor.requestAddModule(gridSlot(1, column), "modulation.chorus")); wait(lanes);
         }
-        CHECK(lanesEditor.requestGraphEdit({Kind::connect, idAt(gridSlot(1, 1)), idAt(gridSlot(1, 6)), -1, {}, {}})); wait(lanes);
-        // Row B's Split to the point before column 3 of row A, its Merge to the point before column 5.
-        for (const auto &[split, gap] : {std::pair{true, 3}, std::pair{false, 5}}) {
-            EditorGraphEdit join{Kind::joinPath, split ? "split" : "merge", {}, -1, {}, {}};
-            join.row = 1; join.targetRow = 0; join.gap = gap;
-            CHECK(lanesEditor.requestGraphEdit(join)); wait(lanes);
-        }
+        CHECK(lanesEditor.assignPort(false, 0, trackNeighbour)); wait(lanes);
         lanesEditor.refreshFromProcessor();
-        for (auto *child : lanesEditor.getChildren())
-            if (child->getComponentID() == juce::String("module:" + idAt(gridSlot(0, 3))))
-                dynamic_cast<juce::Button *>(child)->onClick();
-        save(lanesEditor, directory, "18-lanes-and-chain");
-        { // Row B's Merge being dragged towards row A's point after column 6 (released elsewhere: no edit).
-            juce::Component *handle = nullptr;
-            for (auto *child : lanesEditor.getChildren())
-                if (child->getComponentID() == "merge_1") handle = child;
-            CHECK(handle && handle->isVisible());
-            if (handle) {
-                const auto start = handle->getLocalBounds().toFloat().getCentre();
-                const auto target = BesselEditor::gapPoint(0, 7);
-                const auto end = juce::Point<float>(target.x * lanesEditor.getWidth() / 1000.f,
-                                                    target.y * lanesEditor.getHeight() / 760.f) - handle->getPosition().toFloat();
-                const auto time = juce::Time::getCurrentTime();
-                const auto source = juce::Desktop::getInstance().getMainMouseSource();
-                const auto event = [&](juce::Point<float> at, bool down) {
-                    return juce::MouseEvent(source, at, down ? juce::ModifierKeys::leftButtonModifier : juce::ModifierKeys{},
-                        1.f, 0.f, 0.f, 0.f, 0.f, handle, handle, time, start, time, 1, at != start);
-                };
-                handle->mouseDown(event(start, true));
-                handle->mouseDrag(event(end, true));
-                save(lanesEditor, directory, "21-merge-dragging");
-                handle->mouseUp(event(start + juce::Point<float>(0, 400), false));
-            }
-        }
-        for (auto *child : lanesEditor.getChildren())
-            if (child->getComponentID() == "cableOut") dynamic_cast<juce::Button *>(child)->onClick();
-        save(lanesEditor, directory, "19-ports-while-drawing");
-        lanesEditor.setSize(600, 600);
-        save(lanesEditor, directory, "20-ports-minimum-window");
+        save(lanesEditor, directory, "18-tracks-in-series");
     }
 
     // The tuner over the grid, hearing a slightly sharp A.
@@ -194,47 +189,39 @@ BESSEL_TEST(editor_snapshot_writes_review_images, "editor_snapshot") {
     save(tunerEditor, directory, "11-scenes");
     tuned.releaseResources();
 
-    // Drawn cables: a dual path (drive -> shunt on row B -> reverb) beside
-    // the row-A chain, the drive selected with its + handles, a cable being
-    // drawn from the delay.
+    // A crossover's High into a mixer's B, chosen as an aux input: a badge on the mixer, no cable.
     BesselProcessor cabled;
     BesselEditor cableEditor(cabled);
-    CHECK(cableEditor.requestAddModule(1, "drive.overdrive")); wait(cabled);
-    CHECK(cableEditor.requestAddModule(4, "delay.digital")); wait(cabled);
-    CHECK(cableEditor.requestAddModule(7, "reverb.room")); wait(cabled);
-    cableEditor.refreshFromProcessor();
-    CHECK(cableEditor.requestGraphEdit({Kind::connect, "drive", {}, 10, {}, {}})); wait(cabled);
-    CHECK(cableEditor.requestGraphEdit({Kind::connect, "shunt", "reverb", -1, {}, {}})); wait(cabled);
+    CHECK(cableEditor.requestAddModule(1, "routing.crossover")); wait(cabled);
+    CHECK(cableEditor.requestAddModule(4, "routing.mixer")); wait(cabled);
+    {
+        EditorGraphEdit aux{Kind::aux, "mixer", "xover", -1, {}, {}};
+        aux.firstPort = "b";
+        aux.secondPort = "high";
+        CHECK(cableEditor.requestGraphEdit(aux)); wait(cabled);
+    }
     cableEditor.refreshFromProcessor();
     for (auto *child : cableEditor.getChildren())
-        if (child->getComponentID() == "module:drive") dynamic_cast<juce::Button *>(child)->onClick();
+        if (child->getComponentID() == "module:mixer") dynamic_cast<juce::Button *>(child)->onClick();
     cableEditor.refreshFromProcessor();
-    save(cableEditor, directory, "12-cables");
-    for (auto *child : cableEditor.getChildren())
-        if (child->getComponentID() == "module:delay") dynamic_cast<juce::Button *>(child)->onClick();
-    cableEditor.refreshFromProcessor();
-    CHECK(cableEditor.startCable(true));
-    save(cableEditor, directory, "13-drawing-a-cable");
+    save(cableEditor, directory, "12-aux-input");
     cableEditor.showGlobalPanel(); // Shown as this account's Global Setup reads; nothing is written.
     save(cableEditor, directory, "14-global-setup");
 
-    // A branch from a cable point on row B down to row C, IN2 drawn beside row A and IN1 beside
-    // row B, a cable point selected (its Branch / Join / Put a module buttons shown).
+    // Track B fed from IN 2 (the side chain), a delay on it; track A's drive.
     BesselProcessor ported;
+    {
+        auto buses = ported.getBusesLayout();
+        buses.inputBuses.set(1, juce::AudioChannelSet::stereo());
+        CHECK(ported.setBusesLayout(buses));
+    }
     BesselEditor portEditor(ported);
     CHECK(portEditor.requestAddModule(1, "drive.overdrive")); wait(ported);
-    CHECK(portEditor.requestAddModule(4, "delay.digital")); wait(ported);
+    CHECK(portEditor.requestAddModule(gridSlot(1, 4), "delay.digital")); wait(ported);
     portEditor.refreshFromProcessor();
-    CHECK(portEditor.requestGraphEdit({Kind::connect, "drive", {}, 10, {}, {}})); wait(ported);
-    CHECK(portEditor.requestGraphEdit({Kind::connect, "shunt", "delay", -1, {}, {}})); wait(ported);
-    CHECK(portEditor.requestGraphEdit({Kind::connect, "shunt", {}, 19, {}, {}})); wait(ported);
+    CHECK(portEditor.assignPort(true, 1, 1)); wait(ported);
     portEditor.refreshFromProcessor();
-    CHECK(portEditor.assignPort(true, 0, 1)); wait(ported);
-    portEditor.refreshFromProcessor();
-    for (auto *child : portEditor.getChildren())
-        if (child->getComponentID() == "module:shunt") dynamic_cast<juce::Button *>(child)->onClick();
-    portEditor.refreshFromProcessor();
-    save(portEditor, directory, "15-branch-and-ports");
+    save(portEditor, directory, "15-track-from-in2");
     // OUT1 muted and selected: its Stereo / Mono and Mute beside its level.
     CHECK(ported.requestEditorParameter(ported.readEditorState().outputs[0].endpointId, "mute", 1)); wait(ported);
     portEditor.refreshFromProcessor();

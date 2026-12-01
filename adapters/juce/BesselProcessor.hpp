@@ -90,57 +90,50 @@ struct EditorNode {
 struct EditorModuleType {
     std::string typeId, title, category, file;
 };
-// A graph edit addressed by stable instance IDs, never by screen position.
+// A graph edit addressed by stable instance IDs, never by screen position. The grid is four
+// tracks (graph_edit.hpp, "Tracks"); every edit keeps them whole.
+// input / output: pair >= 0 an interface pair; these for the rest.
+inline constexpr std::int32_t trackOff = -1, trackNeighbour = -2, trackMerge = -3;
 struct EditorGraphEdit {
     enum class Kind {
-        swap,   // Exchange the signal roles and grid cells of first and second.
-        place,  // Move first to the empty grid cell slot; in a serial chain it
-                // also takes the place in the signal order that the cell implies.
-        remove, // Remove first and reconnect its neighbours.
-        insert, // Add a typeId module. With a slot, in a serial chain, the cell
-                // decides its place in the signal order; with slot -1 it goes
-                // after first, in the next free cell.
-        replace, // Put a typeId module in first's cell and place in the chain.
-        move,    // Take first out of its place and insert it on the connection
-                 // source -> second, at the empty cell slot.
-        branch,  // Give first a parallel path: Split before it, Merge after it.
-        unbranch, // Remove the Split / Merge pair around first (a module or a
-                  // junction) while one of its two paths holds no module.
-        connect,    // The cable gesture first -> second (FM9-style grid cables;
-                    // the IN / OUT markers by any node at that end): removes
-                    // the cable when it is drawn, else draws it, filling the
-                    // empty cells between with shunts. With second empty it
-                    // lands on a new shunt in the empty cell slot.
-        disconnect, // Remove the cable first -> second.
-        joinPath,   // Move grid row `row`'s Split (first "split") or Merge (first "merge")
-                    // point to point `gap` of row `targetRow` (graph_edit joinPath).
-        assign,     // Draw interface pair `pair` beside grid row slot, on the input side when
-                    // first is "input", else the output side (the pair there takes its old row).
-        add         // Add a typeId module at the empty cell slot with no
-                    // cable, to be drawn (FM9-style). Where the rig's layout
-                    // takes no drawn cables (Split / Merge, a wrapped chain) it
-                    // is inserted on first -> second instead, as insert does.
+        swap,     // Exchange the places of first and second (cells and places in the signal).
+        place,    // Move first to the empty cell slot (same or another track).
+        remove,   // Remove first; its track closes behind it.
+        insert,   // Add a typeId module in the empty cell slot (-1: the next empty cell after first on its
+                  // track; after the input level "g", on the track IN 1 feeds from its first cell).
+        replace,  // Put a typeId module in first's place.
+        input,    // Track row's input: an interface pair, trackOff, or trackNeighbour (the track above).
+        output,   // Track row's end: an interface pair, trackOff, trackNeighbour (on into the track
+                  // below) or trackMerge (back into its Split's Merge).
+        split,    // A Split in gap `gap` of track row, to the track below, with its Merge.
+        junction, // Move Split / Merge first to gap `gap` of its track.
+        unsplit,  // Remove Split / Merge first with its partner; the track below's modules move
+                  // into the track above (keep) or are removed (!keep). Never implicit.
+        aux,      // Feed aux input firstPort of first from second (an input endpoint or a module,
+                  // its output secondPort); second empty disconnects it.
+        convert   // Save an older rig's routing as the tracks it is shown on (same sound).
     } kind{Kind::swap};
     std::string first, second;
     std::int32_t slot{-1};
-    // insert: an editorModuleTypes() typeId. second, when set, names the
-    // destination of the connection first -> second to insert on; otherwise
-    // the single connection leaving first is used. Types that need a file
-    // ("amp", "cab") also need assetPath.
+    // insert / replace: an editorModuleTypes() typeId; types that need a file ("amp", "cab") also
+    // need assetPath.
     std::string typeId, assetPath;
-    std::string source; // move: the source of the connection to move onto.
-    std::int32_t pair{-1}; // assign: the interface pair.
-    std::int32_t row{-1}, targetRow{-1}, gap{-1}; // joinPath.
-    // connect / disconnect: the ports of a module with several (empty: its first, as on every
-    // other module): the output first's cable leaves, the input it enters on second.
-    std::string firstPort, secondPort;
+    std::int32_t pair{-1};          // input / output.
+    std::int32_t row{-1}, gap{-1};  // input / output / split: the track; split / junction: the gap.
+    bool keep{true};                // unsplit.
+    std::string firstPort, secondPort; // aux.
 };
-// A Split or Merge of the current rig. Junctions take no grid cell: the editor
-// draws them where the wires fork and join.
+// A Split or Merge of the current rig, in gap `gap` of track `row` (graph_edit "Tracks"); partner
+// is its Merge (Split), empty for a Split whose track below has its own OUT.
 struct EditorJunction {
     std::string instanceId;
     bool split{};
-    // A Merge exposes the level of each of its two paths ("level_a", "level_b").
+    std::int32_t row{-1}, gap{-1};
+    std::string partner;
+    // False for one an older rig is only shown with (laid out on tracks, not saved yet): its
+    // settings change once its routing is converted (Kind::convert or any routing edit).
+    bool stored{true};
+    // A Split's mode, balance and crossover; a Merge's levels, pans and B polarity.
     std::vector<EditorParameter> parameters;
     bool operator==(const EditorJunction &) const = default;
 };
@@ -186,8 +179,19 @@ struct EditorState {
     std::vector<EditorNode> nodes;
     std::vector<Connection> connections;
     std::vector<EditorJunction> junctions;
-    // Each grid row's path: its points and where its Split / Merge join (graph_edit gridPaths).
-    std::vector<GridPath> paths;
+    // The four tracks: each one's input and end (graph_edit Track; modules by their cells), and
+    // the aux inputs. routingLocked: why the rig's routing cannot be edited (an older free-cable
+    // rig that does not fit on tracks; it plays as it is), else empty.
+    struct Track {
+        TrackSource source{TrackSource::none};
+        std::int32_t inputPair{-1};
+        TrackSink sink{TrackSink::none};
+        std::int32_t outputPair{-1};
+        bool operator==(const Track &) const = default;
+    };
+    std::array<Track, gridRows> tracks;
+    std::vector<AuxInput> aux;
+    std::string routingLocked;
     std::string inputId, outputId; // Main interface endpoints, drawn beside the grid.
     // IN 1-4 and OUT 1-4, one per grid row (index = interface pair).
     std::array<EditorInterface, 4> inputs, outputs;

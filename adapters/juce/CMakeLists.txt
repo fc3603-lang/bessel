@@ -93,6 +93,7 @@ if(BUILD_TESTING)
     target_include_directories(bessel_editor_tests PRIVATE "${PROJECT_SOURCE_DIR}/tests")
     target_link_libraries(bessel_editor_tests PRIVATE bessel_standalone_support)
     target_compile_definitions(bessel_editor_tests PRIVATE
+        BESSEL_SOURCE_DIR="${PROJECT_SOURCE_DIR}"
         BESSEL_ENABLE_NAM=$<BOOL:${BESSEL_ENABLE_NAM}>
         BESSEL_TEST_EDITOR_USER_ASSETS=$<BOOL:${BESSEL_TEST_USER_ASSETS}>)
     if(BESSEL_TEST_USER_ASSETS)

@@ -65,41 +65,31 @@ class BesselEditor final : public juce::AudioProcessorEditor, private juce::Time
     // windows once it opens.
     bool openLibrary(const juce::String &folder);
     void mouseUp(const juce::MouseEvent &) override;
-    void mouseMove(const juce::MouseEvent &) override;
-    // The pointer, in this editor's coordinates, for the line drawn while a cable is started.
-    void trackPointer(juce::Point<int>);
-    // Split and merge points: where a branch leaves or joins a cable (worked out from the
-    // cables, never stored), in design coordinates.
-    std::vector<juce::Point<float>> forkPoints() const;
     bool keyPressed(const juce::KeyPress &) override;
-    // Drawing a cable (FM9-style grid cables). startCable begins at the
-    // selected module (outgoing: from its right side; else into its left
-    // side); the next module, empty cell (outgoing only: a shunt is placed
-    // there) or IN / OUT marker clicked is the other end. Over an existing
-    // cable the same gesture removes it. False when nothing was sent.
-    bool startCable(bool outgoing);
-    bool finishCable(const std::string &target, std::int32_t emptySlot = -1);
-    // Ends the cable being drawn at this point of the window: an IN / OUT marker, the module in
-    // that cell, a new shunt in an empty cell; elsewhere it is cancelled. False with no cable.
-    bool endCableAt(juce::Point<int> position);
-    // Split / Merge points (graph_edit gridPaths / joinPath): each row's path has a Split
-    // handle (its start) and a Merge handle (its end), dragged onto a point of a
-    // neighbouring row, or back onto the path's own end. The point nearest the release
-    // (within 16 design px) takes it; elsewhere nothing changes. False when nothing was sent.
-    bool endPathAt(std::int32_t row, bool split, juce::Point<int> position);
-    // The middle of gap `gap` of a row (between column gap - 1 and gap), and where a path's
-    // Split / Merge handle sits, in design coordinates.
+    void mouseDown(const juce::MouseEvent &) override;
+    void mouseDrag(const juce::MouseEvent &) override;
+    // Tracks (graph_edit.hpp): a click on a gap of a track that is on offers a Split to the
+    // track below; a Split or Merge (a diamond in its gap) is selected by a click (its settings
+    // below), dragged along its track to another gap, and removed from its right-click menu.
+    // The gap of a track within reach of this point of the window, if any.
+    std::optional<std::pair<std::int32_t, std::int32_t>> gapAt(juce::Point<int> position) const;
+    void showGapMenu(std::int32_t row, std::int32_t gap);
+    void showJunctionMenu(const std::string &instanceId);
+    // Where a Split / Merge sits (design coordinates): its gap's middle, a Split and Merge in one
+    // gap drawn side by side.
+    std::optional<juce::Point<float>> junctionPoint(const std::string &instanceId) const;
+    // A dragged Split / Merge let go here: the nearest gap of its track takes it (none in reach,
+    // or its own gap: nothing changes). False when nothing was sent.
+    bool dropJunction(const std::string &instanceId, juce::Point<int> position);
+    // Feeds aux input port of module id (a vocoder's modulator, Tone Match's reference, a
+    // mixer's B-D) from source: an input endpoint ("in2"), a module (its output sourcePort,
+    // empty: its first), or nothing (empty).
+    bool requestAuxInput(const std::string &id, const std::string &port, const std::string &source,
+                         const std::string &sourcePort = {});
+    // The middle of gap `gap` of a track (between column gap - 1 and gap), in design coordinates.
     static juce::Point<float> gapPoint(std::int32_t row, std::int32_t gap);
-    std::optional<juce::Point<float>> pathHandlePoint(std::int32_t row, bool split) const;
-    bool cableActive() const { return cable_.has_value(); }
-    // The shown rig uses drawn cables: a shunt, or a module feeding or taking
-    // several cables. Its wires follow the cable rules' geometry.
-    bool cablesDrawn() const { return cablesDrawn_; }
     // A grid cell's centre in design coordinates; the cell under a point of this window.
     static juce::Point<float> cellCentre(std::int32_t slot);
-    // Where a module's input (left, I) or output (right, O) port is drawn: a chip ending at the
-    // middle of the gap beside its cell (design coordinates).
-    static juce::Rectangle<float> portChip(juce::Point<float> centre, bool input);
     std::int32_t cellAt(juce::Point<int> position) const;
     // Steps back or forward through this session's rig edits.
     bool requestUndo(bool redo);
@@ -226,15 +216,21 @@ class BesselEditor final : public juce::AudioProcessorEditor, private juce::Time
     juce::Point<int> dragAt_;
     bool dragging_{};
     juce::TextButton swapPrev_{"< Move"}, swapNext_{"Move >"};
-    // The + handles beside the selected module, and the cable being drawn.
-    struct CableStart {
+    // A Split / Merge being dragged along its track (design coordinates). The token is the rig's
+    // when the drag began: a rig changed meanwhile refuses the drop.
+    struct JunctionDrag {
         std::string id;
-        bool outgoing{};
-        NativeEditToken token; // The rig it was started on: a changed rig refuses it.
+        juce::Point<float> pointer;
+        std::optional<NativeEditToken> token;
+        bool moved{};
     };
-    bool cablesDrawn_{}; // cablesDrawn() for state_, worked out once per refresh.
-    std::optional<CableStart> cable_;
-    std::optional<juce::Point<float>> pointer_; // Design coordinates, while a cable is started.
+    std::optional<JunctionDrag> junctionDrag_;
+    // A module's aux inputs (its inputs after the first): a source chosen from a flat list.
+    static constexpr std::size_t auxCount = 3;
+    std::array<juce::ComboBox, auxCount> aux_;
+    std::array<std::string, auxCount> auxPorts_;
+    std::array<std::vector<std::pair<std::string, std::string>>, auxCount> auxSources_; // Item id - 1 -> (node, port).
+    void syncAux(const EditorNode *selected, bool editable);
     DeviceChannels deviceChannels_;
     std::vector<double> tapTimes_;
     double shownTempo_{120};
@@ -243,47 +239,7 @@ class BesselEditor final : public juce::AudioProcessorEditor, private juce::Time
     void mouseDoubleClick(const juce::MouseEvent &) override;
     // Shown while an IN / OUT level is selected: the interface pair drawn beside its row.
     juce::ComboBox port_;
-    // Shown while a cable point (shunt) is selected: branch from it, join a cable into it, or
-    // put a module in its cell (which keeps its cables).
-    juce::TextButton branchHere_{"Branch from here"}, joinHere_{"Join a cable here"}, fillHere_{"Put a module here..."};
-    // The O / I handles: a click starts a cable (then click its other end); dragged, the cable
-    // follows the pointer and ends where it is released.
-    class CableHandle final : public juce::TextButton {
-      public:
-        CableHandle(BesselEditor &owner, bool outgoing) : juce::TextButton(outgoing ? "O" : "I"), owner_(owner), outgoing_(outgoing) {}
-      private:
-        void mouseDown(const juce::MouseEvent &) override;
-        void mouseDrag(const juce::MouseEvent &) override;
-        void mouseUp(const juce::MouseEvent &) override;
-        void paintButton(juce::Graphics &, bool over, bool down) override; // A chip: O or I.
-        BesselEditor &owner_;
-        const bool outgoing_;
-        bool dragged_{};
-    };
-    CableHandle cableOut_{*this, true}, cableIn_{*this, false};
-    // A path's Split or Merge handle: dragged onto a point (endPathAt).
-    class PathHandle final : public juce::Component, public juce::SettableTooltipClient {
-      public:
-        PathHandle(BesselEditor &owner, std::int32_t row, bool split) : owner_(owner), row_(row), split_(split) {}
-        std::int32_t row() const { return row_; }
-        bool split() const { return split_; }
-      private:
-        void mouseDown(const juce::MouseEvent &) override;
-        void mouseDrag(const juce::MouseEvent &) override;
-        void mouseUp(const juce::MouseEvent &) override;
-        void paint(juce::Graphics &) override;
-        BesselEditor &owner_;
-        const std::int32_t row_;
-        const bool split_;
-        bool dragged_{};
-    };
-    std::vector<std::unique_ptr<PathHandle>> pathHandles_; // Rows x {Split, Merge}.
-    // The token is the rig's when the drag began: a rig changed meanwhile refuses the drop.
-    struct PathDrag { std::int32_t row; bool split; juce::Point<float> pointer; std::optional<NativeEditToken> token; };
-    std::optional<PathDrag> pathDrag_; // While a handle is dragged (design coordinates).
-    bool syncPathHandles(); // True when a handle moved (it then lies above the others).
-    bool isShunt(std::string_view instanceId) const;
-    void syncCableHandles(); // Shows and places the + handles.
+    bool isShunt(std::string_view instanceId) const; // An older rig's cable point (shown read-only).
     juce::TextButton undo_{"Undo"}, redo_{"Redo"};
     std::array<juce::TextButton, editorSceneCount> scenes_;
     // Tuner: a layer over the whole editor while the Tuner button is on. It
@@ -350,10 +306,12 @@ class BesselEditor final : public juce::AudioProcessorEditor, private juce::Time
     int knobShift_{};         // Knob columns left free (for the level fader).
     juce::ToggleButton bypass_{"Bypass"};
     juce::TextButton removeModule_{"Remove"};
+    // A Split / Merge an older rig is only shown with: its knobs wait for this.
+    juce::TextButton convert_{"Convert"};
+    juce::Label convertNote_;
     void configureKnobs(const EditorNode *selected, bool show, int shift = 0);
     void showAddMenu(std::int32_t slot);
     // The drawn connection that passes through an empty cell, if any.
-    const Connection *wireThrough(std::int32_t slot) const;
     void showModuleMenu(const std::string &instanceId);
     void showReplaceMenu(const std::string &instanceId);
     // Replaces a module and keeps its cell selected (the replacement has a new identity).

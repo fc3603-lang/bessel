@@ -4914,6 +4914,19 @@ std::vector<ParameterDefinition> effectParameters(std::string_view typeId) {
                 {"mid", "dB", -12, 12, 0, 1, 64, false},     {"treble", "dB", -12, 12, 0, 1, 64, false},
                 {"presence", "dB", -6, 6, 0, 1, 64, false},  {"level", "dB", -60, 12, 0, 1, 64, false},
                 bypass};
+    // Split (track model, 12-01): Balance (both paths at unity; balance turns one down), A/B (the
+    // input shared out by balance: half each at 0 %) or Crossover (A the lows, B the highs, a
+    // fourth-order Linkwitz-Riley pair whose sum is flat). The defaults pass the input unchanged.
+    if (typeId == "utility.split")
+        return {{"mode", "choice", 0, 2, 0, 1, 0, true}, {"balance", "%", -100, 100, 0, 1, 64, false},
+                {"crossover", "Hz", 80, 8000, 500, 1, 64, false, true}};
+    // Merge: each path's level (as stored on the node, NodeSpec::mixGains), its balance on a stereo
+    // node, and B's polarity. The defaults sum the two paths as they always were.
+    if (typeId == "utility.merge")
+        return {{"level_a", "linear", -mergeLevelMaximum, mergeLevelMaximum, 1, 1, 64, false},
+                {"level_b", "linear", -mergeLevelMaximum, mergeLevelMaximum, 1, 1, 64, false},
+                {"pan_a", "%", -100, 100, 0, 1, 64, false}, {"pan_b", "%", -100, 100, 0, 1, 64, false},
+                {"invert_b", "choice", 0, 1, 0, 1, 0, true}};
     if (typeId == "utility.output") // The OUT's jacks: as a stereo pair or both the mono sum; muted.
         return {{"channel", "choice", 0, 1, 0, 1, 0, true}, {"mute", "choice", 0, 1, 0, 1, 0, true}};
     if (typeId == "utility.input")
@@ -5234,6 +5247,9 @@ std::span<const std::string_view> effectParameterChoices(std::string_view typeId
     if (typeId == "utility.input" && parameterId == "channel") return inputChannel;
     if (typeId == "utility.output" && parameterId == "channel") return outputChannel;
     if (typeId == "utility.output" && parameterId == "mute") return offOn;
+    static constexpr std::array<std::string_view, 3> splitMode{"Balance", "A/B", "Crossover"};
+    if (typeId == "utility.split" && parameterId == "mode") return splitMode;
+    if (typeId == "utility.merge" && parameterId == "invert_b") return offOn;
     const bool delay = typeId == "delay.digital" || findDelayModel(typeId);
     if (delay && parameterId == "mode") return delayMode;
     if (delay && parameterId == "division") return delayDivision;

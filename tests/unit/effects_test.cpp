@@ -871,8 +871,14 @@ BESSEL_TEST(effects_gate_opens_holds_releases_and_links_channels, "effects") {
 // Catch any allocation or release on the audio path, including parameter
 // changes, bypass, reset and blocks larger than the prepared size.
 BESSEL_TEST(effects_process_parameters_and_reset_do_not_allocate, "effects") {
-    // Every type, each catalogue model too: since the 12-01 selection (208 models) all of them run.
-    for (const auto &type : effectTypes()) {
+    // Every type, each catalogue model too: since the 12-01 selection (208 models) all of them run;
+    // and the track Split and Merge (their parameters, 12-01).
+    std::vector<std::string> types;
+    for (const auto &type : effectTypes()) types.emplace_back(type.typeId);
+    types.emplace_back("utility.split");
+    types.emplace_back("utility.merge");
+    for (const auto &typeId : types) {
+        struct { std::string_view typeId; } type{typeId};
         NodeSpec spec = node("fx", "gain", 2);
         spec.typeId = std::string(type.typeId);
         auto module = makeBuiltinRegistry().create(spec, {48000, 128, 8});
@@ -2709,6 +2715,161 @@ BESSEL_TEST(effect_model_voicings_are_distinct, "effects") {
         return std::vector<double>{double(m.waveform), m.stages, m.rate, m.centre, m.depth, m.feedback, m.mix, m.spread,
                                    m.toneHz, double(m.staggered)};
     });
+}
+
+// ---------------------------------------------------------------- Track Split / Merge (12-01)
+namespace {
+// in -> Split "sp" -> its A and / or B (as asked) -> Merge "mg" (or straight to OUT) -> out, stereo.
+struct Junctions {
+    Engine engine;
+    Junctions(bool a, bool b, bool merge, double rate = 48000) {
+        RigDocument g{"junctions", {node("i", "input", 2), node("sp", "split", 2), node("o", "output", 2)}, {}};
+        g.connections.push_back(wire("i", "sp"));
+        if (merge) {
+            g.nodes.push_back(node("mg", "merge", 2));
+            if (a) g.connections.push_back(wire("sp", "mg", "a", "a"));
+            if (b) g.connections.push_back(wire("sp", "mg", "b", "b"));
+            g.connections.push_back(wire("mg", "o"));
+        } else {
+            g.connections.push_back(wire("sp", "o", a ? "a" : "b", "in"));
+        }
+        engine.prepare({rate, 128, 8});
+        CHECK(engine.loadRig(g, {}).empty());
+    }
+    std::vector<std::vector<float>> run(const std::vector<float> &left, const std::vector<float> &right,
+                                        std::vector<ParameterEvent> events = {}) {
+        return bessel::test::run(engine, {left, right}, 2, events);
+    }
+};
+ParameterEvent at(std::string_view node, std::string_view id, float value, std::uint32_t frames = 0) {
+    return {node, id, value, 0, frames};
+}
+double rmsOf(const std::vector<float> &x, std::size_t from) {
+    double sum = 0;
+    for (std::size_t n = from; n < x.size(); ++n) sum += double(x[n]) * x[n];
+    return std::sqrt(sum / static_cast<double>(x.size() - from));
+}
+} // namespace
+
+// The defaults pass the input to both paths unchanged and sum them as before: A + B = 2 x the
+// input, sample for sample, as the junctions always did.
+BESSEL_TEST(track_split_and_merge_defaults_are_unchanged, "effects") {
+    Junctions both(true, true, true);
+    const auto left = sine(220, 48000, 4096, .3f), right = sine(330, 48000, 4096, -.2f);
+    const auto out = both.run(left, right);
+    for (std::size_t n = 0; n < left.size(); ++n) {
+        CHECK(out[0][n] == left[n] + left[n]);
+        CHECK(out[1][n] == right[n] + right[n]);
+    }
+    for (const bool a : {true, false}) {
+        Junctions one(a, !a, false);
+        const auto path = one.run(left, right);
+        for (std::size_t n = 0; n < left.size(); ++n) CHECK(path[0][n] == left[n] && path[1][n] == right[n]);
+    }
+}
+
+// Balance turns one path down (B at -100 %, A at +100 %); A/B shares the input out (half each at
+// 0 %, all to B at +100 %). Set before the first block, the gains hold at once.
+BESSEL_TEST(track_split_balance_and_ab_share_as_designed, "effects") {
+    const auto x = sine(440, 48000, 2048, .25f);
+    const auto gainOf = [&](bool a, std::vector<ParameterEvent> events) {
+        Junctions path(a, !a, false);
+        const auto out = path.run(x, x, std::move(events));
+        return rmsOf(out[0], 1024) / rmsOf(x, 1024);
+    };
+    CHECK_NEAR(gainOf(true, {at("sp", "balance", 50)}), .5, 1e-4);
+    CHECK_NEAR(gainOf(false, {at("sp", "balance", 50)}), 1, 1e-4);
+    CHECK_NEAR(gainOf(false, {at("sp", "balance", -75)}), .25, 1e-4);
+    CHECK_NEAR(gainOf(true, {at("sp", "mode", 1)}), .5, 1e-4);
+    CHECK_NEAR(gainOf(false, {at("sp", "mode", 1)}), .5, 1e-4);
+    CHECK_NEAR(gainOf(true, {at("sp", "mode", 1), at("sp", "balance", 100)}), 0, 1e-6);
+    CHECK_NEAR(gainOf(false, {at("sp", "mode", 1), at("sp", "balance", 100)}), 1, 1e-4);
+    CHECK_NEAR(gainOf(false, {at("sp", "mode", 1), at("sp", "balance", -50)}), .25, 1e-4);
+}
+
+// Crossover: A the lows, B the highs, both 6 dB down at the corner (fourth-order Linkwitz-Riley),
+// far from it one passes and the other is well down; summed again (a Merge) the level is flat at
+// every frequency (the pair's sum is an all-pass).
+BESSEL_TEST(track_split_crossover_sums_flat, "effects") {
+    const double rate = 48000;
+    const auto level = [&](bool a, bool b, double hz) {
+        Junctions r(a, b, a && b);
+        const auto x = sine(hz, rate, 24000, .25f);
+        std::vector<ParameterEvent> events{at("sp", "mode", 2), at("sp", "crossover", 500)};
+        const auto out = (a && b) ? r.run(x, x, events) : Junctions(a, b, false).run(x, x, events);
+        return 20 * std::log10(rmsOf(out[0], 12000) / rmsOf(x, 12000));
+    };
+    for (const double hz : {60.0, 200.0, 500.0, 1200.0, 5000.0}) {
+        const double sum = level(true, true, hz);
+        if (!(std::abs(sum) < .1)) std::printf("  crossover sum at %.0f Hz: %.3f dB\n", hz, sum);
+        CHECK(std::abs(sum) < .1);
+    }
+    CHECK(std::abs(level(true, false, 500) + 6.02) < .2 && std::abs(level(false, true, 500) + 6.02) < .2);
+    CHECK(level(true, false, 60) > -.1 && level(false, true, 60) < -30);
+    CHECK(level(false, true, 5000) > -.1 && level(true, false, 5000) < -30);
+}
+
+// Crossover on a silent input: the filters settle to exactly zero (no subnormal numbers, which
+// cost CPU), as the other filters do.
+BESSEL_TEST(track_split_crossover_settles_to_zero_on_silence, "effects") {
+    for (const bool a : {true, false}) {
+        Junctions r(a, !a, false);
+        std::vector<float> x(96000, 0.f);
+        for (std::size_t n = 0; n < 100; ++n) x[n] = .5f;
+        const auto out = r.run(x, x, {at("sp", "mode", 2), at("sp", "crossover", 500)});
+        for (std::size_t n = 48000; n < out[0].size(); ++n) CHECK(out[0][n] == 0.f && out[1][n] == 0.f);
+    }
+}
+
+// Merge: a path's pan turns one side of it down on a stereo node; B's polarity flipped cancels
+// two equal paths (after its 20 ms ramp); levels scale each path.
+BESSEL_TEST(track_merge_pan_level_and_polarity, "effects") {
+    const auto x = sine(220, 48000, 9600, .25f);
+    Junctions panned(true, true, true);
+    auto out = panned.run(x, x, {at("mg", "pan_a", 100)}); // A's left off: left B alone, right both.
+    CHECK_NEAR(rmsOf(out[0], 4800) / rmsOf(x, 4800), 1, 1e-4);
+    CHECK_NEAR(rmsOf(out[1], 4800) / rmsOf(x, 4800), 2, 1e-4);
+    out = panned.run(x, x, {at("mg", "pan_a", 0), at("mg", "pan_b", -50)}); // B's right at half.
+    CHECK_NEAR(rmsOf(out[1], 4800) / rmsOf(x, 4800), 1.5, 1e-3);
+    Junctions inverted(true, true, true);
+    inverted.run(x, x); // It has sounded: the flip ramps.
+    out = inverted.run(x, x, {at("mg", "invert_b", 1)});
+    float late = 0;
+    for (std::size_t n = 1200; n < out[0].size(); ++n) late = std::max(late, std::abs(out[0][n]));
+    CHECK(late < 1e-6f); // Cancelled once the 20 ms (960 frames) ramp is over.
+    Junctions levels(true, true, true);
+    out = levels.run(x, x, {at("mg", "level_a", .5f), at("mg", "level_b", 0)});
+    CHECK_NEAR(rmsOf(out[0], 4800) / rmsOf(x, 4800), .5, 1e-4);
+}
+
+// Every new control changes the sound without a click while it plays: mode switches fade, the
+// balance and pans glide, the crossover corner moves smoothly, the polarity ramps through zero.
+BESSEL_TEST(track_split_and_merge_changes_do_not_click, "effects") {
+    const double rate = 48000;
+    const auto largestStep = [](const std::vector<float> &v, std::size_t from) {
+        float worst = 0;
+        for (std::size_t n = from + 1; n < v.size(); ++n) worst = std::max(worst, std::abs(v[n] - v[n - 1]));
+        return worst;
+    };
+    const auto check = [&](const char *what, bool a, bool b, std::vector<ParameterEvent> before,
+                           std::vector<ParameterEvent> change) {
+        Junctions r(a, b, a && b, rate);
+        const auto x = sine(150, rate, 24000, .4f);
+        const auto settled = a && b ? r.run(x, x, std::move(before)) : r.run(x, x, std::move(before));
+        const float baseline = largestStep(settled[0], 12000);
+        const auto after = r.run(sine(150, rate, 9600, .4f), x.size() ? std::vector<float>(9600, 0) : x, std::move(change));
+        const float step = largestStep(after[0], 0);
+        if (!(step < baseline * 4 + 1e-4f)) std::fprintf(stderr, "%s: step %g baseline %g\n", what, step, baseline);
+        CHECK(step < baseline * 4 + 1e-4f);
+    };
+    check("mode to crossover", true, true, {}, {at("sp", "mode", 2)});
+    check("crossover to balance", true, false, {at("sp", "mode", 2)}, {at("sp", "mode", 0)});
+    check("mode to A/B", true, false, {}, {at("sp", "mode", 1)});
+    check("balance", true, false, {}, {at("sp", "balance", 100, 64)});
+    check("crossover corner", true, false, {at("sp", "mode", 2), at("sp", "crossover", 2000)}, {at("sp", "crossover", 90, 64)});
+    check("invert B", true, true, {}, {at("mg", "invert_b", 1)});
+    check("pan A", true, true, {}, {at("mg", "pan_a", -100, 64)});
+    check("level B", true, true, {}, {at("mg", "level_b", 0, 64)});
 }
 
 // A preset or host project saved before the 12-01 selection may name a dropped model: it opens

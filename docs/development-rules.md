@@ -40,51 +40,18 @@ M7正式面板已有模型／IR选择与移除，见 `docs/validation/2026-11-10
 
 桌面层由信号图驱动，见 `docs/validation/2026-11-11-m7-generic-graph-results.md`。图编辑一律走 `include/bessel/application/graph_edit.hpp` 的纯值命令和处理器的 `requestEditorGraphEdit`，按实例 ID 寻址并带编辑令牌；不要再按固定链重建图或在适配层写某种模块组合的特例。界面目视检查可手动运行 `editor_snapshot` 测试组生成离屏图，它不是验收证据。
 
-## 布局与信号方向
+## 网格路由：四条轨道（12-01 起，取代 11-12 并联路由、11-17 起的 FM9 式自由连线和 11-28 的 Split／Merge 点）
 
-首次 Logic 试用反馈与修正见 `docs/validation/2026-11-12-first-logic-feedback-results.md`。信号方向为从左到右（同列从上到下）：拖到空位或在指定格子添加时，用 `orderByLayout` 把该模块移到格子对应的链路位置；这是显式图编辑，加载预设不重排。
+结果见 `docs/validation/2026-12-01-phase2-grid-routing-results.md`。核心规则在 `include/bessel/application/graph_edit.hpp` 的“Tracks”一节；引擎仍是通用 DAG，轨道只是应用层与编辑器的模型。
 
-## 并联路由
-
-并联路由见 `docs/validation/2026-11-12-parallel-routing-results.md`。Split／Merge 是不占格子的分叉点（`isJunctionNode`），位置由连接推出、不存储；用 `addParallelPath`／`removeParallelPath` 创建和折叠，折叠从不隐式丢弃模块。
-
-2026-11-17 起改用 FM9 式网格连线（方案 `docs/design/2026-11-17-grid-routing-plan.md`，用户已批准；第一步结果见 `docs/validation/2026-11-17-grid-cables-step1-results.md`）：
-
-- **合流**：多根线进同一个音频输入时，引擎自动求和，各路分别做延迟对齐，不需要 Merge 节点。侧链输入只接一根线；同一根线重复出现会被拒绝。
-- **分流**：一个输出连多个输入就是分流。
-- **连线规则**以 `gridCableProblem` 为准：
-  - 从左到右，沿源格所在的行只穿过空格，在目标格前的间隙换行；
-  - **回线（11-27 本人要求）**：换行的线也可以回到同一列或更早的列（例如从 Amp 的输入分出、经下一行六个效果、并回 Cab 的输出），画成一根直连线，走两行之间的通道（出右侧、沿上面那行下方的通道、从目标左侧进入），不占格子、不放直通格；同一行内仍只能从左到右；会让信号回到自身的线（环路，引擎拒绝）在图编辑里就拒绝；
-  - 不同来源不能共用同一个空格；
-  - 允许交叉；
-  - 跨行连线落在下一列的模块或直通格（`utility.shunt`）上，要绕过占用的格子时用直通格；
-  - 从 IN 直通 OUT 的线沿它的 IN 所在的行走，所以只在那一行为空时允许（IN／OUT 各在哪一行见下面“IN／OUT 行”）。
-- 旧的 Split／Merge 并联仍按上面的旧规则处理，直到第 4 步把它们转成网格连线。
-- **第 2 步：哪种 rig 遵守哪套规则**（`usesDrawnCables`、`cablesBroken`）：
-  - **普通链**（一条路径，没有直通格）：照旧。格子只是画的位置，可以折到下一行；拖到空格时仍用 `orderByLayout` 按格子排顺序。
-  - **连线 rig**（有模块连出或接进多根线，或者有直通格）：每次编辑之后都必须仍符合连线规则，否则拒绝并说明原因。拖动、插入、替换、移动都受这条约束。
-  - **Split／Merge rig**：按旧规则，连线命令拒绝，并说明原因；加并联路径（branch）本身就会生成这种 rig，所以不检查。
-  - 连线命令：`connectCable`、`disconnectCable`（处理器 Kind `connect`／`disconnect`）。
-  - 在连线 rig 里删除模块：能直接接通前后就接通；否则变成直通格，保留全部连线（`removeKeepingCables`，FM9 的删除）。删除直通格时连同它的线一起删。
-  - 在连线 rig 里替换模块：新模块接管原模块的格子和全部连线（`replaceKeepingCables`）。
-  - 一律走 `startGraphJob`，计入撤销。
-- **2026-11-18 起画线自动填直通格**（结果见 `docs/validation/2026-11-18-grid-cables-autoshunt-results.md`）：
-  - 新画的线只连相邻两列，中间的空格自动放直通格（`connectCable`）：先试起点行，再试终点行，再试其他行；可以沿用已在传同一路信号的直通格，不能经过模块或别的信号的直通格。
-  - 画线手势是开关：编辑器统一发 `connect`，处理器用 `drawCable`，已接通（直接或只经直通格，`cableDrawn`）就删除，并去掉不再通向任何地方的直通格。
-  - 空格上不在线上的位置加模块走 Kind `add`（`placeUnconnected`）：放一个没有连线的模块。没有任何连线的模块也算连线 rig。旧的 Split／Merge 或折行链不接受画线时，退回到插在输出前。
-  - 空白预设是 IN 经 A 行 12 个直通格到 OUT。双击直通格打开替换菜单。
-  - 旧的长线仍然合法、照旧显示，不做迁移。
-- **2026-11-18 起多路 I/O**（第 1 步结果见 `docs/validation/2026-11-18-multi-io-slice1-results.md`）：
-  - 网格每行旁各有一个 IN／OUT（接口对 n 是通道 2n、2n+1；默认对 n 在第 n 行，可改，见下面“IN／OUT 行”）。额外端点、电平和转换器的命名用 `interfaceEndpointId`／`interfaceLevelId`／`interfaceAdaptorId`，不要手写。
-  - 宿主不提供的接口是显示问题，不能导致加载失败：输入读静音，输出不写。
-  - 插件里只有 IN1、IN2（侧链）、OUT1 可用（`interfaceAvailable`）。
-  - 从网格前直连网格后的线沿它的 IN 所在的行走。
-- **2026-11-19 起多路 I/O 第 2 步**（结果见 `docs/validation/2026-11-19-multi-io-step2-results.md`）：
-  - 输入端点（`utility.input`）有两个参数：声道（左／右／左右平均／立体声）和门限（dBFS，最低 −90 即关闭），定义在 `effectParameters("utility.input")`。引擎把端点所在的接口对（它的通道和下一个）交给端点自己的处理器；默认值逐样本不变，所以不升预设 schema。
-  - 插件的总线不变（`BesselProcessor()`）。Standalone 用 `BesselProcessor(Interfaces::standalone)`：额外的 IN3、IN4、OUT2–OUT4 总线固定为立体声并始终启用，只有主对的宽度可变。哪些接口可用一律用 `interfaceAvailable(input, pair, layout)`。
-  - 接口对到声卡通道的对应是本机设备设置（`DeviceSettings::inputStarts`／`outputStarts`），不进预设、DawState 或宿主状态。换算只用 `requiredChannels`／`routeChannels`（纯函数，假后端可测）；JUCE 后端只打开需要的通道，并按实际打开的通道建表。
-  - 声卡输出被多个 OUT 共用时求和，并在 Global Setup 列出。只在音频关闭时改对应（Disable → Apply → Enable）。
-- **网格 12 列 × 4 行**：格子编号一律用 `gridSlot`／`gridRow`／`gridColumn` 换算，不要写 `% 8`、`/ 8` 或其他列数。前 8 列沿用已保存的“行 × 8 + 列”，第 9～12 列编号 32～47，这样旧工程不需要迁移。
+- **轨道**：网格是四条水平轨道 A–D（`gridRows`），每条 12 格（`gridColumns`）。一条轨道从左到右依次经过它的模块（每个模块的第一个输入、第一个输出），空格直通，不放直通格（`utility.shunt` 只在引擎里保留，供旧预设读入）。格子的列就是信号顺序；加载预设不重排。
+- **轨道的输入和末端**：输入是一个接口对（IN n，画在本轨道旁；一个接口对只供一条轨道）、上一条轨道（串联：上一条的末端接本轨道开头，可以连成 24／36／48 格）或上一条轨道上 Split 的 B；末端是一个接口对（OUT n，画在本轨道旁；一个 OUT 只接一条轨道）、下一条轨道（串联，原来的 OUT 移到串联的末端）或回到配对 Merge 的 B（只有 Split 下方那条轨道）。没有输入的轨道是关着的：上面的模块“停放”，没有连线、不出声。空轨道没有末端时读作关着（给空轨道选输入时，同号 OUT 空着就一并接上）。
+- **Split／Merge**：节点放在格间间隙（间隙 g 在第 g−1 列与第 g 列之间，0 紧接 IN，12 紧接 OUT），间隙存在节点的 `layoutSlot`（`junctionSlot`，仅表示位置，与模块的格子一样）。只能向下相邻一条轨道分叉；Split 的 A 沿本轨道继续，B 到下一条轨道，那条轨道上的模块必须在 Split 与 Merge 之间（没有 Merge 时从 Split 起）；Merge 永远不在 Split 左边。下方轨道改选独立 OUT 时自动去掉 Merge，改回“Merge into track above”时加回。命令新加的 Merge 两路电平各为 0.5（两份同一信号求和后仍是 0 dB，不突跳 +6 dB）；参数自身的默认值仍是 1，旧预设逐样本不变；Merge 电平旋钮双击复位到该 Merge 自己的起始电平（`mixGains`），不复位到 1。已分叉出来的轨道不能再分叉（不嵌套）。移除 Split 必须给出策略：`keepChildInParent`（下方模块按顺序移进本轨道并联范围之后的空格，格子不够就拒绝）或 `discardChild`（连同模块删除）；不允许静默丢模块，也不静默改声音：下方轨道串联进下一条轨道时拒绝，先给它选 OUT。
+- **辅助输入（aux）**：模块第一个之后的输入（声码器的 `mod`、音色匹配的 `ref`、混音器的 B–D）不画线，在模块卡片里用平铺下拉选来源：输入端点或任一模块的输出（含多输出模块的其他输出，例如分频器的 High），拒绝成环；网格上只在模块上方显示 “SC: …” 徽标。多输出模块的第一个输出走轨道，其余输出只能接辅助输入。删除模块时它的辅助连接一起去掉（混音器的 B–D 来源不再并入轨道）。
+- **命令**：一律是 `graph_edit.hpp` 的纯值函数（失败不改输入）：`addToTrack`、`moveOnTracks`、`swapNodes`、`removeFromTrack`、`replaceOnTrack`、`setTrackInput`、`setTrackOutput`、`addSplit`、`moveJunction`、`removeSplit`、`setAuxInput`。每个命令先读出 `trackLayout`，改它，再由 `buildTracks` 重写全部轨道连线，结果必须读回同一布局且不成环，否则拒绝。处理器 Kind 只剩 swap／place／remove／insert／replace／input／output／split／junction／unsplit／aux／convert，全部经 `requestEditorGraphEdit` → `startGraphJob`（撤销历史）。`insert` 不给格子时取 `first` 所在轨道上它之后的第一个空格（输入电平 `g` 之后：IN 1 那条轨道从第 0 列起）。
+- **不升 schema**：轨道完全由图、格子（含 Split／Merge 的间隙）和 `inputRows`／`outputRows` 读出，不存额外元数据；单元测试覆盖保存后读回同一布局（串联空轨道、下方轨道独立 OUT、Split 与 Merge 同一间隙、停放的模块）。
+- **旧预设**：加载不改动文档（保存的状态逐字节不变、不算修改）。编辑器看到的和编辑时用的是 `normalizeTracks` 的结果：去掉只有一个输入的直通格（连线原位替换，求和顺序不变），两根线的分叉／合流变成 Split／Merge（复制与单位求和，逐样本相同），再按连线布局到轨道上；只有连线集合与原来完全相同才接受。整理出来、尚未保存的 Split／Merge（`EditorJunction::stored` 为假）在检查器里旋钮禁用，显示 “Older routing format” 提示和 Convert 按钮（`Kind::convert`：把整理后的图经 `startGraphJob` 保存，一步撤销，声音不变）。第一次图编辑同样把整理后的图保存下来（声音不变，`legacy_v9_routing_opens_plays_and_reads_as_tracks` 用 `tests/fixtures/v9-routing` 守住）。整理不了的（三根以上的线汇于一点、同一信号重复求和等）照原样播放，编辑器显示 `routingLocked` 的原因并拒绝路由编辑（原地换模块文件不算路由编辑，照常可用）。
+- **编辑器**：点轨道上的间隙（开着的轨道）打开平铺菜单 “Split to track …”；Split／Merge 画成间隙里的菱形（S／M），单击选中（参数在下方检查器），拖到本轨道另一个间隙移动它，右键菜单移除（有下方模块时两项：保留／删除）；IN／OUT 标记的菜单（平铺）选输入：None／IN 1–4／From track above，末端：None／OUT 1–4／To track below／Merge into track above。关着的轨道画成虚线。拖模块到空格是移动（同一或另一条轨道），拖到模块上是交换。
 
 ## 撤销／重做
 
@@ -158,7 +125,7 @@ M7正式面板已有模型／IR选择与移除，见 `docs/validation/2026-11-10
 | 8 | Performance 页（`ControlDocument::performance`） | 读作空 | 7→8 无换算 | `2026-11-25-performance-global-results.md` |
 | 9 | IN／OUT 行（`RigDocument::inputRows／outputRows`） | 各接口对在自己的行 | 8→9 无换算 | `2026-11-27-glass-cables-ports-results.md` |
 
-以下改动没有升 schema，因为默认值逐样本不变：输入端点的声道与门限（11-19）、输出端点的 Stereo／Mono 与静音（11-27）、目录型号（新类型 ID，旧类型逐样本不变）。
+以下改动没有升 schema，因为默认值逐样本不变：输入端点的声道与门限（11-19）、输出端点的 Stereo／Mono 与静音（11-27）、目录型号（新类型 ID，旧类型逐样本不变）、Split 的 mode／balance／crossover 与 Merge 的 pan_a／pan_b／invert_b（12-01）、四条轨道（12-01：Split／Merge 的间隙存在已有的 `layoutSlot` 字段，其余由图读出）。
 
 ## 动态模块与参数平滑
 
@@ -197,11 +164,8 @@ M7正式面板已有模型／IR选择与移除，见 `docs/validation/2026-11-10
 
 第 9 步结果见 `docs/validation/2026-11-20-routing-tools-results.md`。
 
-- **端口只在 `effectPorts` 定义**：描述符、图编辑和编辑器都从这里取。图编辑的画线、判断线是否存在、删线都带端口；只有两端端口相同，才算同一根线。
-- **多端口模块**：
-  - 加入时不接线，再按端口画线。
-  - 删除后原位置变成 shunt，只保留模块旁通时会通过的那一路，电平不能跳。
-  - 格子的空格按（来源、端口）区分。
+- **端口只在 `effectPorts` 定义**：描述符、图编辑和编辑器都从这里取。轨道走第一个输入／输出，其余输入是辅助输入（见“网格路由：四条轨道”）。
+- **多端口模块**：放进格子就接在轨道上（第一个输入／输出）；其他输入在卡片里选来源，其他输出只能作辅助输入的来源。删除时轨道接通，辅助连接一起去掉。
 - **多端口模块不用 `Effect` 基类**：`Effect` 只有一进一出。它们各自实现旁通，旁通时输出什么要写在类的注释里。
 - **编辑器读模块状态**：一律经过处理器拥有的 `TapBoard`，按实例 ID 取，不直接碰 DSP 对象。桌面层用注册表扩展接上取样缓冲。
 - **按钮型参数**（单位 "button"）：
@@ -219,7 +183,7 @@ M7正式面板已有模型／IR选择与移除，见 `docs/validation/2026-11-10
 第 10 步结果见 `docs/validation/2026-11-21-pitch-results.md`。
 
 - **模块里的音高检测**：用 `RealtimePitchTracker`，不要在 `process` 里调用 `detectPitch`（它会分配内存，而且计算量很大）。调音表的分析仍在读取方线程上做。这两者不同，不算违反调音表规则。
-- **第二输入口**：声码器的调制端、音色匹配的参考端都是 `effectPorts` 里的第二个 audio 口，用画线接入（例如从 IN2）。第一口放载波或本地信号，这样旁通和删除时保留的是它。
+- **第二输入口**：声码器的调制端、音色匹配的参考端都是 `effectPorts` 里的第二个 audio 口，作为辅助输入在模块卡片里选来源（例如 IN 2，`setAuxInput`）。第一口放载波或本地信号，它走轨道，旁通和删除时保留的是它。
 - **存在工程里、由处理器生成的数据**（如音色匹配的曲线）：存成单位为 "curve" 的参数，不出旋钮，不进 Scene。写回用 `requestEditorParameters`，要么全部写入，要么全不写。
 - **移调为 0 时直接输出原信号**：移调器在比例为 1 时仍有延迟，与干声混合会产生梳状滤波。
 - **按实例保存的采集状态**（如音色匹配的采集）：图编辑会重建模块，所以模块总是从 `TapBoard` 给它的状态接着来，在第一次运行时读取，不能在构造时清零。采集什么时候结束由处理器决定（`forgetToneMatches`）：图编辑只保留候选 rig 里还在的实例，新文档全部结束，采样率变化全部结束。新增发布新文档的入口时也要调用它。
@@ -307,11 +271,7 @@ Scene 见 `docs/validation/2026-11-13-scenes-results.md`：每个 Scene 对每�
 - **行的顺序**（设计坐标 1000×760）：最上面一行是品牌、Preset／Block／Tools／Settings 四个菜单、Undo／Redo、Tap 和速度、Library／MIDI／Live、小调音表读数，Tuner 在最右；第二行紧挨网格上方：预设、Save／Save As、Scene、NAM／IR 素材库、IN／OUT 电平表；中间是网格；下面是模块编辑区（身份卡、旋钮、电平与操作三张卡）；最底一行是状态和提示。
 - **等比缩放**：设计按宽高比例中较小的一个等比缩放并居中（`View`／`viewOf`），圆形在任何窗口形状下都保持圆形；色带横跨整个窗口。绘制、`resized`、命中、连线手柄、菜单锚点和调音表层都经过它；不要再用分开的 x／y 比例。网格几何只在 `BesselEditor::gridLeft／gridStepX／gridTop／gridStepY` 定义一次。
 - **菜单**：一律平铺（分组标题＋分隔线，不用嵌套子菜单），每一项只调用已有命令。菜单项每次打开时现建，执行前 `runMenuCommand` 再校验一次；Block 菜单复用模块右键菜单的 `moduleMenuEntries`／`runModuleCommand`。Settings 里的外观和窗口大小与 Global Setup 走同一条写入路径（`storeGlobal` → `applyDisplay`）。
-- **拖拽画线**：拖动选中模块（或连线点、IN／OUT）旁的 O／I 把手（原来的“+”）超过 6 像素就开始画线，线跟着指针，松开处就是终点；单击“+”仍是“点起点再点终点”。松开和单击空白处走同一个 `endCableAt`（IN／OUT 标记、格子里的模块、空格放新直通格、别处取消），单击模块圆盘走 `selectModule`，两者都是通常的输出→输入（11-28 起不再按落点半边选同类端口）；回到起点（它的“+”、自己的格子或标记）一律取消，不发编辑。
-- **画线穿过模块（11-27）**：在起点或终点所在的行上，线经过的模块若没有任何连线（或已由这根线喂入），就串进去：从一排未连线模块的第一个画到第五个，等于把五个依次串联，不绕开中间的；已有其他连线或多端口的模块仍算挡路，改走别的行。
-- **端口显示（11-27）**：没连线的端口不再画红叉。模块的端口画成 I（左，输入）、O（右，输出）小块，位置在格间间隙的中点两侧（`portChip`），相邻两个模块的 O 和 I 并排成一个 O|I，不再重叠；选中模块的 O／I 拖拽把手用同一位置。
-- **Split／Merge 点（11-28 本人要求，取代 11-27 的“同类端口相连”）**：不再用模块旁的 I／O 做分叉合流（输入连输入、输出连输出、`connectAlongside`、Kind `shareInput`／`shareOutput` 已删除；落在模块哪一半都是通常的输出→输入）。每一行是一条路径（`gridPaths`）：从它第一个放置的节点（模块或直通格，按列）到最后一个；行内自己的线经过的每个格间间隙都画一个小点（不含只是从别的行拐进来的线）。每条路径有一个灰色 Split 把手（起点之前）和一个 Merge 把手（终点之后）：拖到上一行或下一行的某个点，Split＝路径第一个节点改由该点的信号喂入，Merge＝路径最后一个节点并入该点（求和）；拖已接上的把手就是移动它；拖回本行自己的端点＝回到本行的 IN／OUT（该行有的话），否则断开。路径的 Split 是首节点第一个输入上的线、Merge 是末节点第一个输出上的线；别的行接在这个节点上的 Merge／Split 属于那一行（只有这一根时除外），移动时保留，模块的其他端口也不动，这一端有几根自己的线时拒绝。拖回本行时该行的 IN2–4／OUT2–4 若已被回收，处理器按需加回（电平是新的默认值）。空主行（IN 直连 OUT）上每个间隙也是点，Split 取在输出电平之前。纯命令 `joinPath`（Kind `joinPath`，一次编辑一条撤销记录）：旧的那一端的线及因此不再承载信号的直通格、路径首端前没输入／末端后没输出的直通格一并去掉；点所在的线若直接跨空格，就在点旁的空格插入直通格，让接线正好在那个间隙离开（汇入）那一行；本行路径与点之间的空格放直通格；点在路径另一侧时是一根回线。只允许相邻两行；该点没有本行信号、有多路不同信号、会成环、已经在那里时拒绝并说明原因。不建 Split／Merge 节点（11-19 的自动求和决定不变）。
-- **网格点击**：单击空格只选中并高亮它（`selectedCell`），右键或双击打开添加菜单，模块编辑区的 Add module... 也行（Logic 中右键菜单的回传仍未确认，所以不能只靠右键）。画线时单击空格仍是线的终点。未使用的 IN／OUT 标记单击仍开始画线。
+- **网格点击**：单击空格只选中并高亮它（`selectedCell`），右键或双击打开添加菜单，模块编辑区的 Add module... 也行（Logic 中右键菜单的回传仍未确认，所以不能只靠右键）。单击开着的轨道上的间隙打开 Split 菜单；IN／OUT 标记单击选中它的电平（没有电平或不是本轨道自己的接口时打开它的菜单），右键打开菜单。（11-27 的拖拽画线、画线穿过模块、O|I 端口和 11-28 的 Split／Merge 点已随四条轨道下线。）
 - **Tap tempo**：Tap 键按原型规则（间隔超过 3 秒重新开始，取最近 5 次，20–300 BPM）算速度，处理器在每块处理前交给内部时钟（时钟复位后仍保持）；宿主送速度时用宿主的，Tap 禁用。速度不存进预设。
 - **扁平外观**（11-27 起，替代玻璃效果；这是现行外观）：模块圆盘、旋钮、按钮、下拉框、勾选框、数值框和面板卡片都是单色填充加细边，没有渐变、高光或阴影；按钮等由 `FlatLook` 画。悬停／按下在网格模块（`ModuleButton::Spring`）和下方控件（`FlatLook` 的 `eased`，每次只多要一次重绘、不保留定时器）上都有短暂过渡，首次绘制即为静止状态。模块颜色由 `moduleTint` 在强调色色相附近的窄范围内取低饱和色调，路由／工具类为灰色，不用彩虹色。仍须通过调色板对比度测试。
 
@@ -320,8 +280,8 @@ Scene 见 `docs/validation/2026-11-13-scenes-results.md`：每个 Scene 对每�
 结果见 `docs/validation/2026-11-27-glass-cables-ports-results.md`（11-27 的“玻璃模块”外观已被同日的“扁平外观”取代，见上一节；下面只保留仍有效的动画规则）。
 
 - **模块动画**：模块圆盘的外观见上一节“扁平外观”（`moduleTint` 着色，文字黑白按对比度取，`textOn`）。悬停、按下、选中走 `ModuleButton::Spring`，只在有东西在动时以 60 Hz 重绘、静止即停；不要提高编辑器自己的 30 Hz 定时器（它驱动 `refreshFromProcessor` 和空闲应用）。命中测试和测试断言不得依赖动画相位；静止帧必须完整画出选中状态。
-- **连线点（shunt）**：画成线上的“+”槽，不当成模块；箭头只画进模块和 OUT。分叉、合流的圆点由连线推出（`forkPoints`），不存储。选中连线点时显示 Branch from here／Join a cable here／Put a module here：分叉、合流可以在任意连线点上做，模块放进连线点保留它的全部连线（`replaceKeepingCables`）。旧的 Split／Merge rig 不接受画线，这些按钮禁用。
-- **IN／OUT 行**：每行旁的 IN／OUT 可以显示任意一个接口对。行存在 `RigDocument::inputRows／outputRows`（总是 0–3 的排列，预设 schema 9 起保存，旧预设读作各在自己的行）。接口对、端点 ID、电平与通道都不变，宿主参数 001 仍是主对的输入电平。改行只走 `assignInterfaceRow`（处理器 Kind `assign`，计入撤销）：与目标行上的那一对交换，交换后连线违反网格规则就拒绝。所有“标记在哪一行”的计算都经过 `interfaceRow`／`interfacePairAt`（核心）或编辑器的 `markerPoint(state, …)`，不要再把 pair 当行号。
+- **连线点（shunt）**：12-01 起不再放；只在整理不了、路由锁定的旧预设里照原样显示（线上的“+”槽，没有动作）。
+- **IN／OUT 行**：每行旁的 IN／OUT 可以显示任意一个接口对。行存在 `RigDocument::inputRows／outputRows`（总是 0–3 的排列，预设 schema 9 起保存，旧预设读作各在自己的行）。接口对、端点 ID、电平与通道都不变，宿主参数 001 仍是主对的输入电平。12-01 起由轨道决定：轨道选了哪个 IN／OUT，那一对就画在这条轨道旁（`buildTracks` 交换排列）；没有单独的“改行”编辑。所有“标记在哪一行”的计算都经过 `interfaceRow`／`interfacePairAt`（核心）或编辑器的 `markerPoint(state, …)`，不要再把 pair 当行号。
 - **声卡通道**：Standalone 里 IN／OUT 菜单也能选声卡通道，经 `BesselEditor::setDeviceChannels` 交给设备页同一行的选择并按 Apply 应用，仍是本机设置、不进预设；音频开着时拒绝并提示先关闭音频。插件里没有这一组。
 
 ## IN／OUT 设置：电平、静音、立体声／单声道、电平表

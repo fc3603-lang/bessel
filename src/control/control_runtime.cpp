@@ -211,11 +211,13 @@ std::vector<ParameterSpec> makeBuiltinCatalog(const RigPreset &p) {
                               {"bypass", "boolean", 0, 1, 0, 1, 0, true},
                               0});
         } else if (n.typeId == "utility.merge") {
-            auto definitions = mergeParameters();
-            for (std::size_t side = 0; side < definitions.size(); ++side) {
-                const auto initial = std::clamp(n.mixGains[side], -mergeLevelMaximum, mergeLevelMaximum);
-                result.push_back({{n.instanceId, definitions[side].id}, n.typeId, 1,
-                                  std::move(definitions[side]), initial});
+            // The two levels start from the node's stored mix; the rest from their defaults.
+            for (auto &definition : mergeParameters()) {
+                const bool level = definition.id == "level_a" || definition.id == "level_b";
+                const auto initial = level ? std::clamp(n.mixGains[definition.id == "level_a" ? 0 : 1],
+                                                        -mergeLevelMaximum, mergeLevelMaximum)
+                                           : definition.defaultValue;
+                result.push_back({{n.instanceId, definition.id}, n.typeId, 1, std::move(definition), initial});
             }
         } else
             for (auto &definition : effectParameters(n.typeId)) {

@@ -2,6 +2,7 @@
 
 #include "bessel/persistence/state_codec.hpp"
 
+#include <array>
 #include <map>
 #include <optional>
 #include <string>
@@ -64,8 +65,8 @@ std::string interfaceAdaptorId(std::int32_t pair);
 // level trim, an adaptor). 0 when there is none.
 std::int32_t markerRow(const RigDocument &, std::string_view id);
 
-// Split and Merge are junctions: part of the graph, drawn where wires fork
-// and join, but never placed on the grid.
+// Split and Merge are junctions: part of the graph, in a gap of a track (junctionSlot), never in a
+// cell.
 bool isJunctionNode(const NodeSpec &);
 
 // A module kept off the grid (layoutSlot == offGridSlot): part of the signal
@@ -86,128 +87,114 @@ RigPreset normalizeLayout(const RigPreset &);
 // Placeable nodes in signal (topological) order; ties keep document order.
 std::vector<std::string> signalOrder(const RigDocument &);
 
-// FM9-style grid cables. A cell is gridColumn(slot), gridRow(slot). A cable mostly runs left to right, from a cell to a cell in a
-// later column (see below for cables back to another row): along its own row it crosses only empty cells, then steps to the
-// destination's row in the gap just before it (crossing other cables is fine).
-// A cable from one row to another may also run back, to the same or an earlier
-// column: it is drawn in the lane between the rows and crosses no cell. On one row
-// signal always runs left to right. Cables never loop back into themselves.
-// Cables from different sources never share an empty cell. The nodes that take
-// no cell count as column -1 (before the grid: the input endpoint and input
-// trim) or gridColumns (after it), by whether a grid node feeds them; their
-// cables run along the grid cell's row, and one straight from before to
-// after the grid runs along row A (so row A must be empty). A cell may take several cables (they
-// are summed) and feed several. "utility.shunt" carries signal through a cell.
-struct GridCableProblem {
-    Connection cable;
-    std::string reason;
-};
-// Empty when every cable follows these rules; else the first that does not.
-// Rigs with Split / Merge junctions (older parallel paths) are reported too:
-// they are drawn their own way, not as grid cables.
-std::optional<GridCableProblem> gridCableProblem(const RigDocument &);
+// ---------------------------------------------------------------- Tracks (2026-12-01)
+// The grid is four tracks (rows A-D) of twelve cells, Quad Cortex style. A track runs left to
+// right through its modules (each module's first input and output: "in" / "out" on most); an
+// empty cell passes the signal on. A track takes its signal from an input (its IN, drawn beside
+// it), from the track above (in series: the track above's end runs on into this one), or from a
+// Split on the track above (its B); it sends its end to an output (its OUT, drawn beside it), on
+// into the track below, or back into the Merge paired with that Split (its B). A track with no
+// input is off: modules on it are parked, with no cable along it.
+//
+// Split and Merge sit in the gaps between cells (gap g: between column g - 1 and column g; 0
+// right after IN, gridColumns right before OUT): a Split on track r sends its A on along r and
+// its B down to track r + 1, whose modules lie between the Split and its Merge (or, with no
+// Merge, from the Split on: its B then goes to its own OUT). A Merge never lies left of its
+// Split. Their gap is kept in layoutSlot (junctionSlot), presentation only, like a module's cell.
+//
+// Other inputs of a module (a vocoder's modulator, Tone Match's reference, a mixer's B-D) are
+// aux inputs: each takes one cable from an input or from any module output (no loop).
+//
+// Nothing else is stored: the tracks are read from the graph and the places (trackLayout). Every
+// command below works on that reading and writes the tracks back (buildTracks); a result that
+// would not read back the same, or would loop, is refused.
+inline constexpr std::int32_t junctionSlotBase = 1000;
+constexpr std::int32_t junctionSlot(std::int32_t row, std::int32_t gap) {
+    return junctionSlotBase + row * (gridColumns + 1) + gap;
+}
+// The track and gap a junction's layoutSlot gives; false when it gives none.
+bool junctionPlace(std::int32_t slot, std::int32_t &row, std::int32_t &gap);
+// A module type's aux inputs: every input but the first.
+std::vector<std::string> auxPorts(std::string_view typeId);
 
-// Grid cable edits (FM9-style). Each needs a rig whose cables already follow
-// the grid rules (gridCableProblem is empty); older layouts are refused with
-// a reason. Every result follows the rules again, or the edit is refused.
-//
-// Draws a cable from one module to another (or from the input marker, or to
-// the output marker, given as any node at that end: an input / output
-// endpoint is taken as the trim or adaptor next to it). The end lies in a
-// later column, or (on another row) the same or an earlier one, as below. As on the FM9, cables join neighbouring columns only: every
-// empty cell between the two ends takes a shunt, along the start's row, else
-// the end's, else the nearest other row. Shunts that already carry the same
-// signal are followed. With both ends on one row, a module in the way there with no
-// cable yet (or one this cable already feeds and that sends nothing on) is chained in: drawn across
-// several loose modules, the cable runs through them all. Any other module, or a
-// shunt carrying another signal, in the way rules that row out. An end on another
-// row in the same or an earlier column takes one direct cable back (no shunts).
-// A cable that would feed the signal back into itself is refused. With to empty, the cable ends on a new shunt in the
-// empty cell shuntSlot. The same cable twice is refused.
-//
-// A module with several ports (effectPorts) is wired port by port: fromPort names the output
-// the cable leaves, toPort the input it enters; empty takes the module's first ("out" / "in"
-// on every other module). A cable is then the same only with the same ports.
-CodecResult<RigPreset> connectCable(const RigPreset &, std::string_view from, std::string_view to,
-                                    std::int32_t shuntSlot = -1, std::string_view fromPort = {},
-                                    std::string_view toPort = {});
-// Whether the cable from -> to is drawn: directly, or through shunts only.
-bool cableDrawn(const RigPreset &, std::string_view from, std::string_view to, std::string_view fromPort = {},
-                std::string_view toPort = {});
-// Removes the cable from -> to (endpoints taken as for connectCable), with
-// the shunts of its run that then lead nowhere. A shunt left without any
-// cable goes too.
-CodecResult<RigPreset> disconnectCable(const RigPreset &, std::string_view from, std::string_view to,
-                                       std::string_view fromPort = {}, std::string_view toPort = {});
-// The editor's gesture: removes the cable when it is drawn, else draws it.
-CodecResult<RigPreset> drawCable(const RigPreset &, std::string_view from, std::string_view to,
-                                 std::int32_t shuntSlot = -1, std::string_view fromPort = {},
-                                 std::string_view toPort = {});
-// Paths and their Split / Merge points. Each grid row is a path: from its first placed
-// node (a module or shunt, by column) to its last. Its Split is the cable into that first
-// node's first input, its Merge the cable out of the last node's first output; another
-// row's Merge into that first node (or Split from that last node) is that row's, not this
-// one's, unless it is the only cable there. Points
-// lie in the gaps of a row: gap g between column g - 1 and column g, 0 right after IN,
-// gridColumns right before OUT; a row has a point wherever its own cables run left to
-// right (not a cable only stepping onto it from another row).
-struct PathJoint {
+enum class TrackSource : std::uint8_t { none, input, row, split };
+enum class TrackSink : std::uint8_t { none, output, row, merge };
+struct TrackItem {
+    std::string id;
+    bool junction{};
+    std::int32_t at{}; // A module's column, a junction's gap.
+};
+struct Track {
+    TrackSource source{TrackSource::none};
+    std::int32_t inputPair{-1}; // TrackSource::input.
+    TrackSink sink{TrackSink::none};
+    std::int32_t outputPair{-1}; // TrackSink::output.
+    std::vector<TrackItem> items; // In signal order (left to right).
+    bool active() const;
+};
+struct TrackJunction {
+    std::string id, partner; // A Split's Merge (empty: none), a Merge's Split.
+    bool split{};
     std::int32_t row{}, gap{};
-    bool operator==(const PathJoint &) const = default;
 };
-struct GridPath {
-    std::int32_t row{};
-    std::int32_t first{-1}, last{-1}; // Columns of the first and last node; -1: no node.
-    std::vector<std::int32_t> points; // Gaps where the row's own cables run.
-    // Where the Split (Merge) joins another row: the path has exactly one such cable and it
-    // comes from (goes to) a node on another row. Else on its own row.
-    std::optional<PathJoint> split, merge;
-    bool operator==(const GridPath &) const = default;
+struct AuxInput {
+    std::string node, port, source, sourcePort;
+    friend bool operator==(const AuxInput &, const AuxInput &) = default;
 };
-// Rows with a node or a point, in row order. Empty for a rig whose cables do not follow
-// the grid rules.
-std::vector<GridPath> gridPaths(const RigDocument &);
-// The editor's Split / Merge drag: row's Split (split true) or Merge goes to the point gap
-// of targetRow, a neighbouring row (row +/- 1; any other is refused). A Split there feeds
-// the path's first node the signal at that point; a Merge sends the path's last node into
-// it, summed. The path's old cable at that end goes (only its own: other rows' joins on the
-// same node and the module's other ports stay; with several, the edit is refused), with the shunts left carrying nothing
-// (and the unfed shunts before its first module, or unused ones after its last). Empty
-// cells between take shunts, so the joining cable leaves (meets) the other row exactly at
-// the point; a point past the path's end is one cable back in the lane between the rows.
-// targetRow == row takes the end back to the row's own IN (Split) or OUT (Merge), where
-// that row has one, else leaves it unconnected. Refused where no single signal of
-// targetRow's own runs through the point, where a loop would result, or where the end is
-// already there.
-CodecResult<RigPreset> joinPath(const RigPreset &, std::int32_t row, bool split, std::int32_t targetRow,
-                                std::int32_t gap);
-// Places node (a fresh instanceId, plain in/out ports or a module with several ports,
-// layoutSlot an empty cell) on the grid with no cable, to be connected by drawing (FM9-style).
-// The rig then follows the grid cable rules.
-CodecResult<RigPreset> placeUnconnected(const RigPreset &, NodeSpec node,
-                                        std::optional<AssetReference> asset = std::nullopt);
-// Removes a module and keeps every cable: it becomes a shunt in its cell, so
-// the paths through it carry on (FM9's delete). A shunt is removed with its
-// cables. The module's identity, assets and controls go.
-CodecResult<RigPreset> removeKeepingCables(const RigPreset &, std::string_view id);
-// Puts node (a new instanceId, plain in/out ports) in id's cell with every
-// cable of id; id's identity, assets and controls go.
-CodecResult<RigPreset> replaceKeepingCables(const RigPreset &, std::string_view id, NodeSpec node,
-                                            std::optional<AssetReference> asset = std::nullopt);
-// Which rules a rig follows. A rig "uses drawn cables" once a module feeds
-// or takes several cables, a shunt is placed or a module has no cable at
-// all; only those are held to the
-// grid cable rules. A plain chain keeps the chain rules (a cell is only where
-// a module is drawn; wrapping to the next row is fine), and a rig with Split
-// / Merge junctions its own.
-bool usesDrawnCables(const RigDocument &);
-// Why after breaks the grid cable rules, when it must follow them: before or
-// after uses drawn cables and before followed the rules. Else empty.
-std::optional<std::string> cablesBroken(const RigDocument &before, const RigDocument &after);
+struct TrackLayout {
+    std::array<Track, gridRows> rows;
+    std::vector<TrackJunction> junctions;
+    std::vector<AuxInput> aux;
+};
+// The rig read as tracks, or why it is not (an older free-cable rig: see normalizeTracks).
+CodecResult<TrackLayout> trackLayout(const RigDocument &);
+// Writes layout into the rig (places and every cable along the tracks; aux inputs as listed).
+CodecResult<RigPreset> buildTracks(const RigPreset &, const TrackLayout &layout);
+// An older rig (shunts, free cables, the older hidden Split / Merge) as tracks with the same
+// sound: shunts with one cable in are spliced out, two cables from one output (into one input)
+// become a Split (Merge), and the modules are laid out from the wiring. Refused (the rig then
+// plays as it is, and its routing cannot be edited) unless the result has exactly the same
+// cables. A rig that already reads as tracks comes back unchanged.
+CodecResult<RigPreset> normalizeTracks(const RigPreset &);
+// Puts node (a fresh instanceId; layoutSlot an empty cell) on its track at that cell, joined to
+// the modules either side (on a track with no input: parked).
+CodecResult<RigPreset> addToTrack(const RigPreset &, NodeSpec node, std::optional<AssetReference> asset = std::nullopt);
+// Takes a module out of its place (the track closes behind it) and puts it in the empty cell
+// slot, on the same or another track. Identity, parameters, assets, controls and aux inputs stay.
+CodecResult<RigPreset> moveOnTracks(const RigPreset &, std::string_view id, std::int32_t slot);
+// Removes a module: its track closes behind it; its aux inputs, identity, assets and controls go.
+CodecResult<RigPreset> removeFromTrack(const RigPreset &, std::string_view id);
+// Puts node (a fresh instanceId) in id's place; id's identity, assets and controls go. Aux inputs
+// on ports the new module also has stay.
+CodecResult<RigPreset> replaceOnTrack(const RigPreset &, std::string_view id, NodeSpec node,
+                                      std::optional<AssetReference> asset = std::nullopt);
+// A track's input: none (off: the tracks it ran on into go off too), an interface pair (its
+// endpoint must be there; one pair feeds one track; an empty track with no end yet also takes the
+// OUT of the same number when it is free), or the track above (in series). An empty track that
+// sends nowhere is off.
+CodecResult<RigPreset> setTrackInput(const RigPreset &, std::int32_t row, TrackSource, std::int32_t pair = -1);
+// A track's end: none, an interface pair (endpoint there; one track per output), on into the
+// track below (which must be off), or back into its Split's Merge (the track below a Split: the
+// Merge comes back). Choosing an output for a track that merged removes the Merge.
+CodecResult<RigPreset> setTrackOutput(const RigPreset &, std::int32_t row, TrackSink, std::int32_t pair = -1);
+// A Split in gap of track row (on, with an input) to the track below (which must be off; modules
+// parked there join it when they lie in range), and its Merge after the track's last module from
+// the Split on (or at the track's end).
+CodecResult<RigPreset> addSplit(const RigPreset &, std::int32_t row, std::int32_t gap);
+// Moves a Split or Merge to another gap of its track (a Merge never left of its Split).
+CodecResult<RigPreset> moveJunction(const RigPreset &, std::string_view id, std::int32_t gap);
+// Removes a Split (or the Split of a Merge) with its Merge. With modules on the track below:
+// keepChildInParent moves them, in order, into empty cells of the track after the parallel
+// range's modules (refused when there are too few); discardChild removes them. Never implicit.
+enum class SplitRemoval { keepChildInParent, discardChild };
+CodecResult<RigPreset> removeSplit(const RigPreset &, std::string_view id, SplitRemoval);
+// Feeds aux input port of module id from source: an input endpoint (its pair's signal), or a
+// module's output sourcePort (empty: its first). An empty source disconnects it.
+CodecResult<RigPreset> setAuxInput(const RigPreset &, std::string_view id, std::string_view port,
+                                   std::string_view source, std::string_view sourcePort = {});
 
-// Exchanges the graph roles and grid slots of two placeable nodes. Instance
-// IDs, parameters, assets and control ownership stay with their module; no
-// other node moves. Nodes whose port sets differ cannot take each other's role.
+// Exchanges the places of two modules (on one or two tracks): each takes the other's cell and
+// place in the signal; identities, parameters, assets, controls and aux inputs stay with them.
 CodecResult<RigPreset> swapNodes(const RigPreset &, std::string_view first,
                                  std::string_view second);
 
@@ -224,33 +211,6 @@ CodecResult<RigPreset> removeNodeBridging(const RigPreset &, std::string_view in
 // Moves a placeable node to an unoccupied grid slot. Layout only.
 CodecResult<RigPreset> placeNode(const RigPreset &, std::string_view instanceId,
                                  std::int32_t slot);
-
-// Moves one module along its serial run (the modules between two junctions or
-// endpoints) to where its grid cell puts it: before the first other module of
-// the run that lies in a later column (or lower in the same column), else at
-// the end. The other modules keep their order. Only wiring changes;
-// identities, parameters, assets and controls stay with the module. A module
-// that is not in a plain serial run is left where it is.
-CodecResult<RigPreset> orderByLayout(const RigPreset &, std::string_view instanceId);
-
-// Takes a plain module out of its place (its neighbours are reconnected) and
-// inserts it on another existing audio connection, at an empty grid cell.
-// Identity, parameters, assets and controls stay with the module. The
-// connection must not be one of the module's own.
-CodecResult<RigPreset> moveNodeToEdge(const RigPreset &, std::string_view instanceId,
-                                      const Connection &edge, std::int32_t slot);
-
-// Gives the serial run that holds a module a second, parallel path: a Split
-// before the module and a Merge after it, with the new path a direct
-// connection between them (modules are then inserted on it). Both paths are
-// summed at unity.
-CodecResult<RigPreset> addParallelPath(const RigPreset &, std::string_view instanceId);
-
-// Removes the Split / Merge pair around a module, or the pair a junction
-// belongs to, when at least one of its two paths is a direct connection; the
-// modules of the other path stay in the chain. With modules on both paths the
-// request is refused: nothing is discarded implicitly.
-CodecResult<RigPreset> removeParallelPath(const RigPreset &, std::string_view instanceId);
 
 // Follows a renegotiated main bus: every node takes the input width, each
 // output endpoint takes the output width, and its mono->stereo adaptor
