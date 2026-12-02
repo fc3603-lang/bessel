@@ -67,6 +67,13 @@ M7正式面板已有模型／IR选择与移除，见 `docs/validation/2026-11-10
 
 **目录驱动（11-29 起，12-01 精简）**：见 `docs/validation/2026-11-29-drive-models-results.md`。12-02 起（schema 10）目录驱动由 `src/modules/effects/drive_topologies.cpp` 的八套电路核处理，每个型号露出自己的面板（见下一条“驱动拓扑核”）；`DriveModel` 表（`src/modules/effects/drive_models.cpp`，由私人目录脚本生成，不要手改）只提供标题、浏览器分组和核起步用的 Drive／Tone 默认值，原来共用的 `VoicedDrive` 结构已删除；类型 ID 是 `drive.m###`（数字 = 目录 06 中 Drive 行的顺序，永不重排、不复用）。12-01 起只保留精选的 20 款，标题编号 01–20，原有四种 21–24，命名见下面“目录精简”。编辑器：Drive 和箱头共用 `ModelBrowser`（`modelCatalogueFor` 给出各自的分组、风格筛选），卡片上是 MODEL 按钮，不再用下拉框。对照表在私人目录 `product info/13-驱动型号对照表.md`。
 
+**重点效果（12-02，3C，schema 10）**：结果见 `docs/validation/2026-12-02-phase3c-effect-topologies-results.md`。
+- 10 款目录压缩与 7 款目录颤音原是基础模块的设置，现在由 `src/modules/effects/effect_topologies.cpp` 的核处理，各有自己的面板：VCA、FET、光电、变跨导、单块压缩；经典、偏置、和声（分频后高低频反相）、声像、光电、斩波颤音。基础 `dynamics.compressor`、`modulation.tremolo` 不变。
+- 移相、延迟、混响的目录型号仍在 `effects.cpp` 的原结构里，只对指名的型号加面板：2 款单旋钮移相（Speed，Mix 在 Expert）、2 款 vibe（Speed／Intensity／Mode／Volume）、7 款延迟加的控制、2 款弹簧（Dwell／Tone，其余在 Expert）、2 款板式（无 Early）。这些分支都按型号判断，`reverb.room` 与其他型号不受影响（非默认设置的逐位校验在记录里）。
+- 一个 ID 在同一模块族（压缩、颤音）里只有一个含义；FET 的 Attack／Release／Ratio 是 1–7 旋钮和档位，用自己的 ID（`fet_attack` 等），旧的毫秒值不映射过去。新加的延迟控制默认值等于型号原来的固定值，用同样的浮点表达式，所以默认时逐位不变（磁带的 Flutter 是新行为，例外）。
+- 开关在有音频之后过渡至少 20 ms，过渡中在相邻档位之间插值（FET 比率、声像波形）。
+- 非 VCA 压缩的输出默认值按“在吉他电平上与 schema 9 的同一型号一样响”来定（`topology_compressors_keep_their_level`），迁移时旧 Makeup 不接过去。FET 与变跨导的 Input 加在信号上，检波电平先平滑再加 Input，所以拉动 Input 不会冒出来。
+
 **驱动拓扑核（12-02，schema 10）**：20 款精选驱动由八套核处理：Clean／Treble boost、双联增益、运放反馈环、透明／电子管、失真、法兹、贝斯前级、特殊（磁带、Bit Crusher）。核、型号、面板的对照表在 `docs/validation/2026-12-02-phase3b-drive-topologies-results.md`；原有四种通用驱动仍用各自的结构，逐样本不变。参数规则：
 - 每个参数 ID 在所有目录驱动里只有一个含义、范围和显示名（`topology_drives_show_their_own_controls` 检查）。驱动量：`gain`／`drive`／`distortion`／`fuzz`／`sustain`／`boost`（0–10）；输出：`level`／`volume`／`output`（dB）；`tone` 0–100 % 由暗到亮；`filter` 顺时针变暗；`bass`／`treble`／`low`／`lo_mid`／`hi_mid`／`presence`／`bright` 0–10、默认 5 即平直（测试检查）；双峰的提升量用 `low_peak`／`high_peak`；顺时针衰减的 Bass／Treble 用 `bass_cut`／`treble_cut`。与箱头同名的 ID（如 `volume`、`bright`）含义可以不同：显示名是按 ID 全局取的，所以只用两边都合适的显示名。
 - Expert 页：`ex_input`（乐器／线路电平开关，旧 `input`，60 ms 过渡）、`ex_low_cut`（旧 `low_cut`，20 Hz 时实际是 1 Hz 高通，不要用锁存之类文档之外的状态）。
@@ -131,7 +138,7 @@ M7正式面板已有模型／IR选择与移除，见 `docs/validation/2026-11-10
 | 7 | Channel、Scene Ignore／Revert、Modifier、宏 Control Map 条目、场景 MIDI | 读作空或关闭（Revert 关） | 6→7 无换算 | `2026-11-25-performance-controls-results.md` |
 | 8 | Performance 页（`ControlDocument::performance`） | 读作空 | 7→8 无换算 | `2026-11-25-performance-global-results.md` |
 | 9 | IN／OUT 行（`RigDocument::inputRows／outputRows`） | 各接口对在自己的行 | 8→9 无换算 | `2026-11-27-glass-cables-ports-results.md` |
-| 10 | 57 款精选箱头与 20 款精选驱动改为拓扑核与各自的面板（Main／GEQ／Expert，`amp_topologies.hpp`、`drive_topologies.hpp`） | 型号有的控制保留旧值（旧值等于旧默认值时取新默认值；绑定范围、Performance 限值和宿主槽位置按原值换算，保持顺序），没有的丢掉，新控制取默认值；被删箱头、驱动型号在这一步换成保留型号；声音按新核改变 | 9→10 换算（每个型号一条，含 278 个被删箱头 ID 和 67 个被删驱动 ID；旧默认值冻结在 `parameter_migration.cpp`）；同时换算 Channel、Modifier 目标与 Performance 页 | `2026-12-02-phase3-topologies-and-controls-results.md`、`2026-12-02-phase3b-drive-topologies-results.md` |
+| 10 | 57 款精选箱头、20 款精选驱动与 3C 的重点效果（10 款压缩、7 款颤音各自的核；2 款单旋钮与 2 款 vibe 移相、2 款弹簧与 2 款板式混响的面板；7 款延迟加的控制）改为各自的面板（Main／GEQ／Expert，`amp_topologies.hpp`、`drive_topologies.hpp`、`effect_topologies.hpp`） | 型号有的控制保留旧值（旧值等于旧默认值时取新默认值；绑定范围、Performance 限值和宿主槽位置按原值换算，保持顺序），没有的丢掉，新控制取默认值；被删箱头、驱动型号（以及控制有变的压缩、移相、混响型号的被删 ID）在这一步换成保留型号；延迟只加控制，旧值照原样、新控制取型号原来的固定值；声音按新核改变 | 9→10 换算（每个型号一条，含 278 个被删箱头 ID 和 67 个被删驱动 ID；旧默认值冻结在 `parameter_migration.cpp`）；同时换算 Channel、Modifier 目标与 Performance 页 | `2026-12-02-phase3-topologies-and-controls-results.md`、`2026-12-02-phase3b-drive-topologies-results.md`、`2026-12-02-phase3c-effect-topologies-results.md` |
 
 以下改动没有升 schema，因为默认值逐样本不变：输入端点的声道与门限（11-19）、输出端点的 Stereo／Mono 与静音（11-27）、目录型号（新类型 ID，旧类型逐样本不变）、Split 的 mode／balance／crossover 与 Merge 的 pan_a／pan_b／invert_b（12-01）、四条轨道（12-01：Split／Merge 的间隙存在已有的 `layoutSlot` 字段，其余由图读出）。
 

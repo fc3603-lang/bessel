@@ -1,6 +1,7 @@
 #include "parameter_migration.hpp"
 #include "bessel/modules/amp_topologies.hpp"
 #include "bessel/modules/drive_topologies.hpp"
+#include "bessel/modules/effect_topologies.hpp"
 #include "bessel/modules/effects.hpp"
 #include "bessel/modules/retired_models.hpp"
 #include <algorithm>
@@ -189,6 +190,60 @@ void driveTo10(Values &v, std::string_view type) {
     for (const auto &p : defs) out[p.id] = p.defaultValue;
     for (const auto &[id, value] : v) {
         const auto to = topologyDriveParameterFrom9(type, id);
+        for (const auto &p : defs)
+            if (!to.empty() && p.id == to) out[p.id] = std::clamp(value, p.minimum, p.maximum);
+    }
+    v = std::move(out);
+}
+
+// The catalogue compressors, tremolos, phasers and reverbs whose controls changed in 3C: their
+// schema-9 parameters and defaults (frozen: the preset and model tables may change).
+struct FrozenEffect {
+    std::string_view typeId;
+    std::array<float, 6> defaults; // In the order of schema9Effect's parameters for its module.
+};
+constexpr std::array<FrozenEffect, 25> frozenEffects{{
+    {"dynamics.compressor.m001", {-20, 4, 10, 120, 4}}, {"dynamics.compressor.m006", {-14, 2, 30, 300, 2}},
+    {"dynamics.compressor.m008", {-26, 3, 2, 80, 6}},   {"dynamics.compressor.m014", {-20, 8, .5f, 60, 6}},
+    {"dynamics.compressor.m016", {-20, 4, 10, 800, 4}}, {"dynamics.compressor.m017", {-18, 3, 25, 900, 4}},
+    {"dynamics.compressor.m009", {-35, 20, 3, 600, 14}}, {"dynamics.compressor.m015", {-28, 6, 6, 350, 8}},
+    {"dynamics.compressor.m019", {-30, 8, 10, 250, 9}}, {"dynamics.compressor.m005", {-32, 12, 15, 500, 12}},
+    {"modulation.tremolo.m001", {0, 3.5f, 0, 55, 0}},   {"modulation.tremolo.m002", {0, 5, 0, 40, 0}},
+    {"modulation.tremolo.m003", {0, 3.5f, 1, 60, 180}}, {"modulation.tremolo.m004", {1, 1, 0, 80, 0}},
+    {"modulation.tremolo.m005", {0, 4.5f, 1, 60, 0}},   {"modulation.tremolo.m006", {0, 6, 2, 50, 0}},
+    {"modulation.tremolo.m007", {0, 5, 2, 70, 0}},
+    {"modulation.phaser.m003", {0, .5f, 600, 70, 0, 50}}, {"modulation.phaser.m004", {1, .5f, 650, 70, 0, 50}},
+    {"modulation.phaser.m006", {1, 3, 500, 55, 0, 50}},  {"modulation.phaser.m017", {1, 3.5f, 600, 60, 15, 50}},
+    {"reverb.m071", {4, 2, 45, -20, 150, 25}},  {"reverb.m077", {4, 2, 57, -20, 150, 25}},
+    {"reverb.m046", {10, 1.3f, 30, -18, 120, 22}}, {"reverb.m042", {10, 2, 15, -18, 120, 22}},
+}};
+const FrozenEffect *frozenEffect(std::string_view typeId) {
+    for (const auto &e : frozenEffects)
+        if (e.typeId == typeId) return &e;
+    return nullptr;
+}
+std::vector<Definition> schema9Effect(const FrozenEffect &e) {
+    const auto &d = e.defaults;
+    if (e.typeId.starts_with("dynamics.compressor"))
+        return {{"threshold", -80, 0, d[0]}, {"ratio", 1, 20, d[1]}, {"attack", .1f, 200, d[2]},
+                {"release", 5, 2000, d[3]},  {"makeup", -24, 24, d[4]}, {"bypass", 0, 1, 0}};
+    if (e.typeId.starts_with("modulation.tremolo"))
+        return {{"mode", 0, 1, d[0]}, {"rate", .05f, 20, d[1]}, {"waveform", 0, 2, d[2]},
+                {"depth", 0, 100, d[3]}, {"phase", 0, 180, d[4]}, {"bypass", 0, 1, 0}};
+    if (e.typeId.starts_with("modulation.phaser"))
+        return {{"stages", 0, 4, d[0]}, {"rate", .05f, 10, d[1]}, {"centre", 100, 4000, d[2]},
+                {"depth", 0, 100, d[3]}, {"feedback", -90, 90, d[4]}, {"mix", 0, 100, d[5]}, {"bypass", 0, 1, 0}};
+    return {{"predelay", 0, 250, d[0]}, {"decay", .2f, 20, d[1]}, {"damping", 0, 100, d[2]},
+            {"early", -60, 0, d[3]},  {"low_cut", 20, 500, d[4]}, {"mix", 0, 100, d[5]}, {"bypass", 0, 1, 0}};
+}
+// Stored schema-9 values onto the model's 3C controls, as headTo10 does for heads.
+void effectTo10(Values &v, std::string_view type) {
+    if (!frozenEffect(type)) return;
+    const auto defs = effectParameters(type);
+    Values out;
+    for (const auto &p : defs) out[p.id] = p.defaultValue;
+    for (const auto &[id, value] : v) {
+        const auto to = catalogueEffectParameterFrom9(type, id);
         for (const auto &p : defs)
             if (!to.empty() && p.id == to) out[p.id] = std::clamp(value, p.minimum, p.maximum);
     }
@@ -398,9 +453,10 @@ const std::vector<TypeChange> &step(std::uint32_t from) {
          },
          {{"low", "b1_gain"}, {"mid", "b2_gain"}, {"mid_freq", "b2_freq"}, {"high", "b3_gain"}},
          "eq.parametric"}};
-    // 9 -> 10: the catalogue heads and drives take their own controls (amp_topologies.hpp,
-    // drive_topologies.hpp). A dropped head or drive model (retired_models.hpp) changes type here
-    // too, to the kept model it opened as.
+    // 9 -> 10: the catalogue heads, drives and (3C) compressors, tremolos, phasers and reverbs
+    // take their own controls (amp_topologies.hpp, drive_topologies.hpp, effect_topologies.hpp). A
+    // dropped model of theirs (retired_models.hpp) changes type here too, to the kept model it
+    // opened as.
     static const std::vector<TypeChange> nine = [] {
         std::vector<TypeChange> out;
         const auto add = [&](std::string_view from, std::string_view to) {
@@ -430,6 +486,20 @@ const std::vector<TypeChange> &step(std::uint32_t from) {
         };
         for (const auto &d : frozenDrives) addDrive(d.typeId, d.typeId);
         for (const auto &r : retiredDriveModels()) addDrive(r.typeId, r.replacement);
+        // The catalogue compressors, tremolos, phasers and reverbs with their own controls (3C);
+        // a dropped model of theirs changes type here too. (The delays only gained controls.)
+        const auto addEffect = [&](std::string_view from, std::string_view to) {
+            const auto *f = frozenEffect(to);
+            if (!f) return;
+            TypeChange c{from, schema9Effect(*f), {}, nullptr, {}, from == to ? std::string_view{} : to, effectTo10};
+            for (const auto &p : effectParameters(to))
+                c.after.push_back({storedId(p.id), p.minimum, p.maximum, p.defaultValue, p.logarithmic});
+            for (const auto &d : c.before)
+                if (const auto id = catalogueEffectParameterFrom9(to, d.id); !id.empty() && id != d.id) c.renamed.push_back({d.id, id});
+            out.push_back(std::move(c));
+        };
+        for (const auto &e : frozenEffects) addEffect(e.typeId, e.typeId);
+        for (const auto &r : retiredEffectModels()) addEffect(r.typeId, r.replacement);
         return out;
     }();
     static const std::vector<TypeChange> none;

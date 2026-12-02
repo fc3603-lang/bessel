@@ -2,6 +2,7 @@
 #include "effect_core.hpp"
 #include "bessel/modules/amp_topologies.hpp"
 #include "bessel/modules/drive_topologies.hpp"
+#include "bessel/modules/effect_topologies.hpp"
 #include "bessel/engine/signal_tap.hpp"
 #include "bessel/engine/pitch.hpp"
 
@@ -1472,8 +1473,28 @@ class DigitalDelay final : public Effect {
 // quantisation on their way back; ping-pong crosses them between the sides. The wet sound may be
 // diffused (two all-passes), swept (a moving low-pass), pulsed (tremolo, or panned with a phase of
 // 180 degrees) and ducked under the playing. out = in + mix * wet. A time change crossfades.
+// 3C: the delay models with controls of their own besides delay.digital's (each starts at the
+// model's own fixed voicing, so the sound at the defaults is the model's): the tape ones Wow /
+// Flutter and Saturation, the modulated ones the modulation's rate and depth, the ducking one its
+// threshold and amount.
+enum class DelayExtras { none, tape, modulated, ducking };
+DelayExtras delayExtras(const DelayModel &m) noexcept {
+    if (m.typeId == "delay.m008" || m.typeId == "delay.m011") return DelayExtras::tape;
+    if (m.typeId == "delay.m006" || m.typeId == "delay.m027" || m.typeId == "delay.m025" || m.typeId == "delay.m021")
+        return DelayExtras::modulated;
+    if (m.typeId == "delay.m019") return DelayExtras::ducking;
+    return DelayExtras::none;
+}
+// Flutter on the tape delays: a faster, smaller swing beside the wow, both scaled by Wow / Flutter
+// (50 % is the model's own wow).
+constexpr double tapeFlutterHz = 7.3, tapeFlutterMs = .06;
 std::uint32_t voicedDelayFrames(const ProcessSpec &spec, const DelayModel &m) {
-    const double longest = delayMaximumMs * std::max({1.0, double{m.rightRatio}, double{m.tap2Ratio}}) + 2 * m.modDepthMs + 5;
+    // (Room for the swing at its deepest: the modulated models' Mod depth reaches 5 ms, the tape
+    // ones' Wow / Flutter doubles their wow and adds the flutter.)
+    double swing = m.modDepthMs;
+    if (delayExtras(m) == DelayExtras::modulated) swing = std::max(swing, 5.0);
+    if (delayExtras(m) == DelayExtras::tape) swing = 2 * (m.modDepthMs + tapeFlutterMs);
+    const double longest = delayMaximumMs * std::max({1.0, double{m.rightRatio}, double{m.tap2Ratio}}) + 2 * swing + 5;
     return static_cast<std::uint32_t>(std::ceil(longest * spec.sampleRate / 1000.0)) + 4;
 }
 constexpr std::array<double, 2> voicedDelayDiffuserMs{13.7, 7.3};
@@ -1492,6 +1513,8 @@ class VoicedDelay final : public Effect {
         lowCut_ = model.lowCutHz > 0 ? static_cast<float>(1.0 / (1.0 + 2 * std::numbers::pi * model.lowCutHz / rate_)) : 0.f;
         steps_ = model.bits > 0 ? std::exp2(model.bits - 1) : 0.f;
         duckRelease_ = static_cast<float>(std::exp(-1.0 / (.25 * rate_)));
+        modRate_.snap(model.modRateHz); modDepth_.snap(model.modDepthMs); wow_.snap(1);
+        drive_.snap(model.drive); duck_.snap(model.duck); duckScale_.snap(10);
         retarget();
         time_.snap(target_);
     }
@@ -1515,22 +1538,31 @@ class VoicedDelay final : public Effect {
         return y;
     }
     void render(const float *const *in, float *const *out, std::uint32_t frames) noexcept override {
-        const float swingFrames = static_cast<float>(model_.modDepthMs * rate_ / 1000.0);
-        const float modStep = static_cast<float>(2 * std::numbers::pi * model_.modRateHz / rate_);
+        heard_ = true;
+        const bool tape = delayExtras(model_) == DelayExtras::tape;
+        const float flutterStep = static_cast<float>(2 * std::numbers::pi * tapeFlutterHz / rate_);
         const float tremStep = static_cast<float>(2 * std::numbers::pi * model_.tremRateHz / rate_);
         const float sweepStep = static_cast<float>(2 * std::numbers::pi * model_.sweepRateHz / rate_);
         const float tremPhase = static_cast<float>(model_.tremPhase * std::numbers::pi / 180.0);
         for (std::uint32_t f = 0; f < frames; ++f) {
             const float weight = time_.step();
-            const float feedback = feedback_.next(), mix = mix_.next();
-            const float swing = swingFrames > 0 ? swingFrames * (1.f + std::sin(modPhase_)) : 0.f;
+            const float feedback = feedback_.next(), mix = mix_.next(), wow = wow_.next(), duckAmount = duck_.next();
+            const float duckScale = duckScale_.next(), drive = drive_.next();
+            // (The same expressions as with the fixed voicing, so the defaults sound the same.)
+            const float swingFrames = static_cast<float>(modDepth_.next() * rate_ / 1000.0) * wow;
+            const float modStep = static_cast<float>(2 * std::numbers::pi * modRate_.next() / rate_);
+            float swing = swingFrames > 0 ? swingFrames * (1.f + std::sin(modPhase_)) : 0.f;
             modPhase_ += modStep; if (modPhase_ > 2 * std::numbers::pi_v<float>) modPhase_ -= 2 * std::numbers::pi_v<float>;
+            if (tape) {
+                swing += static_cast<float>(tapeFlutterMs * rate_ / 1000.0) * wow * (1.f + std::sin(flutterPhase_));
+                flutterPhase_ += flutterStep; if (flutterPhase_ > 2 * std::numbers::pi_v<float>) flutterPhase_ -= 2 * std::numbers::pi_v<float>;
+            }
             tremPhase_ += tremStep; if (tremPhase_ > 2 * std::numbers::pi_v<float>) tremPhase_ -= 2 * std::numbers::pi_v<float>;
             sweepPhase_ += sweepStep; if (sweepPhase_ > 2 * std::numbers::pi_v<float>) sweepPhase_ -= 2 * std::numbers::pi_v<float>;
             float level = 0;
             for (std::size_t c = 0; c < channels_; ++c) level = std::max(level, std::abs(in[c][f]));
             envelope_ = std::max(level, envelope_ * duckRelease_);
-            const float duck = model_.duck > 0 ? 1.f - model_.duck * std::min(1.f, envelope_ * 10.f) : 1.f;
+            const float duck = duckAmount > 0 ? 1.f - duckAmount * std::min(1.f, envelope_ * duckScale) : 1.f;
             std::array<float, maxChannels> delayed{}, repeat{};
             for (std::size_t c = 0; c < channels_; ++c) {
                 float d = tapAt(c, time_.now, swing);
@@ -1540,7 +1572,7 @@ class VoicedDelay final : public Effect {
                 if (lowCut_ != 0) { const float h = lowCut_ * (hpY_[c] + r - hpX_[c]); hpX_[c] = r; hpY_[c] = h; r = h; }
                 lpY_[c] += (r - lpY_[c]) * cut_;
                 r = cut_ == 1.f ? r : lpY_[c];
-                if (model_.drive > 0) r = std::tanh(model_.drive * r) / model_.drive;
+                if (drive > 0) r = std::tanh(drive * r) / drive;
                 if (steps_ > 0) r = std::round(r * steps_) / steps_;
                 repeat[c] = r;
             }
@@ -1582,6 +1614,20 @@ class VoicedDelay final : public Effect {
         if (id == "feedback") { if (!inside(value, 0, 98)) return false; feedback_.set(value / 100, frames); return true; }
         if (id == "high_cut") { if (!inside(value, 200, delayHighCutOffHz)) return false; setHighCut(value); return true; }
         if (id == "mix") { if (!inside(value, 0, 100)) return false; mix_.set(value / 100, frames); return true; }
+        const auto extras = delayExtras(model_);
+        // The added controls glide at least 20 ms once audio has arrived (at once before: a preset loads
+        // straight to its values).
+        const auto glide = heard_ ? std::max(frames, static_cast<std::uint32_t>(.02 * rate_)) : frames;
+        if (extras == DelayExtras::tape && id == "wow_flutter") { if (!inside(value, 0, 100)) return false; wow_.set(value / 50, glide); return true; }
+        if (extras == DelayExtras::tape && id == "saturation") { if (!inside(value, 0, 10)) return false; drive_.set(value, glide); return true; }
+        if (extras == DelayExtras::modulated && id == "mod_rate") { if (!inside(value, .05f, 10)) return false; modRate_.set(value, glide); return true; }
+        if (extras == DelayExtras::modulated && id == "mod_depth") { if (!inside(value, 0, 5)) return false; modDepth_.set(value, glide); return true; }
+        if (extras == DelayExtras::ducking && id == "threshold") {
+            if (!inside(value, -60, 0)) return false;
+            duckScale_.set(std::pow(10.f, -value / 20.f), glide); // Full ducking from the threshold up.
+            return true;
+        }
+        if (extras == DelayExtras::ducking && id == "ducking") { if (!inside(value, 0, 100)) return false; duck_.set(value / 100, glide); return true; }
         return false;
     }
     void clear() noexcept override {
@@ -1590,9 +1636,11 @@ class VoicedDelay final : public Effect {
             for (auto &a : diffusers_[c]) a.clear();
         }
         hpX_ = {}; hpY_ = {}; lpY_ = {}; sweepY_ = {};
-        modPhase_ = tremPhase_ = sweepPhase_ = 0; envelope_ = 0;
+        modPhase_ = tremPhase_ = sweepPhase_ = flutterPhase_ = 0; envelope_ = 0;
         time_.snap(target_);
         feedback_.snap(feedback_.target); mix_.snap(mix_.target);
+        for (auto *r : {&modRate_, &modDepth_, &wow_, &duck_, &duckScale_, &drive_}) r->snap(r->target);
+        heard_ = false;
     }
     const DelayModel &model_;
     double rate_;
@@ -1600,12 +1648,13 @@ class VoicedDelay final : public Effect {
     std::array<std::array<TapLine, 2>, maxChannels> diffusers_;
     FadeTime time_;
     float target_{1}, manualMs_{375}, cut_{1}, lowCut_{}, steps_{}, duckRelease_{}, envelope_{};
-    float modPhase_{}, tremPhase_{}, sweepPhase_{};
+    float modPhase_{}, tremPhase_{}, sweepPhase_{}, flutterPhase_{};
+    bool heard_{};
     double tempo_{120};
     bool synced_{};
     std::size_t division_{2};
     std::array<float, maxChannels> hpX_{}, hpY_{}, lpY_{}, sweepY_{};
-    Ramp feedback_, mix_;
+    Ramp feedback_, mix_, modRate_, modDepth_, wow_, duck_, duckScale_, drive_;
 };
 
 
@@ -1719,6 +1768,13 @@ class VoicedChorus final : public Effect {
 // (spread), the shape fixed by the model; staggered stages put their corners at 1, 1.7, 2.9 and
 // 4.9 times the swept corner (a vibe); the wet sound may pass a tone low-pass.
 constexpr std::array<double, 4> phaserStagger{1.0, 1.7, 2.9, 4.9};
+// 3C: which phaser models show a panel of their own (by type ID; effect_topologies.hpp lists them).
+enum class PhaserPanel { full, oneKnob, vibe };
+PhaserPanel phaserPanel(const PhaserModel &m) noexcept {
+    if (m.typeId == "modulation.phaser.m003" || m.typeId == "modulation.phaser.m004") return PhaserPanel::oneKnob;
+    if (m.typeId == "modulation.phaser.m006" || m.typeId == "modulation.phaser.m017") return PhaserPanel::vibe;
+    return PhaserPanel::full;
+}
 class VoicedPhaser final : public Effect {
   public:
     VoicedPhaser(const NodeSpec &node, const ProcessSpec &spec, const PhaserModel &model)
@@ -1727,6 +1783,7 @@ class VoicedPhaser final : public Effect {
         increment_ = 2 * std::numbers::pi * model.rate / rate_;
         centre_ = model.centre;
         depth_.snap(model.depth / 100); feedback_.snap(model.feedback / 100); mix_.snap(model.mix / 100);
+        volume_.snap(1);
         tone_ = model.toneHz > 0 ? onePole(std::min<double>(model.toneHz, rate_ * .45), rate_) : 0.f;
         design();
     }
@@ -1754,10 +1811,12 @@ class VoicedPhaser final : public Effect {
         }
     }
     void render(const float *const *in, float *const *out, std::uint32_t frames) noexcept override {
+        heard_ = true;
+        const bool vibe = phaserPanel(model_) == PhaserPanel::vibe;
         for (std::uint32_t f = 0; f < frames; ++f) {
             if (countdown_ == 0) { design(); countdown_ = phaserUpdateFrames; }
             --countdown_;
-            const float feedback = feedback_.next(), mix = mix_.next();
+            const float feedback = feedback_.next(), mix = mix_.next(), volume = volume_.next();
             depth_.next();
             for (std::size_t c = 0; c < channels_; ++c) {
                 float stage = in[c][f] + feedback * last_[c];
@@ -1770,12 +1829,27 @@ class VoicedPhaser final : public Effect {
                 last_[c] = stage;
                 if (tone_ != 0) { toneY_[c] += tone_ * (stage - toneY_[c]); stage = toneY_[c]; }
                 out[c][f] = in[c][f] * (1.f - mix) + stage * mix;
+                if (vibe) out[c][f] *= volume;
             }
             phase_ += increment_;
             if (phase_ >= 2 * std::numbers::pi) phase_ -= 2 * std::numbers::pi;
         }
     }
     bool set(std::string_view id, float value, std::uint32_t frames) noexcept override {
+        const auto panel = phaserPanel(model_);
+        if (panel != PhaserPanel::full) { // Its own panel: only those controls.
+            if (id == "speed") { if (!inside(value, .05f, 10)) return false; increment_ = 2 * std::numbers::pi * value / rate_; return true; }
+            const auto fade = heard_ ? std::max(frames, static_cast<std::uint32_t>(.02 * rate_)) : frames; // Never steps once heard.
+            if (panel == PhaserPanel::oneKnob && id == "ex_mix") { if (!inside(value, 0, 100)) return false; mix_.set(value / 100, frames); return true; }
+            if (panel == PhaserPanel::vibe && id == "intensity") { if (!inside(value, 0, 100)) return false; depth_.set(value / 100, frames); return true; }
+            if (panel == PhaserPanel::vibe && id == "mode") { // Chorus: with the dry sound; vibrato: the wet one alone.
+                if (value != 0 && value != 1) return false;
+                mix_.set(value == 1 ? 1.f : model_.mix / 100, fade);
+                return true;
+            }
+            if (panel == PhaserPanel::vibe && id == "volume") { if (!inside(value, -24, 12)) return false; volume_.set(dbToGain(value), frames); return true; }
+            return false;
+        }
         if (id == "stages") {
             if (!inside(value, 0, 4) || value != std::floor(value)) return false;
             stages_ = phaserStageCounts[static_cast<std::size_t>(value)];
@@ -1789,14 +1863,15 @@ class VoicedPhaser final : public Effect {
         return true;
     }
     void clear() noexcept override {
-        phase_ = 0; countdown_ = 0;
-        depth_.snap(depth_.target); feedback_.snap(feedback_.target); mix_.snap(mix_.target);
+        phase_ = 0; countdown_ = 0; heard_ = false;
+        depth_.snap(depth_.target); feedback_.snap(feedback_.target); mix_.snap(mix_.target); volume_.snap(volume_.target);
         x1_ = {}; y1_ = {}; last_ = {}; toneY_ = {};
         design();
     }
     const PhaserModel &model_;
     double rate_, increment_{}, phase_{}, centre_{800};
-    Ramp depth_, feedback_, mix_;
+    Ramp depth_, feedback_, mix_, volume_;
+    bool heard_{};
     float tone_{};
     std::uint32_t countdown_{}, stages_{4};
     std::array<std::array<float, maxChannels>, 12> x1_{}, y1_{}, coefficient_{};
@@ -2120,6 +2195,20 @@ std::uint64_t reverbMemoryFrames(double rate, const ReverbModel *model) {
                1 + 6 * msFrames(reverbSpringMs.back(), rate));
     return frames;
 }
+// 3C: the catalogue springs show Dwell and Tone (their pre-delay, damping and low cut on the
+// Expert page, no early reflections); the catalogue plates no Early control (their early level is
+// the model's own).
+enum class ReverbPanel { full, spring, plate };
+ReverbPanel reverbPanel(const ReverbModel *m) noexcept {
+    if (!m) return ReverbPanel::full;
+    if (m->typeId == "reverb.m071" || m->typeId == "reverb.m077") return ReverbPanel::spring;
+    if (m->typeId == "reverb.m046" || m->typeId == "reverb.m042") return ReverbPanel::plate;
+    return ReverbPanel::full;
+}
+// Dwell: the drive into the springs (-12 to +18 dB, soft-limited); Tone: the springs' top,
+// 1.5-9 kHz (61 % about the models' 4.5 kHz).
+float springDwellGain(float dwell) noexcept { return std::pow(10.f, (3 * dwell - 12) / 20); }
+double springToneHz(float tone) noexcept { return 1500 * std::pow(6.0, tone / 100.0); }
 class Reverb final : public Effect {
   public:
     // model: a catalogue reverb's voicing (its space fixed, no "type"), or none for reverb.room.
@@ -2153,6 +2242,12 @@ class Reverb final : public Effect {
         setDamping(model ? model->damping : 45);
         setLowCut(model ? model->lowCut : 100);
         setDecay(model ? model->decay : 1.8f);
+        panel_ = reverbPanel(model);
+        if (panel_ == ReverbPanel::spring) {
+            dwell_.snap(springDwellGain(5));
+            tone_.snap(61);
+            highCut_ = onePole(std::min(springToneHz(61), rate_ * 0.45), rate_);
+        }
     }
 
   private:
@@ -2194,9 +2289,21 @@ class Reverb final : public Effect {
     void step(Line &line) noexcept { if (++line.cursor == line.length) line.cursor = 0; }
     void render(const float *const *in, float *const *out, std::uint32_t frames) noexcept override {
         float *memory = memory_.data();
+        const bool spring = panel_ == ReverbPanel::spring;
         for (std::uint32_t f = 0; f < frames; ++f) {
             std::array<float, maxChannels> fed{}, early{}, echoed{};
             const float earlyLevel = early_level_.next();
+            float dwell = 1;
+            if (spring) {
+                dwell = dwell_.next();
+                if (tone_.moving()) { // The springs' top follows Tone, redesigned every 16 frames.
+                    tone_.next();
+                    if (++toneCount_ >= 16 || !tone_.moving()) {
+                        toneCount_ = 0;
+                        highCut_ = onePole(std::min(springToneHz(tone_.current), rate_ * 0.45), rate_);
+                    }
+                }
+            }
             for (std::size_t c = 0; c < channels_; ++c) {
                 auto &pre = predelays_[c];
                 memory[pre.offset + pre.cursor] = in[c][f];
@@ -2220,6 +2327,7 @@ class Reverb final : public Effect {
                     step(allpass);
                     x = y;
                 }
+                if (spring) x = std::tanh(dwell * x) / std::sqrt(dwell); // Dwell: pushed into the springs.
                 if (type_ == 3) { // Spring: a short chain of six all-passes (dense, metallic), then darker.
                     for (std::size_t k = 0; k < reverbSpringMs.size(); ++k) {
                         auto &allpass = springs_[c * reverbSpringMs.size() + k];
@@ -2276,6 +2384,21 @@ class Reverb final : public Effect {
         }
     }
     bool set(std::string_view id, float value, std::uint32_t frames) noexcept override {
+        if (panel_ == ReverbPanel::spring) { // Its own panel: Dwell, Tone; the rest on the Expert page.
+            const auto glide = heard_ ? std::max(frames, static_cast<std::uint32_t>(.02 * rate_)) : frames;
+            if (id == "dwell") { if (!inside(value, 0, 10)) return false; dwell_.set(springDwellGain(value), glide); return true; }
+            if (id == "tone") {
+                if (!inside(value, 0, 100)) return false;
+                tone_.set(value, glide);
+                if (!tone_.moving()) highCut_ = onePole(std::min(springToneHz(value), rate_ * 0.45), rate_);
+                return true;
+            }
+            if (id == "predelay" || id == "damping" || id == "low_cut" || id == "early" || id == "type") return false;
+            if (id == "ex_predelay") id = "predelay";
+            else if (id == "ex_damping") id = "damping";
+            else if (id == "ex_low_cut") id = "low_cut";
+        }
+        if (panel_ != ReverbPanel::full && (id == "early" || id == "type")) return false;
         if (id == "type") {
             if (!inside(value, 0, 3) || std::trunc(value) != value) return false;
             const int type = static_cast<int>(value);
@@ -2325,9 +2448,14 @@ class Reverb final : public Effect {
         typeGain_.snap(1);
         heard_ = false;
         mix_.snap(mix_.target); early_level_.snap(early_level_.target);
+        dwell_.snap(dwell_.target);
+        if (tone_.moving()) { tone_.snap(tone_.target); highCut_ = onePole(std::min(springToneHz(tone_.current), rate_ * 0.45), rate_); }
     }
     double rate_;
     const ReverbModel *model_{};
+    ReverbPanel panel_{ReverbPanel::full};
+    Ramp dwell_, tone_;
+    std::uint32_t toneCount_{};
     std::uint32_t echo_{};
     float echoGain_{}, highCut_{};
     std::array<float, maxChannels> top_{};
@@ -4061,6 +4189,12 @@ template <class T> void add(ModuleRegistry &registry, const char *typeId, std::u
     // Its preset models: this structure, started from each model's settings.
     for (const auto &preset : presetModels()) {
         if (preset.base != typeId) continue;
+        if (isTopologyEffect(preset.typeId)) { // A catalogue compressor or tremolo: its own core.
+            registry.add(std::string(preset.typeId), [&preset](const NodeSpec &node, const ProcessSpec &spec) {
+                return makeTopologyEffect(preset.typeId, node, spec);
+            }, estimator);
+            continue;
+        }
         registry.add(std::string(preset.typeId), [&preset, tailSeconds](const NodeSpec &node, const ProcessSpec &spec) {
             if (node.channels != 1 && node.channels != 2)
                 throw std::invalid_argument("effects require one or two channels");
@@ -4543,6 +4677,8 @@ bool hasPlainPorts(std::string_view typeId) {
 }
 
 std::vector<ParameterDefinition> effectParameters(std::string_view typeId) {
+    // The catalogue compressors and tremolos: their own cores and panels (effect_topologies.hpp).
+    if (isTopologyEffect(typeId)) return topologyEffectParameters(typeId);
     // A preset model: its base's parameters, its own settings as their defaults.
     if (const auto *preset = findPresetModel(typeId)) {
         auto out = effectParameters(preset->base);
@@ -4838,6 +4974,13 @@ std::vector<ParameterDefinition> effectParameters(std::string_view typeId) {
                 {"depth", "%", 0, 100, m->depth, 1, 64, false}, {"phase", "°", 0, 180, m->phase, 1, 0, false},
                 {"mix", "%", 0, 100, m->mix, 1, 64, false}, bypass};
     }
+    // 3C: the one-knob phasers (Speed; the mix on the Expert page) and the vibe ones (Speed,
+    // Intensity, Chorus / Vibrato, Volume). Their other settings stay the model's own.
+    if (const auto *m = findPhaserModel(typeId); m && phaserPanel(*m) == PhaserPanel::oneKnob)
+        return {{"speed", "Hz", .05f, 10, m->rate, 1, 0, false}, {"ex_mix", "%", 0, 100, m->mix, 1, 64, false}, bypass};
+    if (const auto *m = findPhaserModel(typeId); m && phaserPanel(*m) == PhaserPanel::vibe)
+        return {{"speed", "Hz", .05f, 10, m->rate, 1, 0, false}, {"intensity", "%", 0, 100, m->depth, 1, 64, false},
+                {"mode", "choice", 0, 1, 0, 1, 0, true}, {"volume", "dB", -24, 12, 0, 1, 64, false}, bypass};
     if (const auto *m = findPhaserModel(typeId))
         return {{"stages", "choice", 0, 4, m->stages, 1, 0, true},
                 {"rate", "Hz", .05f, 10, m->rate, 1, 0, false}, {"centre", "Hz", 100, 4000, m->centre, 1, 0, false},
@@ -4852,7 +4995,19 @@ std::vector<ParameterDefinition> effectParameters(std::string_view typeId) {
         return {{"delay", "ms", .2f, static_cast<float>(flangerMaximumMs), 3, 1, 64, false},
                 {"rate", "Hz", .02f, 10, .2f, 1, 0, false}, {"depth", "%", 0, 100, 40, 1, 64, false},
                 {"feedback", "%", -95, 95, 25, 1, 64, false}, {"mix", "%", 0, 100, 50, 1, 64, false}, bypass};
-    // A catalogue reverb: its space is fixed (no type); it starts at its own settings.
+    // A catalogue reverb: its space is fixed (no type); it starts at its own settings. 3C: the
+    // springs' and plates' own panels.
+    if (const auto *r = findReverbModel(typeId); r && reverbPanel(r) == ReverbPanel::spring)
+        return {{"dwell", "ratio", 0, 10, 5, 1, 64, false}, {"tone", "%", 0, 100, 61, 1, 64, false},
+                {"decay", "s", .2f, 20, r->decay, 1, 0, false}, {"mix", "%", 0, 100, r->mix, 1, 64, false},
+                {"ex_predelay", "ms", 0, static_cast<float>(reverbPredelayMaximumMs), r->predelay, 1, 0, false},
+                {"ex_damping", "%", 0, 100, r->damping, 1, 0, false},
+                {"ex_low_cut", "Hz", static_cast<float>(reverbLowCutOffHz), 500, r->lowCut, 1, 0, false}, bypass};
+    if (const auto *r = findReverbModel(typeId); r && reverbPanel(r) == ReverbPanel::plate)
+        return {{"predelay", "ms", 0, static_cast<float>(reverbPredelayMaximumMs), r->predelay, 1, 0, false},
+                {"decay", "s", .2f, 20, r->decay, 1, 0, false}, {"damping", "%", 0, 100, r->damping, 1, 0, false},
+                {"low_cut", "Hz", static_cast<float>(reverbLowCutOffHz), 500, r->lowCut, 1, 0, false},
+                {"mix", "%", 0, 100, r->mix, 1, 64, false}, bypass};
     if (const auto *r = findReverbModel(typeId))
         return {{"predelay", "ms", 0, static_cast<float>(reverbPredelayMaximumMs), r->predelay, 1, 0, false},
                 {"decay", "s", .2f, 20, r->decay, 1, 0, false}, {"damping", "%", 0, 100, r->damping, 1, 0, false},
@@ -4866,13 +5021,31 @@ std::vector<ParameterDefinition> effectParameters(std::string_view typeId) {
                 {"early", "dB", reverbEarlyOffDb, 0, -9, 1, 64, false},
                 {"low_cut", "Hz", static_cast<float>(reverbLowCutOffHz), 500, 100, 1, 0, false},
                 {"mix", "%", 0, 100, 20, 1, 64, false}, bypass};
-    if (const auto *d = findDelayModel(typeId)) // A catalogue delay: delay.digital's controls, its own defaults.
-        return {{"mode", "choice", 0, 1, 0, 1, 0, true},
+    if (const auto *d = findDelayModel(typeId)) { // A catalogue delay: delay.digital's controls, its own defaults.
+        std::vector<ParameterDefinition> out{{"mode", "choice", 0, 1, 0, 1, 0, true},
                 {"time", "ms", 1, static_cast<float>(delayMaximumMs), d->time, 1, 0, false},
                 {"division", "choice", 0, static_cast<float>(delayDivisionBeats.size() - 1), 2, 1, 0, true},
                 {"feedback", "%", 0, 98, d->feedback, 1, 64, false},
                 {"high_cut", "Hz", 200, static_cast<float>(delayHighCutOffHz), d->highCut, 1, 0, false},
-                {"mix", "%", 0, 100, d->mix, 1, 64, false}, bypass};
+                {"mix", "%", 0, 100, d->mix, 1, 64, false}};
+        switch (delayExtras(*d)) { // 3C: the models' own extra controls.
+        case DelayExtras::tape:
+            out.push_back({"wow_flutter", "%", 0, 100, 50, 1, 64, false});
+            out.push_back({"saturation", "ratio", 0, 10, d->drive, 1, 64, false});
+            break;
+        case DelayExtras::modulated:
+            out.push_back({"mod_rate", "Hz", .05f, 10, d->modRateHz, 1, 64, false});
+            out.push_back({"mod_depth", "ms", 0, 5, d->modDepthMs, 1, 64, false});
+            break;
+        case DelayExtras::ducking:
+            out.push_back({"threshold", "dB", -60, 0, -20, 1, 64, false});
+            out.push_back({"ducking", "%", 0, 100, d->duck * 100, 1, 64, false});
+            break;
+        case DelayExtras::none: break;
+        }
+        out.push_back(bypass);
+        return out;
+    }
     if (typeId == "delay.digital")
         return {{"mode", "choice", 0, 1, 0, 1, 0, true}, // Free, Sync.
                 {"time", "ms", 1, static_cast<float>(delayMaximumMs), 375, 1, 0, false},
@@ -4885,6 +5058,7 @@ std::vector<ParameterDefinition> effectParameters(std::string_view typeId) {
 
 std::span<const std::string_view> effectParameterChoices(std::string_view typeId,
                                                          std::string_view parameterId) {
+    if (isTopologyEffect(typeId)) return topologyEffectChoices(parameterId);
     if (const auto *preset = findPresetModel(typeId)) return effectParameterChoices(preset->base, parameterId);
     static constexpr std::array<std::string_view, 2> delayMode{"Free", "Sync"};
     static constexpr std::array<std::string_view, delayDivisionBeats.size()> delayDivision{
@@ -4993,6 +5167,8 @@ std::span<const std::string_view> effectParameterChoices(std::string_view typeId
     if (delay && parameterId == "division") return delayDivision;
     if (typeId == "dynamics.gate" && parameterId == "mode") return gateMode;
     if ((typeId == "modulation.phaser" || findPhaserModel(typeId)) && parameterId == "stages") return phaserStages;
+    static constexpr std::array<std::string_view, 2> vibeMode{"Chorus", "Vibrato"};
+    if (const auto *m = findPhaserModel(typeId); m && phaserPanel(*m) == PhaserPanel::vibe && parameterId == "mode") return vibeMode;
     if (typeId == "modulation.tremolo" && parameterId == "mode") return tremoloMode;
     if (typeId == "modulation.tremolo" && parameterId == "waveform") return tremoloWave;
     if (typeId.starts_with("drive.") && parameterId == "input") return driveInput;

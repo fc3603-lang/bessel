@@ -2707,6 +2707,11 @@ juce::String editorParameterCaption(const std::string &id) {
     if (id == "hp_lp") return "HP/LP";
     if (id == "low_peak") return "Low";
     if (id == "high_peak") return "High";
+    // Catalogue compressors and delays (3C).
+    if (id == "fet_attack") return "Attack";
+    if (id == "fet_release") return "Release";
+    if (id == "fet_ratio") return "Ratio";
+    if (id == "wow_flutter") return "Wow/Flutter";
     if (id == "attack_sw") return "Attack";
     if (id == "level_a") return "Upper path";
     if (id == "level_b") return "Lower path";

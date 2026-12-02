@@ -5601,3 +5601,67 @@ BESSEL_TEST(processor_modifier_moves_a_drive_level, "editor_effects") {
     CHECK_NEAR(shownValue(p, "drive", "level"), 0, 1e-3);
     p.releaseResources();
 }
+
+// Phase 3C: the catalogue compressors, phasers, delays and reverbs show their own panels (the
+// optical compressor two knobs, the FET five with its own Attack / Release / Ratio captions, the
+// vibe's Mode a choice, the tape delay's Wow / Flutter), reachable at the smallest window; the new
+// controls take host automation, a MIDI map, Scene values and a Modifier.
+BESSEL_TEST(editor_focus_effects_show_their_own_panels, "editor_effects") {
+    juce::ScopedJuceInitialiser_GUI gui;
+    BesselProcessor p;
+    BesselEditor editor(p);
+    editor.setSize(1000, 760);
+    const auto find = [&](const juce::String &id) -> juce::Component * {
+        for (auto *child : editor.getChildren()) if (child->getComponentID() == id) return child;
+        return nullptr;
+    };
+    CHECK(editor.requestAddModule(1, "dynamics.compressor.m016")); waitEffects(p);
+    CHECK(editor.requestAddModule(2, "dynamics.compressor.m014")); waitEffects(p);
+    CHECK(editor.requestAddModule(3, "modulation.phaser.m006")); waitEffects(p);
+    CHECK(editor.requestAddModule(4, "delay.m008")); waitEffects(p);
+    editor.refreshFromProcessor();
+    std::map<std::string, std::string> instance;
+    for (const auto &n : p.readEditorState().nodes) instance[n.typeId] = n.instanceId;
+    const auto select = [&](const char *type) {
+        dynamic_cast<juce::Button *>(find("module:" + juce::String(instance[type])))->onClick();
+        editor.refreshFromProcessor();
+    };
+    select("dynamics.compressor.m016");
+    CHECK(find("param:peak_reduction") && find("param:gain") && !find("param:threshold") && !find("param:ratio"));
+    select("dynamics.compressor.m014");
+    for (const char *id : {"input", "output", "fet_attack", "fet_release", "fet_ratio"}) CHECK(find(juce::String("param:") + id));
+    CHECK(dynamic_cast<juce::Slider *>(find("param:fet_attack"))->getName() == "Attack");
+    editor.setVisible(true);
+    for (const int side : {600, 1000}) {
+        editor.setSize(side, side == 600 ? 600 : 760);
+        editor.refreshFromProcessor();
+        expectControlsReachable(editor, "FET compressor");
+    }
+    select("modulation.phaser.m006");
+    CHECK(find("param:speed") && find("param:intensity") && find("param:mode") && find("param:volume") && !find("param:stages"));
+    CHECK(p.requestEditorParameter(instance["modulation.phaser.m006"], "mode", 1));
+    CHECK(shownValue(p, instance["modulation.phaser.m006"], "mode") == 1);
+    select("delay.m008");
+    CHECK(find("param:wow_flutter") && find("param:saturation"));
+    CHECK(dynamic_cast<juce::Slider *>(find("param:wow_flutter"))->getName() == "Wow/Flutter");
+    // Host automation, a MIDI map, Scenes and a Modifier on the new controls.
+    const auto token = [&] { return *p.readEditorState().editToken; };
+    const auto opto = instance["dynamics.compressor.m016"];
+    CHECK(p.requestEditorAutomation(opto, "peak_reduction", true));
+    CHECK(p.requestEditorParameter(opto, "peak_reduction", 70));
+    CHECK(std::abs(shownValue(p, opto, "peak_reduction") - 70) < 1e-4);
+    CHECK(p.requestEditorMidiMap(instance["modulation.phaser.m006"], "speed", 1, 43, token()));
+    waitEffects(p);
+    CHECK(p.requestEditorScene(1, token())); waitEffects(p);
+    CHECK(p.requestEditorParameter(instance["delay.m008"], "saturation", 7));
+    CHECK(p.requestEditorScene(0, token())); waitEffects(p);
+    CHECK(shownValue(p, instance["delay.m008"], "saturation") != 7);
+    CHECK(p.requestEditorScene(1, token())); waitEffects(p);
+    CHECK(shownValue(p, instance["delay.m008"], "saturation") == 7);
+    ModifierDefinition lfo;
+    lfo.id = "lfo1";
+    lfo.rateHz = 1;
+    lfo.targets = {{{instance["delay.m008"], "wow_flutter"}, 20, 80, 1}};
+    CHECK(p.requestEditorModifier(lfo, token())); waitEffects(p);
+    CHECK(p.readEditorState().modifiers.size() == 1);
+}

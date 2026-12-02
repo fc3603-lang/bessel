@@ -2,10 +2,12 @@
 #include "bessel/modules/effects.hpp"
 #include "bessel/modules/amp_topologies.hpp"
 #include "bessel/modules/drive_topologies.hpp"
+#include "bessel/modules/effect_topologies.hpp"
 #include "bessel/engine/signal_tap.hpp"
 #include "bessel/engine/pitch.hpp"
 #include "bessel/persistence/state_codec.hpp"
 #include "../../src/persistence/parameter_migration.hpp"
+#include "../../src/modules/effects/effect_core.hpp" // Biquads, to measure with.
 #include "support/allocation_probe.hpp"
 #include "support/test_modules.hpp"
 
@@ -1625,7 +1627,10 @@ BESSEL_TEST(modulation_models_catalogue_is_complete_and_moves, "effects") {
             const char *id = selected.c_str();
             checkSelected(module, i, m.typeId, m.title, names);
             CHECK(effectTypes()[at + 1 + i].typeId == m.typeId);
-            CHECK(defaultOf(id, "rate") == m.rate && defaultOf(id, "mix") == m.mix);
+            // (3C: the one-knob and vibe phasers' own panels: Speed; the mix on the Expert page, or Mode.)
+            const bool own = hasOwnPanelSince3C(id);
+            CHECK(defaultOf(id, own ? "speed" : "rate") == m.rate);
+            CHECK(defaultOf(id, "mix") == m.mix || defaultOf(id, "ex_mix") == m.mix || defaultOf(id, "mode") == 0);
             const double rate = 24000;
             const auto in = sine(440, rate, static_cast<std::size_t>(rate * 1.5), .25f);
             Rendered r(std::string(m.typeId), 1, rate);
@@ -1669,6 +1674,16 @@ BESSEL_TEST(preset_models_take_their_settings, "effects") {
             checkSelected(family.base, static_cast<std::size_t>(count - 1), m.typeId, m.title, titles);
             CHECK(findPresetModel(m.typeId) == &m && m.group < family.groups.size());
             const auto definitions = effectParameters(m.typeId);
+            if (isTopologyEffect(m.typeId)) { // 3C: a compressor or tremolo on its own core and panel.
+                CHECK(!definitions.empty() && definitions.back().id == "bypass");
+                std::vector<float> values;
+                for (const auto &v : m.values) values.push_back(v.value);
+                CHECK(settings.insert(values).second);
+                Rendered r(std::string(m.typeId), 1, 24000);
+                const auto out = r.run({sine(220, 24000, 6000, .1f)});
+                for (const float x : out[0]) CHECK(std::isfinite(x));
+                continue;
+            }
             CHECK(definitions.size() == effectParameters(m.base).size());
             std::vector<float> values;
             for (const auto &v : m.values) {
@@ -2923,12 +2938,20 @@ BESSEL_TEST(retired_models_open_as_their_kept_replacement, "effects") {
             };
             if (module(r.typeId) == "head") CHECK(isTopologyHead(r.replacement)); // Schema 10: each its own controls.
             else if (module(r.typeId) == "drive") CHECK(isTopologyDrive(r.replacement));
+            // 3C: a compressor, tremolo, phaser or reverb with its own panel (converted in the step).
+            else if (isTopologyEffect(r.replacement) || hasOwnPanelSince3C(r.replacement)) CHECK(!effectParameters(r.replacement).empty());
             else if (!r.controls.empty()) CHECK(same(r.controls, r.replacement));
-            else
+            else if (module(r.typeId) == "delay") { // 3C: some delays have extra controls; every shared one is there.
+                for (const auto &d : effectParameters("delay.m001")) {
+                    bool found = false;
+                    for (const auto &e : effectParameters(r.replacement)) found = found || (e.id == d.id && e.minimum == d.minimum && e.maximum == d.maximum);
+                    CHECK(found);
+                }
+            } else
                 for (const auto &t : effectTypes()) {
-                    const std::string_view id = t.typeId; // A model of that module: "<module>.m###".
+                    const std::string_view id = t.typeId; // A model of that module: "<module>.m###" (not one with its own panel).
                     if (id.size() == module(r.typeId).size() + 5 && id.starts_with(module(r.typeId)) &&
-                        id.substr(module(r.typeId).size(), 2) == ".m")
+                        id.substr(module(r.typeId).size(), 2) == ".m" && !hasOwnPanelSince3C(id))
                         CHECK(same(id, r.replacement));
                 }
             CHECK(retiredModelReplacement(r.typeId) == r.replacement);
@@ -5239,4 +5262,500 @@ BESSEL_TEST(topology_drives_leave_no_subnormals_on_silence, "drives") {
         bad += normal ? 0 : 1;
     }
     CHECK(bad == 0);
+}
+
+// ---------------------------------------------------------------- focus effects (3C, schema 10)
+namespace {
+// Compiles a migrated document as the program does (the engine's parameter limit).
+bool compiles(const RigPreset &p, std::optional<ControlFrame> restore = std::nullopt) {
+    ControlLimits limits;
+    limits.maxParameters = 512;
+    const auto c = compileControl(p, makeBuiltinCatalog(p), limits, restore ? RigLoadMode::restoreDaw : RigLoadMode::replaceRig,
+                                  std::move(restore));
+    for (const auto &d : c.diagnostics) std::printf("  compile: %s\n", d.message.c_str());
+    return static_cast<bool>(c);
+}
+// The 3C models whose controls changed (their own cores or panels).
+const std::vector<std::string> &changed3C() {
+    static const std::vector<std::string> types = [] {
+        std::vector<std::string> out;
+        for (const auto &m : presetModels()) if (isTopologyEffect(m.typeId)) out.emplace_back(m.typeId);
+        for (const auto *t : {"modulation.phaser.m003", "modulation.phaser.m004", "modulation.phaser.m006",
+                              "modulation.phaser.m017", "reverb.m071", "reverb.m077", "reverb.m046", "reverb.m042"})
+            out.emplace_back(t);
+        return out;
+    }();
+    return types;
+}
+} // namespace
+
+// Schema-9 projects with these modules (tests/fixtures/v9-effects, written by the b9d3fdf build
+// as the program saves: every value stored, defaults included; a DAW state with its readback; one
+// dropped model per changed module): they open at schema 10 on each model's own controls, compile,
+// and keep every Scene, binding, macro, Modifier, host slot, Channel, Stomp and Performance control
+// on a parameter that still exists; chosen values follow their control; old defaults become the
+// new design's.
+BESSEL_TEST(schema9_effects_open_on_their_own_controls, "fxcores") {
+    const auto dir = std::filesystem::path(__FILE__).parent_path().parent_path() / "fixtures" / "v9-effects";
+    const auto read = [&](const char *name) {
+        std::ifstream in(dir / name, std::ios::binary);
+        return std::string(std::istreambuf_iterator<char>(in), {});
+    };
+    const auto preset = decodePreset(read("effects.preset"));
+    if (!preset) for (const auto &x : preset.diagnostics) std::printf("  %s %s\n", x.code.c_str(), x.message.c_str());
+    const auto daw = decodeDawState(read("effects.dawstate"));
+    if (!daw) for (const auto &x : daw.diagnostics) std::printf("  %s %s\n", x.code.c_str(), x.message.c_str());
+    CHECK(preset && preset.migrated && daw && daw.migrated);
+    if (!preset || !daw) return;
+    const auto &p = *preset.value;
+    std::map<std::string, std::string> types;
+    for (const auto &n : p.graph.nodes) types[n.instanceId] = n.typeId;
+    CHECK(types["c7"] == "dynamics.compressor.m005" && types["p4"] == "modulation.phaser.m017" && types["e5"] == "delay.m011" &&
+          types["r4"] == "reverb.m071");
+    const auto exists = [&](const ParameterAddress &a) {
+        for (const auto &d : effectParameters(types[a.instanceId])) if (d.id == a.parameterId) return true;
+        return false;
+    };
+    const auto value = [&](const ControlDocument &c, const char *instance, const char *id) -> std::optional<float> {
+        for (const auto &v : c.baseValues) if (v.address.instanceId == instance && v.address.parameterId == id) return v.value;
+        return std::nullopt;
+    };
+    const auto at = [&](const ControlDocument &c, const char *instance, const char *id) {
+        return value(c, instance, id).value_or(defaultOf(types[instance].c_str(), id));
+    };
+    for (const ControlDocument *c : {&p.controls, &daw.value->applied.document}) {
+        for (const auto &v : c->baseValues) CHECK(exists(v.address));
+        // Chosen values follow their control; dropped ones are gone.
+        CHECK(at(*c, "c1", "threshold") == -24 && at(*c, "c1", "ratio") == 6);
+        // (An old Makeup is not carried onto the other compressors' retuned output controls.)
+        CHECK(at(*c, "c2", "output") == defaultOf("dynamics.compressor.m014", "output") && !value(*c, "c2", "attack") && !value(*c, "c2", "makeup"));
+        CHECK(at(*c, "c3", "gain") == defaultOf("dynamics.compressor.m016", "gain") && !value(*c, "c3", "threshold"));
+        CHECK(at(*c, "c4", "release") == 600 && at(*c, "c5", "output") == defaultOf("dynamics.compressor.m009", "output"));
+        CHECK(at(*c, "c6", "level") == defaultOf("dynamics.compressor.m019", "level"));
+        CHECK(!value(*c, "c7", "ratio"));
+        CHECK(at(*c, "t1", "rate") == 4.5f && at(*c, "t1", "depth") == 70 && !value(*c, "t1", "mode") && !value(*c, "t1", "phase"));
+        CHECK(at(*c, "t2", "waveform") == 1);
+        CHECK(std::abs(at(*c, "p1", "speed") - .8f) < 1e-6f && at(*c, "p1", "ex_mix") == 60 && !value(*c, "p1", "stages"));
+        CHECK(at(*c, "p2", "speed") == 2 && at(*c, "p2", "intensity") == 70 && !value(*c, "p4", "feedback"));
+        CHECK(at(*c, "e1", "feedback") == 45 && at(*c, "e2", "time") == 420 && at(*c, "e5", "high_cut") == 3000);
+        CHECK(at(*c, "r1", "decay") == 2.5f && at(*c, "r1", "ex_predelay") == 8 && !value(*c, "r2", "early"));
+        CHECK(at(*c, "r3", "mix") == 30 && at(*c, "r4", "ex_low_cut") == 200);
+        // Saved at the old defaults: the new design's defaults (the FET's output, the vibe's mode).
+        CHECK(at(*c, "c2", "input") == defaultOf("dynamics.compressor.m014", "input"));
+        CHECK(at(*c, "c5", "sensitivity") == defaultOf("dynamics.compressor.m009", "sensitivity"));
+        CHECK(at(*c, "p2", "mode") == 0 && at(*c, "r1", "dwell") == defaultOf("reverb.m077", "dwell"));
+        // Every owner on a parameter that exists.
+        for (const auto &s : c->scenes) {
+            for (const auto &v : s.values) CHECK(exists(v.address));
+            for (const auto &b : s.bindings) if (!b.target.address.parameterId.empty()) CHECK(exists(b.target.address));
+        }
+        for (const auto &b : c->bindings) if (b.macroId.empty()) CHECK(exists(b.target.address));
+        for (const auto &m : c->macros) for (const auto &t : m.targets) CHECK(exists(t.address));
+        for (const auto &m : c->modifiers) for (const auto &t : m.targets) CHECK(exists(t.address));
+        for (const auto &h : c->hostSlots) if (h.targetValid) CHECK(exists(h.address));
+        for (const auto &ch : c->channels) for (const auto &l : ch.values) for (const auto &v : l) CHECK(exists(v.address));
+        for (const auto &pc : c->performance) CHECK(exists(pc.address));
+        // Renamed owners kept: the MIDI map on the one-knob phaser's rate is on its Speed, its range kept.
+        bool speedMap = false;
+        for (const auto &b : c->bindings)
+            if (b.target.address == ParameterAddress{"p1", "speed"}) speedMap = std::abs(b.target.minimum - .2f) < 1e-6f && b.target.maximum == 3;
+        CHECK(speedMap);
+        bool exMix = false, exPredelay = false, dropped = false;
+        for (const auto &h : c->hostSlots) {
+            exMix = exMix || (h.slot == 2 && h.targetValid && h.address == ParameterAddress{"p1", "ex_mix"});
+            exPredelay = exPredelay || (h.slot == 3 && h.targetValid && h.address == ParameterAddress{"r1", "ex_predelay"});
+            dropped = dropped || (h.slot == 1 && !h.targetValid);
+        }
+        CHECK(exMix && exPredelay && dropped);
+        bool intensity = false;
+        for (const auto &m : c->modifiers) for (const auto &t : m.targets) intensity = intensity || t.address == ParameterAddress{"p2", "intensity"};
+        CHECK(intensity);
+    }
+    // The DAW state's readback agrees with its document.
+    for (const auto &r : daw.value->applied.state.parameters) {
+        CHECK(exists(r.address));
+        if (const auto v = value(daw.value->applied.document, r.address.instanceId.c_str(), r.address.parameterId.c_str()))
+            CHECK(r.baseValue == *v);
+    }
+    // Both compile, the DAW state restored from its frame.
+    CHECK(compiles(p));
+    CHECK(compiles(daw.value->committed, daw.value->applied));
+}
+
+// Every changed model (and a dropped ID of each changed module) saved at its schema-9 defaults
+// opens exactly as a freshly added one, in a preset and a DAW state (whose readback agrees), and
+// the migrated document compiles.
+BESSEL_TEST(schema9_effects_saved_at_their_defaults_open_as_fresh, "fxcores") {
+    std::vector<std::pair<std::string, std::string>> nodes; // instance, saved type
+    for (std::size_t i = 0; i < changed3C().size(); ++i) nodes.push_back({"x" + std::to_string(i), changed3C()[i]});
+    for (const auto &r : retiredEffectModels())
+        if (std::find(changed3C().begin(), changed3C().end(), std::string(r.replacement)) != changed3C().end())
+            nodes.push_back({"old" + std::to_string(nodes.size()), std::string(r.typeId)});
+    RigPreset p;
+    p.schemaVersion = 9;
+    p.graph.rigId = "r";
+    ControlState readback;
+    for (const auto &[instance, type] : nodes) {
+        p.graph.nodes.push_back({instance, type});
+        const std::string kept = retiredModelReplacement(type).empty() ? type : std::string(retiredModelReplacement(type));
+        // The schema-9 parameters and defaults: the base module's, with the model's own settings.
+        std::vector<std::pair<std::string, float>> all;
+        if (const auto *m = findPresetModel(kept)) {
+            const std::string_view base = m->base;
+            if (base == "dynamics.compressor") all = {{"threshold", -18}, {"ratio", 3}, {"attack", 20}, {"release", 100}, {"makeup", 0}};
+            else all = {{"mode", 0}, {"rate", 4}, {"waveform", 0}, {"depth", 50}, {"phase", 0}};
+            for (const auto &v : m->values) for (auto &a : all) if (a.first == v.id) a.second = v.value;
+        } else if (const auto *ph = findPhaserModel(kept))
+            all = {{"stages", ph->stages}, {"rate", ph->rate}, {"centre", ph->centre}, {"depth", ph->depth}, {"feedback", ph->feedback}, {"mix", ph->mix}};
+        else if (const auto *rv = findReverbModel(kept))
+            all = {{"predelay", rv->predelay}, {"decay", rv->decay}, {"damping", rv->damping}, {"early", rv->early}, {"low_cut", rv->lowCut}, {"mix", rv->mix}};
+        all.push_back({"bypass", 0});
+        for (const auto &[id, v] : all) {
+            p.controls.baseValues.push_back({{instance, id}, v});
+            readback.parameters.push_back({{instance, id}, v, v, std::nullopt, ControlSource::base});
+        }
+    }
+    DawState d;
+    d.schemaVersion = 9;
+    d.committed = p;
+    d.applied.document = p.controls;
+    d.applied.state = readback;
+    CHECK(migratePreset(p));
+    CHECK(migrateDawState(d));
+    for (const auto &n : p.graph.nodes)
+        for (const auto &def : effectParameters(n.typeId)) {
+            if (def.id == "bypass") continue;
+            float doc = def.defaultValue;
+            for (const auto &v : p.controls.baseValues)
+                if (v.address.instanceId == n.instanceId && v.address.parameterId == def.id) doc = v.value;
+            if (doc != def.defaultValue) std::fprintf(stderr, "%s %s opens at %g, new default %g\n", n.typeId.c_str(), def.id.c_str(), doc, def.defaultValue);
+            CHECK(doc == def.defaultValue);
+            for (const auto &r : d.applied.state.parameters)
+                if (r.address.instanceId == n.instanceId && r.address.parameterId == def.id) CHECK(r.baseValue == def.defaultValue);
+        }
+    CHECK(compiles(p));
+}
+
+// The changed models show their own panels: a parameter ID means one thing within the compressors
+// and within the tremolos (one range and unit), the FET's attack, release and ratio are its own IDs.
+BESSEL_TEST(topology_effects_show_their_own_controls, "fxcores") {
+    const auto ids = [](const char *type) {
+        std::vector<std::string> out;
+        for (const auto &d : effectParameters(type)) if (d.id != "bypass") out.push_back(d.id);
+        return out;
+    };
+    CHECK((ids("dynamics.compressor.m016") == std::vector<std::string>{"peak_reduction", "gain"}));
+    CHECK((ids("dynamics.compressor.m014") == std::vector<std::string>{"input", "output", "fet_attack", "fet_release", "fet_ratio"}));
+    CHECK((ids("dynamics.compressor.m009") == std::vector<std::string>{"sensitivity", "output"}));
+    CHECK((ids("dynamics.compressor.m019") == std::vector<std::string>{"level"}));
+    CHECK((ids("dynamics.compressor.m001") == std::vector<std::string>{"threshold", "ratio", "attack", "release", "makeup", "knee"}));
+    CHECK((ids("modulation.phaser.m004") == std::vector<std::string>{"speed", "ex_mix"}));
+    CHECK((ids("modulation.phaser.m006") == std::vector<std::string>{"speed", "intensity", "mode", "volume"}));
+    CHECK(effectParameterChoices("modulation.phaser.m006", "mode").size() == 2);
+    CHECK((ids("reverb.m071") == std::vector<std::string>{"dwell", "tone", "decay", "mix", "ex_predelay", "ex_damping", "ex_low_cut"}));
+    CHECK((ids("reverb.m046") == std::vector<std::string>{"predelay", "decay", "damping", "low_cut", "mix"}));
+    CHECK((ids("delay.m008").size() == 8 && ids("delay.m008")[6] == "wow_flutter" && ids("delay.m008")[7] == "saturation"));
+    CHECK((ids("delay.m027")[6] == "mod_rate" && ids("delay.m019")[6] == "threshold" && ids("delay.m001").size() == 6));
+    std::set<EffectCore> cores;
+    std::map<std::string, ParameterDefinition> seen[2];
+    for (const auto &m : presetModels()) {
+        if (!isTopologyEffect(m.typeId)) continue;
+        cores.insert(topologyEffectCore(m.typeId));
+        auto &family = seen[m.base == "dynamics.compressor" ? 0 : 1];
+        for (const auto &d : effectParameters(m.typeId)) {
+            CHECK(d.minimum <= d.defaultValue && d.defaultValue <= d.maximum);
+            auto [at, fresh] = family.emplace(d.id, d);
+            if (!fresh) CHECK(at->second.minimum == d.minimum && at->second.maximum == d.maximum && at->second.unit == d.unit);
+        }
+    }
+    CHECK(cores.size() == 8);
+    for (const char *base : {"dynamics.compressor", "modulation.tremolo"}) CHECK(!isTopologyEffect(base));
+}
+
+namespace {
+// Output level (dB) of a quiet steady tone over [from, to) seconds, after a loud burst of `burst` s.
+std::vector<double> levelsAfterBurst(const char *type, std::vector<ParameterEvent> events, double burst,
+                                     const std::vector<std::pair<double, double>> &windows) {
+    std::vector<float> x(48000 * 4);
+    for (std::size_t n = 0; n < x.size(); ++n)
+        x[n] = static_cast<float>((n < burst * 48000 ? .5 : .01) * std::sin(2 * std::numbers::pi * 1000 * n / 48000));
+    const auto y = headRun(type, x, std::move(events));
+    std::vector<double> out;
+    for (const auto &[a, b] : windows) {
+        double p = 0;
+        const auto from = static_cast<std::size_t>(a * 48000), to = static_cast<std::size_t>(b * 48000);
+        for (std::size_t n = from; n < to; ++n) p += double(y[n]) * y[n];
+        out.push_back(10 * std::log10(p / double(to - from) + 1e-30));
+    }
+    return out;
+}
+// The level envelope of y in 5 ms windows.
+std::vector<double> envelope(const std::vector<float> &y, std::size_t from) {
+    std::vector<double> out;
+    for (std::size_t n = from; n + 240 <= y.size(); n += 240) {
+        double p = 0;
+        for (std::size_t k = n; k < n + 240; ++k) p += double(y[k]) * y[k];
+        out.push_back(std::sqrt(p / 240));
+    }
+    return out;
+}
+double correlation(const std::vector<double> &a, const std::vector<double> &b) {
+    double ma = 0, mb = 0;
+    for (std::size_t i = 0; i < a.size(); ++i) { ma += a[i]; mb += b[i]; }
+    ma /= a.size(); mb /= b.size();
+    double ab = 0, aa = 0, bb = 0;
+    for (std::size_t i = 0; i < a.size(); ++i) { ab += (a[i] - ma) * (b[i] - mb); aa += (a[i] - ma) * (a[i] - ma); bb += (b[i] - mb) * (b[i] - mb); }
+    return ab / std::sqrt(aa * bb + 1e-30);
+}
+} // namespace
+
+// The cores do what their circuits are designed to (each against another core):
+// (1) the optical compressor recovers in two stages (a quick part, then a slow tail: much of the
+// reduction left at 0.1 s is still there at 1 s) where the VCA's single release is nearly done; (2) the FET grabs a loud attack within 2 ms where
+// the vari-mu is still letting it through; (3) the pedal lets each attack snap through, then
+// squashes; (4) the harmonic tremolo swings the lows against the highs, the classic one together,
+// and at depth 0 it is flat; (5) the optical tremolo's level falls faster than it rises (the
+// classic one's both ways alike); (6) the bias tremolo swings deeper the harder it is played;
+// (7) the vibe in vibrato mode does not notch the level, in chorus mode it does; (8) the tape
+// delay's Wow / Flutter makes the repeats' pitch wobble, the modulated one's depth 0 keeps them steady;
+// the ducking one is quieter while playing; (9) the spring's Dwell adds harmonics to the tail and
+// its Tone brightens it.
+BESSEL_TEST(topology_effects_follow_their_design, "fxcores") {
+    // (1) Gain reduction left: the quiet tone's level after the burst against its level at 3.5 s.
+    const std::vector<std::pair<double, double>> w{{1.10, 1.15}, {2.0, 2.05}, {3.5, 3.9}};
+    const auto opto = levelsAfterBurst("dynamics.compressor.m016", {set("peak_reduction", 80)}, 1, w);
+    const auto vca = levelsAfterBurst("dynamics.compressor.m001", {set("release", 300), set("threshold", -30)}, 1, w);
+    std::printf("  reduction left 0.1 s / 1 s after: opto %.1f / %.1f dB, VCA %.1f / %.1f dB\n", opto[2] - opto[0], opto[2] - opto[1],
+                vca[2] - vca[0], vca[2] - vca[1]);
+    // The share of the reduction still there at 1 s against 0.1 s: a slow tail, against one exponential.
+    const double optoTail = (opto[2] - opto[1]) / (opto[2] - opto[0]), vcaTail = (vca[2] - vca[1]) / (vca[2] - vca[0]);
+    std::printf("  share left at 1 s of that at 0.1 s: opto %.2f, VCA %.2f\n", optoTail, vcaTail);
+    CHECK(optoTail > .3 && vcaTail < .1);
+    // (2) The first 2 ms of a loud step against the settled level.
+    const auto grab = [](const char *type, std::vector<ParameterEvent> e) {
+        std::vector<float> x(48000);
+        for (std::size_t n = 0; n < x.size(); ++n) x[n] = static_cast<float>((n < 24000 ? .005 : .5) * std::sin(2 * std::numbers::pi * 1000 * n / 48000));
+        const auto y = headRun(type, x, std::move(e));
+        double early = 0, late = 0;
+        for (std::size_t n = 24000; n < 24096; ++n) early = std::max(early, double(std::abs(y[n])));
+        for (std::size_t n = 40000; n < 48000; ++n) late = std::max(late, double(std::abs(y[n])));
+        return 20 * std::log10(early / late);
+    };
+    const double fet = grab("dynamics.compressor.m014", {set("fet_attack", 7), set("input", 30)});
+    const double mu = grab("dynamics.compressor.m017", {set("input", 30)});
+    const double pedal = grab("dynamics.compressor.m009", {set("sensitivity", 8)});
+    std::printf("  overshoot of a loud step in its first 2 ms: FET %.1f, vari-mu %.1f, pedal %.1f dB\n", fet, mu, pedal);
+    CHECK(fet < 6 && mu > fet + 10 && pedal > 3);
+    // (4) A 200 Hz and a 3 kHz tone together: their envelopes through the tremolo.
+    std::vector<float> two(48000 * 2);
+    for (std::size_t n = 0; n < two.size(); ++n)
+        two[n] = static_cast<float>(.1 * std::sin(2 * std::numbers::pi * 200 * n / 48000) + .1 * std::sin(2 * std::numbers::pi * 3000 * n / 48000));
+    const auto bands = [&](const char *type, std::vector<ParameterEvent> e) {
+        const auto y = headRun(type, two, std::move(e));
+        std::vector<float> low(y.size()), high(y.size());
+        fx::Biquad l, h; l.lowpass(48000, 700, .7); h.highpass(48000, 1500, .7);
+        fx::Biquad l2 = l, h2 = h;
+        for (std::size_t n = 0; n < y.size(); ++n) { low[n] = l2.tick(l.tick(y[n], 0), 0); high[n] = h2.tick(h.tick(y[n], 0), 0); }
+        return correlation(envelope(low, 24000), envelope(high, 24000));
+    };
+    const double harmonic = bands("modulation.tremolo.m003", {}), classic = bands("modulation.tremolo.m001", {});
+    std::printf("  low against high band envelope: harmonic %.2f, classic %.2f\n", harmonic, classic);
+    CHECK(harmonic < -.8 && classic > .8);
+    for (const double hz : {100.0, 800.0, 5000.0}) {
+        const double flat = toneAt("modulation.tremolo.m003", hz, {set("depth", 0)}, .1f) - toneAt("utility.gain", hz, {}, .1f);
+        CHECK(std::abs(flat) < .1);
+    }
+    // (5) Steepest fall and rise of the level of a steady tone.
+    const auto slopes = [](const char *type) {
+        const auto y = headRun(type, sine(1000, 48000, 96000, .1f), {set("rate", 3), set("depth", 80)});
+        const auto e = envelope(y, 24000);
+        double fall = 0, rise = 0;
+        for (std::size_t i = 1; i < e.size(); ++i) { fall = std::max(fall, e[i - 1] - e[i]); rise = std::max(rise, e[i] - e[i - 1]); }
+        return fall / rise;
+    };
+    const double optical = slopes("modulation.tremolo.m006"), sineSlopes = slopes("modulation.tremolo.m001");
+    std::printf("  steepest fall over steepest rise: optical %.2f, classic %.2f\n", optical, sineSlopes);
+    CHECK(optical > 1.5 && std::abs(sineSlopes - 1) < .2);
+    // (6) Depth of the swing (max over min envelope) quiet and loud.
+    const auto swing = [](const char *type, float amplitude) {
+        const auto e = envelope(headRun(type, sine(1000, 48000, 96000, amplitude), {}), 24000);
+        return 20 * std::log10(*std::max_element(e.begin(), e.end()) / *std::min_element(e.begin(), e.end()));
+    };
+    const double biasQuiet = swing("modulation.tremolo.m002", .005f), biasLoud = swing("modulation.tremolo.m002", .3f);
+    const double classicQuiet = swing("modulation.tremolo.m001", .005f), classicLoud = swing("modulation.tremolo.m001", .3f);
+    std::printf("  swing quiet / loud: bias %.1f / %.1f dB, classic %.1f / %.1f dB\n", biasQuiet, biasLoud, classicQuiet, classicLoud);
+    CHECK(biasLoud > biasQuiet + 2 && std::abs(classicLoud - classicQuiet) < .1);
+    // (7)
+    const auto vibeSwing = [](float mode) {
+        const auto e = envelope(headRun("modulation.phaser.m006", sine(1000, 48000, 96000, .1f), {set("mode", mode)}), 24000);
+        return 20 * std::log10(*std::max_element(e.begin(), e.end()) / *std::min_element(e.begin(), e.end()));
+    };
+    const double chorus = vibeSwing(0), vibrato = vibeSwing(1);
+    std::printf("  vibe level swing: chorus %.1f dB, vibrato %.1f dB\n", chorus, vibrato);
+    CHECK(chorus > 3 && vibrato < 1);
+    // (8) The repeats of a steady 1 kHz tone, wet only: how much their period wobbles (the spread
+    // of the zero-crossing intervals against their mean).
+    const auto wobble = [](const char *type, std::vector<ParameterEvent> e) {
+        e.push_back(set("mix", 100));
+        e.push_back(set("feedback", 0));
+        const auto y = headRun(type, sine(1000, 48000, 96000, .1f), std::move(e));
+        std::vector<double> crossings;
+        for (std::size_t n = 48001; n < 96000; ++n)
+            if (y[n - 1] < 0 && y[n] >= 0) crossings.push_back(double(n - 1) + y[n - 1] / (y[n - 1] - y[n]));
+        double mean = 0, spread = 0;
+        for (std::size_t i = 1; i < crossings.size(); ++i) mean += crossings[i] - crossings[i - 1];
+        mean /= double(crossings.size() - 1);
+        for (std::size_t i = 1; i < crossings.size(); ++i) spread += std::pow(crossings[i] - crossings[i - 1] - mean, 2);
+        return std::sqrt(spread / double(crossings.size() - 1)) / mean;
+    };
+    const double still = wobble("delay.m008", {set("wow_flutter", 0)}), wobbly = wobble("delay.m008", {set("wow_flutter", 100)});
+    const double flat = wobble("delay.m027", {set("mod_depth", 0)}), swung = wobble("delay.m027", {set("mod_depth", 5)});
+    std::printf("  repeats' period wobble: tape wow 0 %.2e, 100 %.2e; modulated depth 0 %.2e, 5 ms %.2e\n", still, wobbly, flat, swung);
+    CHECK(wobbly > 10 * still && swung > 10 * flat);
+    const auto duckRatio = [](float amount) {
+        std::vector<float> x(48000 * 2, 0.f);
+        for (std::size_t n = 0; n < 48000; ++n) x[n] = .2f * static_cast<float>(std::sin(2 * std::numbers::pi * 440 * n / 48000));
+        const auto y = headRun("delay.m019", x, {set("ducking", amount), set("feedback", 80), set("mix", 50), set("time", 200)});
+        double playing = 0, after = 0;
+        for (std::size_t n = 30000; n < 48000; ++n) playing += std::pow(y[n] - x[n], 2);
+        playing += 1e-12; // Fully ducked repeats are exactly silent.
+        for (std::size_t n = 50000; n < 68000; ++n) after += double(y[n]) * y[n];
+        return 10 * std::log10(after / playing);
+    };
+    const double ducked = duckRatio(100), open = duckRatio(0);
+    std::printf("  repeats after playing over while playing: ducking 100 %.1f dB, 0 %.1f dB\n", ducked, open);
+    CHECK(ducked > open + 6);
+    // (9) The spring's tail, wet only, of a loud 440 Hz tone.
+    const auto tail = [](std::vector<ParameterEvent> e) {
+        e.push_back(set("mix", 100));
+        const auto y = headRun("reverb.m071", sine(440, 48000, 48000, .3f), std::move(e));
+        return std::pair{(goertzel(y, 24000, 48000, 880) + goertzel(y, 24000, 48000, 1320)) / goertzel(y, 24000, 48000, 440),
+                         10 * std::log10(goertzel(y, 24000, 48000, 3000) / goertzel(y, 24000, 48000, 440) + 1e-30)};
+    };
+    const auto [cleanH, cleanTop] = tail({set("dwell", 0)});
+    const auto [pushedH, pushedTop] = tail({set("dwell", 10)});
+    std::printf("  spring harmonics: dwell 0 %.4f, 10 %.4f\n", cleanH, pushedH);
+    CHECK(pushedH > 3 * cleanH);
+    // Its Tone, in the tail after the tone stops (the reverb adds its wet sound to the dry one).
+    const auto tailAt = [](float tone, double hz) {
+        std::vector<float> x(48000 * 2, 0.f);
+        for (std::size_t n = 0; n < 24000; ++n) x[n] = .05f * static_cast<float>(std::sin(2 * std::numbers::pi * hz * n / 48000));
+        const auto y = headRun("reverb.m071", x, {set("tone", tone), set("mix", 100)});
+        return 10 * std::log10(goertzel(y, 25000, 40000, hz) + 1e-30);
+    };
+    const double dark = tailAt(0, 5000) - tailAt(0, 500), bright = tailAt(100, 5000) - tailAt(100, 500);
+    std::printf("  spring tail 5 kHz vs 500 Hz: tone 0 %.1f, 100 %.1f dB\n", dark, bright);
+    CHECK(bright > dark + 6);
+}
+
+// Every knob and switch of every changed model, changed while it plays, does not click (as the
+// editor sends them); switches also back.
+BESSEL_TEST(topology_effects_change_without_clicks, "fxcores") {
+    const auto largestStep = [](const std::vector<float> &x, std::size_t from, std::size_t to) {
+        float worst = 0;
+        for (std::size_t n = from + 1; n < to; ++n) worst = std::max(worst, std::abs(x[n] - x[n - 1]));
+        return worst;
+    };
+    std::vector<std::string> types = changed3C();
+    for (const auto *t : {"delay.m008", "delay.m011", "delay.m006", "delay.m027", "delay.m025", "delay.m021", "delay.m019"}) types.emplace_back(t);
+    std::size_t clicks = 0;
+    for (const auto &type : types)
+        for (const auto &d : effectParameters(type)) {
+            if (d.id == "bypass") continue;
+            // A delay: only the controls 3C added (its others, and the time crossfade a Mode switch
+            // brings, are the original delay's, tested with it).
+            if (type.starts_with("delay.") &&
+                !(d.id == "wow_flutter" || d.id == "saturation" || d.id == "mod_rate" || d.id == "mod_depth" || d.id == "threshold" || d.id == "ducking"))
+                continue;
+            for (const auto [from, value] : {std::pair{d.defaultValue, d.maximum}, {d.defaultValue, d.minimum},
+                                              {d.maximum, d.defaultValue}, {d.minimum, d.defaultValue}}) {
+                if (value == from || (from != d.defaultValue && d.smoothingFrames > 0)) continue;
+                // A delay: a short time, a loud tone and its repeats alone, so a change in them is heard.
+                const bool delay = type.starts_with("delay.");
+                const float amplitude = delay ? .5f : .1f;
+                Rendered r(type);
+                std::vector<ParameterEvent> start{{"fx", d.id, from, 0, 0}};
+                if (delay) { start.push_back({"fx", "time", 60, 0, 0}); start.push_back({"fx", "mix", 100, 0, 0}); }
+                const auto before = r.run({sine(220, 48000, 12000, amplitude)}, start)[0];
+                const auto after = r.run({sine(220, 48000, 12000, amplitude)}, {{"fx", d.id, value, 0, d.smoothingFrames}})[0];
+                const float baseline = std::max(largestStep(before, 6000, before.size()), largestStep(after, 6000, after.size()));
+                float settled = 0, peak = 0;
+                for (std::size_t n = 0; n < before.size(); ++n) settled = std::max({settled, std::abs(before[n]), n >= 6000 ? std::abs(after[n]) : 0.f});
+                for (std::size_t n = 0; n < 6000; ++n) peak = std::max(peak, std::abs(after[n]));
+                // An LFO rate (sent at once, its phase continuous) is judged by its steps alone: a slow
+                // LFO's own swing does not fit in the window the steady level is read from.
+                const bool lfoRate = d.id == "speed" || d.id == "rate" || d.id == "mod_rate";
+                const bool ok = largestStep(after, 0, 6000) < baseline * 8 + 1e-4f && (lfoRate || peak < settled * 1.5f + 1e-4f);
+                if (!ok) std::fprintf(stderr, "%s %s=%g: step %g baseline %g peak %g settled %g\n", type.c_str(), d.id.c_str(), value,
+                                      largestStep(after, 0, 6000), baseline, peak, settled);
+                clicks += ok ? 0 : 1;
+            }
+        }
+    CHECK(clicks == 0);
+}
+
+// After a loud burst, silence: no changed compressor, tremolo or spring puts out a subnormal number.
+BESSEL_TEST(topology_effects_leave_no_subnormals_on_silence, "fxcores") {
+    std::size_t bad = 0;
+    for (const auto &type : changed3C()) {
+        if (type.starts_with("modulation.phaser") || type.starts_with("reverb.m04")) continue; // Unchanged sound.
+        Rendered r(type, 2);
+        std::vector<float> x(48000 * 5, 0.f);
+        for (std::size_t n = 0; n < 4800; ++n) x[n] = .8f * static_cast<float>(std::sin(n * .05));
+        const auto y = r.run({x, x});
+        bool normal = true;
+        for (const auto &c : y) for (const float v : c) normal = normal && (v == 0 || std::abs(v) >= 1.17549435e-38f);
+        if (!normal) std::fprintf(stderr, "%s puts out a subnormal\n", type.c_str());
+        bad += normal ? 0 : 1;
+    }
+    CHECK(bad == 0);
+}
+
+// Every catalogue compressor at its defaults is about as loud (within 1.5 dB) as its schema-9
+// settings on the base compressor, for a 220 Hz tone at a guitar's level (-26 dBFS).
+BESSEL_TEST(topology_compressors_keep_their_level, "fxcores") {
+    for (const auto &m : presetModels()) {
+        if (m.base != "dynamics.compressor") continue;
+        const auto level = [&](bool old, double dbfs) {
+            const float a = static_cast<float>(std::pow(10, dbfs / 20));
+            std::vector<ParameterEvent> e;
+            if (old) for (const auto &v : m.values) e.push_back({"fx", v.id, v.value, 0, 0}); // (Static IDs.)
+            const auto y = headRun(old ? "dynamics.compressor" : std::string(m.typeId).c_str(), sine(220, 48000, 48000, a), e);
+            double p = 0;
+            for (std::size_t n = 24000; n < 48000; ++n) p += double(y[n]) * y[n];
+            return 10 * std::log10(p / 24000) - (dbfs - 3.0103);
+        };
+        const double before = level(true, -26), after = level(false, -26);
+        if (!(std::abs(after - before) < 1.5)) std::printf("  %s at -26 dBFS: schema 9 %+.1f dB, now %+.1f dB\n", std::string(m.typeId).c_str(), before, after);
+        CHECK(std::abs(after - before) < 1.5);
+    }
+}
+
+// The harmonic tremolo mixed with a dry path (a parallel track, its own bypass fade) cancels
+// nothing: still, its two bands add up to the input exactly.
+BESSEL_TEST(topology_harmonic_tremolo_mixes_with_dry, "fxcores") {
+    for (const double hz : {200.0, 700.0, 800.0, 900.0, 3000.0}) {
+        const auto x = sine(hz, 48000, 24000, .1f);
+        const auto y = headRun("modulation.tremolo.m003", x, {set("depth", 0)});
+        double sum = 0, dry = 0;
+        for (std::size_t n = 12000; n < 24000; ++n) { sum += std::pow(.5 * (x[n] + y[n]), 2); dry += double(x[n]) * x[n]; }
+        CHECK(std::abs(10 * std::log10(sum / dry)) < .01);
+    }
+}
+
+// Turning the FET's or vari-mu's Input up while playing never blooms: the output reaches its new
+// level without overshooting it (the cell's reduction follows Input at once).
+BESSEL_TEST(topology_compressors_input_never_blooms, "fxcores") {
+    for (const char *type : {"dynamics.compressor.m017", "dynamics.compressor.m014"})
+        for (const float to : {20.f, 40.f}) {
+            Rendered r(type);
+            const auto x = sine(220, 48000, 96000, .1f);
+            r.run({x}, {set("input", 0)});
+            const auto y = r.run({x}, {{"fx", "input", to, 0, 64}})[0];
+            float early = 0, late = 0;
+            for (std::size_t n = 0; n < 48000; ++n) early = std::max(early, std::abs(y[n]));
+            for (std::size_t n = 72000; n < 96000; ++n) late = std::max(late, std::abs(y[n]));
+            if (!(early < late * 1.12f)) std::printf("  %s input 0 -> %g: peak %.3f, settled %.3f\n", type, to, early, late);
+            CHECK(early < late * 1.12f);
+        }
 }
