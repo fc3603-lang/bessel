@@ -201,7 +201,7 @@ constexpr std::array<PresetModel, 70> presetTable{{
     {"dynamics.compressor.m001", "01 Modern VCA Studio", "dynamics.compressor", 0, preset9},
     {"dynamics.compressor.m006", "02 VCA Bus Glue", "dynamics.compressor", 0, preset14},
     {"dynamics.compressor.m008", "03 Fast Compander", "dynamics.compressor", 0, preset16},
-    {"dynamics.compressor.m014", "04 Urei 1177 FET", "dynamics.compressor", 3, preset22},
+    {"dynamics.compressor.m014", "04 Uray 1177 FET", "dynamics.compressor", 3, preset22},
     {"dynamics.compressor.m016", "05 Opto LA-2B Studio", "dynamics.compressor", 3, preset24},
     {"dynamics.compressor.m017", "06 Altk 437 Tube", "dynamics.compressor", 3, preset25},
     {"dynamics.compressor.m009", "07 MKR Dyno Cmp Vint", "dynamics.compressor", 2, preset17},
