@@ -1,6 +1,7 @@
 #include "bessel/modules/effects.hpp"
 #include "effect_core.hpp"
 #include "bessel/modules/amp_topologies.hpp"
+#include "bessel/modules/drive_topologies.hpp"
 #include "bessel/engine/signal_tap.hpp"
 #include "bessel/engine/pitch.hpp"
 
@@ -2682,130 +2683,6 @@ template <DriveKind kind> class ClassicDrive final : public Effect {
 };
 
 
-// ---------------------------------------------------------------- drive.m### (08 catalogue)
-// One structure for the catalogue's drive models, voiced by its DriveModel row: low cut -> (at
-// 4x, 8x for the harder clippers) pre high-pass -> pre peak -> gain -> clipper -> down -> DC block
-// (uneven clippers) -> Tone low-pass -> post peak -> level. The output is scaled as for the
-// original drives: a driveReferencePeak sine at 1 kHz leaves at about its own peak whatever the
-// Drive (worked out on the static curve; the fixed filters are not counted). A voicing is a
-// design target, not an emulation of, nor matched against, any pedal.
-class VoicedDrive final : public Effect {
-  public:
-    VoicedDrive(const NodeSpec &node, const ProcessSpec &spec, const DriveModel &model)
-        : Effect(node, spec), model_(model), rate_(spec.sampleRate),
-          factor_(model.clip == 0 || model.clip == 1 || model.clip == 5 ? driveOversampling : 2 * driveOversampling) {
-        constexpr std::array<double, 4> q{0.50979558, 0.60134489, 0.89997622, 2.56291545};
-        const double cutoff = std::min(20000.0, rate_ * 0.45), fast = rate_ * factor_;
-        for (std::size_t k = 0; k < q.size(); ++k) {
-            up_[k].lowpass(fast, cutoff, q[k]);
-            down_[k] = up_[k];
-        }
-        high_ = model.preHighpassHz > 0 ? static_cast<float>(1.0 / (1.0 + 2 * std::numbers::pi * model.preHighpassHz / fast)) : 1.f;
-        hasPre_ = model.preMidDb != 0;
-        if (hasPre_) pre_.peaking(fast, std::min<double>(model.preMidHz, rate_ * 0.45), .8, model.preMidDb);
-        hasPost_ = model.postMidDb != 0;
-        if (hasPost_) post_.peaking(rate_, std::min<double>(model.postMidHz, rate_ * 0.45), .8, model.postMidDb);
-        block_ = static_cast<float>(1.0 / (1.0 + 2 * std::numbers::pi * 20.0 / rate_));
-        level_.snap(1);
-        setAmount(model.drive, 0);
-        gain_.snap(gain_.target);
-        boostReference_ = referenceOut(dbToGain(model.gainMinDb)); // Worked out here, never on the audio thread.
-        setTone(model.tone);
-    }
-
-  private:
-    static float hard(float v) noexcept { return v / std::sqrt(std::sqrt(1 + v * v * v * v)); }
-    // The clipper (bias: the soft and hard curves are shifted, so the halves clip unevenly).
-    float shape(float v) const noexcept {
-        const float b = model_.bias;
-        switch (model_.clip) {
-        case 2: return hard(v + b) - hard(b);
-        case 3: { const float floor = 1.f - b * 1.8f; return v > 0 ? std::tanh(v) : floor * std::tanh(v / floor); }
-        default: return std::tanh(v + b) - std::tanh(b);
-        }
-    }
-    float crush(float v) const noexcept { return std::round(v * steps_) / steps_; }
-    // Peak swing out of the clipper (half its peak-to-peak: an uneven wave is DC-blocked after)
-    // for a driveReferencePeak sine, on the static curve, the clean blend added.
-    float referenceOut(float gain) const noexcept {
-        constexpr float r = driveReferencePeak;
-        if (model_.clip == 5) return r;
-        if (model_.clip == 4) return std::max(1e-6f, .75f * std::tanh(gain * r)); // .5y + |y|: 0 to 1.5 y.
-        return std::max(1e-6f, .5f * (shape(gain * r) - shape(-gain * r)) + model_.blend * r);
-    }
-    void render(const float *const *in, float *const *out, std::uint32_t frames) noexcept override {
-        for (std::uint32_t f = 0; f < frames; ++f) {
-            const float gain = gain_.next();
-            // A boost raises the level with Drive (scaled for Drive 0 only); the others keep it.
-            const float level = level_.next() * driveReferencePeak / (model_.group == 0 ? boostReference_ : referenceOut(gain));
-            for (std::size_t c = 0; c < channels_; ++c) {
-                float sample = 0;
-                for (std::uint32_t phase = 0; phase < factor_; ++phase) {
-                    float x = phase == 0 ? lowCut_.tick(in[c][f] * lineIn_, c) * static_cast<float>(factor_) : 0.f;
-                    for (auto &stage : up_) x = stage.tick(x, c);
-                    float hp = x;
-                    if (high_ < 1.f) { hp = high_ * (highY_[c] + x - highX_[c]); highX_[c] = x; highY_[c] = hp; }
-                    if (hasPre_) hp = pre_.tick(hp, c);
-                    if (model_.clip == 5) sample = crush(hp);
-                    else if (model_.clip == 4) { // The clipped wave and its rectified copy (an octave up).
-                        const float y = std::tanh(gain * hp);
-                        sample = .5f * y + std::abs(y);
-                    } else sample = shape(gain * hp) + model_.blend * x; // The clean signal blended back.
-                    for (auto &stage : down_) sample = stage.tick(sample, c);
-                }
-                if (model_.clip == 3 || model_.clip == 4 || model_.bias != 0) { // An uneven clip shifts the average.
-                    const float steady = block_ * (blockY_[c] + sample - blockX_[c]);
-                    blockX_[c] = sample; blockY_[c] = steady;
-                    sample = steady;
-                }
-                toneY_[c] += tone_ * (sample - toneY_[c]);
-                sample = toneY_[c];
-                if (hasPost_) sample = post_.tick(sample, c);
-                out[c][f] = sample * level * lineOut_;
-            }
-        }
-    }
-    void setAmount(float amount, std::uint32_t frames) noexcept {
-        const float d = amount / 10.f;
-        if (model_.clip == 5) { // About 8 bits down to under one, at a guitar's level (the reference peak).
-            steps_ = std::exp2(8.f - 7.5f * d) * (1.f / driveReferencePeak);
-            gain_.set(1, frames);
-            return;
-        }
-        gain_.set(dbToGain(model_.gainMinDb + d * (model_.gainMaxDb - model_.gainMinDb)), frames);
-    }
-    void setTone(float percent) noexcept {
-        const double hz = model_.toneLowHz * std::pow(static_cast<double>(model_.toneHighHz) / model_.toneLowHz, percent / 100.0);
-        tone_ = onePole(std::min(hz, rate_ * 0.45), rate_);
-    }
-    bool set(std::string_view id, float value, std::uint32_t frames) noexcept override {
-        if (id == "input") return setInput(value, lineIn_, lineOut_);
-        if (id == "drive") { if (!inside(value, 0, 10)) return false; setAmount(value, frames); }
-        else if (id == "low_cut") return lowCut_.set(value, rate_);
-        else if (id == "tone") { if (!inside(value, 0, 100)) return false; setTone(value); }
-        else if (id == "level") { if (!inside(value, driveLevelMinimumDb, driveLevelMaximumDb)) return false; level_.set(dbToGain(value), frames); }
-        else return false;
-        return true;
-    }
-    void clear() noexcept override {
-        gain_.snap(gain_.target); level_.snap(level_.target);
-        highX_ = {}; highY_ = {}; toneY_ = {}; blockX_ = {}; blockY_ = {};
-        lowCut_.clear(); pre_.clear(); post_.clear();
-        for (auto &stage : up_) stage.clear();
-        for (auto &stage : down_) stage.clear();
-    }
-    const DriveModel &model_;
-    double rate_;
-    std::uint32_t factor_;
-    Ramp gain_, level_;
-    float lineIn_{1}, lineOut_{1};
-    float high_{1}, tone_{}, block_{}, steps_{1}, boostReference_{1};
-    bool hasPre_{}, hasPost_{};
-    Biquad pre_, post_;
-    std::array<float, maxChannels> highX_{}, highY_{}, toneY_{}, blockX_{}, blockY_{};
-    std::array<Biquad, 4> up_, down_;
-    DriveLowCut lowCut_;
-};
 
 // ---------------------------------------------------------------- routing.crossover (06)
 // One input, two outputs: "low" and "high", Linkwitz-Riley at 12, 24 or 48 dB/oct, so the two
@@ -4677,6 +4554,7 @@ std::vector<ParameterDefinition> effectParameters(std::string_view typeId) {
     const ParameterDefinition bypass{"bypass", "boolean", 0, 1, 0, 1, 0, true};
     const ParameterDefinition driveInput{"input", "choice", 0, 1, 0, 1, 0, true}; // Instrument, Line.
     if (isTopologyHead(typeId)) return topologyHeadParameters(typeId); // The catalogue heads (amp_topologies.hpp).
+    if (isTopologyDrive(typeId)) return topologyDriveParameters(typeId); // The catalogue drives (drive_topologies.hpp).
     if (const auto *h = findHeadModel(typeId)) {
             return {{"input", "dB", -24, 24, 0, 1, 64, false},     {"gain", "ratio", 0, 10, h->gain, 1, 64, false},
                     {"bass", "ratio", 0, 10, 5, 1, 64, false},          {"mid", "ratio", 0, 10, 5, 1, 64, false},
@@ -5030,6 +4908,7 @@ std::span<const std::string_view> effectParameterChoices(std::string_view typeId
     if (typeId == "cab.ir" && parameterId == "mode") return pickup;
     static constexpr std::array<std::string_view, 3> speakerLoad{"Flat", "Open back", "Closed back"};
     if (isTopologyHead(typeId)) return topologyHeadChoices(parameterId);
+    if (isTopologyDrive(typeId)) return topologyDriveChoices(parameterId);
     if (typeId.rfind("head.", 0) == 0) {
         if (parameterId == "bright" || parameterId == "power") return offOn;
         if (parameterId == "speaker") return speakerLoad;
@@ -5229,15 +5108,9 @@ void registerEffects(ModuleRegistry &registry) {
     add<ClassicDrive<DriveKind::midBoost>>(registry, "drive.mid_boost", 0);
     add<ClassicDrive<DriveKind::hardClip>>(registry, "drive.hard_clip", 0);
     add<ClassicDrive<DriveKind::fuzz>>(registry, "drive.fuzz", 0);
-    for (const auto &model : driveModels())
+    for (const auto &model : driveModels()) // The catalogue drives (drive_topologies.hpp).
         registry.add(std::string(model.typeId), [&model](const NodeSpec &node, const ProcessSpec &spec) {
-            if (node.channels != 1 && node.channels != 2)
-                throw std::invalid_argument("effects require one or two channels");
-            ModuleDescriptor descriptor;
-            descriptor.inputs = {{"in", node.channels, PortKind::audio}};
-            descriptor.outputs = {{"out", node.channels, PortKind::audio}};
-            descriptor.parameters = effectParameters(model.typeId);
-            return ModuleDefinition{std::move(descriptor), std::make_unique<VoicedDrive>(node, spec, model)};
+            return makeTopologyDrive(model.typeId, node, spec);
         });
     add<ParametricEq>(registry, "eq.parametric", 0);
     add<GraphicEq>(registry, "eq.graphic", 0);

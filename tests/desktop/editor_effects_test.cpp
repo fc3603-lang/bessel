@@ -5502,3 +5502,102 @@ BESSEL_TEST(editor_amp_heads_show_their_own_pages, "editor_effects") {
     CHECK(p.requestEditorScene(1, *p.readEditorState().editToken)); waitEffects(p);
     CHECK(shownValue(p, "head2", "volume") == 9);
 }
+
+// Phase 3B: a catalogue drive shows its own panel: the two-knob fuzz only Fuzz and Volume, the
+// bass preamp its nine controls (switches as choices), each with an Expert tab; its controls take
+// host automation, a MIDI map, Scene values and a Modifier like any other.
+BESSEL_TEST(editor_drives_show_their_own_pages, "editor_effects") {
+    juce::ScopedJuceInitialiser_GUI gui;
+    BesselProcessor p;
+    BesselEditor editor(p);
+    editor.setSize(1000, 760);
+    const auto find = [&](const juce::String &id) -> juce::Component * {
+        for (auto *child : editor.getChildren()) if (child->getComponentID() == id) return child;
+        return nullptr;
+    };
+    const auto tab = [&](int t) { return dynamic_cast<juce::Button *>(find("knobTab" + juce::String(t))); };
+    CHECK(editor.requestAddModule(2, "drive.m021")); waitEffects(p);
+    CHECK(editor.requestAddModule(3, "drive.m007")); waitEffects(p);
+    editor.refreshFromProcessor();
+    dynamic_cast<juce::Button *>(find("module:drive"))->onClick();
+    CHECK(tab(0) && tab(0)->getButtonText() == "Main" && tab(1)->isVisible() && tab(1)->getButtonText() == "Expert");
+    CHECK(!tab(2) || !tab(2)->isVisible());
+    CHECK(find("param:fuzz") && find("param:volume") && !find("param:drive") && !find("param:tone") && !find("param:ex_low_cut"));
+    CHECK(dynamic_cast<juce::Slider *>(find("param:fuzz"))->getName() == "Fuzz");
+    tab(1)->onClick();
+    CHECK(find("param:ex_low_cut") && find("param:ex_input") && !find("param:fuzz"));
+    CHECK(dynamic_cast<juce::Slider *>(find("param:ex_low_cut"))->getName() == "Low cut");
+    dynamic_cast<juce::Button *>(find("module:drive2"))->onClick();
+    CHECK(tab(0)->getButtonText() == "Main" && tab(1)->getButtonText() == "Expert");
+    for (const char *id : {"blend", "level", "drive", "grunt", "attack_sw", "low", "lo_mid", "hi_mid", "treble"}) CHECK(find(juce::String("param:") + id));
+    CHECK(dynamic_cast<juce::Slider *>(find("param:lo_mid"))->getName() == "Lo mid");
+    // The largest drive panel, both tabs, reachable at the smallest window and the usual one.
+    editor.setVisible(true); // Hit-testing ignores a hidden root; it is never put on the desktop here.
+    for (const int t : {0, 1}) {
+        tab(t)->onClick();
+        for (const int side : {600, 1000}) {
+            editor.setSize(side, side == 600 ? 600 : 760);
+            editor.refreshFromProcessor();
+            expectControlsReachable(editor, t ? "bass preamp, Expert" : "bass preamp, Main");
+        }
+    }
+    tab(0)->onClick();
+    // Host automation, a MIDI map, Scenes and a Modifier on the new controls.
+    CHECK(p.requestEditorAutomation("drive2", "lo_mid", true));
+    CHECK(p.requestEditorParameter("drive2", "lo_mid", 8));
+    CHECK(std::abs(shownValue(p, "drive2", "lo_mid") - 8) < 1e-4);
+    CHECK(p.requestEditorParameter("drive2", "grunt", 2));
+    CHECK(shownValue(p, "drive2", "grunt") == 2);
+    const auto token = [&] { return *p.readEditorState().editToken; };
+    CHECK(p.requestEditorMidiMap("drive", "fuzz", 1, 41, token()));
+    waitEffects(p);
+    bool mapped = false;
+    for (const auto &n : p.readEditorState().nodes)
+        if (n.instanceId == "drive")
+            for (const auto &q : n.parameters) mapped = mapped || (q.id == "fuzz" && q.midiController == 41);
+    CHECK(mapped);
+    CHECK(p.requestEditorScene(1, token())); waitEffects(p);
+    CHECK(p.requestEditorParameter("drive", "volume", -9));
+    CHECK(p.requestEditorScene(0, token())); waitEffects(p);
+    CHECK(shownValue(p, "drive", "volume") != -9);
+    CHECK(p.requestEditorScene(1, token())); waitEffects(p);
+    CHECK(shownValue(p, "drive", "volume") == -9);
+    ModifierDefinition lfo;
+    lfo.id = "lfo1";
+    lfo.rateHz = 1;
+    lfo.targets = {{{"drive2", "blend"}, 20, 80, 1}};
+    CHECK(p.requestEditorModifier(lfo, token())); waitEffects(p);
+    CHECK(p.readEditorState().modifiers.size() == 1);
+    CHECK(!p.requestEditorMidiMap("drive2", "blend", 1, 42, token())); // One owner.
+}
+
+// A Modifier on a catalogue drive's control is heard moving (its knobs glide at least 20 ms per
+// change; the LFO's steady stream of changes still moves the sound), while what is stored stays.
+// (Level: Blend moves the timbre more than the loudness, which a block's level would not show.)
+BESSEL_TEST(processor_modifier_moves_a_drive_level, "editor_effects") {
+    BesselProcessor p(BesselProcessor::Interfaces::plugin, true);
+    CHECK(insert(p, "drive.m045", "g"));
+    p.prepareToPlay(48000, 128); CHECK(p.lastError().empty());
+    settle(p);
+    ModifierDefinition lfo;
+    lfo.id = "lfo1";
+    lfo.rateHz = 2;
+    lfo.targets = {{{"drive", "level"}, -12, 0, 1}};
+    CHECK(p.requestEditorModifier(lfo, *p.readEditorState().editToken)); waitEffects(p); settle(p);
+    juce::AudioBuffer<float> audio(2, 128); juce::MidiBuffer midi;
+    double phase = 0, quietest = 1e9, loudest = 0;
+    for (int block = 0; block < 375; ++block) { // One second.
+        for (int n = 0; n < 128; ++n) {
+            for (int c = 0; c < 2; ++c) audio.setSample(c, n, .1f * static_cast<float>(std::sin(phase)));
+            phase += 2 * juce::MathConstants<double>::pi * 1000 / 48000;
+        }
+        p.processBlock(audio, midi);
+        p.readEditorState();
+        const double rms = audio.getRMSLevel(0, 0, 128);
+        if (block > 20) { quietest = std::min(quietest, rms); loudest = std::max(loudest, rms); }
+    }
+    std::printf("  level under an LFO: %.1f dB of movement\n", 20 * std::log10(loudest / quietest));
+    CHECK(20 * std::log10(loudest / quietest) > 8);
+    CHECK_NEAR(shownValue(p, "drive", "level"), 0, 1e-3);
+    p.releaseResources();
+}

@@ -65,7 +65,14 @@ M7正式面板已有模型／IR选择与移除，见 `docs/validation/2026-11-10
 
 具体单块型号见 `docs/validation/2026-11-12-drive-models-results.md`：原有四种（`drive.overdrive`／`mid_boost`／`hard_clip`／`fuzz`）各是独立结构，按电路家族的公开拓扑做行为模型，测试参考值由电路取值手算，必须逐样本不变。文档和界面不得把任何驱动说成对某个实物的仿真或已与实物对比。
 
-**目录驱动（11-29 起，12-01 精简）**：见 `docs/validation/2026-11-29-drive-models-results.md`。目录驱动共用一个 `VoicedDrive` 结构，按 `DriveModel` 表（`src/modules/effects/drive_models.cpp`，由私人目录脚本生成，不要手改）配音；类型 ID 是 `drive.m###`（数字 = 目录 06 中 Drive 行的顺序，永不重排、不复用）。12-01 起只保留精选的 20 款，标题编号 01–20，原有四种 21–24，命名见下面“目录精简”。编辑器：Drive 和箱头共用 `ModelBrowser`（`modelCatalogueFor` 给出各自的分组、风格筛选），卡片上是 MODEL 按钮，不再用下拉框。对照表在私人目录 `product info/13-驱动型号对照表.md`。
+**目录驱动（11-29 起，12-01 精简）**：见 `docs/validation/2026-11-29-drive-models-results.md`。12-02 起（schema 10）目录驱动由 `src/modules/effects/drive_topologies.cpp` 的八套电路核处理，每个型号露出自己的面板（见下一条“驱动拓扑核”）；`DriveModel` 表（`src/modules/effects/drive_models.cpp`，由私人目录脚本生成，不要手改）只提供标题、浏览器分组和核起步用的 Drive／Tone 默认值，原来共用的 `VoicedDrive` 结构已删除；类型 ID 是 `drive.m###`（数字 = 目录 06 中 Drive 行的顺序，永不重排、不复用）。12-01 起只保留精选的 20 款，标题编号 01–20，原有四种 21–24，命名见下面“目录精简”。编辑器：Drive 和箱头共用 `ModelBrowser`（`modelCatalogueFor` 给出各自的分组、风格筛选），卡片上是 MODEL 按钮，不再用下拉框。对照表在私人目录 `product info/13-驱动型号对照表.md`。
+
+**驱动拓扑核（12-02，schema 10）**：20 款精选驱动由八套核处理：Clean／Treble boost、双联增益、运放反馈环、透明／电子管、失真、法兹、贝斯前级、特殊（磁带、Bit Crusher）。核、型号、面板的对照表在 `docs/validation/2026-12-02-phase3b-drive-topologies-results.md`；原有四种通用驱动仍用各自的结构，逐样本不变。参数规则：
+- 每个参数 ID 在所有目录驱动里只有一个含义、范围和显示名（`topology_drives_show_their_own_controls` 检查）。驱动量：`gain`／`drive`／`distortion`／`fuzz`／`sustain`／`boost`（0–10）；输出：`level`／`volume`／`output`（dB）；`tone` 0–100 % 由暗到亮；`filter` 顺时针变暗；`bass`／`treble`／`low`／`lo_mid`／`hi_mid`／`presence`／`bright` 0–10、默认 5 即平直（测试检查）；双峰的提升量用 `low_peak`／`high_peak`；顺时针衰减的 Bass／Treble 用 `bass_cut`／`treble_cut`。与箱头同名的 ID（如 `volume`、`bright`）含义可以不同：显示名是按 ID 全局取的，所以只用两边都合适的显示名。
+- Expert 页：`ex_input`（乐器／线路电平开关，旧 `input`，60 ms 过渡）、`ex_low_cut`（旧 `low_cut`，20 Hz 时实际是 1 Hz 高通，不要用锁存之类文档之外的状态）。
+- 与过采样支路相混的干净部分必须经过同样的上下采样滤波器（`aligned`），否则会梳状抵消；分频后的混合要在两段之间混，不要拿原始干声与分频后的和相混（分频点会抵消）。每个核都隔直（5 Hz；吉他的音不对称，对称削波也会出直流），贝斯前级的低频段不经过隔直。
+- 9→10 迁移：旧 Drive 到型号的驱动量控制，旧 Level 到输出控制，旧 Tone 只到有 Tone 旋钮的型号，其余丢掉（例如 Treble Boost 没有输出旋钮、Bit Crusher 没有驱动量）；不做方向相反的映射。被删的驱动型号也在这一步换成保留型号。
+- 旋钮和开关在有音频之后至少用 20 ms 过渡，滤波器在过渡中每 4 帧重算；音频线程不分配，静音不出非规格化数（`topology_drives_*` 测试）。
 
 **目录精简（12-01）**：见 `docs/validation/2026-12-01-catalogue-trim-results.md`。正式目录只保留本人确认的精选 208 款（私人目录 `product info/16`、`17`、`18`）：箱头 57、驱动 20、其余 14 个效果模块 131（Reverb 15／Delay 14／Chorus 12／Flanger 11／Phaser 9／Wah 7／Compressor 10／Tremolo 7／Multitap 12／Matrix 12／Dense 9／Pitch 6／Gate 4／Enhancer 3；原不足 7 款的不硬凑），加上原有基础类型。
 - **类型 ID 不变、永不复用**：入选型号沿用目录编号的类型 ID（`head.m335`、`drive.m074`、`reverb.m042`…）；删掉的编号不再分给任何型号。
@@ -124,7 +131,7 @@ M7正式面板已有模型／IR选择与移除，见 `docs/validation/2026-11-10
 | 7 | Channel、Scene Ignore／Revert、Modifier、宏 Control Map 条目、场景 MIDI | 读作空或关闭（Revert 关） | 6→7 无换算 | `2026-11-25-performance-controls-results.md` |
 | 8 | Performance 页（`ControlDocument::performance`） | 读作空 | 7→8 无换算 | `2026-11-25-performance-global-results.md` |
 | 9 | IN／OUT 行（`RigDocument::inputRows／outputRows`） | 各接口对在自己的行 | 8→9 无换算 | `2026-11-27-glass-cables-ports-results.md` |
-| 10 | 57 款精选箱头改为拓扑核与各自的面板（Main／GEQ／Expert，`amp_topologies.hpp`） | 型号有的控制保留旧值（旧值等于旧默认值时取新默认值；绑定范围、Performance 限值和宿主槽位置按原值换算，保持顺序），没有的丢掉，新控制取默认值；被删箱头型号在这一步换成保留型号；声音按新核改变 | 9→10 换算（每个型号一条，含 278 个被删 ID；旧默认值冻结在 `parameter_migration.cpp`）；同时换算 Channel、Modifier 目标与 Performance 页 | `2026-12-02-phase3-topologies-and-controls-results.md` |
+| 10 | 57 款精选箱头与 20 款精选驱动改为拓扑核与各自的面板（Main／GEQ／Expert，`amp_topologies.hpp`、`drive_topologies.hpp`） | 型号有的控制保留旧值（旧值等于旧默认值时取新默认值；绑定范围、Performance 限值和宿主槽位置按原值换算，保持顺序），没有的丢掉，新控制取默认值；被删箱头、驱动型号在这一步换成保留型号；声音按新核改变 | 9→10 换算（每个型号一条，含 278 个被删箱头 ID 和 67 个被删驱动 ID；旧默认值冻结在 `parameter_migration.cpp`）；同时换算 Channel、Modifier 目标与 Performance 页 | `2026-12-02-phase3-topologies-and-controls-results.md`、`2026-12-02-phase3b-drive-topologies-results.md` |
 
 以下改动没有升 schema，因为默认值逐样本不变：输入端点的声道与门限（11-19）、输出端点的 Stereo／Mono 与静音（11-27）、目录型号（新类型 ID，旧类型逐样本不变）、Split 的 mode／balance／crossover 与 Merge 的 pan_a／pan_b／invert_b（12-01）、四条轨道（12-01：Split／Merge 的间隙存在已有的 `layoutSlot` 字段，其余由图读出）。
 

@@ -1,6 +1,7 @@
 #include "bessel/control/control_runtime.hpp"
 #include "bessel/modules/effects.hpp"
 #include "bessel/modules/amp_topologies.hpp"
+#include "bessel/modules/drive_topologies.hpp"
 #include "bessel/engine/signal_tap.hpp"
 #include "bessel/engine/pitch.hpp"
 #include "bessel/persistence/state_codec.hpp"
@@ -1444,22 +1445,22 @@ BESSEL_TEST(effects_drive_knobs_change_distortion_not_mainly_loudness, "effects"
 // The catalogue drives: the selected IDs, titles numbered 01-20 without gaps, distinct names and
 // voicings, the model's own defaults, listed after the four original drives (21-24), right after the
 // compressor. Every model, at a guitar's level (a 1 kHz sine at the reference peak, tone open):
-// finite, about as loud as bypassed at Drive 0 and 10 (within 9 dB: the fixed peaks and tone
+// finite, about as loud as bypassed with its drive control at 0 and 10 (within 9 dB: the fixed peaks and tone
 // filters are not counted in the output scaling; a boost is louder at 10, by more than 12 dB),
 // and more distorted at 10 than at 0 (the octave fuzz: a strong octave at once). An uneven bias
 // makes even harmonics.
 BESSEL_TEST(drive_models_catalogue_is_complete_and_voiced, "effects") {
     const auto models = driveModels();
     CHECK(models.size() == 20 && catalogueSelection().at("drive").size() == 20);
-    std::size_t first = 0;
-    while (first < effectTypes().size() && effectTypes()[first].typeId != "drive.overdrive") ++first;
-    CHECK(first > 0); // After the compressor and its preset models.
-    const auto *before = findPresetModel(effectTypes()[first - 1].typeId);
+    std::size_t first_ = 0;
+    while (first_ < effectTypes().size() && effectTypes()[first_].typeId != "drive.overdrive") ++first_;
+    CHECK(first_ > 0); // After the compressor and its preset models.
+    const auto *before = findPresetModel(effectTypes()[first_ - 1].typeId);
     CHECK(before && before->base == "dynamics.compressor");
     std::set<std::string> names;
     for (std::size_t i = 0; i < legacyDriveModels().size(); ++i) {
         const auto &legacy = legacyDriveModels()[i];
-        CHECK(effectTypes()[first + i].typeId == legacy.typeId && effectTypes()[first + i].title == legacy.title);
+        CHECK(effectTypes()[first_ + i].typeId == legacy.typeId && effectTypes()[first_ + i].title == legacy.title);
         CHECK(modelNumber(legacy.title) == 21 + static_cast<int>(i));
         CHECK(names.insert(std::string(modelName(legacy.title))).second);
     }
@@ -1474,21 +1475,38 @@ BESSEL_TEST(drive_models_catalogue_is_complete_and_voiced, "effects") {
                                m.toneLowHz, m.toneHighHz, m.postMidHz, m.postMidDb}).second);
         CHECK(m.family < driveModelFamilies.size() && m.group < driveModelGroups.size() && m.clip <= 5);
         CHECK(m.toneLowHz > 100 && m.toneHighHz > m.toneLowHz && m.gainMaxDb >= m.gainMinDb);
-        CHECK(defaultOf(id, "drive") == m.drive && defaultOf(id, "tone") == m.tone && defaultOf(id, "level") == m.level);
-        const auto &type = effectTypes()[first + legacyDriveModels().size() + i];
+        // Schema 10: each model's own panel (drive_topologies.hpp). Its drive control starts at the
+        // model's Drive, its Tone (where it has one) at the model's Tone; the outputs at 0 dB.
+        const auto params = effectParameters(id);
+        const auto first = [&](std::initializer_list<const char *> ids) -> std::string {
+            for (const auto *x : ids)
+                for (const auto &d : params) if (d.id == x) return x;
+            return {};
+        };
+        const auto amount = first({"gain", "drive", "distortion", "fuzz", "sustain", "boost"});
+        const auto output = first({"level", "volume", "output"});
+        const bool tone = !first({"tone"}).empty();
+        CHECK(isTopologyDrive(id) && (amount.empty() || defaultOf(id, amount) == m.drive));
+        CHECK(!tone || defaultOf(id, "tone") == m.tone);
+        CHECK(output.empty() || defaultOf(id, output) == 0);
+        const auto &type = effectTypes()[first_ + legacyDriveModels().size() + i];
         CHECK(type.typeId == m.typeId && type.title == m.title && type.category == "Drive");
-        // Its sound.
+        // Its sound: the drive control at 0 and 10 (the bit crusher: 16 and 3 bits), Tone open.
         const auto in = sine(1000, 48000, 12000, driveReferencePeak);
         double thd[2]{}, octave = 0;
         for (int k = 0; k < 2; ++k) {
             Rendered r(std::string(m.typeId), 1, 48000);
-            const auto out = r.run({in}, {set("drive", k * 10.f), set("tone", 100), set("level", 0)})[0];
+            std::vector<ParameterEvent> events;
+            if (!amount.empty()) events.push_back(set(amount, k * 10.f));
+            else events.push_back(set("bits", k ? 3.f : 16.f));
+            if (tone) events.push_back(set("tone", 100));
+            const auto out = r.run({in}, events)[0];
             const std::size_t span = 4800, from = out.size() - span;
             double power = 0;
             for (std::size_t n = from; n < out.size(); ++n) { CHECK(std::isfinite(out[n])); power += double(out[n]) * out[n]; }
             const double loudness = db(std::sqrt(power / span) / (driveReferencePeak / std::sqrt(2.0)));
-            if (!(loudness > -9 && loudness < 9)) std::printf("  %s drive %d: %.1f dB\n", std::string(m.title).c_str(), k * 10, loudness);
-            if (m.group == 0 && k == 1) CHECK(loudness > 12); // A boost is louder with Drive up.
+            if (!(loudness > -9 && loudness < 9)) std::printf("  %s %s %d: %.1f dB\n", std::string(m.title).c_str(), amount.c_str(), k * 10, loudness);
+            if (m.group == 0 && k == 1) CHECK(loudness > 12); // A boost is louder with its gain up.
             else CHECK(loudness > -9 && loudness < 9);
             const std::vector<float> tail(out.begin() + static_cast<std::ptrdiff_t>(from), out.end());
             double harmonics = 0;
@@ -1499,7 +1517,7 @@ BESSEL_TEST(drive_models_catalogue_is_complete_and_voiced, "effects") {
         if (m.clip == 4) { CHECK(octave > .3); continue; } // The octave is there from the start.
         if (m.bias >= .1f && m.clip != 5) { // Uneven: a second harmonic at its own Drive.
             Rendered r(std::string(m.typeId), 1, 48000);
-            const auto out = r.run({in}, {set("tone", 100)})[0];
+            const auto out = r.run({in}, tone ? std::vector<ParameterEvent>{set("tone", 100)} : std::vector<ParameterEvent>{})[0];
             const std::vector<float> tail(out.end() - 4800, out.end());
             const double h2 = component(tail, 2000, 48000, 4800) / component(tail, 1000, 48000, 4800);
             if (!(h2 > .02)) std::printf("  %s: H2 %.4f\n", std::string(m.title).c_str(), h2);
@@ -2904,6 +2922,7 @@ BESSEL_TEST(retired_models_open_as_their_kept_replacement, "effects") {
                 return true;
             };
             if (module(r.typeId) == "head") CHECK(isTopologyHead(r.replacement)); // Schema 10: each its own controls.
+            else if (module(r.typeId) == "drive") CHECK(isTopologyDrive(r.replacement));
             else if (!r.controls.empty()) CHECK(same(r.controls, r.replacement));
             else
                 for (const auto &t : effectTypes()) {
@@ -3336,13 +3355,16 @@ BESSEL_TEST(schema9_models_open_on_their_own_controls, "effects") {
         for (const auto &pc : c.performance) CHECK(exists(pc.address));
         for (const auto &h : c.hostSlots) CHECK(!h.targetValid || exists(h.address));
         // Values carried over: h1 (gain, tone, presence, depth -> its controls; Expert); h2 (a
-        // panel with no Mid: its mid dropped); the original head, the drives, the reverbs as they were.
+        // panel with no Mid: its mid dropped); the original head, the original drive, the reverbs as they
+        // were. The catalogue drives on their own controls (3B): d1's Drive is its Gain; d2 (the
+        // dropped model, opened as a kept one with no Tone knob) loses its Tone.
         CHECK(value(c, "h1", "gain") == 7.5f && value(c, "h1", "bass") == 6 && value(c, "h1", "presence") == 6.5f);
         CHECK(value(c, "h1", "ex_input") == 3 && value(c, "h1", "ex_feedback") == 40 && value(c, "h1", "ex_sag") == 25);
         CHECK(!value(c, "h1", "depth") && !value(c, "h1", "bright") && !value(c, "h2", "mid"));
         CHECK(value(c, "h2", "volume") == 4 && value(c, "h2", "treble") == 6);
         CHECK(value(c, "h4", "volume") == 6 && !value(c, "h4", "treble"));
-        CHECK(value(c, "lh", "gain") == 3 && value(c, "d1", "drive") == 6 && value(c, "d2", "tone") == 30 && value(c, "r1", "mix") == 30);
+        CHECK(value(c, "lh", "gain") == 3 && value(c, "d1", "gain") == 6 && !value(c, "d1", "drive") && !value(c, "d2", "tone") &&
+              value(c, "r1", "mix") == 30);
     }
     const auto &c = p.controls;
     // Scenes keep only what they stored, under the new names: a dropped control pins nothing new.
@@ -3360,7 +3382,7 @@ BESSEL_TEST(schema9_models_open_on_their_own_controls, "effects") {
     for (const auto &h : c.hostSlots) {
         if (h.slot == 1) CHECK(h.targetValid && h.address.parameterId == "master");
         if (h.slot == 2 || h.slot == 3) CHECK(!h.targetValid);
-        if (h.slot == 4) CHECK(h.targetValid && h.address.instanceId == "d1");
+        if (h.slot == 4) CHECK(h.targetValid && h.address.instanceId == "d1" && h.address.parameterId == "gain");
     }
     // The Performance page keeps h1's drive and h2's treble; h3's mid stays (it has one).
     CHECK(c.performance.size() == 3);
@@ -4835,4 +4857,386 @@ BESSEL_TEST(output_endpoint_mono_and_mute, "effects") {
     }
     CHECK(allocationCount == 0 && deallocationCount == 0);
     CHECK(x[4096] == 0 && y[4096] == 0);
+}
+
+// ---------------------------------------------------------------- catalogue drives (3B, schema 10)
+namespace {
+// A tone's level (dB) through a drive: a sine at hz, measured over its second half.
+double driveToneAt(const char *type, double hz, std::vector<ParameterEvent> events, float amplitude) {
+    return toneAt(type, hz, std::move(events), amplitude);
+}
+// Harmonics 2-5 against the fundamental of a tone at hz (power ratio), over the last half second.
+double driveDistortion(const char *type, double hz, float amplitude, std::vector<ParameterEvent> events) {
+    const auto y = headRun(type, sine(hz, 48000, 48000, amplitude), std::move(events));
+    double harmonics = 0;
+    for (int k = 2; k <= 5; ++k) harmonics += goertzel(y, 24000, 48000, hz * k);
+    return harmonics / goertzel(y, 24000, 48000, hz);
+}
+std::vector<std::string> catalogueDrives() {
+    std::vector<std::string> out;
+    for (const auto &m : driveModels()) out.emplace_back(m.typeId);
+    return out;
+}
+std::vector<std::string> mainIds(const std::string &type) {
+    std::vector<std::string> out;
+    for (const auto &d : effectParameters(type))
+        if (d.id != "bypass" && !d.id.starts_with("ex_")) out.push_back(d.id);
+    return out;
+}
+} // namespace
+
+// Every catalogue drive runs a topology core and shows its own panel (Main), then the Expert page
+// (input, low cut); a parameter ID means one thing on every drive: one range, unit and choices.
+BESSEL_TEST(topology_drives_show_their_own_controls, "drives") {
+    const std::map<std::string, std::vector<std::string>> panels{
+        {"drive.m019", {"gain", "bass", "treble", "volume"}},
+        {"drive.m080", {"boost"}},
+        {"drive.m037", {"gain", "treble", "output"}},
+        {"drive.m008", {"gain", "tone", "volume"}},
+        {"drive.m076", {"gain", "bass_cut", "treble_cut", "volume"}},
+        {"drive.m074", {"drive", "tone", "level"}},
+        {"drive.m071", {"drive", "tone", "level"}},
+        {"drive.m034", {"drive", "bright", "attack", "gate", "volume"}},
+        {"drive.m083", {"drive", "tone", "output"}},
+        {"drive.m015", {"distortion", "tone", "level"}},
+        {"drive.m059", {"distortion", "filter", "volume"}},
+        {"drive.m013", {"drive", "tone", "hp_lp", "volume"}},
+        {"drive.m072", {"distortion", "low_peak", "high_peak", "level"}},
+        {"drive.m021", {"fuzz", "volume"}},
+        {"drive.m053", {"sustain", "tone", "volume"}},
+        {"drive.m048", {"boost", "level"}},
+        {"drive.m007", {"blend", "level", "drive", "grunt", "attack_sw", "low", "lo_mid", "hi_mid", "treble"}},
+        {"drive.m045", {"drive", "blend", "presence", "bass", "treble", "level"}},
+        {"drive.m075", {"drive", "saturation", "tone", "level"}},
+        {"drive.m006", {"sample_rate", "bits", "mix", "level"}},
+    };
+    std::set<DriveCore> cores;
+    std::map<std::string, ParameterDefinition> seen;
+    for (const auto &type : catalogueDrives()) {
+        CHECK(isTopologyDrive(type));
+        cores.insert(topologyDriveCore(type));
+        if (mainIds(type) != panels.at(type)) std::printf("  %s: unexpected panel\n", type.c_str());
+        CHECK(mainIds(type) == panels.at(type));
+        const auto params = effectParameters(type);
+        CHECK(params.size() == panels.at(type).size() + 3 && params.back().id == "bypass");
+        CHECK(params[params.size() - 3].id == "ex_input" && params[params.size() - 2].id == "ex_low_cut");
+        for (const auto &d : params) {
+            CHECK(d.minimum <= d.defaultValue && d.defaultValue <= d.maximum);
+            CHECK(d.discrete == !effectParameterChoices(type, d.id).empty() || d.unit == "boolean");
+            // The EQ knobs start flat (5) on every model; the twin peaks have their own IDs.
+            for (const char *flat : {"bass", "treble", "low", "lo_mid", "hi_mid", "presence", "bright"})
+                if (d.id == flat) CHECK(d.defaultValue == 5);
+            auto [at, fresh] = seen.emplace(d.id, d);
+            if (!fresh && d.id != "bypass")
+                CHECK(at->second.minimum == d.minimum && at->second.maximum == d.maximum && at->second.unit == d.unit &&
+                      at->second.discrete == d.discrete);
+        }
+    }
+    CHECK(cores.size() == 8);
+    for (const char *legacy : {"drive.overdrive", "drive.mid_boost", "drive.hard_clip", "drive.fuzz"}) {
+        CHECK(!isTopologyDrive(legacy));
+        CHECK(effectParameters(legacy)[0].id == "drive");
+    }
+}
+
+// Saved schema-9 files hold every value, defaults included: all 20 catalogue drives (and a
+// dropped model, opened as its kept one) saved at their schema-9 defaults open exactly as freshly
+// added drives, in a preset and in a DAW state (whose readback agrees).
+BESSEL_TEST(schema9_drives_saved_at_their_defaults_open_as_fresh_drives, "drives") {
+    std::vector<std::pair<std::string, std::string>> nodes; // instance, saved type
+    for (std::size_t i = 0; i < driveModels().size(); ++i) nodes.push_back({"d" + std::to_string(i), std::string(driveModels()[i].typeId)});
+    nodes.push_back({"old", "drive.m001"}); // Dropped; opens as drive.m034.
+    RigPreset p;
+    p.schemaVersion = 9;
+    p.graph.rigId = "r";
+    ControlState readback;
+    for (const auto &[instance, type] : nodes) {
+        p.graph.nodes.push_back({instance, type});
+        const auto *m = findDriveModel(type == "drive.m001" ? "drive.m034" : type);
+        CHECK(m);
+        const std::vector<std::pair<const char *, float>> all{{"drive", m->drive}, {"low_cut", 20}, {"tone", m->tone},
+                                                             {"level", m->level}, {"input", 0},    {"bypass", 0}};
+        for (const auto &[id, v] : all) {
+            p.controls.baseValues.push_back({{instance, id}, v});
+            readback.parameters.push_back({{instance, id}, v, v, std::nullopt, ControlSource::base});
+        }
+    }
+    DawState d;
+    d.schemaVersion = 9;
+    d.committed = p;
+    d.applied.document = p.controls;
+    d.applied.state = readback;
+    CHECK(migratePreset(p));
+    CHECK(migrateDawState(d));
+    for (const auto &n : p.graph.nodes) {
+        CHECK(isTopologyDrive(n.typeId));
+        for (const auto &def : effectParameters(n.typeId)) {
+            if (def.id == "bypass") continue;
+            float doc = def.defaultValue;
+            for (const auto &v : p.controls.baseValues)
+                if (v.address.instanceId == n.instanceId && v.address.parameterId == def.id) doc = v.value;
+            if (doc != def.defaultValue) std::fprintf(stderr, "%s %s opens at %g, new default %g\n", n.typeId.c_str(), def.id.c_str(), doc, def.defaultValue);
+            CHECK(doc == def.defaultValue);
+            for (const auto &r : d.applied.state.parameters)
+                if (r.address.instanceId == n.instanceId && r.address.parameterId == def.id) CHECK(r.baseValue == def.defaultValue);
+        }
+    }
+    CHECK(p.graph.nodes.back().typeId == "drive.m034");
+}
+
+// Chosen schema-9 values follow each model's panel: Drive to its drive control, Level to its
+// output, Tone only where it has a Tone knob, Low cut and Input to Expert; a value with no control
+// is dropped, and a binding on it goes with it; a binding range keeps its ends.
+BESSEL_TEST(schema9_drive_values_follow_their_model, "drives") {
+    RigPreset p;
+    p.schemaVersion = 9;
+    p.graph.rigId = "r";
+    p.graph.nodes = {{"loop", "drive.m074"}, {"boost", "drive.m080"}, {"crush", "drive.m006"}, {"dist", "drive.m059"}};
+    p.controls.baseValues = {{{"loop", "drive"}, 8},     {{"loop", "tone"}, 30},      {{"loop", "level"}, -3},
+                             {{"loop", "low_cut"}, 120}, {{"loop", "input"}, 1},      {{"boost", "drive"}, 9},
+                             {{"boost", "level"}, -6}, {{"crush", "drive"}, 8},   {{"crush", "level"}, -2},
+                             {{"dist", "drive"}, 2},    {{"dist", "tone"}, 80},     {{"dist", "level"}, 4}};
+    p.controls.bindings = {{"a", midiCcSourceId(1, 20), {{"loop", "drive"}, 2, 9, 1}, "", TakeoverPolicy::immediate},
+                           {"b", midiCcSourceId(1, 21), {{"crush", "drive"}, 0, 10, 1}, "", TakeoverPolicy::immediate},
+                           {"c", midiCcSourceId(1, 22), {{"dist", "level"}, -6, 6, 1}, "", TakeoverPolicy::immediate}};
+    CHECK(migratePreset(p));
+    const auto value = [&](const char *instance, const char *id) -> std::optional<float> {
+        for (const auto &v : p.controls.baseValues)
+            if (v.address.instanceId == instance && v.address.parameterId == id) return v.value;
+        return std::nullopt;
+    };
+    CHECK(value("loop", "drive") == 8 && value("loop", "tone") == 30 && value("loop", "level") == -3);
+    CHECK(value("loop", "ex_low_cut") == 120 && value("loop", "ex_input") == 1);
+    CHECK(value("boost", "boost") == 9 && !value("boost", "level")); // No output control on that panel.
+    CHECK(!value("crush", "drive") && value("crush", "level") == -2);
+    CHECK(value("dist", "distortion") == 2 && value("dist", "volume") == 4 && !value("dist", "tone")); // Filter is not Tone.
+    CHECK(p.controls.bindings.size() == 2);
+    CHECK(p.controls.bindings[0].target.address.parameterId == "drive" && p.controls.bindings[0].target.minimum == 2 &&
+          p.controls.bindings[0].target.maximum == 9);
+    CHECK(p.controls.bindings[1].target.address.parameterId == "volume" && p.controls.bindings[1].target.minimum == -6 &&
+          p.controls.bindings[1].target.maximum == 6);
+}
+
+// The cores do what their circuits are designed to (each against another core, so a plain
+// clipper would not pass): (1) the dual-gang drive is almost clean at Gain 0 where the op-amp loop
+// already clips its driven part, and clips more as Gain rises; (2) the GBW-limited distortion's
+// Filter darkens clockwise, where the tilt distortion's Tone brightens; (3) the cascaded fuzz's
+// Tone at noon scoops the mids; (4) the input-sensitive fuzz cleans up at a low input where the
+// cascaded fuzz still clips; (5) the bit crusher's rate makes images and its depth noise, each on
+// its own; (6) the crossover bass preamp keeps a low note clean at full drive where the full-band
+// one clips it; (7) the op-amp loop keeps the low end clean and drives above about 720 Hz;
+// (8) the six-way Attack tightens the low end; the gate mutes a quiet input; (9) HP is brighter
+// than LP; (10) the twin peaks lift 100 Hz and 1.2 kHz over 400 Hz.
+BESSEL_TEST(topology_drives_follow_their_design, "drives") {
+    // (1)
+    const double gang0 = driveDistortion("drive.m037", 220, .1f, {set("gain", 0)});
+    const double loop0 = driveDistortion("drive.m074", 220, .1f, {set("drive", 0)});
+    std::printf("  distortion at the lowest drive: dual-gang %.2e, op-amp loop %.2e\n", gang0, loop0);
+    CHECK(gang0 * 20 < loop0);
+    double last = gang0;
+    for (const float gain : {3.f, 6.f, 10.f}) {
+        const double now = driveDistortion("drive.m037", 220, .1f, {set("gain", gain)});
+        CHECK(now > last);
+        last = now;
+    }
+    // (2) 5 kHz against 500 Hz, quiet (kept linear at the lowest drive).
+    const auto tilt = [](const char *type, std::vector<ParameterEvent> e) {
+        return driveToneAt(type, 5000, e, 2e-4f) - driveToneAt(type, 500, e, 2e-4f);
+    };
+    const double filterDark = tilt("drive.m059", {set("distortion", 0), set("filter", 10)});
+    const double filterOpen = tilt("drive.m059", {set("distortion", 0), set("filter", 0)});
+    const double tiltDark = tilt("drive.m015", {set("distortion", 0), set("tone", 0)});
+    const double tiltOpen = tilt("drive.m015", {set("distortion", 0), set("tone", 100)});
+    std::printf("  5 kHz vs 500 Hz: filter 10 %.1f, 0 %.1f dB; tone 0 %.1f, 100 %.1f dB\n", filterDark, filterOpen, tiltDark, tiltOpen);
+    CHECK(filterDark < filterOpen - 12 && tiltOpen > tiltDark + 12);
+    // (3) Quiet, at the lowest sustain (the stages kept linear).
+    const auto cascaded = [](double hz, float tone) { return driveToneAt("drive.m053", hz, {set("sustain", 0), set("tone", tone)}, 1e-4f); };
+    const double scoop = (cascaded(150, 50) + cascaded(6000, 50)) / 2 - cascaded(1000, 50);
+    std::printf("  tone at noon: 1 kHz %.1f dB below 150 Hz / 6 kHz\n", scoop);
+    CHECK(scoop > 3);
+    CHECK(cascaded(150, 0) - cascaded(6000, 0) > 12 && cascaded(6000, 100) - cascaded(150, 100) > 12);
+    // (4)
+    const double fuzzLow = driveDistortion("drive.m021", 220, .005f, {}), fuzzHigh = driveDistortion("drive.m021", 220, .2f, {});
+    const double cascadedLow = driveDistortion("drive.m053", 220, .005f, {});
+    std::printf("  fuzz at a low / high input: %.4f / %.4f; cascaded at the low input %.4f\n", fuzzLow, fuzzHigh, cascadedLow);
+    CHECK(fuzzLow * 10 < fuzzHigh && fuzzLow * 10 < cascadedLow);
+    // (5) A 1 kHz tone. The rate (16 bits): its image at 3 kHz with a 4 kHz rate, none at 48 kHz.
+    // The depth (48 kHz rate): 1 bit differs from 16 by a lot, 12 bits hardly.
+    const auto crushed = [](float rate, float bits) {
+        return headRun("drive.m006", sine(1000, 48000, 48000, .1f), {set("sample_rate", rate), set("bits", bits)});
+    };
+    const auto image = [](const std::vector<float> &y) {
+        return 10 * std::log10(goertzel(y, 24000, 48000, 3000) / goertzel(y, 24000, 48000, 1000) + 1e-30);
+    };
+    const double imageLow = image(crushed(4000, 16)), imageHigh = image(crushed(48000, 16));
+    const auto apart = [](const std::vector<float> &a, const std::vector<float> &b) {
+        double diff = 0, power = 0;
+        for (std::size_t n = 24000; n < 48000; ++n) { diff += std::pow(a[n] - b[n], 2); power += double(b[n]) * b[n]; }
+        return 10 * std::log10(diff / power + 1e-30);
+    };
+    const auto fine = crushed(48000, 16);
+    const double coarse = apart(crushed(48000, 1), fine), close = apart(crushed(48000, 12), fine);
+    std::printf("  3 kHz image: rate 4 kHz %.1f dB, 48 kHz %.1f dB; 1 / 12 bits from 16: %.1f / %.1f dB\n", imageLow, imageHigh,
+                coarse, close);
+    CHECK(imageLow > -20 && imageHigh < -60 && coarse > -20 && close < -50);
+    // (6) A 60 Hz note at full drive, everything driven.
+    const double crossover = driveDistortion("drive.m007", 60, .1f, {set("drive", 10), set("blend", 100)});
+    const double fullBand = driveDistortion("drive.m045", 60, .1f, {set("drive", 10), set("blend", 100)});
+    std::printf("  60 Hz at full drive: crossover %.2e, full band %.2e\n", crossover, fullBand);
+    CHECK(crossover * 10 < fullBand);
+    // (7) Quiet: 100 Hz passes at about its level, 3 kHz is driven up.
+    const double low = driveToneAt("drive.m074", 100, {set("drive", 5), set("tone", 100), set("level", 0)}, 1e-4f);
+    const double high = driveToneAt("drive.m074", 3000, {set("drive", 5), set("tone", 100), set("level", 0)}, 1e-4f);
+    std::printf("  op-amp loop, quiet: 3 kHz %.1f dB over 100 Hz\n", high - low);
+    CHECK(high - low > 10);
+    // (8)
+    const double loose = driveToneAt("drive.m034", 80, {set("attack", 0), set("drive", 0)}, 1e-4f) -
+                         driveToneAt("drive.m034", 1000, {set("attack", 0), set("drive", 0)}, 1e-4f);
+    const double tight = driveToneAt("drive.m034", 80, {set("attack", 5), set("drive", 0)}, 1e-4f) -
+                         driveToneAt("drive.m034", 1000, {set("attack", 5), set("drive", 0)}, 1e-4f);
+    CHECK(tight < loose - 6);
+    const double open = driveToneAt("drive.m034", 440, {set("gate", 0)}, 2e-4f), gated = driveToneAt("drive.m034", 440, {set("gate", 8)}, 2e-4f);
+    std::printf("  attack 6 vs 1 at 80 Hz: %.1f dB; gate 8 on a quiet tone: %.1f dB\n", tight - loose, gated - open);
+    CHECK(gated < open - 30);
+    // (9) Quiet, lowest drive.
+    const auto bright = [](float mode) {
+        return driveToneAt("drive.m013", 6000, {set("drive", 0), set("hp_lp", mode)}, 2e-4f) -
+               driveToneAt("drive.m013", 500, {set("drive", 0), set("hp_lp", mode)}, 2e-4f);
+    };
+    CHECK(bright(1) > bright(0) + 4);
+    // (10) Quiet, lowest distortion, Low and High up.
+    const auto peaks = [](double hz) {
+        return driveToneAt("drive.m072", hz, {set("distortion", 0), set("low_peak", 10), set("high_peak", 10)}, 1e-4f);
+    };
+    CHECK(peaks(100) > peaks(400) + 10 && peaks(1200) > peaks(400) + 10);
+}
+
+// What the first review found (12-02): (1) a clean part blended with an oversampled driven part
+// does not comb: quiet and at the lowest drive, the treble and the crossover region at Blend 50
+// (the dual-gang drive at a low Gain) are not below both ends; (2) the bass preamps keep a low E at the level of 1 kHz when
+// their driven part is out; (3) the bit crusher at its fewest bits still sounds a guitar's level.
+BESSEL_TEST(topology_drives_blend_without_combing_and_keep_their_low_end, "drives") {
+    for (const double hz : {100.0, 200.0, 250.0, 300.0, 400.0, 3000.0, 5000.0, 6000.0, 7000.0, 8000.0}) { // Crossover and treble.
+        for (const char *type : {"drive.m007", "drive.m045"}) {
+            const auto at = [&](float blend) { return driveToneAt(type, hz, {set("drive", 0), set("blend", blend)}, 1e-4f); };
+            const double half = at(50), ends = std::min(at(0), at(100));
+            if (!(half > ends - 3)) std::printf("  %s at %g Hz: blend 50 %.1f dB, ends %.1f dB\n", type, hz, half, ends);
+            CHECK(half > ends - 3);
+        }
+        const auto gang = [&](float gain) { return driveToneAt("drive.m037", hz, {set("gain", gain)}, 1e-4f); };
+        const double low = gang(.5f), ends = std::min(gang(0), gang(10));
+        if (!(low > ends - 3)) std::printf("  dual-gang at %g Hz: gain 0.5 %.1f dB, ends %.1f dB\n", hz, low, ends);
+        CHECK(low > ends - 3);
+    }
+    for (const char *type : {"drive.m007", "drive.m045"}) {
+        const std::vector<ParameterEvent> clean{set("blend", 0)};
+        const double e = driveToneAt(type, 41.2, clean, .05f), mid = driveToneAt(type, 1000, clean, .05f);
+        std::printf("  %s, blend 0: 41 Hz %.2f dB from 1 kHz\n", type, e - mid);
+        CHECK(std::abs(e - mid) < .5);
+    }
+    // The Expert low cut moved up and back while playing sounds as a fresh one (no hidden state).
+    {
+        Rendered moved("drive.m045");
+        const auto e = sine(41.2, 48000, 48000, .05f);
+        moved.run({e}, {set("blend", 0), {"fx", "ex_low_cut", 300, 0, 64}});
+        moved.run({e}, {{"fx", "ex_low_cut", 20, 0, 64}});
+        const auto after = moved.run({e})[0];
+        const auto fresh = headRun("drive.m045", e, {set("blend", 0)});
+        const double a = goertzel(after, 24000, 48000, 41.2), b = goertzel(fresh, 24000, 48000, 41.2);
+        CHECK(std::abs(10 * std::log10(a / b)) < .05);
+    }
+    double quiet = 0;
+    const auto y = headRun("drive.m006", sine(440, 48000, 24000, driveReferencePeak), {set("bits", 1)});
+    for (std::size_t n = 12000; n < y.size(); ++n) quiet = std::max(quiet, double(std::abs(y[n])));
+    CHECK(quiet > driveReferencePeak / 2);
+}
+
+// (1) The dual-gang drive's clean share falls with Gain: with the clipped part saturated (a loud
+// 1 kHz tone, doubled), the output still grows with the input by its clean share, much less at Gain
+// 10 than at 3; the op-amp loop keeps its whole clean signal at any Drive. (2) No catalogue drive
+// leaves a DC offset on an uneven tone (a guitar note's halves differ: here 110 Hz with its second
+// harmonic), at its defaults or with its drive control up.
+BESSEL_TEST(topology_drives_keep_their_clean_share_and_no_dc, "drives") {
+    const auto growth = [](const char *type, const char *id, float value) {
+        const auto at = [&](float amplitude) {
+            const auto y = headRun(type, sine(1000, 48000, 24000, amplitude), {set(id, value)});
+            return std::sqrt(goertzel(y, 12000, 24000, 1000));
+        };
+        return at(.8f) / at(.4f); // 2 when wholly clean, 1 when wholly saturated.
+    };
+    const double gang3 = growth("drive.m037", "gain", 3), gang10 = growth("drive.m037", "gain", 10);
+    const double loop3 = growth("drive.m074", "drive", 3), loop10 = growth("drive.m074", "drive", 10);
+    std::printf("  output growth for a doubled loud input: dual-gang %.2f at 3, %.2f at 10; op-amp loop %.2f, %.2f\n", gang3, gang10,
+                loop3, loop10);
+    CHECK(gang3 - gang10 > .2 && std::abs(loop3 - loop10) < .05);
+    std::vector<float> uneven(96000);
+    for (std::size_t n = 0; n < uneven.size(); ++n)
+        uneven[n] = .2f * static_cast<float>(std::sin(2 * std::numbers::pi * 110 * n / 48000) +
+                                             .6 * std::sin(2 * std::numbers::pi * 220 * n / 48000));
+    for (const auto &type : catalogueDrives())
+        for (const bool driven : {false, true}) {
+            std::vector<ParameterEvent> up;
+            if (driven)
+                for (const char *id : {"gain", "drive", "distortion", "fuzz", "sustain", "boost", "saturation"})
+                    if (defaultOf(type.c_str(), id) > -1000) up.push_back(set(id, 10));
+            if (driven && type == "drive.m006") up.push_back(set("bits", 1));
+            const auto y = headRun(type.c_str(), uneven, up);
+            double mean = 0, power = 0;
+            for (std::size_t n = 48000; n < y.size(); ++n) { mean += y[n]; power += double(y[n]) * y[n]; }
+            mean /= 48000;
+            const double rms = std::sqrt(power / 48000);
+            if (!(std::abs(mean) < .01 * rms)) std::printf("  %s%s: mean %.2e, rms %.2e\n", type.c_str(), driven ? " driven" : "", mean, rms);
+            CHECK(std::abs(mean) < .01 * rms);
+        }
+}
+
+// Every knob and switch of every catalogue drive, changed while it plays, does not click (as the
+// editor sends them: knobs with their smoothing, switches without); switches also back. Not the
+// bit crusher's Bits and Sample rate (their steps are its sound), nor a knob's way back (it
+// glides the same both ways).
+BESSEL_TEST(topology_drives_change_without_clicks, "drives") {
+    const auto largestStep = [](const std::vector<float> &x, std::size_t from, std::size_t to) {
+        float worst = 0;
+        for (std::size_t n = from + 1; n < to; ++n) worst = std::max(worst, std::abs(x[n] - x[n - 1]));
+        return worst;
+    };
+    std::size_t clicks = 0;
+    for (const auto &type : catalogueDrives())
+        for (const auto &d : effectParameters(type)) {
+            if (d.id == "bypass") continue;
+            for (const auto [from, value] : {std::pair{d.defaultValue, d.maximum}, {d.defaultValue, d.minimum},
+                                              {d.maximum, d.defaultValue}, {d.minimum, d.defaultValue}}) {
+                if (value == from || (from != d.defaultValue && d.smoothingFrames > 0)) continue;
+                if (d.id == "bits" || d.id == "sample_rate") continue; // Steps are the crusher's sound.
+                Rendered r(type);
+                const auto before = r.run({sine(220, 48000, 12000, .1f)}, {{"fx", d.id, from, 0, 0}})[0];
+                const auto after = r.run({sine(220, 48000, 12000, .1f)}, {{"fx", d.id, value, 0, d.smoothingFrames}})[0];
+                const float baseline = std::max(largestStep(before, 6000, before.size()), largestStep(after, 6000, after.size()));
+                float settled = 0, peak = 0;
+                for (std::size_t n = 0; n < before.size(); ++n) settled = std::max({settled, std::abs(before[n]), n >= 6000 ? std::abs(after[n]) : 0.f});
+                for (std::size_t n = 0; n < 6000; ++n) peak = std::max(peak, std::abs(after[n]));
+                const bool ok = largestStep(after, 0, 6000) < baseline * 8 + 1e-4f && peak < settled * 1.5f + 1e-4f;
+                if (!ok) std::fprintf(stderr, "%s %s=%g: step %g baseline %g peak %g settled %g\n", type.c_str(), d.id.c_str(), value,
+                                      largestStep(after, 0, 6000), baseline, peak, settled);
+                clicks += ok ? 0 : 1;
+            }
+        }
+    CHECK(clicks == 0);
+}
+
+// After a loud burst, five seconds of silence: no catalogue drive puts out a subnormal number
+// (every filter, clipping loop and gate state is flushed), on two channels; the gate open.
+BESSEL_TEST(topology_drives_leave_no_subnormals_on_silence, "drives") {
+    std::size_t bad = 0;
+    for (const auto &type : catalogueDrives()) {
+        Rendered r(type, 2);
+        std::vector<float> x(48000 * 5, 0.f);
+        for (std::size_t n = 0; n < 4800; ++n) x[n] = .8f * static_cast<float>(std::sin(n * .05));
+        const auto y = r.run({x, x});
+        bool normal = true;
+        for (const auto &c : y) for (const float v : c) normal = normal && (v == 0 || std::abs(v) >= 1.17549435e-38f);
+        if (!normal) std::fprintf(stderr, "%s puts out a subnormal\n", type.c_str());
+        bad += normal ? 0 : 1;
+    }
+    CHECK(bad == 0);
 }

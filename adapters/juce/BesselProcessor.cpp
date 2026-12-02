@@ -2701,6 +2701,13 @@ juce::String editorParameterCaption(const std::string &id) {
     if (id == "aggr") return "Aggression";
     if (id == "rock") return "Jazz/Rock";
     if (id == "cut") return "Tone cut";
+    // Catalogue drives (schema 10): the cut-type Bass / Treble of one model, its two switches.
+    if (id == "bass_cut") return "Bass";
+    if (id == "treble_cut") return "Treble";
+    if (id == "hp_lp") return "HP/LP";
+    if (id == "low_peak") return "Low";
+    if (id == "high_peak") return "High";
+    if (id == "attack_sw") return "Attack";
     if (id == "level_a") return "Upper path";
     if (id == "level_b") return "Lower path";
     // Multiband compressor: its crossovers and "l_" / "m_" / "h_" band parameters.

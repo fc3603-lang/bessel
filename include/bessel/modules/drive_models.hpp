@@ -8,8 +8,9 @@
 
 namespace bessel {
 
-// Drive models (08). The catalogue models share one structure (effects.cpp, VoicedDrive) voiced
-// per row; each model is its own module type, chosen in the model browser under the grid. The
+// Drive models (08). Since schema 10 the catalogue models run circuit cores with their own panels
+// (drive_topologies.hpp); this table keeps their titles, browser groups and the Drive / Tone
+// defaults the cores start from. Earlier they shared one structure voiced per row; each model is its own module type, chosen in the model browser under the grid. The
 // catalogue is the private selection (20 models, 2026-12-01). A model keeps its catalogue type ID
 // ("drive.m074": the catalogue row; never changed, never reused); its title is a number with no
 // gaps (01-20; the four original drives, which keep their own structures, 21-24) and its BESSEL

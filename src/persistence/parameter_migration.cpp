@@ -1,5 +1,6 @@
 #include "parameter_migration.hpp"
 #include "bessel/modules/amp_topologies.hpp"
+#include "bessel/modules/drive_topologies.hpp"
 #include "bessel/modules/effects.hpp"
 #include "bessel/modules/retired_models.hpp"
 #include <algorithm>
@@ -155,6 +156,41 @@ void headTo10(Values &v, std::string_view type) {
         if (to.empty()) continue;
         put(to, value);
         if (id == "gain" && to == "normal") put("bright_vol", value);
+    }
+    v = std::move(out);
+}
+
+// The catalogue drives' schema-9 defaults (frozen: the live tables may change). Every other
+// schema-9 drive parameter had one default for all (Low cut off, Level 0 dB, Instrument input).
+struct FrozenDrive {
+    std::string_view typeId;
+    float drive, tone;
+};
+constexpr std::array<FrozenDrive, 20> frozenDrives{{
+    {"drive.m019", 3, 60}, {"drive.m080", 3, 60}, {"drive.m037", 4, 50}, {"drive.m008", 4, 50}, {"drive.m076", 4, 50},
+    {"drive.m074", 5, 50}, {"drive.m071", 5, 50}, {"drive.m034", 5, 50}, {"drive.m083", 5, 50}, {"drive.m015", 6, 50},
+    {"drive.m059", 6, 50}, {"drive.m013", 6, 50}, {"drive.m072", 6, 50}, {"drive.m021", 7, 50}, {"drive.m053", 7, 50},
+    {"drive.m048", 7, 50}, {"drive.m007", 4, 50}, {"drive.m045", 4, 50}, {"drive.m075", 4, 50}, {"drive.m006", 4, 50},
+}};
+const FrozenDrive *frozenDrive(std::string_view typeId) {
+    for (const auto &d : frozenDrives)
+        if (d.typeId == typeId) return &d;
+    return nullptr;
+}
+std::vector<Definition> schema9Drive(const FrozenDrive &d) {
+    return {{"drive", 0, 10, d.drive}, {"low_cut", 20, 1000, 20}, {"tone", 0, 100, d.tone},
+            {"level", -60, 24, 0},     {"input", 0, 1, 0},        {"bypass", 0, 1, 0}};
+}
+// Stored schema-9 drive values onto a topology drive, as headTo10 does for heads.
+void driveTo10(Values &v, std::string_view type) {
+    if (!frozenDrive(type)) return;
+    const auto defs = topologyDriveParameters(type);
+    Values out;
+    for (const auto &p : defs) out[p.id] = p.defaultValue;
+    for (const auto &[id, value] : v) {
+        const auto to = topologyDriveParameterFrom9(type, id);
+        for (const auto &p : defs)
+            if (!to.empty() && p.id == to) out[p.id] = std::clamp(value, p.minimum, p.maximum);
     }
     v = std::move(out);
 }
@@ -362,8 +398,9 @@ const std::vector<TypeChange> &step(std::uint32_t from) {
          },
          {{"low", "b1_gain"}, {"mid", "b2_gain"}, {"mid_freq", "b2_freq"}, {"high", "b3_gain"}},
          "eq.parametric"}};
-    // 9 -> 10: the catalogue heads take their own controls (amp_topologies.hpp). A dropped head
-    // model (retired_models.hpp) changes type here too, to the kept model it opened as.
+    // 9 -> 10: the catalogue heads and drives take their own controls (amp_topologies.hpp,
+    // drive_topologies.hpp). A dropped head or drive model (retired_models.hpp) changes type here
+    // too, to the kept model it opened as.
     static const std::vector<TypeChange> nine = [] {
         std::vector<TypeChange> out;
         const auto add = [&](std::string_view from, std::string_view to) {
@@ -380,6 +417,19 @@ const std::vector<TypeChange> &step(std::uint32_t from) {
         };
         for (const auto &h : frozenHeads) add(h.typeId, h.typeId);
         for (const auto &r : retiredHeadModels()) add(r.typeId, r.replacement);
+        // The catalogue drives likewise (3B); a dropped drive model changes type here too.
+        const auto addDrive = [&](std::string_view from, std::string_view to) {
+            const auto *f = frozenDrive(to);
+            if (!f || !isTopologyDrive(to)) return;
+            TypeChange c{from, schema9Drive(*f), {}, nullptr, {}, from == to ? std::string_view{} : to, driveTo10};
+            for (const auto &p : topologyDriveParameters(to))
+                c.after.push_back({storedId(p.id), p.minimum, p.maximum, p.defaultValue, p.logarithmic});
+            for (const auto &d : c.before)
+                if (const auto id = topologyDriveParameterFrom9(to, d.id); !id.empty() && id != d.id) c.renamed.push_back({d.id, id});
+            out.push_back(std::move(c));
+        };
+        for (const auto &d : frozenDrives) addDrive(d.typeId, d.typeId);
+        for (const auto &r : retiredDriveModels()) addDrive(r.typeId, r.replacement);
         return out;
     }();
     static const std::vector<TypeChange> none;
