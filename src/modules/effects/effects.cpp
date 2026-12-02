@@ -1,4 +1,6 @@
 #include "bessel/modules/effects.hpp"
+#include "effect_core.hpp"
+#include "bessel/modules/amp_topologies.hpp"
 #include "bessel/engine/signal_tap.hpp"
 #include "bessel/engine/pitch.hpp"
 
@@ -13,151 +15,8 @@
 
 namespace bessel {
 namespace {
-constexpr std::uint32_t bypassFrames = 64;
-constexpr std::size_t maxChannels = 2;
+using namespace fx;
 
-// Linear parameter ramp driven by the engine's smoothing frame count.
-struct Ramp {
-    float current{}, target{}, step{};
-    std::uint32_t remaining{};
-    void snap(float value) noexcept { current = target = value; remaining = 0; }
-    void set(float value, std::uint32_t frames) noexcept {
-        if (frames && value == target) return; // A repeated target must not restart the ramp.
-        target = value;
-        if (!frames) { current = value; remaining = 0; return; }
-        step = (value - current) / static_cast<float>(frames);
-        remaining = frames;
-    }
-    float next() noexcept {
-        if (remaining) {
-            current += step;
-            if (--remaining == 0) current = target;
-        }
-        return current;
-    }
-    void advance(std::uint32_t frames) noexcept {
-        if (frames >= remaining) { current = target; remaining = 0; }
-        else { current += step * static_cast<float>(frames); remaining -= frames; }
-    }
-    bool moving() const noexcept { return remaining != 0; }
-    // From where it is now to value over frames, even toward the same target (so ramps
-    // started together end together).
-    void restart(float value, std::uint32_t frames) noexcept {
-        target = value;
-        if (!frames) { current = value; remaining = 0; return; }
-        step = (value - current) / static_cast<float>(frames);
-        remaining = frames;
-    }
-};
-
-// Shared bypass handling: the effect always renders (so its history stays
-// current) and the output crossfades between dry and wet over 64 frames.
-class Effect : public Processor {
-  public:
-    Effect(const NodeSpec &node, const ProcessSpec &spec)
-        : channels_(node.channels), dry_(static_cast<std::size_t>(node.channels) * spec.maxBlockFrames) {
-        wet_.snap(1);
-    }
-    void process(std::span<const ConstAudioPort> inputs, std::span<const AudioPort> outputs,
-                 std::uint32_t frames) noexcept final {
-        if (outputs.empty() || inputs.empty()) return;
-        const auto block = static_cast<std::uint32_t>(dry_.size() / channels_);
-        for (std::uint32_t done = 0; done < frames;) {
-            const auto count = std::min(block, frames - done);
-            std::array<const float *, maxChannels> in{};
-            std::array<float *, maxChannels> out{};
-            for (std::size_t c = 0; c < channels_; ++c) {
-                // The engine may hand over the same buffer as input and output.
-                std::copy_n(inputs[0].channels[c] + done, count, dry_.data() + c * block);
-                in[c] = dry_.data() + c * block;
-                out[c] = outputs[0].channels[c] + done;
-            }
-            render(in.data(), out.data(), count);
-            if (wet_.moving() || wet_.current != 1) {
-                for (std::uint32_t f = 0; f < count; ++f) {
-                    const auto amount = wet_.next();
-                    for (std::size_t c = 0; c < channels_; ++c)
-                        out[c][f] = in[c][f] + (out[c][f] - in[c][f]) * amount;
-                }
-            }
-            done += count;
-        }
-    }
-    void reset() noexcept final {
-        wet_.snap(wet_.target);
-        clear();
-    }
-    bool setParameter(std::string_view id, float value) noexcept final {
-        return setParameterSmooth(id, value, 0);
-    }
-    bool setParameterSmooth(std::string_view id, float value, std::uint32_t frames) noexcept final {
-        if (!std::isfinite(value)) return false;
-        if (id == "bypass") {
-            if (value != 0 && value != 1) return false;
-            wet_.set(value != 0 ? 0.f : 1.f, bypassFrames);
-            return true;
-        }
-        return set(id, value, frames);
-    }
-
-  protected:
-    // in never aliases out. Must write every output sample.
-    virtual void render(const float *const *in, float *const *out, std::uint32_t frames) noexcept = 0;
-    virtual bool set(std::string_view id, float value, std::uint32_t frames) noexcept = 0;
-    virtual void clear() noexcept = 0;
-    const std::size_t channels_;
-
-  private:
-    std::vector<float> dry_;
-    Ramp wet_;
-};
-
-bool inside(float value, float minimum, float maximum) { return value >= minimum && value <= maximum; }
-
-// ---------------------------------------------------------------- biquads (eq.parametric, filters)
-// RBJ Audio EQ Cookbook biquads: low shelf, peaking mid, high shelf in series.
-struct Biquad {
-    double b0{1}, b1{}, b2{}, a1{}, a2{};
-    std::array<double, maxChannels> z1{}, z2{};
-    float tick(float x, std::size_t channel) noexcept {
-        // Transposed direct form II.
-        const double y = b0 * x + z1[channel];
-        z1[channel] = b1 * x - a1 * y + z2[channel];
-        z2[channel] = b2 * x - a2 * y;
-        if (std::abs(z1[channel]) < 1e-30) z1[channel] = 0; // No subnormals once the input is silent.
-        if (std::abs(z2[channel]) < 1e-30) z2[channel] = 0;
-        return static_cast<float>(y);
-    }
-    void clear() noexcept { z1 = {}; z2 = {}; }
-    void normalise(double nb0, double nb1, double nb2, double a0, double na1, double na2) noexcept {
-        b0 = nb0 / a0; b1 = nb1 / a0; b2 = nb2 / a0; a1 = na1 / a0; a2 = na2 / a0;
-    }
-    void lowpass(double rate, double hz, double q) noexcept {
-        const double w = 2 * std::numbers::pi * hz / rate, alpha = std::sin(w) / (2 * q), c = std::cos(w);
-        normalise((1 - c) / 2, 1 - c, (1 - c) / 2, 1 + alpha, -2 * c, 1 - alpha);
-    }
-    void highpass(double rate, double hz, double q) noexcept {
-        const double w = 2 * std::numbers::pi * hz / rate, alpha = std::sin(w) / (2 * q), c = std::cos(w);
-        normalise((1 + c) / 2, -(1 + c), (1 + c) / 2, 1 + alpha, -2 * c, 1 - alpha);
-    }
-    void bandpass(double rate, double hz, double q) noexcept { // 0 dB at the centre.
-        const double w = 2 * std::numbers::pi * hz / rate, alpha = std::sin(w) / (2 * q), c = std::cos(w);
-        normalise(alpha, 0, -alpha, 1 + alpha, -2 * c, 1 - alpha);
-    }
-    void peaking(double rate, double hz, double q, double db) noexcept {
-        const double a = std::pow(10.0, db / 40.0), w = 2 * std::numbers::pi * hz / rate;
-        const double alpha = std::sin(w) / (2 * q), c = std::cos(w);
-        normalise(1 + alpha * a, -2 * c, 1 - alpha * a, 1 + alpha / a, -2 * c, 1 - alpha / a);
-    }
-    void shelf(double rate, double hz, double db, bool high) noexcept {
-        const double a = std::pow(10.0, db / 40.0), w = 2 * std::numbers::pi * hz / rate;
-        const double c = std::cos(w), alpha = std::sin(w) / 2 * std::numbers::sqrt2; // Slope 1.
-        const double root = 2 * std::sqrt(a) * alpha, s = high ? -1.0 : 1.0;
-        normalise(a * ((a + 1) - s * (a - 1) * c + root), s * 2 * a * ((a - 1) - s * (a + 1) * c),
-                  a * ((a + 1) - s * (a - 1) * c - root), (a + 1) + s * (a - 1) * c + root,
-                  -s * 2 * ((a - 1) + s * (a + 1) * c), (a + 1) + s * (a - 1) * c - root);
-    }
-};
 // eq.parametric (24): five bands in series, each Peak, Low shelf, High shelf
 // (slope 1), High-pass or Low-pass (Butterworth, 12 or 24 dB/oct), each
 // switchable; frequency, Q (peak only) and gain glide, and the filters are
@@ -525,7 +384,6 @@ class Formant final : public Effect {
     std::array<float, 3> levels_{};
 };
 
-float dbToGain(float db) noexcept;
 // Linkwitz-Riley 4th order: two Butterworth sections (Q 1/sqrt(2)) in series.
 // A low and a high one at the same corner sum to an all-pass (flat level).
 // Butterworth 4th order (two sections); twice in series it is Linkwitz-Riley 8th order.
@@ -2001,7 +1859,6 @@ class NoiseGate final : public Effect {
     bool open_{};
 };
 
-float dbToGain(float db) noexcept { return std::pow(10.f, db / 20.f); }
 // Drive Input: 0 Instrument (unchanged), 1 Line (driveLineDb down in, up out).
 bool setInput(float value, float &in, float &out) noexcept {
     if (value != 0 && value != 1) return false;
@@ -4819,6 +4676,7 @@ std::vector<ParameterDefinition> effectParameters(std::string_view typeId) {
     // {id, unit, minimum, maximum, default, schemaVersion, smoothingFrames, discrete}
     const ParameterDefinition bypass{"bypass", "boolean", 0, 1, 0, 1, 0, true};
     const ParameterDefinition driveInput{"input", "choice", 0, 1, 0, 1, 0, true}; // Instrument, Line.
+    if (isTopologyHead(typeId)) return topologyHeadParameters(typeId); // The catalogue heads (amp_topologies.hpp).
     if (const auto *h = findHeadModel(typeId)) {
             return {{"input", "dB", -24, 24, 0, 1, 64, false},     {"gain", "ratio", 0, 10, h->gain, 1, 64, false},
                     {"bass", "ratio", 0, 10, 5, 1, 64, false},          {"mid", "ratio", 0, 10, 5, 1, 64, false},
@@ -5171,6 +5029,7 @@ std::span<const std::string_view> effectParameterChoices(std::string_view typeId
     if (typeId == "cab.ir" && (parameterId == "a_polarity" || parameterId == "b_polarity")) return polarity;
     if (typeId == "cab.ir" && parameterId == "mode") return pickup;
     static constexpr std::array<std::string_view, 3> speakerLoad{"Flat", "Open back", "Closed back"};
+    if (isTopologyHead(typeId)) return topologyHeadChoices(parameterId);
     if (typeId.rfind("head.", 0) == 0) {
         if (parameterId == "bright" || parameterId == "power") return offOn;
         if (parameterId == "speaker") return speakerLoad;
@@ -5358,6 +5217,7 @@ void registerEffects(ModuleRegistry &registry) {
                 ModuleDescriptor descriptor;
                 descriptor.inputs = {{"in", node.channels, PortKind::audio}};
                 descriptor.outputs = {{"out", node.channels, PortKind::audio}};
+                if (isTopologyHead(model.typeId)) return makeTopologyHead(model.typeId, node, spec);
                 descriptor.parameters = effectParameters(model.typeId);
                 return ModuleDefinition{std::move(descriptor), std::make_unique<Head>(node, spec, model)};
             });
@@ -5484,5 +5344,7 @@ void registerEffects(ModuleRegistry &registry) {
         return static_cast<std::uint64_t>(node.channels) * delayLineFrames(spec);
     });
 }
+
+float fx::dbToGain(float db) noexcept { return std::pow(10.f, db / 20.f); }
 
 } // namespace bessel

@@ -26,8 +26,17 @@ juce::Rectangle<int> knobSlot(std::size_t i) {
     return {196 + static_cast<int>(i % 8) * 82, 566 + static_cast<int>(i / 8) * 72, 80, 56};
 }
 std::vector<KnobPage> knobPages(const std::vector<const EditorParameter *> &all, std::size_t perPage, std::size_t columns) {
-    if (all.size() <= perPage) return {{{}, all}};
-    const auto keyOf = [](const std::string &id) {
+    // An amp head's graphic EQ ("geq_<Hz>") and Expert ("ex_") settings: pages of their own after
+    // Main, however few the controls.
+    const auto pageOf = [](const std::string &id) {
+        if (id.rfind("ex_", 0) == 0) return std::string("ex");
+        if (id.rfind("geq_", 0) == 0 && id.size() > 4 && std::isdigit(static_cast<unsigned char>(id[4]))) return std::string("geq");
+        return std::string{};
+    };
+    const bool paged = std::any_of(all.begin(), all.end(), [&](const EditorParameter *p) { return !pageOf(p->id).empty(); });
+    if (all.size() <= perPage && !paged) return {{{}, all}};
+    const auto keyOf = [&](const std::string &id) {
+        if (const auto page = pageOf(id); !page.empty()) return page;
         return id.size() > 3 && std::isalpha(static_cast<unsigned char>(id[0])) && std::isdigit(static_cast<unsigned char>(id[1])) && id[2] == '_'
                    ? id.substr(0, 2) : std::string{};
     };
@@ -41,6 +50,8 @@ std::vector<KnobPage> knobPages(const std::vector<const EditorParameter *> &all,
     if (groups.front().second.empty()) groups.erase(groups.begin());
     const auto title = [](const std::string &key) {
         if (key.empty()) return juce::String("Main");
+        if (key == "ex") return juce::String("Expert");
+        if (key == "geq") return juce::String("GEQ");
         const auto kind = key[0] == 'b' ? juce::String("Band") : key[0] == 't' ? juce::String("Tap") : key[0] == 'v' ? juce::String("Voice")
                                                                                                                     : juce::String(key.substr(0, 1)).toUpperCase();
         return kind + " " + juce::String(key.substr(1));
@@ -63,6 +74,7 @@ std::vector<KnobPage> knobPages(const std::vector<const EditorParameter *> &all,
         names.clear();
     };
     for (const auto &[key, members] : groups) {
+        if (key == "ex" || key == "geq") at = perPage; // A page of its own.
         for (std::size_t m = 0; m < members.size();) {
             const std::size_t left = members.size() - m;
             // A group starts where its row (or, longer than a row, the page) still has room.

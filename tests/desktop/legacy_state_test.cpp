@@ -946,7 +946,14 @@ BESSEL_TEST(legacy_v9_routing_opens_plays_and_reads_as_tracks, "legacy_state") {
         p.setStateInformation(bytes.data(), static_cast<int>(bytes.size()));
         CHECK(p.lastError().empty());
         juce::MemoryBlock given; p.getStateInformation(given);
-        CHECK(std::string(static_cast<const char *>(given.getData()), given.getSize()) == bytes);
+        // The same document; only its schema number is the current one now (schema 10: amp head
+        // controls; these routing fixtures have no catalogue head, so nothing else moves).
+        const auto givenState = decodeHostState(std::string(static_cast<const char *>(given.getData()), given.getSize()));
+        const auto savedState = decodeHostState(bytes);
+        CHECK(givenState && savedState);
+        const auto a = encodeDawState(std::get<DawState>(givenState.value->core));
+        const auto b = encodeDawState(std::get<DawState>(savedState.value->core));
+        CHECK(a && b && *a.value == *b.value);
         const auto shown = p.readEditorState();
         CHECK(shown.routingLocked.empty() != locked.contains(name));
         if (locked.contains(name)) {

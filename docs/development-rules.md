@@ -111,7 +111,7 @@ M7正式面板已有模型／IR选择与移除，见 `docs/validation/2026-11-10
 
 ## 预设 Schema 演进
 
-`currentPresetSchema`（`include/bessel/domain/control_document.hpp`）当前为 9。预设和 DAW 状态都带写入时的 schema；解码时 `parameter_migration.cpp` 逐步升到当前版本，其余代码只见当前版本。正式编码器只写当前版本；读取旧版本时，它出现之前的字段不读、取默认值（`state_codec.cpp` 的 `Reader`）。测试专用的 `encodePresetAsSchema`／`encodeDawStateAsSchema` 可以按旧版本写出，写之前检查该版本还没有的字段为空，否则拒绝。
+`currentPresetSchema`（`include/bessel/domain/control_document.hpp`）当前为 10。预设和 DAW 状态都带写入时的 schema；解码时 `parameter_migration.cpp` 逐步升到当前版本，其余代码只见当前版本。正式编码器只写当前版本；读取旧版本时，它出现之前的字段不读、取默认值（`state_codec.cpp` 的 `Reader`）。测试专用的 `encodePresetAsSchema`／`encodeDawStateAsSchema` 可以按旧版本写出，写之前检查该版本还没有的字段为空，否则拒绝。
 
 | Schema | 新增或改变 | 旧文件读入时 | 迁移步骤 | 记录 |
 | --- | --- | --- | --- | --- |
@@ -124,6 +124,7 @@ M7正式面板已有模型／IR选择与移除，见 `docs/validation/2026-11-10
 | 7 | Channel、Scene Ignore／Revert、Modifier、宏 Control Map 条目、场景 MIDI | 读作空或关闭（Revert 关） | 6→7 无换算 | `2026-11-25-performance-controls-results.md` |
 | 8 | Performance 页（`ControlDocument::performance`） | 读作空 | 7→8 无换算 | `2026-11-25-performance-global-results.md` |
 | 9 | IN／OUT 行（`RigDocument::inputRows／outputRows`） | 各接口对在自己的行 | 8→9 无换算 | `2026-11-27-glass-cables-ports-results.md` |
+| 10 | 57 款精选箱头改为拓扑核与各自的面板（Main／GEQ／Expert，`amp_topologies.hpp`） | 型号有的控制保留旧值（旧值等于旧默认值时取新默认值；绑定范围、Performance 限值和宿主槽位置按原值换算，保持顺序），没有的丢掉，新控制取默认值；被删箱头型号在这一步换成保留型号；声音按新核改变 | 9→10 换算（每个型号一条，含 278 个被删 ID；旧默认值冻结在 `parameter_migration.cpp`）；同时换算 Channel、Modifier 目标与 Performance 页 | `2026-12-02-phase3-topologies-and-controls-results.md` |
 
 以下改动没有升 schema，因为默认值逐样本不变：输入端点的声道与门限（11-19）、输出端点的 Stereo／Mono 与静音（11-27）、目录型号（新类型 ID，旧类型逐样本不变）、Split 的 mode／balance／crossover 与 Merge 的 pan_a／pan_b／invert_b（12-01）、四条轨道（12-01：Split／Merge 的间隙存在已有的 `layoutSlot` 字段，其余由图读出）。
 
@@ -157,8 +158,13 @@ M7正式面板已有模型／IR选择与移除，见 `docs/validation/2026-11-10
 - **平滑计时**：每 16 帧重算滤波器的计数要跨调用累计，不要每次 render 从 0 开始，否则过渡速度随宿主块长变化。
 - **一个节点多个素材**：素材按（节点、角色）区分，空角色为主文件，`b` 为 Cab 的 B 麦。处理节点素材的地方（替换、删除、复制、排序、编辑器视图）都要按角色处理，不要假设每个节点只有一个文件。
 - **IR 播放器与 Cab**：IR 播放器按文件原样播放；Cab 归一到单位能量。不要把两者合成一个类型。
+- **箱头拓扑核（12-02，schema 10）**：57 款精选箱头由 `src/modules/amp/amp_topologies.cpp` 的十套核处理（核与型号、Main 旋钮的对照表在 `docs/validation/2026-12-02-phase3-topologies-and-controls-results.md`）；原有三种通用箱头仍由 `Head` 处理并逐样本不变。核的分配与面板写在 `amp_topologies.cpp` 的型号行里（手工维护，不由私人生成脚本生成）；每个型号的配音（增益偏移、偏置、耦合与顶部低通、固定搁架与中频峰）仍取自生成的 `HeadModel` 表。参数规则：
+  - 每个参数 ID 在所有箱头里只有一个含义、范围和显示名（单元测试检查）；Main 只放该型号原型面板上的控制，最多 16 个。
+  - `geq_<Hz>` 是五段图示均衡（只在前置网络核上），`ex_` 是 Expert 页（每个箱头都有）；编辑器的 `knobPages` 把它们各自放在单独一页（GEQ、Expert），即使旋钮总数不到一页。
+  - 三旋钮无源音调网络的响应由网络节点方程的行列式算出（双线性变换成三阶 IIR），单元测试用独立的复数节点求解对照；电位器两端不低于其阻值的 0.5 %。
+  - 新核：音频线程不分配（无分配测试覆盖全部型号），开关与旋钮改动不咔嗒（`topology_heads_change_without_clicks`），静音不出非规格化数。
 - **箱头**：输出要隔直；说明不得说成对某个实物的仿真或已与实物对比（名称规则见下一条“箱头型号”）；实例名用 `head`，不要用编辑器特殊处理的 `amp`、`cab`。
-- **箱头型号（11-28 起，12-01 精简）**：见 `docs/validation/2026-11-28-amp-head-models-results.md`。每个型号是独立类型，类型 ID 是 `head.m###`（数字 = 手册目录序号，永不重排、不复用），同一个 `Head` 结构按 `HeadModel` 表（`src/modules/amp/head_models.cpp`）配音；表由仓库外的私人目录生成，不要手改。12-01 起只保留精选的 57 款：标题是两位连续编号（01–57，原有三种 58–60）加精选表名称（谐音品牌名＋微调个位字母或数字，见“Drive 型号”一节的“目录精简”；取代 11-29 的“品牌谐音＋型号音节缩写＋原型数字照原样”）。私人对照表 `product info/10-箱头型号对照表.md` 仍是完整 335 款目录的对照。`head.clean`／`edge`／`high_gain` 的各固定级保持中性，必须逐样本不变。编辑器：添加菜单里箱头只有一项“Amp”（NAM Amp 不进这个族）；选中箱头后，卡片里的型号按钮打开型号浏览器（`ModelBrowser`：按名称自然排序，增益、风格筛选（只列有型号的组和风格），模糊搜索，搜索框里输入编号或编号范围按标题编号定位；一页 16×4 铺满，目录装得下一页时没有编号范围按钮；各页并排、随手势或拖动连续滑动，松手停在整页上，滚轮一格一页；滚轮上滑／手势左滑到下一页、下滑／右滑到上一页，与系统滚动方向设置无关；左键选中不关、右键选中并关闭），不要换回下拉框或翻页按钮。名称（编号之后）不超过 23 个字符。
+- **箱头型号（11-28 起，12-01 精简）**：见 `docs/validation/2026-11-28-amp-head-models-results.md`。每个型号是独立类型，类型 ID 是 `head.m###`（数字 = 手册目录序号，永不重排、不复用），型号的标题、风格与配音数据在 `HeadModel` 表（`src/modules/amp/head_models.cpp`）；表由仓库外的私人目录生成，不要手改。12-02 起精选型号的声音由拓扑核产生（见上一条），原有三种仍是 `Head` 结构。12-01 起只保留精选的 57 款：标题是两位连续编号（01–57，原有三种 58–60）加精选表名称（谐音品牌名＋微调个位字母或数字，见“Drive 型号”一节的“目录精简”；取代 11-29 的“品牌谐音＋型号音节缩写＋原型数字照原样”）。私人对照表 `product info/10-箱头型号对照表.md` 仍是完整 335 款目录的对照。`head.clean`／`edge`／`high_gain` 的各固定级保持中性，必须逐样本不变。编辑器：添加菜单里箱头只有一项“Amp”（NAM Amp 不进这个族）；选中箱头后，卡片里的型号按钮打开型号浏览器（`ModelBrowser`：按名称自然排序，增益、风格筛选（只列有型号的组和风格），模糊搜索，搜索框里输入编号或编号范围按标题编号定位；一页 16×4 铺满，目录装得下一页时没有编号范围按钮；各页并排、随手势或拖动连续滑动，松手停在整页上，滚轮一格一页；滚轮上滑／手势左滑到下一页、下滑／右滑到上一页，与系统滚动方向设置无关；左键选中不关、右键选中并关闭），不要换回下拉框或翻页按钮。名称（编号之后）不超过 23 个字符。
 
 ## 路由与工具模块
 

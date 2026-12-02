@@ -5451,3 +5451,54 @@ BESSEL_TEST(editor_older_routing_converts_before_split_merge_settings, "editor_e
     const auto undone = p.readEditorState();
     CHECK(std::any_of(undone.junctions.begin(), undone.junctions.end(), [](const EditorJunction &j) { return !j.stored; }));
 }
+
+// Phase 3A: a catalogue head shows its own panel: Main (its front panel), GEQ on the pre-stack
+// cores, Expert on all, each a tab even when the controls would fit one page; its new controls
+// take host automation, a MIDI map and Scene values like any other.
+BESSEL_TEST(editor_amp_heads_show_their_own_pages, "editor_effects") {
+    juce::ScopedJuceInitialiser_GUI gui;
+    BesselProcessor p;
+    BesselEditor editor(p);
+    editor.setSize(1000, 760);
+    const auto find = [&](const juce::String &id) -> juce::Component * {
+        for (auto *child : editor.getChildren()) if (child->getComponentID() == id) return child;
+        return nullptr;
+    };
+    const auto tab = [&](int t) { return dynamic_cast<juce::Button *>(find("knobTab" + juce::String(t))); };
+    CHECK(editor.requestAddModule(2, "head.m313")); waitEffects(p);
+    CHECK(editor.requestAddModule(3, "head.m001")); waitEffects(p);
+    editor.refreshFromProcessor();
+    dynamic_cast<juce::Button *>(find("module:head"))->onClick();
+    CHECK(tab(0) && tab(0)->isVisible() && tab(0)->getButtonText() == "Main");
+    CHECK(tab(1)->isVisible() && tab(1)->getButtonText() == "GEQ" && tab(2)->isVisible() && tab(2)->getButtonText() == "Expert");
+    CHECK(find("param:gain") && find("param:geq_on") && !find("param:geq_750") && !find("param:ex_sag"));
+    tab(1)->onClick();
+    CHECK(find("param:geq_80") && find("param:geq_6600") && !find("param:gain"));
+    CHECK(dynamic_cast<juce::Slider *>(find("param:geq_2200"))->getName() == "2.2 kHz");
+    tab(2)->onClick();
+    CHECK(find("param:ex_feedback") && find("param:ex_speaker") && !find("param:geq_80"));
+    CHECK(dynamic_cast<juce::Slider *>(find("param:ex_feedback"))->getName() == "Feedback");
+    // The two-knob model: Main (Volume, Level) and Expert.
+    dynamic_cast<juce::Button *>(find("module:head2"))->onClick();
+    CHECK(tab(0)->getButtonText() == "Main" && tab(1)->getButtonText() == "Expert" && !tab(2)->isVisible());
+    CHECK(find("param:volume") && find("param:level") && !find("param:gain") && !find("param:bass"));
+    // Host automation, a MIDI map and Scenes on the new controls.
+    CHECK(p.requestEditorAutomation("head", "geq_750", true));
+    CHECK(p.requestEditorAutomation("head", "ex_feedback", true));
+    CHECK(p.requestEditorParameter("head", "geq_750", -6));
+    CHECK(std::abs(shownValue(p, "head", "geq_750") + 6) < 1e-4);
+    const auto token = p.readEditorState().editToken;
+    CHECK(token && p.requestEditorMidiMap("head2", "volume", 1, 40, *token));
+    waitEffects(p);
+    bool mapped = false;
+    for (const auto &n : p.readEditorState().nodes)
+        if (n.instanceId == "head2")
+            for (const auto &q : n.parameters) mapped = mapped || (q.id == "volume" && q.midiController == 40);
+    CHECK(mapped);
+    CHECK(p.requestEditorScene(1, *p.readEditorState().editToken)); waitEffects(p);
+    CHECK(p.requestEditorParameter("head2", "volume", 9));
+    CHECK(p.requestEditorScene(0, *p.readEditorState().editToken)); waitEffects(p);
+    CHECK(shownValue(p, "head2", "volume") != 9);
+    CHECK(p.requestEditorScene(1, *p.readEditorState().editToken)); waitEffects(p);
+    CHECK(shownValue(p, "head2", "volume") == 9);
+}

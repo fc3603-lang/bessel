@@ -1,4 +1,7 @@
 #include "parameter_migration.hpp"
+#include "bessel/modules/amp_topologies.hpp"
+#include "bessel/modules/effects.hpp"
+#include "bessel/modules/retired_models.hpp"
 #include <algorithm>
 #include <cmath>
 #include <map>
@@ -30,6 +33,8 @@ struct TypeChange {
     // The module type after the step: empty keeps it. The node, its manifest entry and every
     // later step see the new one.
     std::string_view newType{};
+    // As convert, for a change that depends on the type the values end on (schema 9 -> 10).
+    void (*convertTo)(Values &, std::string_view type) = nullptr;
     std::string_view newId(std::string_view id) const {
         for (const auto &[from, to] : renamed)
             if (from == id)
@@ -47,6 +52,111 @@ std::vector<Definition> driveAfter(float amount) {
 void percent(Values &v, std::string_view id, float lo, float hi) {
     auto &x = v.at(std::string{id});
     x = std::clamp(x * 100, lo, hi);
+}
+
+// The catalogue heads' schema-9 defaults for the controls that differed by model (frozen: the
+// live tables may change). Every other schema-9 head parameter had one default for all.
+struct FrozenHead {
+    std::string_view typeId;
+    float gain, master, sag;
+    int speaker;
+};
+constexpr std::array<FrozenHead, 57> frozenHeads{{
+    {"head.m012", 2.5f, 4.0f, 35.0f, 1},
+    {"head.m109", 2.5f, 4.0f, 35.0f, 1},
+    {"head.m124", 2.5f, 4.0f, 35.0f, 1},
+    {"head.m226", 2.5f, 4.0f, 35.0f, 1},
+    {"head.m274", 2.5f, 4.0f, 35.0f, 1},
+    {"head.m105", 4.0f, 4.0f, 35.0f, 1},
+    {"head.m187", 4.0f, 4.0f, 35.0f, 1},
+    {"head.m001", 4.0f, 6.0f, 55.0f, 1},
+    {"head.m107", 4.0f, 6.0f, 55.0f, 1},
+    {"head.m003", 4.0f, 6.0f, 55.0f, 1},
+    {"head.m009", 5.0f, 6.0f, 55.0f, 1},
+    {"head.m277", 5.0f, 6.0f, 55.0f, 1},
+    {"head.m117", 2.5f, 6.0f, 45.0f, 1},
+    {"head.m095", 4.0f, 6.0f, 45.0f, 1},
+    {"head.m100", 4.0f, 6.0f, 45.0f, 1},
+    {"head.m099", 5.0f, 6.0f, 45.0f, 1},
+    {"head.m198", 4.0f, 6.0f, 45.0f, 1},
+    {"head.m201", 5.0f, 6.0f, 45.0f, 1},
+    {"head.m176", 2.5f, 6.0f, 35.0f, 2},
+    {"head.m056", 4.0f, 6.0f, 35.0f, 2},
+    {"head.m014", 5.0f, 6.0f, 35.0f, 2},
+    {"head.m058", 5.5f, 6.0f, 35.0f, 2},
+    {"head.m093", 5.5f, 6.0f, 35.0f, 2},
+    {"head.m048", 6.5f, 6.0f, 35.0f, 2},
+    {"head.m335", 6.0f, 6.0f, 35.0f, 2},
+    {"head.m065", 6.5f, 6.0f, 35.0f, 2},
+    {"head.m204", 2.5f, 5.0f, 30.0f, 2},
+    {"head.m205", 5.5f, 5.0f, 30.0f, 2},
+    {"head.m281", 2.5f, 5.0f, 30.0f, 1},
+    {"head.m289", 5.5f, 5.0f, 30.0f, 1},
+    {"head.m067", 5.0f, 5.0f, 30.0f, 1},
+    {"head.m069", 6.5f, 5.0f, 30.0f, 2},
+    {"head.m112", 5.0f, 5.0f, 25.0f, 2},
+    {"head.m329", 5.0f, 5.0f, 25.0f, 2},
+    {"head.m130", 5.5f, 5.0f, 25.0f, 2},
+    {"head.m254", 5.5f, 5.0f, 25.0f, 1},
+    {"head.m156", 6.5f, 5.0f, 25.0f, 2},
+    {"head.m162", 6.5f, 5.0f, 25.0f, 2},
+    {"head.m262", 6.5f, 5.0f, 25.0f, 2},
+    {"head.m177", 6.5f, 5.0f, 25.0f, 2},
+    {"head.m239", 5.5f, 3.0f, 25.0f, 2},
+    {"head.m245", 5.5f, 3.0f, 15.0f, 2},
+    {"head.m240", 6.5f, 3.0f, 15.0f, 2},
+    {"head.m299", 6.5f, 3.0f, 15.0f, 2},
+    {"head.m313", 6.5f, 3.0f, 15.0f, 2},
+    {"head.m227", 6.5f, 3.0f, 15.0f, 2},
+    {"head.m234", 6.5f, 3.0f, 15.0f, 2},
+    {"head.m020", 6.5f, 3.0f, 15.0f, 2},
+    {"head.m133", 6.5f, 3.0f, 15.0f, 2},
+    {"head.m119", 6.5f, 3.0f, 15.0f, 2},
+    {"head.m128", 6.5f, 3.0f, 15.0f, 2},
+    {"head.m279", 2.5f, 5.0f, 25.0f, 0},
+    {"head.m223", 2.5f, 5.0f, 25.0f, 0},
+    {"head.m092", 2.5f, 5.0f, 25.0f, 0},
+    {"head.m291", 2.5f, 5.0f, 25.0f, 0},
+    {"head.m178", 2.5f, 5.0f, 0.0f, 1},
+    {"head.m288", 2.5f, 5.0f, 30.0f, 1},
+}};
+const FrozenHead *frozenHead(std::string_view typeId) {
+    for (const auto &h : frozenHeads)
+        if (h.typeId == typeId) return &h;
+    return nullptr;
+}
+std::vector<Definition> schema9Head(const FrozenHead &h) {
+    return {{"input", -24, 24, 0},       {"gain", 0, 10, h.gain},     {"bass", 0, 10, 5},
+            {"mid", 0, 10, 5},           {"treble", 0, 10, 5},        {"bright", 0, 1, 0},
+            {"power", 0, 1, 1},          {"master", 0, 10, h.master}, {"presence", 0, 10, 5},
+            {"depth", 0, 10, 3},         {"feedback", 0, 100, 50},    {"bias", -100, 100, 0},
+            {"sag", 0, 100, h.sag},      {"speaker", 0, 2, static_cast<float>(h.speaker)},
+            {"level", -60, 12, 0},       {"bypass", 0, 1, 0}};
+}
+// Definition IDs are views: the newer heads' IDs are kept for the program's life.
+std::string_view storedId(const std::string &id) {
+    static std::set<std::string, std::less<>> ids;
+    return *ids.insert(id).first;
+}
+// Stored schema-9 head values onto a topology head (only chosen ones arrive: see Change::newer):
+// a control the model has keeps its value; one it has not is dropped; every other control takes
+// its default. Old Gain on a model with two jumped volumes sets both.
+void headTo10(Values &v, std::string_view type) {
+    if (!frozenHead(type)) return;
+    const auto defs = topologyHeadParameters(type);
+    Values out;
+    for (const auto &p : defs) out[p.id] = p.defaultValue;
+    const auto put = [&](std::string_view to, float value) {
+        for (const auto &p : defs)
+            if (p.id == to) out[p.id] = std::clamp(value, p.minimum, p.maximum);
+    };
+    for (const auto &[id, value] : v) {
+        const auto to = topologyHeadParameterFrom9(type, id);
+        if (to.empty()) continue;
+        put(to, value);
+        if (id == "gain" && to == "normal") put("bright_vol", value);
+    }
+    v = std::move(out);
 }
 
 // Changes made by the step from `from` to `from + 1`.
@@ -252,13 +362,33 @@ const std::vector<TypeChange> &step(std::uint32_t from) {
          },
          {{"low", "b1_gain"}, {"mid", "b2_gain"}, {"mid_freq", "b2_freq"}, {"high", "b3_gain"}},
          "eq.parametric"}};
+    // 9 -> 10: the catalogue heads take their own controls (amp_topologies.hpp). A dropped head
+    // model (retired_models.hpp) changes type here too, to the kept model it opened as.
+    static const std::vector<TypeChange> nine = [] {
+        std::vector<TypeChange> out;
+        const auto add = [&](std::string_view from, std::string_view to) {
+            const auto *f = frozenHead(to);
+            if (!f || !isTopologyHead(to)) return;
+            TypeChange c{from, schema9Head(*f), {}, nullptr, {}, from == to ? std::string_view{} : to, headTo10};
+            for (const auto &p : topologyHeadParameters(to)) {
+                const auto *d = &p;
+                c.after.push_back({storedId(d->id), d->minimum, d->maximum, d->defaultValue, d->logarithmic});
+            }
+            for (const auto &d : c.before)
+                if (const auto id = topologyHeadParameterFrom9(to, d.id); !id.empty() && id != d.id) c.renamed.push_back({d.id, id});
+            out.push_back(std::move(c));
+        };
+        for (const auto &h : frozenHeads) add(h.typeId, h.typeId);
+        for (const auto &r : retiredHeadModels()) add(r.typeId, r.replacement);
+        return out;
+    }();
     static const std::vector<TypeChange> none;
     // 3 -> 4 adds the Control Map (ControlDocument::bindings), read as empty: no value changes.
     // 5 -> 6 adds AssetReference::role, read as empty (every older file is a node's main one).
     // 6 -> 7 adds Channels, Scene Ignore / Revert, Modifiers, macro maps and Scene MIDI; 7 -> 8
     // the Performance page: all read as empty or off. 8 -> 9 adds the IN / OUT rows
     // (RigDocument::inputRows / outputRows), read as each pair on its own row.
-    return from == 1 ? one : from == 2 ? two : from == 4 ? four : none;
+    return from == 1 ? one : from == 2 ? two : from == 4 ? four : from == 9 ? nine : none;
 }
 
 const Definition *find(const std::vector<Definition> &defs, std::string_view id) {
@@ -294,21 +424,31 @@ struct Change {
     std::string_view instance;
     Values base; // older stored base values
     // Older stored values over older defaults, converted to a complete newer set.
-    Values newer(const Values &stored) const {
+    // A change by type (schema 9 -> 10 heads) sees only what was chosen: a value not stored, or
+    // stored at the older default (saved files hold every value), takes the newer design's
+    // default. `literal` (a binding end, a host position) converts as stored, so ranges keep
+    // their order.
+    Values newer(const Values &stored, std::string_view literal = {}) const {
         Values all;
-        for (const auto &d : c.before)
-            all[std::string{d.id}] = d.defaultValue;
-        for (const auto &[id, v] : stored)
-            all[id] = v;
+        if (!c.convertTo)
+            for (const auto &d : c.before)
+                all[std::string{d.id}] = d.defaultValue;
+        for (const auto &[id, v] : stored) {
+            const auto *d = c.convertTo && id != literal ? find(c.before, id) : nullptr;
+            if (!d || d->defaultValue != v)
+                all[id] = v;
+        }
         if (c.convert)
             c.convert(all);
+        if (c.convertTo)
+            c.convertTo(all, c.newType.empty() ? c.typeId : c.newType);
         return all;
     }
-    Values over(const Values &stored) const {
+    Values over(const Values &stored, std::string_view literal = {}) const {
         auto merged = base;
         for (const auto &[id, v] : stored)
             merged[id] = v;
-        return newer(merged);
+        return newer(merged, literal);
     }
     // What a partial set (a Scene, a Stomp) keeps after conversion: values that now differ
     // from the converted base, those it stored before, or all of them if it was complete.
@@ -324,7 +464,8 @@ struct Change {
         Values pinned;
         for (const auto &[id, v] : stored)
             pinned[std::string{c.newId(id)}] = v;
-        const bool split = std::any_of(stored.begin(), stored.end(), [&](const auto &e) {
+        // (A head control a model drops is not a split: nothing is pinned for it.)
+        const bool split = !c.convertTo && std::any_of(stored.begin(), stored.end(), [&](const auto &e) {
             return !find(c.after, c.newId(e.first));
         });
         Values out;
@@ -336,7 +477,7 @@ struct Change {
     // One parameter set to `value`, the rest at the base, read under its newer ID; nothing
     // if the step removes it.
     std::optional<float> one(std::string_view id, float value) const {
-        const auto all = over({{std::string{id}, value}});
+        const auto all = over({{std::string{id}, value}}, id);
         auto v = all.find(c.newId(id));
         return v == all.end() ? std::nullopt : std::optional{v->second};
     }
@@ -355,6 +496,19 @@ struct Change {
         const auto *after = find(c.after, c.newId(t.address.parameterId));
         if (after && after->logarithmic && !(before && before->logarithmic)) t.linear = true;
         t.address.parameterId = std::string{c.newId(t.address.parameterId)};
+        return true;
+    }
+    // A Performance-page control's limits convert as a binding range does.
+    bool range(PerformanceControl &pc) const {
+        if (pc.address.instanceId != instance)
+            return true;
+        auto lo = one(pc.address.parameterId, pc.minimum);
+        auto hi = one(pc.address.parameterId, pc.maximum);
+        if (!lo || !hi)
+            return false;
+        pc.minimum = std::min(*lo, *hi);
+        pc.maximum = std::max(*lo, *hi);
+        pc.address.parameterId = std::string{c.newId(pc.address.parameterId)};
         return true;
     }
     // A host position is a 0-1 place on the parameter's range; keep the value it pointed at.
@@ -437,6 +591,14 @@ struct Step {
                 put(stomp.onValues, instance, change.partial(unfolded(take(stomp.onValues, instance))));
             for (auto &m : doc.macros)
                 std::erase_if(m.targets, [&](BindingTarget &t) { return !change.target(t); });
+            // Channels (schema 7) are partial sets like Scenes; Modifier targets are binding
+            // targets; a Performance-page control follows its parameter or goes with it.
+            for (auto &set : doc.channels)
+                if (set.instanceId == instance)
+                    for (auto &list : set.values) put(list, instance, change.partial(unfolded(take(list, instance))));
+            for (auto &m : doc.modifiers)
+                std::erase_if(m.targets, [&](BindingTarget &t) { return !change.target(t); });
+            std::erase_if(doc.performance, [&](PerformanceControl &pc) { return !change.range(pc); });
             std::erase_if(doc.bindings, [&](ControlBinding &b) { return !change.target(b.target); });
             for (auto &slot : doc.hostSlots)
                 change.position(slot);

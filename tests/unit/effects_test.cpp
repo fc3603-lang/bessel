@@ -1,12 +1,17 @@
 #include "bessel/control/control_runtime.hpp"
 #include "bessel/modules/effects.hpp"
+#include "bessel/modules/amp_topologies.hpp"
 #include "bessel/engine/signal_tap.hpp"
 #include "bessel/engine/pitch.hpp"
 #include "bessel/persistence/state_codec.hpp"
+#include "../../src/persistence/parameter_migration.hpp"
 #include "support/allocation_probe.hpp"
 #include "support/test_modules.hpp"
 
 #include <algorithm>
+#include <complex>
+#include <filesystem>
+#include <fstream>
 #include <cctype>
 #include <cmath>
 #include <cstdint>
@@ -2621,14 +2626,8 @@ BESSEL_TEST(head_changes_do_not_click, "effects") {
                                               set("master", 10), set("presence", 10), set("depth", 0), set("feedback", 0),
                                               set("bias", 100), set("sag", 100), set("speaker", 0), set("speaker", 2),
                                               set("level", -60), set("level", 12)};
-    // The original heads, the two new preamp voices, and a model with the tone stack between
-    // and before the stages (the slowest test in the group under the sanitizers: keep it short;
-    // the selection has no three-stage voice with the stack between stages: an edge voice there).
+    // The original heads (the catalogue heads' cores: topology_heads_change_without_clicks).
     std::vector<std::string> types(headTypes.begin(), headTypes.end());
-    for (const auto [at, voice] : {std::pair{0, 3}, {0, 4}, {1, 1}, {2, 2}})
-        for (const auto &m : headModels())
-            if (m.tone == at && m.voice == voice) { types.emplace_back(m.typeId); break; }
-    CHECK(types.size() == headTypes.size() + 4);
     for (const auto &type : types)
         for (const auto &change : changes) {
             Rendered r(type);
@@ -2665,8 +2664,13 @@ BESSEL_TEST(head_models_catalogue_is_complete_and_distinct, "effects") {
         CHECK(m.style < headModelStyles.size() && m.voice < headStyles.size() && m.tone <= 2 && m.speaker >= 0 && m.speaker <= 2);
         CHECK(m.gain >= 0 && m.gain <= 10 && m.master >= 0 && m.master <= 10 && m.sag >= 0 && m.sag <= 100);
         CHECK(m.midHz > 100 && m.midHz < 4000 && m.interstageHz > 20 && m.interstageHz < 400 && m.topHz > 3000);
-        CHECK(defaultOf(id, "gain") == m.gain && defaultOf(id, "master") == m.master);
-        CHECK(defaultOf(id, "sag") == m.sag && defaultOf(id, "speaker") == static_cast<float>(m.speaker));
+        // Schema 10: the model's own drive and master controls start where the model said; its
+        // speaker load too (the sag is now the core's: ex_sag).
+        const auto driveId = std::string(topologyHeadParameterFrom9(id, "gain"));
+        const auto masterId = std::string(topologyHeadParameterFrom9(id, "master"));
+        CHECK(!driveId.empty() && defaultOf(id, driveId) == m.gain);
+        CHECK(masterId.empty() || defaultOf(id, masterId) == m.master);
+        CHECK(defaultOf(id, "ex_speaker") == static_cast<float>(m.speaker));
         CHECK(effectTypes()[3 + i].typeId == m.typeId && effectTypes()[3 + i].title == m.title);
         CHECK(effectTypes()[3 + i].category == "Amp");
     }
@@ -2899,7 +2903,8 @@ BESSEL_TEST(retired_models_open_as_their_kept_replacement, "effects") {
                         effectParameterChoices(a, x[k].id).size() != effectParameterChoices(b, y[k].id).size()) return false;
                 return true;
             };
-            if (!r.controls.empty()) CHECK(same(r.controls, r.replacement));
+            if (module(r.typeId) == "head") CHECK(isTopologyHead(r.replacement)); // Schema 10: each its own controls.
+            else if (!r.controls.empty()) CHECK(same(r.controls, r.replacement));
             else
                 for (const auto &t : effectTypes()) {
                     const std::string_view id = t.typeId; // A model of that module: "<module>.m###".
@@ -2924,7 +2929,7 @@ BESSEL_TEST(retired_models_open_as_their_kept_replacement, "effects") {
     h.typeId = "head.m001";
     p.graph.nodes.insert(p.graph.nodes.begin() + 1, h);
     p.graph.connections = {{"i", "out", "h", "in", PortKind::audio}, {"h", "out", "o", "in", PortKind::audio}};
-    p.controls.baseValues = {{{"h", "gain"}, 7.5f}, {{"h", "master"}, 2}};
+    p.controls.baseValues = {{{"h", "volume"}, 7.5f}, {{"h", "level"}, -2}};
     const auto bytes = encodePreset(p);
     if (!bytes) for (const auto &x : bytes.diagnostics) std::printf("  %s %s\n", x.code.c_str(), x.message.c_str());
     CHECK(bytes);
@@ -2981,17 +2986,393 @@ BESSEL_TEST(head_models_follow_their_voicing, "effects") {
     }
     CHECK(cleanCount >= 10 && highCount >= 10);
     CHECK(high / static_cast<double>(highCount) > 4 * clean / static_cast<double>(cleanCount));
-    // Bass 10 against 0 on a quiet 80 Hz tone, the stack before, between and after the stages.
-    for (int at = 0; at <= 2; ++at) {
-        const HeadModel *model = nullptr;
-        for (const auto &m : models)
-            if (m.tone == at && m.voice != 0 && !model) model = &m;
-        CHECK(model != nullptr);
+    // Bass (or Low) 10 against 0 on a quiet 80 Hz tone, on one model of every core that has it.
+    std::set<HeadCore> cores;
+    for (const auto &m : models) {
+        const auto id = std::string(m.typeId);
+        const auto bass = std::string(topologyHeadParameterFrom9(id, "bass"));
+        if (bass.empty() || bass == "tone" || !cores.insert(topologyHeadCore(id)).second) continue;
         const auto low = sine(80, 48000, 24000, .002f);
-        const auto up = headRun(std::string(model->typeId).c_str(), low, {set("bass", 10), set("power", 0)});
-        const auto down = headRun(std::string(model->typeId).c_str(), low, {set("bass", 0), set("power", 0)});
+        const auto up = headRun(id.c_str(), low, {set(bass, 10), set("ex_power", 0)});
+        const auto down = headRun(id.c_str(), low, {set(bass, 0), set("ex_power", 0)});
         CHECK(goertzel(up, 12000, 24000, 80) > goertzel(down, 12000, 24000, 80) * 4);
     }
+    CHECK(cores.size() == 10);
+}
+
+// ---------------------------------------------------------------- head topologies (Phase 3A)
+namespace {
+// The tone network solved independently: complex nodal analysis at one frequency (Gaussian
+// elimination), the same parts and connections as the header describes.
+double networkByNodes(const ToneNetworkParts &p, double t, double m, double l, double hz) {
+    using C = std::complex<double>;
+    const C s(0, 2 * std::numbers::pi * hz);
+    const auto r = [](double pot, double share) { return pot * std::max(share, toneNetworkEnd); };
+    const C yC1 = s * p.trebleCap, yA = 1 / r(p.treblePot, 1 - t), yB = 1 / r(p.treblePot, t), ySlope = 1 / p.slope;
+    const C yC2 = s * p.bassCap, yC3 = s * p.midCap, yBass = 1 / r(p.bassPot, l), yMid = 1 / r(p.midPot, m);
+    const C yLoad = 1 / toneNetworkLoad;
+    // Unknowns: P, W, T, S, M. Input at 1 V.
+    std::array<std::array<C, 6>, 5> a{};
+    a[0] = {yC1 + yA, -yA, 0, 0, 0, yC1};
+    a[1] = {-yA, yA + yB + yLoad, -yB, 0, 0, 0};
+    a[2] = {0, -yB, yB + yC2 + yBass, -yC2, -yBass, 0};
+    a[3] = {0, 0, -yC2, ySlope + yC2 + yC3, -yC3, ySlope};
+    a[4] = {0, 0, -yBass, -yC3, yBass + yC3 + yMid, 0};
+    for (std::size_t i = 0; i < 5; ++i) {
+        std::size_t pivot = i;
+        for (std::size_t k = i + 1; k < 5; ++k) if (std::abs(a[k][i]) > std::abs(a[pivot][i])) pivot = k;
+        std::swap(a[i], a[pivot]);
+        for (std::size_t k = 0; k < 5; ++k) {
+            if (k == i) continue;
+            const C f = a[k][i] / a[i][i];
+            for (std::size_t j = i; j < 6; ++j) a[k][j] -= f * a[i][j];
+        }
+    }
+    return 20 * std::log10(std::abs(a[1][5] / a[1][1]));
+}
+double toneAt(const char *type, double hz, std::vector<ParameterEvent> events, float amplitude = .002f) {
+    const auto y = headRun(type, sine(hz, 48000, 24000, amplitude), std::move(events));
+    return 10 * std::log10(goertzel(y, 12000, 24000, hz) + 1e-30); // goertzel gives power.
+}
+std::vector<std::string> topologyHeads() {
+    std::vector<std::string> out;
+    for (const auto &m : headModels()) if (isTopologyHead(m.typeId)) out.emplace_back(m.typeId);
+    return out;
+}
+} // namespace
+
+// The tone network's response, as the cores compute it (from the determinants of its nodal
+// equations), against a separate complex nodal solve, for every part set, over the knobs.
+BESSEL_TEST(topology_tone_network_matches_its_nodal_solution, "heads") {
+    for (const auto &p : toneNetworkParts)
+        for (const float treble : {0.f, 3.f, 5.f, 10.f})
+            for (const float mid : {0.f, 5.f, 10.f})
+                for (const float bass : {0.f, 5.f, 10.f})
+                    for (const double hz : {40.0, 120.0, 400.0, 1000.0, 3000.0, 9000.0}) {
+                        const double t = treblePosition(treble), m = taperPosition(mid), l = taperPosition(bass);
+                        const double a = toneNetworkGainDb(p, t, m, l, hz), b = networkByNodes(p, t, m, l, hz);
+                        if (!(std::abs(a - b) < .01)) std::printf("  %g %g %g at %g Hz: %g vs %g dB\n", treble, mid, bass, hz, a, b);
+                        CHECK(std::abs(a - b) < .01);
+                    }
+    // The American part set's mid scoop is deeper than the British one's at the middle settings.
+    const auto scoop = [](const ToneNetworkParts &p) {
+        const double t = .5, m = taperPosition(5), l = taperPosition(5);
+        double low = 1e9;
+        for (double hz = 200; hz <= 1500; hz *= 1.05) low = std::min(low, toneNetworkGainDb(p, t, m, l, hz));
+        return (toneNetworkGainDb(p, t, m, l, 80) + toneNetworkGainDb(p, t, m, l, 5000)) / 2 - low;
+    };
+    std::printf("  scoop: American %.1f dB, British %.1f dB\n", scoop(toneNetworkParts[1]), scoop(toneNetworkParts[2]));
+    CHECK(scoop(toneNetworkParts[1]) > scoop(toneNetworkParts[2]) + 2);
+}
+
+// Each model shows its own panel: only the controls it has (Main), GEQ on the pre-stack cores,
+// Expert on all; a control it lacks is refused.
+BESSEL_TEST(topology_heads_show_their_own_controls, "heads") {
+    const auto ids = [](const char *type) {
+        std::vector<std::string> out;
+        for (const auto &d : effectParameters(type)) out.push_back(d.id);
+        return out;
+    };
+    const std::vector<std::string> expert{"ex_input", "ex_low_cut", "ex_sag", "ex_bias", "ex_feedback", "ex_speaker", "ex_power", "bypass"};
+    const auto with = [&](std::vector<std::string> main) { main.insert(main.end(), expert.begin(), expert.end()); return main; };
+    CHECK(ids("head.m001") == with({"volume", "level"}));
+    CHECK(ids("head.m109") == with({"volume", "bright", "treble", "bass", "level"}));
+    CHECK(ids("head.m313") == with({"gain", "treble", "bass", "mid", "presence", "master", "geq_on", "level", "geq_80", "geq_240",
+                                    "geq_750", "geq_2200", "geq_6600"}));
+    CHECK(ids("head.m227") == with({"pre_gain", "low", "mid", "high", "resonance", "presence", "post_gain", "level"}));
+    // Every head: at most 16 Main controls, one meaning per ID (unit and range) across the heads.
+    std::map<std::string, std::tuple<std::string, float, float>> meaning;
+    for (const auto &type : topologyHeads()) {
+        std::size_t main = 0;
+        for (const auto &d : effectParameters(type)) {
+            if (d.id.rfind("ex_", 0) != 0 && d.id.rfind("geq_", 0) != 0 && d.id != "bypass") ++main;
+            if (d.id.rfind("geq_", 0) == 0 && d.id != "geq_on") continue;
+            const auto [it, added] = meaning.insert({d.id, {d.unit, d.minimum, d.maximum}});
+            CHECK(added || it->second == std::make_tuple(d.unit, d.minimum, d.maximum));
+        }
+        CHECK(main <= 16);
+    }
+    Rendered small("head.m109");
+    const auto before = small.engine.stats().invalidEvents;
+    small.run({std::vector<float>(256, 0.f)}, {set("mid", 3), set("presence", 4), set("geq_750", 2), set("gain", 4)});
+    CHECK(small.engine.stats().invalidEvents == before + 4);
+}
+
+// The cores do what their circuits are designed to: (1) the class-A Tone Cut darkens clockwise;
+// (2) the graphic EQ moves its band only while on; (3) with less feedback (the modern mode) the
+// speaker's resonances come through more; (4) a bass head keeps 50 Hz where a tight high-gain head drops it; (5) the
+// solid-state head is linear and has no sag; (6) the tweed head compresses more than the clean
+// American one as it is played harder; (7) high-gain cores distort more than the clean ones.
+BESSEL_TEST(topology_cores_follow_their_design, "heads") {
+    // (1)
+    const double open = toneAt("head.m100", 4000, {set("cut", 0)}), cut = toneAt("head.m100", 4000, {set("cut", 10)});
+    std::printf("  tone cut at 4 kHz: %.1f dB\n", cut - open);
+    CHECK(cut < open - 10);
+    // (2)
+    const double up = toneAt("head.m313", 750, {set("geq_750", 12), set("ex_power", 0)});
+    const double down = toneAt("head.m313", 750, {set("geq_750", -12), set("ex_power", 0)});
+    const double offUp = toneAt("head.m313", 750, {set("geq_on", 0), set("geq_750", 12), set("ex_power", 0)});
+    const double offDown = toneAt("head.m313", 750, {set("geq_on", 0), set("geq_750", -12), set("ex_power", 0)});
+    std::printf("  graphic 750 Hz: on %.1f dB, off %.2f dB\n", up - down, offUp - offDown);
+    CHECK(up - down > 20 && up - down < 28 && std::abs(offUp - offDown) < .01);
+    // (3) Less feedback: the speaker's low resonance and rising top come through (5 kHz and
+    // 90 Hz against 700 Hz, power stage on, a very quiet tone at Gain 0).
+    // The same model at each mode's feedback (the models' own voicings differ besides).
+    const auto edges = [](float feedback) {
+        const std::vector<ParameterEvent> quiet{set("gain", 0), set("ex_feedback", feedback)}; // Kept linear.
+        return toneAt("head.m240", 5000, quiet, 2e-4f) + toneAt("head.m240", 90, quiet, 2e-4f) -
+               2 * toneAt("head.m240", 700, quiet, 2e-4f);
+    };
+    const double vintage = edges(defaultOf("head.m239", "ex_feedback")), modern = edges(defaultOf("head.m240", "ex_feedback"));
+    std::printf("  speaker edges vs 700 Hz: vintage %.1f dB, modern %.1f dB\n", vintage, modern);
+    CHECK(modern > vintage + 2);
+    CHECK(defaultOf("head.m240", "ex_feedback") < defaultOf("head.m239", "ex_feedback"));
+    // (4) 50 Hz against 1 kHz.
+    const auto lowEnd = [](const char *type) { return toneAt(type, 50, {}) - toneAt(type, 1000, {}); };
+    const double bassHead = lowEnd("head.m279"), tight = lowEnd("head.m227");
+    std::printf("  50 Hz vs 1 kHz: bass %.1f dB, high gain %.1f dB\n", bassHead, tight);
+    CHECK(bassHead > tight + 12);
+    // (5) Five times the input, five times the output (within 0.5 dB); no sag.
+    const double soft = toneAt("head.m178", 440, {}, .002f), loud = toneAt("head.m178", 440, {}, .01f);
+    CHECK(std::abs(loud - soft - 20 * std::log10(5.0)) < .5);
+    CHECK(defaultOf("head.m178", "ex_sag") == 0);
+    // (6) Output rise for a 12 dB harder signal.
+    const auto rise = [](const char *type) { return toneAt(type, 220, {}, .2f) - toneAt(type, 220, {}, .05f); };
+    const double tweed = rise("head.m107"), clean = rise("head.m124");
+    std::printf("  rise for +12 dB in: tweed %.1f dB, American %.1f dB\n", tweed, clean);
+    CHECK(tweed < clean - 3);
+    // (7)
+    const auto tone = sine(220, 48000, 48000, .1f);
+    double cleanD = 0, highD = 0;
+    for (const char *type : {"head.m124", "head.m109", "head.m223"}) cleanD += distortion(headRun(type, tone, {}));
+    for (const char *type : {"head.m227", "head.m262", "head.m240"}) highD += distortion(headRun(type, tone, {}));
+    std::printf("  distortion: clean %.3f, high gain %.3f\n", cleanD / 3, highD / 3);
+    CHECK(highD > 4 * cleanD);
+}
+
+// Every knob and switch of one model per core, changed while it plays, does not click (as the
+// editor sends them: knobs with their smoothing, switches without).
+BESSEL_TEST(topology_heads_change_without_clicks, "heads") {
+    const auto largestStep = [](const std::vector<float> &x, std::size_t from, std::size_t to) {
+        float worst = 0;
+        for (std::size_t n = from + 1; n < to; ++n) worst = std::max(worst, std::abs(x[n] - x[n - 1]));
+        return worst;
+    };
+    std::set<HeadCore> cores;
+    std::size_t clicks = 0;
+    for (const auto &type : {"head.m204", "head.m205", "head.m156", "head.m313", "head.m279", "head.m178", "head.m288", "head.m065",
+                             "head.m239", "head.m245", "head.m001", "head.m009", "head.m201", "head.m187", "head.m105"}) {
+        cores.insert(topologyHeadCore(type));
+        for (const auto &d : effectParameters(type)) {
+            if (d.id == "bypass") continue;
+            // From the default to each end; a switch or choice (sent without smoothing) also back
+            // from each end. A knob glides the same way in both directions.
+            for (const auto [from, value] : {std::pair{d.defaultValue, d.maximum}, {d.defaultValue, d.minimum},
+                                              {d.maximum, d.defaultValue}, {d.minimum, d.defaultValue}}) {
+                if (value == from || (from != d.defaultValue && d.smoothingFrames > 0)) continue;
+                Rendered r(type);
+                // The mid frequency is heard only with the mid away from 0 dB.
+                std::vector<ParameterEvent> start{{"fx", d.id, from, 0, 0}};
+                if (d.id == "mid_freq") start.push_back({"fx", "mid", 0, 0, 0});
+                const auto before = r.run({sine(220, 48000, 12000, .1f)}, start)[0];
+                const auto after = r.run({sine(220, 48000, 12000, .1f)}, {{"fx", d.id, value, 0, d.smoothingFrames}})[0];
+                const float baseline = std::max(largestStep(before, 6000, before.size()), largestStep(after, 6000, after.size()));
+                float settled = 0, peak = 0;
+                for (std::size_t n = 0; n < before.size(); ++n) settled = std::max({settled, std::abs(before[n]), n >= 6000 ? std::abs(after[n]) : 0.f});
+                for (std::size_t n = 0; n < 6000; ++n) peak = std::max(peak, std::abs(after[n]));
+                const bool ok = largestStep(after, 0, 6000) < baseline * 8 + 1e-4f && peak < settled * 1.5f + 1e-4f;
+                if (!ok) std::fprintf(stderr, "%s %s=%g: step %g baseline %g peak %g settled %g\n", type, d.id.c_str(), value,
+                                      largestStep(after, 0, 6000), baseline, peak, settled);
+                clicks += ok ? 0 : 1;
+            }
+        }
+    }
+    CHECK(clicks == 0 && cores.size() == 10);
+}
+
+// After a loud burst, five seconds of silence: no head puts out a subnormal number (its filter
+// and stage states are flushed). One model of every core, every variant (single-ended, diode
+// clipper, overdrive stage, modern mode, solid state, preamp) and the one-knob tone, on two
+// channels: the other models run the same code with other values.
+BESSEL_TEST(topology_heads_leave_no_subnormals_on_silence, "heads") {
+    std::size_t bad = 0;
+    for (const std::string type : {"head.m187", "head.m001", "head.m009", "head.m201", "head.m065", "head.m335", "head.m204",
+                                   "head.m205", "head.m156", "head.m239", "head.m240", "head.m313", "head.m245", "head.m279",
+                                   "head.m178", "head.m288", "head.m105"}) {
+        const std::uint32_t channels = 2;
+        Rendered r(type, channels);
+        std::vector<float> x(48000 * 5, 0.f);
+        for (std::size_t n = 0; n < 4800; ++n) x[n] = .8f * static_cast<float>(std::sin(n * .05));
+        std::vector<std::vector<float>> in(channels, x);
+        const auto y = r.run(in, {{"fx", "chorus", 1, 0, 0}});
+        bool normal = true;
+        for (const auto &c : y) for (const float v : c) normal = normal && (v == 0 || std::abs(v) >= 1.17549435e-38f);
+        if (!normal) std::fprintf(stderr, "%s (%u channels) puts out a subnormal\n", type.c_str(), channels);
+        bad += normal ? 0 : 1;
+    }
+    CHECK(bad == 0);
+}
+
+// Saved schema-9 files hold every value, defaults included: a head value stored at its old
+// default opens at the new design's default (a class-A or single-ended model at its feedback 0,
+// not the old shared 50), as a freshly added head; a value chosen away from it is kept. A binding
+// range converts its ends as stored (its order kept), and a Scene that stored an old default keeps
+// that parameter at the new default.
+BESSEL_TEST(schema9_head_defaults_open_as_the_new_designs, "heads") {
+    RigPreset p;
+    p.schemaVersion = 9;
+    p.graph.rigId = "r";
+    p.graph.nodes = {{"a", "head.m001"}, {"b", "head.m240"}, {"c", "head.m201"}};
+    p.controls.baseValues = {{{"a", "feedback"}, 50}, {{"a", "bias"}, 0}, {{"b", "feedback"}, 50},
+                             {{"c", "feedback"}, 40}, {{"c", "presence"}, 5}};
+    p.controls.bindings = {{"map", midiCcSourceId(1, 7), {{"a", "feedback"}, 50, 100, 1}, "", TakeoverPolicy::immediate}};
+    p.controls.scenes = {{"A", {{{"a", "feedback"}, 50}}, {}}};
+    p.controls.defaultScene = "A";
+    CHECK(migratePreset(p));
+    const auto value = [&](const char *instance, const char *id) -> std::optional<float> {
+        for (const auto &v : p.controls.baseValues)
+            if (v.address.instanceId == instance && v.address.parameterId == id) return v.value;
+        return std::nullopt;
+    };
+    const auto at = [&](const char *instance, const char *type, const char *id) {
+        return value(instance, id).value_or(defaultOf(type, id));
+    };
+    CHECK(at("a", "head.m001", "ex_feedback") == defaultOf("head.m001", "ex_feedback"));
+    CHECK(at("b", "head.m240", "ex_feedback") == defaultOf("head.m240", "ex_feedback"));
+    CHECK(defaultOf("head.m001", "ex_feedback") != 50 && defaultOf("head.m240", "ex_feedback") != 50);
+    CHECK(at("c", "head.m201", "ex_feedback") == 40);
+    CHECK(!value("c", "presence")); // Not on the class-A panel: dropped.
+    const auto &t = p.controls.bindings[0].target;
+    CHECK(t.address.parameterId == "ex_feedback" && t.minimum == 50 && t.maximum == 100);
+    // The Scene keeps its own value of the parameter it stored, now the new default too.
+    CHECK(p.controls.scenes[0].values.size() == 1 && p.controls.scenes[0].values[0].address.parameterId == "ex_feedback" &&
+          p.controls.scenes[0].values[0].value == defaultOf("head.m001", "ex_feedback"));
+}
+
+// A whole schema-9 head saved at its old defaults (as a saved file holds them: frozen Gain,
+// Master, Sag and Speaker of that model, the shared ones of the rest) opens exactly as a freshly
+// added head, a single-ended model and one with two jumped volumes alike; in a DAW state the
+// readback agrees with the document.
+BESSEL_TEST(schema9_heads_saved_at_their_defaults_open_as_fresh_heads, "heads") {
+    struct Old { const char *instance, *type; float gain, master, sag, speaker; };
+    const std::vector<Old> heads{{"a", "head.m001", 4, 6, 55, 1}, {"b", "head.m105", 4, 4, 35, 1}, {"c", "head.m240", 6.5f, 3, 15, 2}};
+    RigPreset p;
+    p.schemaVersion = 9;
+    p.graph.rigId = "r";
+    ControlState readback;
+    for (const auto &h : heads) {
+        p.graph.nodes.push_back({h.instance, h.type});
+        const std::vector<std::pair<const char *, float>> all{
+            {"input", 0}, {"gain", h.gain}, {"bass", 5}, {"mid", 5}, {"treble", 5}, {"bright", 0}, {"power", 1}, {"master", h.master},
+            {"presence", 5}, {"depth", 3}, {"feedback", 50}, {"bias", 0}, {"sag", h.sag}, {"speaker", h.speaker}, {"level", 0}, {"bypass", 0}};
+        for (const auto &[id, v] : all) {
+            p.controls.baseValues.push_back({{h.instance, id}, v});
+            readback.parameters.push_back({{h.instance, id}, v, v, std::nullopt, ControlSource::base});
+        }
+    }
+    DawState d;
+    d.schemaVersion = 9;
+    d.committed = p;
+    d.applied.document = p.controls;
+    d.applied.state = readback;
+    CHECK(migratePreset(p));
+    CHECK(migrateDawState(d));
+    for (const auto &h : heads)
+        for (const auto &def : effectParameters(h.type)) {
+            if (def.id == "bypass") continue;
+            float doc = def.defaultValue;
+            for (const auto &v : p.controls.baseValues)
+                if (v.address.instanceId == h.instance && v.address.parameterId == def.id) doc = v.value;
+            if (doc != def.defaultValue) std::fprintf(stderr, "%s %s opens at %g, new default %g\n", h.type, def.id.c_str(), doc, def.defaultValue);
+            CHECK(doc == def.defaultValue);
+            for (const auto &r : d.applied.state.parameters)
+                if (r.address.instanceId == h.instance && r.address.parameterId == def.id) CHECK(r.baseValue == def.defaultValue);
+        }
+}
+
+// Schema-9 projects (tests/fixtures/v9-models, written by the b9d3fdf build): they open at
+// schema 10 with every head on its own controls, every value, Scene, Channel, macro, binding,
+// Modifier, host slot and Performance control on a head parameter that still exists, and none on
+// one that does not; a dropped model opens as the kept one (heads through the step, drives and
+// effects as before); the original head and the other modules keep their values.
+BESSEL_TEST(schema9_models_open_on_their_own_controls, "effects") {
+    const auto dir = std::filesystem::path(__FILE__).parent_path().parent_path() / "fixtures" / "v9-models";
+    const auto read = [&](const char *name) {
+        std::ifstream in(dir / name, std::ios::binary);
+        return std::string(std::istreambuf_iterator<char>(in), {});
+    };
+    const auto preset = decodePreset(read("models.preset"));
+    if (!preset) for (const auto &x : preset.diagnostics) std::printf("  %s %s\n", x.code.c_str(), x.message.c_str());
+    CHECK(preset && preset.migrated);
+    const auto daw = decodeDawState(read("models.dawstate"));
+    if (!daw) for (const auto &x : daw.diagnostics) std::printf("  %s %s\n", x.code.c_str(), x.message.c_str());
+    CHECK(daw && daw.migrated);
+    if (!preset || !daw) return;
+    const auto &p = *preset.value;
+    CHECK(p.schemaVersion == currentPresetSchema);
+    std::map<std::string, std::string> types;
+    for (const auto &n : p.graph.nodes) types[n.instanceId] = n.typeId;
+    CHECK(types["h5"] == "head.m003" && types["d2"] == "drive.m034" && types["r1"] == "reverb.m001");
+    for (const auto &m : p.modules) CHECK(m.typeId == types[m.instanceId]);
+    const auto exists = [&](const ParameterAddress &a) {
+        for (const auto &d : effectParameters(types[a.instanceId])) if (d.id == a.parameterId) return true;
+        return false;
+    };
+    const auto value = [&](const ControlDocument &c, const char *instance, const char *id) -> std::optional<float> {
+        for (const auto &v : c.baseValues) if (v.address.instanceId == instance && v.address.parameterId == id) return v.value;
+        return std::nullopt;
+    };
+    for (const auto *doc : {&p.controls, &daw.value->committed.controls, &daw.value->applied.document}) {
+        const auto &c = *doc;
+        for (const auto &v : c.baseValues) CHECK(exists(v.address));
+        for (const auto &s : c.scenes) {
+            for (const auto &v : s.values) CHECK(exists(v.address));
+            for (const auto &b : s.bindings) CHECK(exists(b.target.address));
+        }
+        for (const auto &m : c.macros) for (const auto &t : m.targets) CHECK(exists(t.address));
+        for (const auto &b : c.bindings) if (b.macroId.empty()) CHECK(exists(b.target.address));
+        for (const auto &set : c.channels) for (const auto &list : set.values) for (const auto &v : list) CHECK(exists(v.address));
+        for (const auto &m : c.modifiers) for (const auto &t : m.targets) CHECK(exists(t.address));
+        for (const auto &pc : c.performance) CHECK(exists(pc.address));
+        for (const auto &h : c.hostSlots) CHECK(!h.targetValid || exists(h.address));
+        // Values carried over: h1 (gain, tone, presence, depth -> its controls; Expert); h2 (a
+        // panel with no Mid: its mid dropped); the original head, the drives, the reverbs as they were.
+        CHECK(value(c, "h1", "gain") == 7.5f && value(c, "h1", "bass") == 6 && value(c, "h1", "presence") == 6.5f);
+        CHECK(value(c, "h1", "ex_input") == 3 && value(c, "h1", "ex_feedback") == 40 && value(c, "h1", "ex_sag") == 25);
+        CHECK(!value(c, "h1", "depth") && !value(c, "h1", "bright") && !value(c, "h2", "mid"));
+        CHECK(value(c, "h2", "volume") == 4 && value(c, "h2", "treble") == 6);
+        CHECK(value(c, "h4", "volume") == 6 && !value(c, "h4", "treble"));
+        CHECK(value(c, "lh", "gain") == 3 && value(c, "d1", "drive") == 6 && value(c, "d2", "tone") == 30 && value(c, "r1", "mix") == 30);
+    }
+    const auto &c = p.controls;
+    // Scenes keep only what they stored, under the new names: a dropped control pins nothing new.
+    for (const auto &scene : c.scenes)
+        for (const auto &v : scene.values) {
+            CHECK(v.address.instanceId != "h2"); // Its only Scene value (mid) is gone.
+            if (v.address.instanceId == "h1") CHECK(v.address.parameterId == "mid");
+            if (v.address.instanceId == "h4") CHECK(v.address.parameterId == "volume" && v.value == 9);
+        }
+    // A Scene binding's range keeps its ends (h5's treble 2..8 on its own treble).
+    for (const auto &scene : c.scenes)
+        for (const auto &b : scene.bindings)
+            CHECK(b.target.address.parameterId == "treble" && b.target.minimum == 2 && b.target.maximum == 8);
+    // Host slots: master kept (h1 has one), h2's mid and h1's depth lose their targets, the drive's stays.
+    for (const auto &h : c.hostSlots) {
+        if (h.slot == 1) CHECK(h.targetValid && h.address.parameterId == "master");
+        if (h.slot == 2 || h.slot == 3) CHECK(!h.targetValid);
+        if (h.slot == 4) CHECK(h.targetValid && h.address.instanceId == "d1");
+    }
+    // The Performance page keeps h1's drive and h2's treble; h3's mid stays (it has one).
+    CHECK(c.performance.size() == 3);
+    CHECK(c.modifiers.size() == 1 && c.modifiers[0].targets.size() == 1 && c.modifiers[0].targets[0].address.parameterId == "presence");
+    CHECK(c.channels.size() == 1 && c.channels[0].values.size() == 2);
+    // Opened again: no further change, and it plays.
+    const auto again = encodePreset(p);
+    CHECK(again && !decodePreset(*again.value).migrated);
+    Engine engine;
+    engine.prepare({48000, 128, 8});
+    const auto errors = engine.loadRig(p.graph, {});
+    CHECK(errors.empty());
 }
 
 // ---------------------------------------------------------------- Cab controls (03)

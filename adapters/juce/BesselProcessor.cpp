@@ -2688,6 +2688,19 @@ juce::String editorModuleTitle(const std::string &instanceId, const std::string 
     return title;
 }
 juce::String editorParameterCaption(const std::string &id) {
+    // Amp heads (schema 10): the Expert page's settings read as the control they are.
+    if (id.rfind("ex_", 0) == 0) return editorParameterCaption(id.substr(3));
+    if (id.rfind("geq_", 0) == 0 && id != "geq_on") {
+        const auto hz = juce::String(id.substr(4)).getIntValue();
+        return hz >= 1000 ? juce::String(hz / 1000.0, 1) + " kHz" : juce::String(hz) + " Hz";
+    }
+    if (id == "geq_on") return "GEQ";
+    if (id == "normal") return "Normal vol";
+    if (id == "od_drive") return "OD drive";
+    if (id == "pab") return "PAB";
+    if (id == "aggr") return "Aggression";
+    if (id == "rock") return "Jazz/Rock";
+    if (id == "cut") return "Tone cut";
     if (id == "level_a") return "Upper path";
     if (id == "level_b") return "Lower path";
     // Multiband compressor: its crossovers and "l_" / "m_" / "h_" band parameters.
