@@ -174,12 +174,13 @@
 | desktop-amp-tsan | 0 | 48／49 | 236.0 s | 250.5 s | 80.7 s |
 | desktop-amp-release | 0 | 46／46 | 6.7 s | 9.4 s | 2.9 s |
 
-- **两个失败都在 `desktop_editor_presets`，不是同一个用例；是否 3A 之前就有，没能确定**：
+- **两个失败都在 `desktop_editor_presets`，不是同一个用例；后来查明是测试自身的竞争，3A 之前就有（12-02 补记，见 `2026-12-02-editor-presets-intermittent-results.md`）**：
   - desktop-amp-debug：`editor_presets_latching_alias_and_per_preset_layouts`，`waitEditor` 等 25 s 超时，状态是 `busy=1 pending=1 contended=1`（编辑器空闲应用一直没抢到锁）。
   - desktop-amp-tsan：`editor_presets_stale_rows_changed_backups_and_held_switches`，`requestEditorPerformanceSet` 被拒（编辑器忙）。
   - 两个用例都只用通用测试音色，不涉及目录箱头或迁移。3A 对 `BesselProcessor.cpp` 只加了参数显示名。`waitEditor` 的超时诊断与注释（“偶发问题尚未解决”）是 `e0bff97`（11-28）加的，说明当时就有过某种超时，但没有失败率记录。之前各阶段的矩阵日志里都没有这两个用例失败。
   - 复现（desktop-amp-debug，单独跑这一组）：3A 树上先连跑 10 次，第 8 次同一用例超时；之后 3A 树和 `b9d3fdf` 基线（单独工作树，同样的依赖和构建选项）各连跑 30 次，都是 0 次失败。desktop-amp-tsan 上连跑 3 次全过。TSan 的那个用例一次也没复现。
-  - 结论：两个配置在矩阵里都是 48／49。失败率太低，30 次对比区分不出 3A 是否让它变多。本次没有修，建议另开任务查（第十节）。
+  - 结论（当时）：两个配置在矩阵里都是 48／49。失败率太低，30 次对比区分不出 3A 是否让它变多。
+  - 补记：另一会话在 `b9d3fdf` 上用并发负载复现了这两种失败，原因是测试的等待与改设置和开关线程竞争，处理器没有错误。修正只改测试，合并到 `f3b7c80` 之后在 Debug 与 TSan 上复跑全过。
 - **矩阵之后的补充**：矩阵跑完后只加了一个测试（`schema9_heads_saved_at_their_defaults_open_as_fresh_heads`），没有改产品代码。`core_effects`、`core_heads` 在 core-debug／core-asan／core-tsan 上重跑都通过（38／110／237 s 与 43／129／250 s），LastTest.log 里没有消毒器报告。
 - **旧日志**：`matrix/`、`matrix-final/` 是前两轮的日志（删除旧日志的命令被安全检查拦下，未删），本轮证据只在 `matrix-final2/`。
 - **冻结样本**：`v1-state` 至 `v7-controls`、`v9-routing` 和新的 `v9-models`，它们的加载与渲染测试都在上面通过。
@@ -222,5 +223,5 @@
 - **盲听 A／B**：每个核至少听一款，对比原有三种箱头；Gain、音调、Presence／Depth 拧到两端。建议名单：`head.m124`（美式）、`head.m107`（粗花呢）、`head.m100`（甲类）、`head.m065`（英式）、`head.m204`／`head.m205`（精品，后者有过载级）、`head.m156`（热改）、`head.m239`／`head.m240`（双模式）、`head.m313`（前置网络＋图示）、`head.m227`（高增益）、`head.m279`／`head.m178`／`head.m288`（贝斯、晶体管、前级）。
 - **各型号音量平衡**：新箱头最多比原有箱头响约 3.5 dB（第三节）。是否再统一，听后决定。
 - **原生窗口与 Logic／Cubase**：Main／GEQ／Expert 三页的分页、标签、自动化名称只在组件测试里验证过，需要在真实宿主里看。
-- **`desktop_editor_presets` 偶发超时**：已知、尚未解决（第六节），建议另开任务排查。
+- **`desktop_editor_presets` 偶发超时**：已查明并修正（测试自身的竞争，见第六节补记）。
 - **是否提交**：等本人确认。

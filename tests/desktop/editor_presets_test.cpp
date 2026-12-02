@@ -7,6 +7,7 @@
 #include "support/test_modules.hpp"
 #include "support/test_files.hpp"
 #include <bit>
+#include <source_location>
 #include <chrono>
 #include <filesystem>
 #include <fstream>
@@ -37,14 +38,36 @@ struct PresetDirectory : TemporaryDirectory {
 };
 float normalized(float gain) { return (gain + 16.f) / 32.f; }
 void setGain(BesselProcessor &p, float gain) { p.getParameters()[0]->setValue(normalized(gain)); }
-void waitEditor(BesselProcessor &p) {
+// Waits until one read shows the editor idle, and judges on that read. Not on a later one: the
+// switch thread acts on a pedal press or Program Change by itself, so a load it starts can begin
+// right after an idle read (12-02: a re-read here failed one run in about sixty).
+void waitEditor(BesselProcessor &p, std::source_location at = std::source_location::current()) {
     const auto end = std::chrono::steady_clock::now() + std::chrono::seconds(25);
-    while ((p.readEditorState().editorBusy || p.readEditorState().assetLoading) &&
-           std::chrono::steady_clock::now() < end)
+    auto st = p.readEditorState();
+    while ((st.editorBusy || st.assetLoading) && std::chrono::steady_clock::now() < end) {
         std::this_thread::sleep_for(std::chrono::milliseconds(1));
-    // On a timeout, say what the processor was still doing (an intermittent one is open).
-    { const auto st = p.readEditorState(); if (st.editorBusy || st.assetLoading) std::fprintf(stderr, "waitEditor timeout: busy=%d loading=%d pending=%d contended=%d status=%s error=%s\n", (int)st.editorBusy, (int)st.assetLoading, (int)st.pending, (int)st.contended, std::string(st.presetStatus).c_str(), st.error.c_str()); }
-    CHECK(!p.readEditorState().editorBusy && !p.readEditorState().assetLoading);
+        st = p.readEditorState();
+    }
+    if (st.editorBusy || st.assetLoading)
+        std::fprintf(stderr, "waitEditor timeout (line %u): busy=%d loading=%d pending=%d contended=%d status=%s error=%s\n",
+                     static_cast<unsigned>(at.line()), (int)st.editorBusy, (int)st.assetLoading, (int)st.pending,
+                     (int)st.contended, std::string(st.presetStatus).c_str(), st.error.c_str());
+    CHECK(!st.editorBusy && !st.assetLoading);
+}
+// A set edit refused as busy is tried again, as a person would after "Busy: try again" in the
+// Live panel: the main lock taken at that moment (e.g. by the switch thread reading the page for a
+// press), or a load the switch thread started still waiting for audio, so a block is played
+// between tries. Any other refusal stands. Within 300 ms, under the 500 ms hold time.
+bool setAccepted(BesselProcessor &p, const PerformanceSet &set, juce::AudioBuffer<float> &audio) {
+    const auto end = std::chrono::steady_clock::now() + std::chrono::milliseconds(300);
+    for (;;) {
+        if (p.requestEditorPerformanceSet(set)) return true;
+        const auto why = p.lastError();
+        if ((!why.empty() && why != "Busy: try again") || std::chrono::steady_clock::now() >= end) return false;
+        juce::MidiBuffer none;
+        p.processBlock(audio, none);
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    }
 }
 void chooseBank(BesselProcessor &p, const std::filesystem::path &path) {
     CHECK(p.requestEditorBank(path.string())); waitEditor(p);
@@ -1094,7 +1117,7 @@ BESSEL_TEST(editor_presets_stale_rows_changed_backups_and_held_switches, "editor
     cc(127);
     auto renamed = pedal;
     renamed.songs[0].name = "Renamed";
-    CHECK(p.requestEditorPerformanceSet(renamed));
+    CHECK(setAccepted(p, renamed, audio)); // Right after a press: the switch thread may hold the lock.
     cc(0); // Released within the hold time: the press (next section), not the hold.
     for (int i = 0; i < 30; ++i) { waitEditor(p); settle(p, audio); std::this_thread::sleep_for(std::chrono::milliseconds(10)); }
     CHECK(p.readEditorState().setlistPosition == SetlistPosition{0, 2, 0}); // Past the one-section Opener.
@@ -1180,6 +1203,51 @@ BESSEL_TEST(editor_presets_latching_alias_and_per_preset_layouts, "editor_preset
     CHECK(p.readEditorState().setlistPosition == SetlistPosition{0, 0, 1});
     std::string why;
     CHECK(!p.requestEditorSwitchAction({SwitchAction::alias, 0, {}}, &why));
+    p.releaseResources();
+}
+
+// 12-02 intermittent: a pedal press is acted on by the switch thread, so the load it starts may
+// begin after any read the test makes, and that thread may hold the main lock just when a set edit
+// comes. Many presses, each loading another position, every "next" one followed at once by a set edit: the
+// helpers must judge on one read (waitEditor) and take a busy refusal as "try again" (setAccepted).
+BESSEL_TEST(editor_presets_pedal_loads_race_the_test_reads, "editor_presets") {
+    PresetDirectory directory;
+    store(directory.bank(), 4, scenedRig(2, "first"), "First");
+    store(directory.bank(), 9, scenedRig(4, "second"), "Second");
+    BesselProcessor p(BesselProcessor::Interfaces::plugin, true);
+    chooseBank(p, directory.bank());
+    p.prepareToPlay(48000, 64);
+    juce::AudioBuffer<float> audio(2, 64);
+    settle(p, audio);
+    auto set = songsFor(4, 9); // Verse (0, 0, 1) is position 5, Chorus (0, 0, 2) position 10.
+    FootswitchLayout main{"Main", {FootswitchPage{}}};
+    main.pages[0].switches[0] = {"Next", 0xff336699, {SwitchAction::nextSection, 0, {}}, {}};
+    main.pages[0].switches[1] = {"Back", 0xff336699, {SwitchAction::previousSection, 0, {}}, {}};
+    set.layouts = {main};
+    set.switchControllers = {20, 21, -1, -1, -1, -1, -1, -1};
+    set.switchLatching[0] = set.switchLatching[1] = true; // Every change a press: no hold timing.
+    CHECK(setAccepted(p, set, audio));
+    const auto cc = [&](int controller, int value) {
+        juce::MidiBuffer midi;
+        midi.addEvent(juce::MidiMessage::controllerEvent(1, controller, value), 0);
+        p.processBlock(audio, midi);
+    };
+    const auto at = [](SetlistPosition want) { return [want](const EditorState &s) { return s.setlistPosition == want; }; };
+    cc(20, 127);
+    CHECK(until(p, audio, at({0, 0, 0})));
+    cc(20, 0);
+    CHECK(until(p, audio, at({0, 0, 1})));
+    for (int i = 0; i < 20; ++i) {
+        set.songs[0].name = "Opener " + std::to_string(i);
+        cc(20, i % 2 ? 0 : 127);
+        CHECK(setAccepted(p, set, audio));
+        CHECK(until(p, audio, at({0, 0, 2})));
+        CHECK(until(p, audio, [](const EditorState &s) { return s.activePresetSlot == 9u; }));
+        cc(21, i % 2 ? 0 : 127);
+        CHECK(until(p, audio, at({0, 0, 1})));
+        CHECK(until(p, audio, [](const EditorState &s) { return s.activePresetSlot == 4u; }));
+    }
+    CHECK(p.readEditorState().performance->songs[0].name == "Opener 19");
     p.releaseResources();
 }
 
