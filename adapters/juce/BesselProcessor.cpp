@@ -1068,6 +1068,14 @@ struct BesselProcessor::Impl {
     std::vector<ControlCommand> parameterBacklog; // manual, bindHost or releaseHost, in order.
     // Mapping changes handed to the engine that no audio block has run yet.
     std::vector<ControlCommand> inFlight;
+    // The last manual edit posted to the engine: until the engine has applied it (in that
+    // generation), a host that sends no audio still gets silent blocks to apply it.
+    std::uint64_t manualGeneration{}, manualSequence{};
+    bool manualWaiting() const {
+        if (!manualSequence || !engine) return false;
+        const auto frame = engine->readDawState();
+        return frame && frame->applied.generation == manualGeneration && frame->applied.lastSequence < manualSequence;
+    }
     std::optional<std::string> wantedScene; // Asked for while Scenes were being turned on.
     std::int32_t gestureSlot{-1}; // Message thread only: the host gesture left open.
     std::uint64_t controlSequence{};
@@ -1091,6 +1099,7 @@ struct BesselProcessor::Impl {
             if (posted.outcome == ControlOutcome::accepted) {
                 ++controlSequence;
                 if (command.kind != ControlCommandKind::manual) inFlight.push_back(std::move(command));
+                else { manualGeneration = command.generation; manualSequence = command.sequence; }
             }
             // Rejected: the target vanished or is owned elsewhere; do not retry.
             parameterBacklog.erase(parameterBacklog.begin());
@@ -1289,6 +1298,7 @@ struct BesselProcessor::Impl {
         explicitRestore = {};
         pendingBankBinding.reset();
         parameterBacklog.clear();
+        manualGeneration = manualSequence = 0;
         inFlight.clear();
         controlSequence = 0;
         clearMeters();
@@ -2174,7 +2184,7 @@ EditorState BesselProcessor::readEditorState() const {
     // wait indefinitely, so after a quiet period run silent blocks here.
     if (const int delay = idleApplyMilliseconds.load(); delay >= 0 && x.engine && !isNonRealtime()) {
         const auto waiting = [&] {
-            return x.graphPending() || !x.inFlight.empty() || !x.parameterBacklog.empty();
+            return x.graphPending() || !x.inFlight.empty() || !x.parameterBacklog.empty() || x.manualWaiting();
         };
         const auto blocks = x.audioBlocks.load(std::memory_order_relaxed);
         const auto now = std::chrono::steady_clock::now();
@@ -2182,10 +2192,13 @@ EditorState BesselProcessor::readEditorState() const {
             x.seenBlocks = blocks;
             x.seenAt = now;
         } else if (now - x.seenAt >= std::chrono::milliseconds(delay)) {
+            bool audioBack = false;
             for (int pass = 0; pass < 16 && waiting(); ++pass) {
                 int free = Impl::consumerFree;
-                if (!x.consumer.compare_exchange_strong(free, Impl::consumerIdle, std::memory_order_seq_cst))
-                    break; // Audio is back.
+                if (!x.consumer.compare_exchange_strong(free, Impl::consumerIdle, std::memory_order_seq_cst)) {
+                    audioBack = true;
+                    break;
+                }
                 x.idleBuffer.clear();
                 const_cast<BesselProcessor *>(this)->render(x.idleBuffer, true);
                 // No host block to carry it: a Scene entered here sends nothing, now or later.
@@ -2193,6 +2206,9 @@ EditorState BesselProcessor::readEditorState() const {
                 x.consumer.store(Impl::consumerFree, std::memory_order_seq_cst);
                 x.flushParameters();
             }
+            // A manual edit the engine still has not applied after these blocks was refused when
+            // it ran (an owner took the target meanwhile): stop waiting for it.
+            if (!audioBack && x.manualWaiting()) x.manualSequence = 0;
         }
     }
     state.error = x.error;
@@ -2712,6 +2728,9 @@ juce::String editorParameterCaption(const std::string &id) {
     if (id == "fet_release") return "Release";
     if (id == "fet_ratio") return "Ratio";
     if (id == "wow_flutter") return "Wow/Flutter";
+    // Catalogue cabs (Phase 4): each microphone's voicing and placement.
+    if (id == "mic_a" || id == "mic_b") return id == "mic_a" ? "Mic A" : "Mic B";
+    if (id.rfind("mic_", 0) == 0 && id.size() > 6) return juce::String::charToString(static_cast<juce::juce_wchar>(std::toupper(static_cast<unsigned char>(id[4])))) + " " + juce::String(id.substr(6));
     if (id == "attack_sw") return "Attack";
     if (id == "level_a") return "Upper path";
     if (id == "level_b") return "Lower path";

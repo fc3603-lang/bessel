@@ -2,6 +2,7 @@
 #include "GlobalSetup.hpp"
 #include "Appearance.hpp"
 #include "BesselEditor.hpp"
+#include "bessel/modules/cab_models.hpp"
 #include "HostState.hpp"
 #include "AssetLibrary.hpp"
 #include "AnalyserView.hpp"
@@ -124,6 +125,9 @@ BESSEL_TEST(editor_effects_catalog_lists_addable_modules, "editor_effects") {
     CHECK(ids.size() > 6 + bessel::headModels().size());
     for (std::size_t i = 0; i < bessel::headModels().size(); ++i) CHECK(ids[6 + i] == bessel::headModels()[i].typeId);
     ids.erase(ids.begin() + 6, ids.begin() + 6 + static_cast<std::ptrdiff_t>(bessel::headModels().size()));
+    // Then the catalogue cabs (Phase 4).
+    for (std::size_t i = 0; i < bessel::cabModels().size(); ++i) CHECK(ids[6 + i] == bessel::cabModels()[i].typeId);
+    ids.erase(ids.begin() + 6, ids.begin() + 6 + static_cast<std::ptrdiff_t>(bessel::cabModels().size()));
     // Each catalogue's models follow its original type.
     const auto follow = [&](const std::string &original, auto models) {
         const auto at = static_cast<std::size_t>(std::find(ids.begin(), ids.end(), original) - ids.begin());
@@ -1384,7 +1388,13 @@ BESSEL_TEST(editor_every_visible_control_is_reachable_by_the_pointer, "editor_ef
         click(id);
         both(id);
     }
-    CHECK(!find("moduleModelBrowse")->isVisible()); // Cab selected last.
+    // The Cab IR selected last: it is the cab catalogue's Custom IR, so its card opens the browser.
+    CHECK(find("moduleModelBrowse")->isVisible());
+    // A catalogue cab: its placement canvas and both knob pages are reachable.
+    CHECK(editor.requestAddModule(7, "cab.m008")); step();
+    click("module:spkr");
+    both("catalogue cab");
+    CHECK(find("cabStage")->isVisible());
     click("module:drive");
     CHECK(find("moduleModelBrowse")->isVisible() && find("moduleModelBrowse")->isEnabled());
     CHECK(p.requestEditorOutputLevel(*p.readEditorState().editToken)); step();
@@ -5664,4 +5674,131 @@ BESSEL_TEST(editor_focus_effects_show_their_own_panels, "editor_effects") {
     lfo.targets = {{{instance["delay.m008"], "wow_flutter"}, 20, 80, 1}};
     CHECK(p.requestEditorModifier(lfo, token())); waitEffects(p);
     CHECK(p.readEditorState().modifiers.size() == 1);
+}
+
+// A catalogue cab (Phase 4) with no audio from the host: the placement canvas drags A and B
+// (one parameter per drag, between a host gesture's begin and end), follows the knobs, shows B
+// only in Dual; a model change in the browser and undo / redo keep canvas and state together.
+BESSEL_TEST(editor_catalogue_cab_placement_follows_the_canvas, "editor_effects") {
+    struct Idle {
+        Idle() { BesselProcessor::idleApplyMilliseconds.store(0); }
+        ~Idle() { BesselProcessor::idleApplyMilliseconds.store(-1); }
+    } idle;
+    juce::ScopedJuceInitialiser_GUI gui;
+    BesselProcessor p;
+    p.prepareToPlay(48000, 128); CHECK(p.lastError().empty());
+    BesselEditor editor(p);
+    editor.setSize(1000, 760);
+    editor.setVisible(true);
+    // With no audio the processor applies what waits on the editor's reads (the first starts the
+    // quiet period, the next applies): read until nothing waits, then twice more.
+    const auto settleIdle = [&] {
+        for (int n = 0; n < 2000; ++n) {
+            const auto shown = p.readEditorState();
+            if (!shown.pending && !shown.editorBusy && shown.editToken) break;
+            std::this_thread::sleep_for(std::chrono::milliseconds(2));
+        }
+        (void)p.readEditorState(); (void)p.readEditorState();
+        editor.refreshFromProcessor();
+    };
+    const auto find = [&](const juce::String &id) -> juce::Component * {
+        for (auto *child : editor.getChildren()) if (child->getComponentID() == id) return child;
+        throw std::runtime_error("no component " + id.toStdString());
+    };
+    settleIdle();
+    CHECK(editor.requestAddModule(1, "cab.m008")); settleIdle();
+    std::string cab;
+    for (const auto &node : p.readEditorState().nodes) if (node.typeId == "cab.m008") cab = node.instanceId;
+    CHECK(cab == "spkr");
+    dynamic_cast<juce::Button *>(find("module:" + juce::String(cab)))->onClick();
+    editor.refreshFromProcessor();
+    auto *stage = dynamic_cast<CabStageView *>(find("cabStage"));
+    CHECK(stage && stage->isVisible() && stage->state().enabled && !stage->state().dual);
+    CHECK_NEAR(stage->state().axisA, 25, 1e-4);
+    CHECK(find("param:mic_a")->isVisible() && find("param:mic_a_axis")->isVisible());
+    // A's Axis is automated, so its drag shows as one host gesture.
+    CHECK(p.requestEditorAutomation(cab, "mic_a_axis", true)); settleIdle();
+    const auto slot = shownSlot(p, cab, "mic_a_axis");
+    CHECK(slot > 0);
+    struct Gestures final : juce::AudioProcessorParameter::Listener {
+        int begun{}, ended{};
+        void parameterValueChanged(int, float) override {}
+        void parameterGestureChanged(int, bool starting) override { ++(starting ? begun : ended); }
+    } gestures;
+    p.getParameters()[slot]->addListener(&gestures);
+    const auto source = juce::Desktop::getInstance().getMainMouseSource();
+    const auto drag = [&](juce::Point<float> from, juce::Point<float> to) {
+        const auto time = juce::Time::getCurrentTime();
+        const auto event = [&](juce::Point<float> at, bool down) {
+            return juce::MouseEvent(source, at, down ? juce::ModifierKeys::leftButtonModifier : juce::ModifierKeys{}, 1.f, 0.f, 0.f,
+                                    0.f, 0.f, stage, stage, time, from, time, 1, at != from);
+        };
+        stage->mouseDown(event(from, true));
+        for (int k = 1; k <= 4; ++k) stage->mouseDrag(event(from + (to - from) * (k / 4.f), true));
+        stage->mouseUp(event(to, false));
+        settleIdle();
+    };
+    // A to the cone's edge (front view), then 50 % back from the grille (side view).
+    const auto edge = juce::Point<float>(stage->markerAt(0, 0).x + 200, stage->markerAt(0, 0).y);
+    drag(stage->markerAt(0, 0), edge);
+    CHECK_NEAR(shownValue(p, cab, "mic_a_axis"), 100, 1e-4);
+    CHECK_NEAR(stage->state().axisA, 100, 1e-4);
+    CHECK(gestures.begun == 1 && gestures.ended == 1);
+    p.getParameters()[slot]->removeListener(&gestures);
+    const auto side = stage->markerAt(0, 1);
+    drag(side, {side.x + 1000, side.y});
+    CHECK_NEAR(shownValue(p, cab, "mic_a_distance"), 100, 1e-4);
+    // B appears in Dual (the knob), and drags on its own row.
+    CHECK(stage->markerNear(stage->markerAt(1, 0)).mic != 1); // Single: not there.
+    CHECK(p.requestEditorParameter(cab, "mode", 1)); settleIdle();
+    CHECK(stage->state().dual);
+    CHECK(stage->markerNear(stage->markerAt(1, 0)).mic == 1);
+    const auto b = stage->markerAt(1, 0);
+    drag(b, {b.x - 1000, b.y});
+    CHECK_NEAR(shownValue(p, cab, "mic_b_axis"), 0, 1e-4);
+    CHECK_NEAR(shownValue(p, cab, "mic_a_axis"), 100, 1e-4); // A stayed.
+    // The knobs move the canvas too.
+    CHECK(p.requestEditorParameter(cab, "mic_b_distance", 60)); settleIdle();
+    CHECK_NEAR(stage->state().distanceB, 60, 1e-4);
+    // Another cabinet from the browser: a new module at its own defaults, the canvas with it.
+    auto *browse = dynamic_cast<juce::Button *>(find("moduleModelBrowse"));
+    CHECK(browse && browse->isVisible());
+    browse->onClick();
+    auto *browser = dynamic_cast<ModelBrowser *>(find("modelBrowser"));
+    CHECK(browser && browser->isVisible() && browser->shown().size() == 15);
+    std::size_t bass = browser->shown().size();
+    for (std::size_t i = 0; i < browser->shown().size(); ++i) if (browser->shown()[i]->typeId == "cab.m014") bass = i;
+    CHECK(bass < browser->shown().size());
+    browser->choose(bass, true);
+    settleIdle();
+    std::string replaced;
+    for (const auto &node : p.readEditorState().nodes) if (node.typeId == "cab.m014") replaced = node.instanceId;
+    CHECK(!replaced.empty());
+    CHECK(stage->isVisible() && !stage->state().dual);
+    CHECK_NEAR(stage->state().axisA, 25, 1e-4);
+    // Undo brings the earlier cabinet back with its settings; redo the new one again.
+    const auto typeShown = [&](const char *type) {
+        for (const auto &node : p.readEditorState().nodes) if (node.typeId == type) return node.instanceId;
+        return std::string{};
+    };
+    CHECK(editor.requestUndo(false)); settleIdle();
+    CHECK(!typeShown("cab.m008").empty() && typeShown("cab.m014").empty());
+    // Undo restores the earlier cabinet's own settings (mic_a_axis is host-automated here, so it
+    // follows the host's value instead and is not checked).
+    CHECK_NEAR(shownValue(p, typeShown("cab.m008"), "mode"), 1, 1e-4);
+    CHECK_NEAR(shownValue(p, typeShown("cab.m008"), "mic_b_distance"), 60, 1e-4);
+    CHECK_NEAR(shownValue(p, typeShown("cab.m008"), "mic_a_distance"), 100, 1e-4);
+    dynamic_cast<juce::Button *>(find("module:" + juce::String(typeShown("cab.m008"))))->onClick();
+    editor.refreshFromProcessor();
+    CHECK(stage->isVisible());
+    CHECK_NEAR(stage->state().axisA, shownValue(p, typeShown("cab.m008"), "mic_a_axis"), 1e-4);
+    CHECK(editor.requestUndo(true)); settleIdle();
+    CHECK(typeShown("cab.m008").empty() && !typeShown("cab.m014").empty());
+    // Saved as shown, with no audio ever sent.
+    juce::MemoryBlock project; p.getStateInformation(project);
+    BesselProcessor restored;
+    restored.setStateInformation(project.getData(), static_cast<int>(project.getSize()));
+    bool kept = false;
+    for (const auto &node : restored.readEditorState().nodes) kept = kept || node.typeId == "cab.m014";
+    CHECK(kept);
 }

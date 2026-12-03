@@ -3,6 +3,7 @@
 #include "bessel/modules/amp_topologies.hpp"
 #include "bessel/modules/drive_topologies.hpp"
 #include "bessel/modules/effect_topologies.hpp"
+#include "bessel/modules/cab_models.hpp"
 #include "bessel/engine/signal_tap.hpp"
 #include "bessel/engine/pitch.hpp"
 #include "bessel/persistence/state_codec.hpp"
@@ -139,7 +140,7 @@ double gainDb(Rendered &r, double hz, double rate, std::vector<ParameterEvent> e
 // The descriptor, the static definitions and the builtin catalog must agree,
 // or an editor would show ranges the audio module does not accept.
 BESSEL_TEST(effects_catalog_matches_compiled_descriptors, "effects") {
-    CHECK(effectTypes().size() == 42 + headModels().size() + driveModels().size() + reverbModels().size() + delayModels().size() +
+    CHECK(effectTypes().size() == 42 + cabModels().size() + headModels().size() + driveModels().size() + reverbModels().size() + delayModels().size() +
                                   chorusModels().size() + flangerModels().size() + phaserModels().size() + presetModels().size());
     CHECK(effectParameters("eq.three_band").empty()); // Became eq.parametric (schema 5).
     CHECK(effectParameters("utility.gain").empty() && effectParameters("unknown").empty());
@@ -5758,4 +5759,37 @@ BESSEL_TEST(topology_compressors_input_never_blooms, "fxcores") {
             if (!(early < late * 1.12f)) std::printf("  %s input 0 -> %g: peak %.3f, settled %.3f\n", type, to, early, late);
             CHECK(early < late * 1.12f);
         }
+}
+
+// Catalogue cabs (Phase 4): numbered 01-14 with names under the 12-01 rules (new, ASCII, at most
+// 23 characters, no brand words), grouped by size, with the Cab's own controls plus each
+// microphone's voicing and placement; listed after the amp heads; the Custom IR is number 15.
+BESSEL_TEST(catalogue_cabs_are_named_and_listed, "effects") {
+    std::set<std::string> names;
+    int number = 0;
+    for (const auto &m : cabModels()) {
+        CHECK(m.typeId == "cab.m" + std::string(number < 9 ? "00" : "0") + std::to_string(number + 1));
+        CHECK(modelNumber(m.title) == ++number && m.title[2] == ' ');
+        const auto name = modelName(m.title);
+        if (hasBrandWord(name)) std::printf("  brand word in %s\n", std::string(m.title).c_str());
+        CHECK(!name.empty() && name.size() <= 23 && !hasBrandWord(name));
+        for (const char c : name) CHECK(static_cast<unsigned char>(c) < 128);
+        CHECK(names.insert(std::string(name)).second);
+        CHECK(m.group < cabModelGroups.size());
+    }
+    CHECK(modelNumber(cabCustomIrTitle) == 15);
+    for (const auto mic : cabMicNames) CHECK(!hasBrandWord(mic) && mic.size() <= 23);
+    std::size_t at = 0;
+    while (at < effectTypes().size() && effectTypes()[at].category != "Cab") ++at;
+    CHECK(at > 0 && effectTypes()[at - 1].category == "Amp");
+    for (std::size_t i = 0; i < cabModels().size(); ++i)
+        CHECK(effectTypes()[at + i].typeId == cabModels()[i].typeId && effectTypes()[at + i].caption == "SPKR");
+    const auto own = effectParameters("cab.m001");
+    std::vector<std::string> ids;
+    for (const auto &d : own) ids.push_back(d.id);
+    for (const auto &d : effectParameters("cab.ir")) CHECK(std::find(ids.begin(), ids.end(), d.id) != ids.end());
+    for (const char *id : {"mic_a", "mic_a_axis", "mic_a_distance", "mic_b", "mic_b_axis", "mic_b_distance"})
+        CHECK(std::find(ids.begin(), ids.end(), id) != ids.end());
+    CHECK(effectParameterChoices("cab.m001", "mic_b").size() == cabMicNames.size());
+    CHECK(effectParameterChoices("cab.m014", "mode").size() == 2);
 }

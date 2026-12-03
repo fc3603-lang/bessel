@@ -1,5 +1,6 @@
 #include "ModelBrowser.hpp"
 #include "Appearance.hpp"
+#include "bessel/modules/cab_models.hpp"
 
 #include <algorithm>
 #include <cmath>
@@ -103,6 +104,16 @@ const ModelCatalogue *modelCatalogueFor(std::string_view typeId) {
     const auto *preset = findPresetModel(typeId);
     for (std::size_t i = 0; i < presetFamilies().size(); ++i)
         if (presetFamilies()[i].base == typeId || (preset && preset->base == presetFamilies()[i].base)) return &families[i];
+    // The catalogue cabs by size, and the Cab IR (a file of the user's) as the fifteenth.
+    static const ModelCatalogue cabs = [] {
+        ModelCatalogue c{"Cab model", "Cab", {cabModelGroups.begin(), cabModelGroups.end()}, {}, {}, 0};
+        c.groups.push_back("Custom IR");
+        for (const auto &m : cabModels()) c.entries.push_back({m.typeId, m.title, modelNumber(m.title), m.group, 0});
+        c.entries.push_back({"cab.ir", cabCustomIrTitle, modelNumber(cabCustomIrTitle), static_cast<int>(cabModelGroups.size()), 0});
+        for (const auto &e : c.entries) c.lastNumber = std::max(c.lastNumber, e.number);
+        return c;
+    }();
+    if (typeId == "cab.ir" || findCabModel(typeId)) return &cabs;
     if (findHeadModel(typeId)) return &heads;
     if (typeId == "delay.digital" || findDelayModel(typeId)) return &delays;
     if (findDriveModel(typeId)) return &drives;

@@ -259,4 +259,23 @@ BESSEL_TEST(editor_snapshot_writes_review_images, "editor_snapshot") {
     for (auto *child : ampEditor.getChildren())
         if (child->getComponentID() == "moduleModelBrowse") dynamic_cast<juce::Button *>(child)->onClick();
     save(ampEditor, directory, "25-drive-browser");
+    // A catalogue cab (Phase 4): its placement canvas beside the Mic A page, both microphones.
+    BesselProcessor cabbed;
+    BesselEditor cabEditor(cabbed);
+    CHECK(cabEditor.requestAddModule(2, "cab.m008")); wait(cabbed);
+    CHECK(cabbed.requestEditorParameter("spkr", "mode", 1));
+    CHECK(cabbed.requestEditorParameter("spkr", "mic_b_axis", 70));
+    CHECK(cabbed.requestEditorParameter("spkr", "mic_b_distance", 45));
+    wait(cabbed);
+    cabEditor.refreshFromProcessor();
+    for (auto *child : cabEditor.getChildren())
+        if (child->getComponentID() == "module:spkr") dynamic_cast<juce::Button *>(child)->onClick();
+    cabEditor.refreshFromProcessor();
+    save(cabEditor, directory, "26-cab-stage");
+    cabEditor.setSize(600, 600);
+    save(cabEditor, directory, "27-cab-stage-minimum-window");
+    cabEditor.setSize(1000, 760);
+    for (auto *child : cabEditor.getChildren())
+        if (child->getComponentID() == "moduleModelBrowse") dynamic_cast<juce::Button *>(child)->onClick();
+    save(cabEditor, directory, "28-cab-browser");
 }

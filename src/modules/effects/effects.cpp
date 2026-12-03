@@ -3,6 +3,7 @@
 #include "bessel/modules/amp_topologies.hpp"
 #include "bessel/modules/drive_topologies.hpp"
 #include "bessel/modules/effect_topologies.hpp"
+#include "bessel/modules/cab_models.hpp"
 #include "bessel/engine/signal_tap.hpp"
 #include "bessel/engine/pitch.hpp"
 
@@ -4442,6 +4443,12 @@ class CabControls final : public Processor {
             dual_.set(value, slow); // Single <-> Dual: microphone B fades in or out.
             return true;
         }
+        // A catalogue cab's microphone voicing and placement ("mic_a", "mic_a_axis"...): its source's.
+        if (id.size() >= 5 && id.substr(0, 4) == "mic_" && (id[4] == 'a' || id[4] == 'b')) {
+            auto &mic = mics_[id[4] == 'a' ? 0 : 1];
+            const auto rest = id.size() == 5 ? std::string_view("mic") : id[5] == '_' ? id.substr(6) : std::string_view{};
+            return mic.source && !rest.empty() && mic.source->setParameterSmooth(rest, value, frames);
+        }
         if (id.size() > 2 && (id[0] == 'a' || id[0] == 'b') && id[1] == '_') {
             auto &mic = mics_[id[0] == 'a' ? 0 : 1];
             const auto name = id.substr(2);
@@ -4555,6 +4562,8 @@ std::span<const EffectTypeInfo> effectTypes() {
         std::vector<EffectTypeInfo> all;
         for (const auto set : {legacyHeadModels(), headModels()})
             for (const auto &m : set) all.push_back({m.typeId, m.title, "Amp", "HEAD"});
+        // The catalogue cabs ("spkr", never the editor's own "cab" instance).
+        for (const auto &m : cabModels()) all.push_back({m.typeId, m.title, "Cab", "SPKR"});
         // A base with preset models takes its family's numbered title; its models follow it.
         const auto withPresets = [&](const EffectTypeInfo &type) {
             const auto *family = findPresetFamily(type.typeId);
@@ -4702,6 +4711,27 @@ std::vector<ParameterDefinition> effectParameters(std::string_view typeId) {
                     {"speaker", "choice", 0, 2, static_cast<float>(h->speaker), 1, 0, true},
                     {"level", "dB", -60, 12, 0, 1, 64, false},     bypass};
         }
+    if (const auto *cab = findCabModel(typeId)) { // Catalogue cab (Phase 4): the Cab IR's mix, each microphone's voicing and placement.
+        (void)cab;
+        std::vector<ParameterDefinition> d{{"mic_a", "choice", 0, 5, 0, 1, 0, true},
+                                           {"mic_a_axis", "%", 0, 100, 25, 1, 64, false},
+                                           {"mic_a_distance", "%", 0, 100, 10, 1, 64, false}};
+        for (auto &x : effectParameters("cab.ir")) {
+            if (x.id == "bypass") continue;
+            if (x.id == "mode") { // Microphone B's page: its voicing and placement after the switch.
+                d.push_back(std::move(x));
+                d.push_back({"mic_b", "choice", 0, 5, 2, 1, 0, true});
+                d.push_back({"mic_b_axis", "%", 0, 100, 40, 1, 64, false});
+                d.push_back({"mic_b_distance", "%", 0, 100, 20, 1, 64, false});
+                continue;
+            }
+            d.push_back(std::move(x));
+        }
+        d.push_back(bypass);
+        return d;
+    }
+    if (typeId == "cab.grid") // Multi-point IR grid (no type yet): the position among its IRs.
+        return {{"axis", "%", 0, 100, 50, 1, 64, false}, {"distance", "%", 0, 100, 0, 1, 64, false}, bypass};
     if (typeId == "cab.ir") // Cab (03): microphone A, then the cuts (Off at the range ends).
         return {{"a_level", "dB", -60, 12, 0, 1, 64, false},   {"a_pan", "%", -100, 100, 0, 1, 64, false},
                 {"a_polarity", "choice", 0, 1, 0, 1, 0, true},  {"a_delay", "ms", 0, 20, 0, 1, 0, false},
@@ -5078,8 +5108,10 @@ std::span<const std::string_view> effectParameterChoices(std::string_view typeId
     if (typeId == "filter.basic" && parameterId == "type") return filterType;
     static constexpr std::array<std::string_view, 2> polarity{"Normal", "Inverted"};
     static constexpr std::array<std::string_view, 2> pickup{"Single", "Dual"};
-    if (typeId == "cab.ir" && (parameterId == "a_polarity" || parameterId == "b_polarity")) return polarity;
-    if (typeId == "cab.ir" && parameterId == "mode") return pickup;
+    const bool cab = typeId == "cab.ir" || findCabModel(typeId);
+    if (cab && (parameterId == "a_polarity" || parameterId == "b_polarity")) return polarity;
+    if (cab && parameterId == "mode") return pickup;
+    if (findCabModel(typeId) && (parameterId == "mic_a" || parameterId == "mic_b")) return cabMicNames;
     static constexpr std::array<std::string_view, 3> speakerLoad{"Flat", "Open back", "Closed back"};
     if (isTopologyHead(typeId)) return topologyHeadChoices(parameterId);
     if (isTopologyDrive(typeId)) return topologyDriveChoices(parameterId);
@@ -5251,6 +5283,9 @@ template <class T> void addRouting(ModuleRegistry &registry, const char *typeId)
 }
 
 void registerEffects(ModuleRegistry &registry) {
+    for (const auto &m : cabModels())
+        registry.add(std::string(m.typeId), [&m](const NodeSpec &node, const ProcessSpec &spec) { return makeCatalogueCab(m.typeId, node, spec); },
+                     [](const NodeSpec &node, const ProcessSpec &spec) { return catalogueCabStateSamples(node, spec); });
     registry.add("analysis.rta", [](const NodeSpec &node, const ProcessSpec &spec) { return makeRtaModule(node, spec, nullptr); });
     registry.add("tool.looper", [](const NodeSpec &node, const ProcessSpec &spec) { return makeLooperModule(node, spec, nullptr); },
                  [](const NodeSpec &node, const ProcessSpec &) {

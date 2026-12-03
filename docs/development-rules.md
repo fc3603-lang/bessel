@@ -140,7 +140,7 @@ M7正式面板已有模型／IR选择与移除，见 `docs/validation/2026-11-10
 | 9 | IN／OUT 行（`RigDocument::inputRows／outputRows`） | 各接口对在自己的行 | 8→9 无换算 | `2026-11-27-glass-cables-ports-results.md` |
 | 10 | 57 款精选箱头、20 款精选驱动与 3C 的重点效果（10 款压缩、7 款颤音各自的核；2 款单旋钮与 2 款 vibe 移相、2 款弹簧与 2 款板式混响的面板；7 款延迟加的控制）改为各自的面板（Main／GEQ／Expert，`amp_topologies.hpp`、`drive_topologies.hpp`、`effect_topologies.hpp`） | 型号有的控制保留旧值（旧值等于旧默认值时取新默认值；绑定范围、Performance 限值和宿主槽位置按原值换算，保持顺序），没有的丢掉，新控制取默认值；被删箱头、驱动型号（以及控制有变的压缩、移相、混响型号的被删 ID）在这一步换成保留型号；延迟只加控制，旧值照原样、新控制取型号原来的固定值；声音按新核改变 | 9→10 换算（每个型号一条，含 278 个被删箱头 ID 和 67 个被删驱动 ID；旧默认值冻结在 `parameter_migration.cpp`）；同时换算 Channel、Modifier 目标与 Performance 页 | `2026-12-02-phase3-topologies-and-controls-results.md`、`2026-12-02-phase3b-drive-topologies-results.md`、`2026-12-02-phase3c-effect-topologies-results.md` |
 
-以下改动没有升 schema，因为默认值逐样本不变：输入端点的声道与门限（11-19）、输出端点的 Stereo／Mono 与静音（11-27）、目录型号（新类型 ID，旧类型逐样本不变）、Split 的 mode／balance／crossover 与 Merge 的 pan_a／pan_b／invert_b（12-01）、四条轨道（12-01：Split／Merge 的间隙存在已有的 `layoutSlot` 字段，其余由图读出）。
+以下改动没有升 schema，因为默认值逐样本不变：输入端点的声道与门限（11-19）、输出端点的 Stereo／Mono 与静音（11-27）、目录型号（新类型 ID，旧类型逐样本不变）、精选箱体（12-03：新类型 ID `cab.m###`，`cab.ir`／`ir.player` 逐样本不变，没有新的序列化字段）、Split 的 mode／balance／crossover 与 Merge 的 pan_a／pan_b／invert_b（12-01）、四条轨道（12-01：Split／Merge 的间隙存在已有的 `layoutSlot` 字段，其余由图读出）。
 
 ## 动态模块与参数平滑
 
@@ -172,6 +172,16 @@ M7正式面板已有模型／IR选择与移除，见 `docs/validation/2026-11-10
 - **平滑计时**：每 16 帧重算滤波器的计数要跨调用累计，不要每次 render 从 0 开始，否则过渡速度随宿主块长变化。
 - **一个节点多个素材**：素材按（节点、角色）区分，空角色为主文件，`b` 为 Cab 的 B 麦。处理节点素材的地方（替换、删除、复制、排序、编辑器视图）都要按角色处理，不要假设每个节点只有一个文件。
 - **IR 播放器与 Cab**：IR 播放器按文件原样播放；Cab 归一到单位能量。不要把两者合成一个类型。
+- **精选箱体（12-03，Phase 4，schema 仍为 10）**：结果见 `docs/validation/2026-12-03-phase4-visual-cab-results.md`。
+  - 14 款 `cab.m001`–`m014`（`cab_models.hpp`／`src/modules/cab/cab_models.cpp`）不需要文件也能发声，分 1x12／2x12／4x12／Bass 四组；浏览器第 15 项 Custom IR 就是 `cab.ir`（选它要先选 WAV）。
+  - 结构：箱体低频（高通带隆起、箱体共振、开背抵消凹陷、低中）用双二阶；锥盆峰、分裂凹陷、滚降与细结构用按毫秒定长的最小相位体脉冲（任何采样率都在同一组 Hz 上设计，44.1／96 kHz 与 48 kHz 响应一致）。两者合起来归一到单位能量。
+  - 两支话筒各有 6 种配音（`cabMicNames`）、Axis 与 Distance，混合沿用 `makeCabControls`（电平、声像、极性、延迟、高低切、Single／Dual）。`CabControls` 只把 `mic_a*`／`mic_b*` 转给话筒源；`cab.ir` 从不发这些 ID，必须逐样本不变。
+  - Distance 带物理传播延迟（`cabMicMsPerInch` × 最多 `cabMicMaxInches`），用四点拉格朗日读延迟线，0 % 时正好是当前样本（不加延迟）；延迟有自己的平滑，不跟 64 帧参数平滑走。
+  - 说明不得说成对某个实物箱体、话筒的仿真或对比。名称遵守“目录精简”规则（单元测试查品牌词）。
+  - 实例名是 `spkr`（显示 SPKR），不要用编辑器特殊处理的 `cab`。
+  - 多点 IR 网格（`cab.grid`，`prepareCabGrid`／`makeCabGridModule`）是为以后自有或授权的多点 IR 包准备的引擎，现在没有类型使用它；不要把未授权的第三方 IR 提交进仓库。网格点在准备阶段转最小相位并各自归一到单位能量；音频线程只做共享输入历史上的双线性加权（每 64 帧块从块首权重交叉淡化到块尾权重），不随网格大小增加分配或状态。
+  - 编辑器：精选箱体的放置画布在 `CabStageView`（不要写进 `BesselEditor.cpp`），占旋钮卡前三列，旋钮按 Mic A／Mic B 两页排在后五列；拖动一次只改一个参数，经 `requestEditorParameter` 并包在 `editorParameterGesture` 的开始／结束里；画布的值只来自编辑器读回的状态。
+- **宿主不送音频时的旋钮编辑（12-03）**：没有映射到宿主槽的编辑（`manual` 命令）送进引擎后，到引擎应用前也算“等待中”（`manualWaiting`），静默期后编辑器读状态时会跑静音块把它应用。以前只有图、映射和积压算等待，旋钮编辑要等宿主重新送音频才生效。处理器关闭时清掉它；跑完一轮静音块（音频没有回来）仍未应用，就当作被引擎拒绝（应用时目标已有别的主人），不再等，免得一直跑静音块。
 - **箱头拓扑核（12-02，schema 10）**：57 款精选箱头由 `src/modules/amp/amp_topologies.cpp` 的十套核处理（核与型号、Main 旋钮的对照表在 `docs/validation/2026-12-02-phase3-topologies-and-controls-results.md`）；原有三种通用箱头仍由 `Head` 处理并逐样本不变。核的分配与面板写在 `amp_topologies.cpp` 的型号行里（手工维护，不由私人生成脚本生成）；每个型号的配音（增益偏移、偏置、耦合与顶部低通、固定搁架与中频峰）仍取自生成的 `HeadModel` 表。参数规则：
   - 每个参数 ID 在所有箱头里只有一个含义、范围和显示名（单元测试检查）；Main 只放该型号原型面板上的控制，最多 16 个。
   - `geq_<Hz>` 是五段图示均衡（只在前置网络核上），`ex_` 是 Expert 页（每个箱头都有）；编辑器的 `knobPages` 把它们各自放在单独一页（GEQ、Expert），即使旋钮总数不到一页。

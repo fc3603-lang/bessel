@@ -4,6 +4,7 @@
 #include "Appearance.hpp"
 #include "bessel/application/graph_edit.hpp"
 #include "bessel/modules/effects.hpp"
+#include "bessel/modules/cab_models.hpp"
 #include <cctype>
 #include <regex>
 #include <map>
@@ -92,6 +93,23 @@ std::vector<KnobPage> knobPages(const std::vector<const EditorParameter *> &all,
     finish();
     return pages;
 }
+// A catalogue cab: its placement canvas takes the card's first three columns; the knobs fill the
+// other five, two rows, a page per microphone ("Mic A": A's voicing, placement and mix, the cuts
+// and the Single / Dual switch; "Mic B": B's).
+std::vector<KnobPage> cabKnobPages(const std::vector<const EditorParameter *> &all, std::size_t perPage, std::size_t columns) {
+    std::vector<KnobPage> pages{{"Mic A", std::vector<const EditorParameter *>(perPage, nullptr)},
+                                {"Mic B", std::vector<const EditorParameter *>(perPage, nullptr)}};
+    std::array<std::size_t, 2> used{};
+    for (const auto *p : all) {
+        const bool b = p->id.rfind("mic_b", 0) == 0 || p->id.rfind("b_", 0) == 0;
+        auto &at = used[b ? 1 : 0];
+        if (at >= 10) continue;
+        pages[b ? 1 : 0].slots[(at / 5) * columns + 3 + at % 5] = p;
+        ++at;
+    }
+    return pages;
+}
+bool isCatalogueCab(const std::string &type) { return findCabModel(type) != nullptr; }
 // Colours by role from the appearance in use (they follow its changes: Global Setup > Display).
 const Palette &pal = currentPalette();
 const juce::Colour &paper = pal.background, &ink = pal.text, &line = pal.line, &accent = pal.accent;
@@ -519,6 +537,15 @@ BesselEditor::BesselEditor(BesselProcessor &processor)
     };
     addChildComponent(modelButton_);
     addChildComponent(modelBrowser_);
+    cabStage_.onChange = [this](const std::string &id, float value) {
+        if (!stageTarget_.empty() && stageTarget_ == knobsTarget_) processor_.requestEditorParameter(stageTarget_, id, value);
+    };
+    cabStage_.onGesture = [this](const std::string &id, bool begin) {
+        if (begin) stageTarget_ = knobsTarget_;
+        if (!stageTarget_.empty()) processor_.editorParameterGesture(stageTarget_, id, begin);
+        if (!begin) stageTarget_.clear();
+    };
+    addChildComponent(cabStage_);
     port_.setComponentID("interfacePort");
     port_.setTooltip("Which interface this IN / OUT is: the one shown in its row now takes the other's row");
     port_.onChange = [this] {
@@ -2111,7 +2138,23 @@ void BesselEditor::configureKnobs(const EditorNode *selected, bool show, int shi
         }
     // Every knob on one page of two rows of eight when they fit; otherwise tabs by function
     // (a newly selected module starts at its first tab).
-    const auto pages = knobPages(all, knobCount, knobColumns);
+    const bool cabStage = selected && show && isCatalogueCab(selected->typeId);
+    // A drag in progress ends when its module is no longer the one shown.
+    if (!stageTarget_.empty() && (!cabStage || knobsTarget_ != stageTarget_)) cabStage_.cancelDrag();
+    const auto pages = cabStage ? cabKnobPages(all, knobCount, knobColumns) : knobPages(all, knobCount, knobColumns);
+    cabStage_.setVisible(cabStage);
+    if (cabStage) {
+        CabStageView::State placement;
+        for (const auto &p : selected->parameters) {
+            if (p.id == "mic_a_axis") placement.axisA = p.value;
+            else if (p.id == "mic_a_distance") placement.distanceA = p.value;
+            else if (p.id == "mic_b_axis") placement.axisB = p.value;
+            else if (p.id == "mic_b_distance") placement.distanceB = p.value;
+            else if (p.id == "mode") placement.dual = p.value >= .5f;
+        }
+        placement.enabled = state_.supportedGain && !state_.editorBusy && !chooserActive_ && !presetDialogOpen_;
+        cabStage_.show(placement);
+    }
     if (knobsTarget_ != knobPageFor_) {
         knobPageFor_ = knobsTarget_;
         knobPage_ = 0;
@@ -2613,6 +2656,16 @@ bool BesselEditor::replaceAndSelect(const std::string &id, const std::string &ty
     const bool accepted = requestReplaceModule(id, typeId, file);
     if (accepted) { pendingSlot_ = slot; refreshFromProcessor(); }
     return accepted;
+}
+void BesselEditor::chooseCustomIr() {
+    const auto id = selected_;
+    for (const auto &type : BesselProcessor::editorModuleTypes())
+        if (type.typeId == "cab") { // The Cab IR with its file (cancelled: nothing changes).
+            withModuleFile(type, [safe = juce::Component::SafePointer<BesselEditor>(this), id](std::string file) {
+                if (safe) safe->replaceAndSelect(id, "cab", file);
+            });
+            return;
+        }
 }
 bool BesselEditor::isShunt(std::string_view id) const {
     const auto *node = shownNode(id);
@@ -3232,13 +3285,16 @@ void BesselEditor::refreshFromProcessor() {
     const bool generic = showChain && selected && !levelSelected && !selectedAmp && !selectedCab;
     // A module with models (a head, a drive, a reverb): its card has a button that opens the
     // model browser (too many for a list box).
-    const bool head = generic && modelCatalogueFor(selected->typeId) != nullptr;
+    // A Cab IR is the cab catalogue's Custom IR: its card can go back to a catalogue cab.
+    const bool customIr = showChain && selected && selectedCab && selected->typeId == "cab.ir";
+    const bool head = (generic || customIr) && modelCatalogueFor(selected->typeId) != nullptr;
     modelEditable_ = canEdit;
     modelButton_.setVisible(head);
     modelButton_.setEnabled(true); // The browser shows the list even when no choice can be made now.
     if (head)
         for (const auto &type : BesselProcessor::editorModuleTypes())
             if (type.typeId == selected->typeId) modelButton_.setButtonText(juce::String(type.title) + "  ...");
+    if (customIr) modelButton_.setButtonText(juce::String(std::string(cabCustomIrTitle)) + "  ...");
     if (modelBrowser_.isVisible()) {
         if (head && modelCatalogueFor(selected->typeId) == modelBrowser_.catalogue()) modelBrowser_.sync(selected->typeId, canEdit);
         else modelBrowser_.setVisible(false); // Its module is gone or no longer selected.
@@ -3385,6 +3441,7 @@ void BesselEditor::resized() {
         bounds(automate_[i], slot.getRight() - 18, slot.getY() - 2, 20, 13);
         bounds(learn_[i], slot.getRight() - 18, slot.getY() + 12, 20, 13);
     }
+    bounds(cabStage_, 196, 558, 240, 138); // A catalogue cab's placement: the first three knob columns.
     // The tabs, right of the card's header.
     {
         int right = 850, count = 0;

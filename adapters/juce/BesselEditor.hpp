@@ -4,6 +4,7 @@
 #include "PresetSaveForm.hpp"
 #include "LivePanel.hpp"
 #include "ModelBrowser.hpp"
+#include "CabStageView.hpp"
 #include "GlobalPanel.hpp"
 #include "Appearance.hpp"
 #include <array>
@@ -461,8 +462,15 @@ class BesselEditor final : public juce::AudioProcessorEditor, private juce::Time
     // Live: footswitches, Setlist, Songs and the Performance page.
     LivePanel livePanel_{processor_, [this] { refreshFromProcessor(); }};
     ModelBrowser modelBrowser_{[this](const std::string &type) {
-        if (const auto *node = shownNode(selected_); node && node->typeId != type) replaceAndSelect(selected_, type, {});
+        const auto *node = shownNode(selected_);
+        if (!node || node->typeId == type) return;
+        if (type == "cab.ir") { chooseCustomIr(); return; } // The Cab IR needs its WAV file.
+        replaceAndSelect(selected_, type, {});
     }};
+    void chooseCustomIr(); // Replaces the selected catalogue cab with a Cab IR, once a file is chosen.
+    // A catalogue cab's microphone placement, beside its knobs.
+    CabStageView cabStage_;
+    std::string stageTarget_; // The module a canvas drag edits, from its gesture's begin to its end.
     juce::TextButton live_{"Live"};
     GlobalPanel globalPanel_{processor_, [this](const GlobalSettings &g) { applyDisplay(g); }};
     void applyDisplay(const GlobalSettings &); // Window size (when it changed) and the small tuner.
