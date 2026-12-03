@@ -1043,6 +1043,10 @@ struct BesselProcessor::Impl {
             registry.add("analysis.rta", [board](const NodeSpec &node, const ProcessSpec &spec) {
                 return makeRtaModule(node, spec, board->tapFor(node.instanceId));
             });
+            // A Parametric EQ's curve shows the spectrum of what it passes on (readAnalyser).
+            registry.add("eq.parametric", [board](const NodeSpec &node, const ProcessSpec &spec) {
+                return makeParametricEqModule(node, spec, board->tapFor(node.instanceId));
+            });
             registry.add("eq.tonematch", [board](const NodeSpec &node, const ProcessSpec &spec) {
                 return makeToneMatchModule(node, spec, board->toneMatchFor(node.instanceId));
             });
@@ -1077,7 +1081,9 @@ struct BesselProcessor::Impl {
         return frame && frame->applied.generation == manualGeneration && frame->applied.lastSequence < manualSequence;
     }
     std::optional<std::string> wantedScene; // Asked for while Scenes were being turned on.
-    std::int32_t gestureSlot{-1}; // Message thread only: the host gesture left open.
+    // Message thread only: the host gestures left open (instance, parameter, host slot).
+    struct OpenGesture { std::string instanceId, parameterId; std::int32_t slot; };
+    std::vector<OpenGesture> gestures;
     std::uint64_t controlSequence{};
     // Caller holds mutex. Posts as much of the backlog as the engine accepts.
     void flushParameters() {
@@ -2308,21 +2314,21 @@ EditorState BesselProcessor::readEditorState() const {
     for (auto &node : state.nodes) heard(node.instanceId, node.parameters);
     for (auto &junction : serial.junctions) heard(junction.instanceId, junction.parameters);
     for (auto &marker : serial.inputs) heard(marker.endpointId, marker.parameters);
-    // An automated parameter shows what the host parameter currently asks for.
+    // An automated parameter shows what the host parameter currently asks for, mapped as the
+    // engine maps it (a log parameter on its log scale: a frequency's host position is not linear).
+    const auto hostShown = [&](EditorParameter &parameter) {
+        const auto position = x.parameters[static_cast<std::size_t>(parameter.hostSlot)]->getValue();
+        const auto mapped = parameter.logarithmic && parameter.minimum > 0 && parameter.maximum > parameter.minimum
+            ? static_cast<float>(parameter.minimum * std::pow(static_cast<double>(parameter.maximum) / parameter.minimum, position))
+            : parameter.minimum + position * (parameter.maximum - parameter.minimum);
+        parameter.value = parameter.discrete ? std::round(mapped) : std::clamp(mapped, parameter.minimum, parameter.maximum);
+    };
     for (auto &node : state.nodes)
         for (auto &parameter : node.parameters)
-            if (parameter.hostSlot >= 0) {
-                const auto mapped = parameter.minimum +
-                    x.parameters[static_cast<std::size_t>(parameter.hostSlot)]->getValue() *
-                    (parameter.maximum - parameter.minimum);
-                parameter.value = parameter.discrete ? std::round(mapped) : mapped;
-            }
+            if (parameter.hostSlot >= 0) hostShown(parameter);
     for (auto &junction : serial.junctions)
         for (auto &parameter : junction.parameters)
-            if (parameter.hostSlot >= 0)
-                parameter.value = parameter.minimum +
-                    x.parameters[static_cast<std::size_t>(parameter.hostSlot)]->getValue() *
-                    (parameter.maximum - parameter.minimum);
+            if (parameter.hostSlot >= 0) hostShown(parameter);
     // A slot whose module was removed keeps occupying its number; free it.
     if (applied && serial.supported && !x.graphPending()) {
         x.flushParameters(); // Drops posted commands the audio thread has applied.
@@ -2358,12 +2364,7 @@ EditorState BesselProcessor::readEditorState() const {
         for (auto *markers : {&state.inputs, &state.outputs}) // As for modules: an automated value is the host's.
           for (auto &marker : *markers)
             for (auto &parameter : marker.parameters)
-                if (parameter.hostSlot >= 0) {
-                    const auto mapped = parameter.minimum +
-                        x.parameters[static_cast<std::size_t>(parameter.hostSlot)]->getValue() *
-                        (parameter.maximum - parameter.minimum);
-                    parameter.value = parameter.discrete ? std::round(mapped) : mapped;
-                }
+                if (parameter.hostSlot >= 0) hostShown(parameter);
     }
     const auto carried = layoutOf(getBusesLayout());
     for (std::int32_t pair = 0; pair < interfacePairs; ++pair) {
@@ -3021,19 +3022,27 @@ void BesselProcessor::editorParameterGesture(const std::string &instanceId,
                                             const std::string &parameterId, bool begin) {
     auto &x = *impl_;
     if (!begin) {
-        if (x.gestureSlot >= 0) x.parameters[static_cast<std::size_t>(x.gestureSlot)]->endChangeGesture();
-        x.gestureSlot = -1;
+        const bool all = instanceId.empty() && parameterId.empty();
+        for (auto it = x.gestures.begin(); it != x.gestures.end();)
+            if (all || (it->instanceId == instanceId && it->parameterId == parameterId)) {
+                const auto slot = it->slot;
+                it = x.gestures.erase(it);
+                x.parameters[static_cast<std::size_t>(slot)]->endChangeGesture();
+            } else ++it;
         return;
     }
-    if (x.gestureSlot >= 0) return;
+    if (std::any_of(x.gestures.begin(), x.gestures.end(), [&](const auto &g) {
+            return g.instanceId == instanceId && g.parameterId == parameterId; }))
+        return;
     std::int32_t slot = -1;
     {
         std::unique_lock lock(x.mutex, std::try_to_lock);
         if (!lock.owns_lock()) return;
         if (const auto target = ParameterLookup::find(*this, instanceId, parameterId)) slot = target->hostSlot;
     }
-    if (slot < 0) return;
-    x.gestureSlot = slot;
+    // One gesture per host slot (two addresses never share one, but a slot is never opened twice).
+    if (slot < 0 || std::any_of(x.gestures.begin(), x.gestures.end(), [&](const auto &g) { return g.slot == slot; })) return;
+    x.gestures.push_back({instanceId, parameterId, slot});
     x.parameters[static_cast<std::size_t>(slot)]->beginChangeGesture();
 }
 bool BesselProcessor::requestEditorScene(std::uint32_t index, NativeEditToken expected) {

@@ -278,4 +278,30 @@ BESSEL_TEST(editor_snapshot_writes_review_images, "editor_snapshot") {
     for (auto *child : cabEditor.getChildren())
         if (child->getComponentID() == "moduleModelBrowse") dynamic_cast<juce::Button *>(child)->onClick();
     save(cabEditor, directory, "28-cab-browser");
+    // Phase 5: a Parametric EQ's curve with two bands moved, then OUT1's Global EQ card, then the
+    // Global EQ panel over the window (Tools > Global EQ...).
+    BesselProcessor eqd;
+    BesselEditor eqEditor(eqd);
+    CHECK(eqEditor.requestAddModule(1, "eq.parametric")); wait(eqd);
+    std::string peq;
+    for (const auto &node : eqd.readEditorState().nodes) if (node.typeId == "eq.parametric") peq = node.instanceId;
+    CHECK(eqd.requestEditorParameter(peq, "b2_gain", 6));
+    CHECK(eqd.requestEditorParameter(peq, "b4_gain", -4.5));
+    CHECK(eqd.requestEditorParameter(peq, "b5_type", 4));
+    wait(eqd);
+    eqEditor.refreshFromProcessor();
+    for (auto *child : eqEditor.getChildren())
+        if (child->getComponentID() == "module:" + juce::String(peq)) dynamic_cast<juce::Button *>(child)->onClick();
+    eqEditor.refreshFromProcessor();
+    save(eqEditor, directory, "29-peq-curve");
+    const juce::Point<float> out(954.f, BesselEditor::gridTop);
+    const auto now = juce::Time::getCurrentTime();
+    eqEditor.mouseUp(juce::MouseEvent(juce::Desktop::getInstance().getMainMouseSource(), out, juce::ModifierKeys::leftButtonModifier,
+                                      0, 0, 0, 0, 0, &eqEditor, &eqEditor, now, out, now, 1, false));
+    wait(eqd);
+    eqEditor.refreshFromProcessor();
+    eqEditor.showOutputGlobalEq(true);
+    save(eqEditor, directory, "30-output-global-eq-card");
+    eqEditor.showGlobalEqPanel(1);
+    save(eqEditor, directory, "31-global-eq-panel");
 }

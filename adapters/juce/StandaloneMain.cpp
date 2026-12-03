@@ -115,35 +115,42 @@ class MainContent final : public juce::Component, private juce::Timer {
             outputRows_[pair].port.setSelectedId(pair == 0 ? 2 : 1, juce::dontSendNotification);
         }
         restore(GlobalSetup().read().device);
-        // Global Setup: input trims and the monitor EQ, applied at once and kept.
+        // Global Setup: input trims, applied at once and kept; Global EQ (each output pair) in
+        // the editor's panel, which plays here at once.
         trimLabel_.setText("Input trim (dB, -12 to 12), apart from any preset's input level", juce::dontSendNotification);
-        eqLabel_.setText("Monitor EQ on OUT1: frequency (Hz), gain (dB), Q for each band", juce::dontSendNotification);
+        eqLabel_.setText("Global EQ on OUT1-OUT4 (this machine only)", juce::dontSendNotification);
         settingsPanel_.addAndMakeVisible(trimLabel_);
         settingsPanel_.addAndMakeVisible(eqLabel_);
+        editor_.setGlobalEqSink([this](std::size_t pair, const OutputEq &eq) {
+            if (pair >= devicePairs) return;
+            liveEq_[pair] = eq;
+            backend_.bridge().setGlobalEq(liveEq_);
+        });
+        editor_.setOutputSpectrum([this](std::size_t pair, std::vector<float> &left, std::vector<float> &right) {
+            return backend_.bridge().readOutput(pair, left, right, 4096);
+        });
         for (std::size_t pair = 0; pair < devicePairs; ++pair) {
             trimFields_[pair].setComponentID("inputTrim" + juce::String(static_cast<int>(pair) + 1));
             trimFields_[pair].onReturnKey = [this] { commitGlobal(); };
             trimFields_[pair].onFocusLost = [this] { commitGlobal(); };
             settingsPanel_.addAndMakeVisible(trimFields_[pair]);
         }
-        for (auto &band : eqFields_)
-            for (auto &field : band) {
-                field.onReturnKey = [this] { commitGlobal(); };
-                field.onFocusLost = [this] { commitGlobal(); };
-                settingsPanel_.addAndMakeVisible(field);
-            }
-        eqOn_.setComponentID("monitorEqOn");
-        eqOn_.onClick = [this] { commitGlobal(); };
-        settingsPanel_.addAndMakeVisible(eqOn_);
+        globalEq_.setComponentID("openGlobalEq");
+        globalEq_.onClick = [this] {
+            settingsVisible_ = false;
+            refresh();
+            resized();
+            editor_.showGlobalEqPanel();
+        };
+        settingsPanel_.addAndMakeVisible(globalEq_);
         defaults_.setComponentID("globalDefaults");
-        defaults_.setTooltip("Input trims, monitor EQ and the tuner back to their defaults (the device choice stays)");
+        defaults_.setTooltip("Input trims, Global EQ and the tuner back to their defaults (the device choice stays)");
         defaults_.onClick = [this] {
             GlobalSetup setup;
             auto global = setup.read();
             const GlobalSettings fresh;
             global.inputTrimDb = fresh.inputTrimDb;
-            global.monitorEqOn = fresh.monitorEqOn;
-            global.monitorEq = fresh.monitorEq;
+            global.outputEq = fresh.outputEq;
             global.tunerReference = fresh.tunerReference;
             global.tunerMutes = fresh.tunerMutes;
             if (!setup.write(global)) uiError_ = "Global Setup could not be saved";
@@ -299,12 +306,7 @@ class MainContent final : public juce::Component, private juce::Timer {
             clock_.setBounds(line);
         }
         eqLabel_.setBounds(global.removeFromTop(22));
-        auto eq = global.removeFromTop(30);
-        eqOn_.setBounds(eq.removeFromLeft(140));
-        for (auto &band : eqFields_) {
-            for (auto &field : band) field.setBounds(eq.removeFromLeft(70).reduced(3, 3));
-            eq.removeFromLeft(16);
-        }
+        globalEq_.setBounds(global.removeFromTop(30).removeFromLeft(160).reduced(0, 2));
     }
 
   private:
@@ -376,6 +378,9 @@ class MainContent final : public juce::Component, private juce::Timer {
         disable_.setEnabled(active || backend_.hasDevice());
     }
     void timerCallback() override {
+        // The curves are drawn for the rate the outputs play at (48 kHz until a device runs).
+        editor_.setOutputSampleRate(session_.state() == DeviceSessionState::active && backend_.bridge().preparedRate() > 0
+                                        ? backend_.bridge().preparedRate() : 48000.0);
         // Global Setup changed elsewhere (an import, another BESSEL): shown and applied here,
         // so a later edit here does not put the old values back.
         const auto *focused = juce::Component::getCurrentlyFocusedComponent();
@@ -414,20 +419,19 @@ class MainContent final : public juce::Component, private juce::Timer {
             } else box.setSelectedId(1, juce::dontSendNotification);
         }
     }
-    // Global Setup's trims and monitor EQ: shown, and handed to the audio callback.
+    // Global Setup's trims and Global EQ: shown, and handed to the audio callback.
     void showGlobal(const GlobalSettings &global) {
         globalShown_ = global;
         globalSeen_ = GlobalSetup().file().getLastModificationTime();
         for (std::size_t pair = 0; pair < devicePairs; ++pair)
             trimFields_[pair].setText(juce::String(global.inputTrimDb[pair], 1), juce::dontSendNotification);
-        for (std::size_t b = 0; b < monitorBands; ++b) {
-            eqFields_[b][0].setText(juce::String(global.monitorEq[b].frequencyHz, 0), juce::dontSendNotification);
-            eqFields_[b][1].setText(juce::String(global.monitorEq[b].gainDb, 1), juce::dontSendNotification);
-            eqFields_[b][2].setText(juce::String(global.monitorEq[b].q, 2), juce::dontSendNotification);
-        }
-        eqOn_.setToggleState(global.monitorEqOn, juce::dontSendNotification);
         backend_.bridge().setInputTrims(global.inputTrimDb);
-        backend_.bridge().setMonitorEq(global.monitorEqOn, global.monitorEq);
+        // The file's Global EQ, except a pair being dragged in the editor: its newer values,
+        // not yet written, keep playing.
+        const auto editing = editor_.globalEqEditing();
+        for (std::size_t pair = 0; pair < devicePairs; ++pair)
+            if (!editing || *editing != pair) liveEq_[pair] = global.outputEq[pair];
+        backend_.bridge().setGlobalEq(liveEq_);
     }
     // Typed values, checked as numbers in range; anything else puts the stored values back.
     void commitGlobal() {
@@ -444,23 +448,14 @@ class MainContent final : public juce::Component, private juce::Timer {
             ok &= v.has_value();
             if (v) next.inputTrimDb[pair] = *v;
         }
-        for (std::size_t b = 0; b < monitorBands; ++b) {
-            const auto f = number(eqFields_[b][0], 20, 20000), g = number(eqFields_[b][1], -monitorGainLimitDb, monitorGainLimitDb),
-                       q = number(eqFields_[b][2], .1f, 10);
-            ok &= f && g && q;
-            if (f && g && q) next.monitorEq[b] = {*f, *g, *q};
-        }
-        next.monitorEqOn = eqOn_.getToggleState();
-        if (!ok) uiError_ = "Trims are -12 to 12 dB; EQ bands 20-20000 Hz, -12 to 12 dB, Q 0.1-10";
-        if (next == globalShown_) { showGlobal(next); refresh(); return; } // Nothing changed.
+        if (!ok) uiError_ = "Trims are -12 to 12 dB";
         GlobalSetup setup;
-        auto stored = setup.read();
+        auto stored = setup.read(); // The file as it is now (Global EQ may have changed it).
+        if (next.inputTrimDb == stored.inputTrimDb) { showGlobal(stored); refresh(); return; } // Nothing changed.
         stored.inputTrimDb = next.inputTrimDb;
-        stored.monitorEqOn = next.monitorEqOn;
-        stored.monitorEq = next.monitorEq;
         if (!setup.write(stored)) uiError_ = "Global Setup could not be saved";
         else if (ok) uiError_.clear();
-        showGlobal(next);
+        showGlobal(stored);
         refresh();
     }
     // The choice saved last, shown again; audio stays off until Enable audio.
@@ -529,10 +524,10 @@ class MainContent final : public juce::Component, private juce::Timer {
     std::array<PortRow, devicePairs> inputRows_, outputRows_;
     juce::Label trimLabel_, eqLabel_;
     std::array<juce::TextEditor, devicePairs> trimFields_;
-    std::array<std::array<juce::TextEditor, 3>, monitorBands> eqFields_;
-    juce::ToggleButton eqOn_{"Monitor EQ on"};
+    juce::TextButton globalEq_{"Global EQ..."};
     juce::TextButton defaults_{"Restore defaults"}, tunerDisplay_{"Tuner and display..."};
     GlobalSettings globalShown_;
+    std::array<OutputEq, devicePairs> liveEq_{}; // What the bridge plays: the file, plus a drag not yet written.
     juce::Time globalSeen_; // The Global Setup file's time when last shown.
     bool settingsVisible_{};
     bool applied_{};

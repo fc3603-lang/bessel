@@ -25,9 +25,25 @@ using namespace fx;
 // switchable; frequency, Q (peak only) and gain glide, and the filters are
 // redesigned every `chunk` frames while they do. Frequencies stay below
 // 0.45 x the sample rate.
+// One band's filters (second: the other half of a 24 dB/oct pass filter); hz already limited.
+void designPeqBand(Biquad &first, Biquad &second, int type, int slope, double rate, double hz, double q, double gain) noexcept {
+    switch (type) {
+    case 0: first.peaking(rate, hz, q, gain); break;
+    case 1: first.shelf(rate, hz, gain, false); break;
+    case 2: first.shelf(rate, hz, gain, true); break;
+    default: {
+        const bool high = type == 3;
+        // Butterworth: one section of Q 1/sqrt(2), or two of 0.5412 and 1.3066.
+        const double q1 = slope ? 0.54119610 : 0.70710678, q2 = 1.30656296;
+        if (high) first.highpass(rate, hz, q1); else first.lowpass(rate, hz, q1);
+        if (slope) { if (high) second.highpass(rate, hz, q2); else second.lowpass(rate, hz, q2); }
+    }
+    }
+}
 class ParametricEq final : public Effect {
   public:
-    ParametricEq(const NodeSpec &node, const ProcessSpec &spec) : Effect(node, spec), rate_(spec.sampleRate) {
+    ParametricEq(const NodeSpec &node, const ProcessSpec &spec, std::shared_ptr<SignalTap> tap = nullptr)
+        : Effect(node, spec), rate_(spec.sampleRate), tap_(std::move(tap)) {
         for (std::size_t b = 0; b < peqBands; ++b) {
             auto &band = bands_[b];
             band.freq.snap(peqDefaultHz[b]); band.q.snap(1); band.gain.snap(0);
@@ -46,19 +62,8 @@ class ParametricEq final : public Effect {
         bool moving() const noexcept { return freq.moving() || q.moving() || gain.moving(); }
     };
     void design(Band &band) noexcept {
-        const double hz = std::min<double>(band.freq.current, rate_ * 0.45);
-        switch (band.type) {
-        case 0: band.first.peaking(rate_, hz, band.q.current, band.gain.current); break;
-        case 1: band.first.shelf(rate_, hz, band.gain.current, false); break;
-        case 2: band.first.shelf(rate_, hz, band.gain.current, true); break;
-        default: {
-            const bool high = band.type == 3;
-            // Butterworth: one section of Q 1/sqrt(2), or two of 0.5412 and 1.3066.
-            const double q1 = band.slope ? 0.54119610 : 0.70710678, q2 = 1.30656296;
-            if (high) band.first.highpass(rate_, hz, q1); else band.first.lowpass(rate_, hz, q1);
-            if (band.slope) { if (high) band.second.highpass(rate_, hz, q2); else band.second.lowpass(rate_, hz, q2); }
-        }
-        }
+        designPeqBand(band.first, band.second, band.type, band.slope, rate_, std::min<double>(band.freq.current, rate_ * 0.45),
+                      band.q.current, band.gain.current);
     }
     void render(const float *const *in, float *const *out, std::uint32_t frames) noexcept override {
         for (std::uint32_t done = 0; done < frames;) {
@@ -80,6 +85,7 @@ class ParametricEq final : public Effect {
                 }
             done += count;
         }
+        if (tap_) tap_->write(out[0], channels_ > 1 ? out[1] : nullptr, frames);
     }
     bool set(std::string_view id, float value, std::uint32_t frames) noexcept override {
         // "b<1-5>_<name>"
@@ -112,6 +118,7 @@ class ParametricEq final : public Effect {
     }
     double rate_;
     std::array<Band, peqBands> bands_;
+    std::shared_ptr<SignalTap> tap_;
 };
 
 // filter.basic (11): one biquad: Low-pass, High-pass, Band-pass (0 dB at the
@@ -5233,6 +5240,34 @@ ModuleDefinition makeLooperModule(const NodeSpec &node, const ProcessSpec &spec,
     descriptor.outputs = {{"out", node.channels, PortKind::audio}};
     descriptor.parameters = effectParameters("tool.looper");
     return {std::move(descriptor), std::make_unique<Looper>(node, spec, std::move(status))};
+}
+double peqBandResponseDb(const PeqBand &band, double sampleRate, double hz) {
+    if (!band.on || !(sampleRate > 0)) return 0;
+    Biquad first, second;
+    // As the module designs it: its parameters' ranges, its frequency limit.
+    designPeqBand(first, second, std::clamp(band.type, 0, 4), band.slope ? 1 : 0, sampleRate,
+                  std::min(std::clamp(band.hz, 20.0, 20000.0), sampleRate * 0.45), std::clamp(band.q, .2, 16.0),
+                  std::clamp(band.gainDb, -18.0, 18.0));
+    const auto power = [w = 2 * std::numbers::pi * hz / sampleRate](const Biquad &b) {
+        const std::complex<double> z = std::polar(1.0, -w), z2 = z * z;
+        return std::norm((b.b0 + b.b1 * z + b.b2 * z2) / (1.0 + b.a1 * z + b.a2 * z2));
+    };
+    double p = power(first);
+    if ((band.type == 3 || band.type == 4) && band.slope) p *= power(second);
+    return 10 * std::log10(std::max(p, 1e-30));
+}
+double peqResponseDb(std::span<const PeqBand> bands, double sampleRate, double hz) {
+    double db = 0;
+    for (const auto &band : bands) db += peqBandResponseDb(band, sampleRate, hz);
+    return db;
+}
+ModuleDefinition makeParametricEqModule(const NodeSpec &node, const ProcessSpec &spec, std::shared_ptr<SignalTap> tap) {
+    if (node.channels != 1 && node.channels != 2) throw std::invalid_argument("effects require one or two channels");
+    ModuleDescriptor descriptor;
+    descriptor.inputs = {{"in", node.channels, PortKind::audio}};
+    descriptor.outputs = {{"out", node.channels, PortKind::audio}};
+    descriptor.parameters = effectParameters("eq.parametric");
+    return {std::move(descriptor), std::make_unique<ParametricEq>(node, spec, std::move(tap))};
 }
 ModuleDefinition makeRtaModule(const NodeSpec &node, const ProcessSpec &, std::shared_ptr<SignalTap> tap) {
     if (node.channels != 1 && node.channels != 2) throw std::invalid_argument("the analyser takes one or two channels");

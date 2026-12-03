@@ -121,6 +121,19 @@ inline constexpr double flangerMaximumMs = 15.0;
 // eq.parametric: five bands; their starting frequencies (Hz).
 inline constexpr std::size_t peqBands = 5;
 inline constexpr std::array<float, peqBands> peqDefaultHz{80, 250, 800, 2500, 8000};
+// One eq.parametric band as its parameters set it (type: Peak, Low shelf, High shelf, High-pass,
+// Low-pass; slope: 12 or 24 dB/oct, pass filters only), and the response in dB at hz of the
+// filters the module designs from it: the same coefficients, so an editor's curve is the sound.
+struct PeqBand {
+    bool on{true};
+    int type{}, slope{};
+    double hz{1000}, q{1}, gainDb{};
+};
+[[nodiscard]] double peqBandResponseDb(const PeqBand &, double sampleRate, double hz);
+[[nodiscard]] double peqResponseDb(std::span<const PeqBand>, double sampleRate, double hz); // Bands in series.
+// A Parametric EQ that also writes what its bands make (before its bypass crossfade) to tap, for
+// a spectrum behind an editor's curve. Without a tap it is the registered eq.parametric.
+[[nodiscard]] ModuleDefinition makeParametricEqModule(const NodeSpec &, const ProcessSpec &, std::shared_ptr<SignalTap> tap);
 // eq.graphic: the ten fixed centres (Hz), their parameter IDs, and the Q of
 // every band (sqrt(2): one octave between the -3 dB points of a full boost).
 inline constexpr std::size_t geqBands = 10;

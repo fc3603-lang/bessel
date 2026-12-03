@@ -7,6 +7,7 @@
 #include "AssetLibrary.hpp"
 #include "AnalyserView.hpp"
 #include "ModelBrowser.hpp"
+#include "LivePanel.hpp"
 #include "bessel/application/graph_edit.hpp"
 #include "bessel/modules/effects.hpp"
 #include "bessel/engine/pitch.hpp"
@@ -346,17 +347,22 @@ BESSEL_TEST(editor_effects_add_module_knobs_bypass_and_remove_controls, "editor_
     CHECK(shownValue(p, "delay", "bypass") == 1);
     // Selecting another module rebuilds the knobs for it without sending values.
     dynamic_cast<juce::Button *>(find("module:peq"))->onClick();
-    // Thirty knobs: tabs by band, two bands a tab, a band to a row.
-    CHECK(find("param:b1_freq") && find("param:b2_freq") && !find("param:b3_freq") && !find("param:time"));
-    CHECK(dynamic_cast<juce::Button *>(find("knobTab0"))->getButtonText() == "Band 1-2");
-    CHECK(dynamic_cast<juce::Button *>(find("knobTab2"))->getButtonText() == "Band 5" && !find("knobTab3")->isVisible());
-    CHECK(find("param:b2_on")->getY() > find("param:b1_on")->getY() && find("param:b2_on")->getX() == find("param:b1_on")->getX());
-    dynamic_cast<juce::Button *>(find("knobTab1"))->onClick();
-    CHECK(find("param:b3_freq") && find("param:b4_freq") && !find("param:b2_freq"));
+    // Thirty knobs: the curve, and a tab per band whose six knobs sit beside it (Freq, Gain, Q
+    // above Type, Slope, On); the tab is the band selected on the curve.
+    auto *curve = dynamic_cast<EqCurveView *>(find("peqCurve"));
+    CHECK(curve && curve->isVisible() && curve->selected() == 0);
+    CHECK(find("param:b1_freq") && !find("param:b2_freq") && !find("param:time"));
+    CHECK(dynamic_cast<juce::Button *>(find("knobTab0"))->getButtonText() == "Band 1");
+    CHECK(dynamic_cast<juce::Button *>(find("knobTab4"))->getButtonText() == "Band 5" && !find("knobTab5")->isVisible());
+    CHECK(find("param:b1_type")->getY() > find("param:b1_freq")->getY() && find("param:b1_type")->getX() == find("param:b1_freq")->getX());
+    CHECK(find("param:b1_freq")->getX() > curve->getRight() && find("param:b1_on")->getX() > find("param:b1_slope")->getX());
+    dynamic_cast<juce::Button *>(find("knobTab2"))->onClick();
+    CHECK(find("param:b3_freq") && !find("param:b1_freq") && curve->selected() == 2);
     dynamic_cast<juce::Button *>(find("knobTab0"))->onClick();
+    CHECK(curve->selected() == 0);
     // A log knob (frequency): its middle is 632 Hz. The same knob slot showing a linear
     // parameter afterwards has its middle at the middle of the range again.
-    auto *freqKnob = dynamic_cast<juce::Slider *>(find("param:b2_freq"));
+    auto *freqKnob = dynamic_cast<juce::Slider *>(find("param:b1_freq"));
     CHECK_NEAR(freqKnob->proportionOfLengthToValue(.5), std::sqrt(20.0 * 20000.0), .5);
     delayButton->onClick();
     for (auto *child : editor.getChildren())
@@ -364,7 +370,7 @@ BESSEL_TEST(editor_effects_add_module_knobs_bypass_and_remove_controls, "editor_
             knob->getComponentID().startsWith("param:") && knob->getComponentID() != "param:high_cut")
             CHECK_NEAR(knob->proportionOfLengthToValue(.5), (knob->getMinimum() + knob->getMaximum()) / 2, 1e-6);
     dynamic_cast<juce::Button *>(find("module:peq"))->onClick();
-    CHECK(dynamic_cast<juce::Slider *>(find("param:b2_gain"))->getValue() == 0);
+    CHECK(dynamic_cast<juce::Slider *>(find("param:b1_gain"))->getValue() == 0);
     CHECK_NEAR(shownValue(p, "delay", "mix"), 80, 1e-6);
     CHECK(shownValue(p, "peq", "b2_gain") == 0 && shownValue(p, "peq", "b2_freq") == 250);
     CHECK(!bypass->getToggleState());
@@ -410,9 +416,9 @@ BESSEL_TEST(editor_effects_add_module_knobs_bypass_and_remove_controls, "editor_
     CHECK(p.readEditorState().nodes.size() == 3);
     editor.setSize(600, 600);
     dynamic_cast<juce::Button *>(find("module:peq"))->onClick(); // Back at its first page.
-    for (const auto *id : {"param:b1_gain", "param:b1_freq", "param:b2_q", "knobTab2", "moduleBypass", "removeModule"})
+    for (const auto *id : {"param:b1_gain", "param:b1_freq", "param:b1_q", "knobTab4", "peqCurve", "moduleBypass", "removeModule"})
         CHECK(find(id) && find(id)->isVisible() && editor.getLocalBounds().contains(find(id)->getBounds()));
-    dynamic_cast<juce::Button *>(find("knobTab2"))->onClick();
+    dynamic_cast<juce::Button *>(find("knobTab4"))->onClick();
     CHECK(find("param:b5_gain") && find("param:b5_gain")->isVisible() && !find("param:b1_gain"));
 }
 
@@ -1670,8 +1676,9 @@ BESSEL_TEST(global_setup_file_round_trips_clamps_and_keeps_a_bad_file, "editor_e
     d.outputStarts = {0, -1, 6, -1};
     s.device = d;
     s.inputTrimDb = {3, -2, 0, 12};
-    s.monitorEqOn = true;
-    s.monitorEq[1] = {2500, -4, 2};
+    s.outputEq[1].on = true;
+    s.outputEq[1].bands[2] = {true, 4, 1, 2500, -4, 2};
+    s.outputEq[3].bands[0] = {false, 1, 0, 90, 6, 1};
     s.displayScale = 150;
     s.smallTuner = true;
     CHECK(setup.write(s));
@@ -1680,15 +1687,39 @@ BESSEL_TEST(global_setup_file_round_trips_clamps_and_keeps_a_bad_file, "editor_e
     CHECK(setup.file().replaceWithText(R"({"tunerReference": 500, "inputTrimDb": [40, -40, 0, 0],
         "device": {"sampleRate": 12345, "bufferFrames": 7, "inputChannels": 2, "outputChannels": 1,
                    "inputStarts": [999, -5, 0, 0]},
-        "monitorEq": [{"frequency": 5, "gain": 30, "q": 0}, {}, {}]})"));
+        "outputEq": [{"on": true, "bands": [{"frequency": 5, "gain": 30, "q": 0, "type": 9, "slope": 3}, {}, {}, {}, {}]},
+                     {"on": 1}, {}, {"bands": [{}]}]})"));
     const auto clamped = setup.read();
     CHECK(clamped.tunerReference == 450.0 && clamped.inputTrimDb[0] == inputTrimLimitDb &&
           clamped.inputTrimDb[1] == -inputTrimLimitDb);
     CHECK(clamped.device && clamped.device->sampleRate == 48000 && clamped.device->bufferFrames == 128);
     CHECK(clamped.device->outputChannels == 2); // Stereo in is always stereo out.
     CHECK(clamped.device->inputStarts[0] == deviceChannelLimit && clamped.device->inputStarts[1] == -1);
-    CHECK(clamped.monitorEq[0].frequencyHz == 20 && clamped.monitorEq[0].gainDb == monitorGainLimitDb &&
-          clamped.monitorEq[0].q == 0.1f);
+    const auto &band = clamped.outputEq[0].bands[0];
+    CHECK(clamped.outputEq[0].on && band.frequencyHz == 20 && band.gainDb == globalEqGainLimitDb && band.q == .2f &&
+          band.type == 4 && band.slope == 1);
+    CHECK(clamped.outputEq[0].bands[1] == defaultGlobalEqBand(1)); // A band with nothing in it: its defaults.
+    CHECK(clamped.outputEq[1] == OutputEq{}); // "on" that is not true / false, and no bands: the defaults.
+    CHECK(clamped.outputEq[3] == OutputEq{}); // Not five bands: the defaults.
+    // From before Global EQ: the three-band monitor EQ on OUT1 becomes OUT1's first three bands
+    // (peaks), its last two off; OUT2-OUT4 stay bypassed.
+    CHECK(setup.file().replaceWithText(R"({"monitorEqOn": true,
+        "monitorEq": [{"frequency": 120, "gain": -3, "q": 0.7}, {"frequency": 900, "gain": 4.5, "q": 0.1},
+                      {"frequency": 7000, "gain": 20, "q": 3}]})"));
+    const auto legacy = setup.read();
+    CHECK(legacy.outputEq[0].on);
+    CHECK((legacy.outputEq[0].bands[0] == GlobalEqBand{true, 0, 0, 120, -3, .7f}));
+    CHECK((legacy.outputEq[0].bands[1] == GlobalEqBand{true, 0, 0, 900, 4.5f, .2f})); // Q 0.1 is below the EQ's 0.2.
+    CHECK((legacy.outputEq[0].bands[2] == GlobalEqBand{true, 0, 0, 7000, globalEqGainLimitDb, 3}));
+    CHECK(!legacy.outputEq[0].bands[3].on && !legacy.outputEq[0].bands[4].on);
+    for (std::size_t pair = 1; pair < devicePairs; ++pair) CHECK(legacy.outputEq[pair] == OutputEq{});
+    // Written back, it is the new form only; read again, the same.
+    CHECK(setup.write(legacy));
+    CHECK(!setup.file().loadFileAsString().contains("monitorEq"));
+    CHECK(setup.read() == legacy);
+    // Both: the new form counts.
+    CHECK(setup.file().replaceWithText(R"({"monitorEqOn": true, "monitorEq": [{}, {}, {}], "outputEq": [{}, {}, {}, {}]})"));
+    CHECK(setup.read().outputEq == GlobalSettings{}.outputEq);
     // Unreadable: read as the defaults, never written over.
     CHECK(setup.file().replaceWithText("{ not json"));
     CHECK(setup.read() == GlobalSettings{});
@@ -5801,4 +5832,373 @@ BESSEL_TEST(editor_catalogue_cab_placement_follows_the_canvas, "editor_effects")
     bool kept = false;
     for (const auto &node : restored.readEditorState().nodes) kept = kept || node.typeId == "cab.m014";
     CHECK(kept);
+}
+
+// A Parametric EQ's curve (Phase 5) with no audio from the host: a dot's drag is one host gesture
+// for each of frequency and gain; Option-drag and the wheel set Q; a double-click turns on the
+// first band that is off where it was clicked; the right-click menu sets type, slope, on and
+// reset; the knobs and the curve show the same band and the same values; a graph undo leaves the
+// bands as they were; a drag cut short (another module, the window closing) ends its gestures.
+BESSEL_TEST(editor_parametric_eq_curve_edits_by_pointer, "editor_effects") {
+    struct Idle {
+        Idle() { BesselProcessor::idleApplyMilliseconds.store(0); }
+        ~Idle() { BesselProcessor::idleApplyMilliseconds.store(-1); }
+    } idle;
+    juce::ScopedJuceInitialiser_GUI gui;
+    BesselProcessor p;
+    p.prepareToPlay(48000, 128); CHECK(p.lastError().empty());
+    auto editor = std::make_unique<BesselEditor>(p);
+    editor->setSize(1000, 760);
+    editor->setVisible(true);
+    const auto settleIdle = [&] {
+        for (int n = 0; n < 2000; ++n) {
+            const auto shown = p.readEditorState();
+            if (!shown.pending && !shown.editorBusy && shown.editToken) break;
+            std::this_thread::sleep_for(std::chrono::milliseconds(2));
+        }
+        (void)p.readEditorState(); (void)p.readEditorState();
+        editor->refreshFromProcessor();
+    };
+    const auto find = [&](const juce::String &id) -> juce::Component * {
+        for (auto *child : editor->getChildren()) if (child->getComponentID() == id) return child;
+        throw std::runtime_error("no component " + id.toStdString());
+    };
+    settleIdle();
+    CHECK(editor->requestAddModule(1, "eq.parametric")); settleIdle();
+    CHECK(editor->requestAddModule(2, "delay.digital")); settleIdle();
+    std::string peq, delay;
+    for (const auto &node : p.readEditorState().nodes) {
+        if (node.typeId == "eq.parametric") peq = node.instanceId;
+        if (node.typeId == "delay.digital") delay = node.instanceId;
+    }
+    dynamic_cast<juce::Button *>(find("module:" + juce::String(peq)))->onClick();
+    editor->refreshFromProcessor();
+    auto *curve = dynamic_cast<EqCurveView *>(find("peqCurve"));
+    CHECK(curve && curve->isVisible() && curve->enabled());
+    CHECK_NEAR(curve->bands()[1].freq, 250, 1e-4);
+    CHECK(curve->spectrumRunning()); // Shown: the spectrum is read; hidden (below): not.
+    // Band 2's frequency and gain are automated: a drag is one gesture on each.
+    CHECK(p.requestEditorAutomation(peq, "b2_freq", true)); settleIdle();
+    CHECK(p.requestEditorAutomation(peq, "b2_gain", true)); settleIdle();
+    struct Gestures final : juce::AudioProcessorParameter::Listener {
+        int begun{}, ended{};
+        void parameterValueChanged(int, float) override {}
+        void parameterGestureChanged(int, bool starting) override { ++(starting ? begun : ended); }
+    } freqGestures, gainGestures;
+    const auto freqSlot = shownSlot(p, peq, "b2_freq"), gainSlot = shownSlot(p, peq, "b2_gain");
+    CHECK(freqSlot > 0 && gainSlot > 0 && freqSlot != gainSlot);
+    p.getParameters()[freqSlot]->addListener(&freqGestures);
+    p.getParameters()[gainSlot]->addListener(&gainGestures);
+    const auto source = juce::Desktop::getInstance().getMainMouseSource();
+    const auto event = [&](juce::Point<float> at, juce::ModifierKeys mods, juce::Point<float> from, int clicks = 1) {
+        const auto time = juce::Time::getCurrentTime();
+        return juce::MouseEvent(source, at, mods, 1.f, 0.f, 0.f, 0.f, 0.f, curve, curve, time, from, time, clicks, at != from);
+    };
+    const auto drag = [&](juce::Point<float> from, juce::Point<float> to, juce::ModifierKeys extra = {}, bool release = true) {
+        const auto down = juce::ModifierKeys(juce::ModifierKeys::leftButtonModifier | extra.getRawFlags());
+        curve->mouseDown(event(from, down, from));
+        for (int k = 1; k <= 4; ++k) curve->mouseDrag(event(from + (to - from) * (k / 4.f), down, from));
+        if (!release) return;
+        curve->mouseUp(event(to, extra, from));
+        settleIdle();
+    };
+    drag(curve->dotAt(1), {curve->xOf(1000), curve->yOf(6)});
+    CHECK(std::abs(shownValue(p, peq, "b2_freq") - 1000) < 1);
+    CHECK(std::abs(shownValue(p, peq, "b2_gain") - 6) < .05);
+    CHECK(freqGestures.begun == 1 && freqGestures.ended == 1 && gainGestures.begun == 1 && gainGestures.ended == 1);
+    // Selecting the dot selected its band's knobs, which show what the curve shows.
+    CHECK(curve->selected() == 1 && find("param:b2_freq")->isVisible());
+    CHECK_NEAR(dynamic_cast<juce::Slider *>(find("param:b2_gain"))->getValue(), curve->bands()[1].gain, 1e-4);
+    // A knob moves the dot.
+    dynamic_cast<juce::Slider *>(find("param:b2_q"))->setValue(4, juce::sendNotificationSync); settleIdle();
+    CHECK_NEAR(curve->bands()[1].q, 4, 1e-4);
+    // A knob's gesture ends on what it began on: a Performance slider's drag ending meanwhile
+    // leaves it open, and the knob given another module before release still closes it.
+    {
+        const auto begun = freqGestures.begun, ended = freqGestures.ended;
+        auto *freqKnob = dynamic_cast<juce::Slider *>(find("param:b2_freq"));
+        CHECK(freqKnob);
+        freqKnob->onDragStart();
+        CHECK(freqGestures.begun == begun + 1);
+        CHECK(p.requestEditorPerformanceControls({{{delay, "mix"}, "Mix", 0, 100}}, *p.readEditorState().editToken));
+        settleIdle();
+        LivePanel *live = nullptr;
+        for (auto *child : editor->getChildren()) if (auto *l = dynamic_cast<LivePanel *>(child)) live = l;
+        CHECK(live);
+        live->setVisible(true);
+        editor->refreshFromProcessor();
+        std::function<juce::Component *(juce::Component *)> walk = [&](juce::Component *x) -> juce::Component * {
+            if (x->getComponentID() == "liveControl1") return x;
+            for (auto *child : x->getChildren()) if (auto *f = walk(child)) return f;
+            return nullptr;
+        };
+        auto *slider = dynamic_cast<juce::Slider *>(walk(live));
+        CHECK(slider);
+        slider->onDragStart();
+        slider->onDragEnd();
+        CHECK(freqGestures.ended == ended); // Not the knob's.
+        live->setVisible(false);
+        dynamic_cast<juce::Button *>(find("module:" + juce::String(delay)))->onClick();
+        editor->refreshFromProcessor();
+        freqKnob->onDragEnd();
+        CHECK(freqGestures.ended == ended + 1);
+        dynamic_cast<juce::Button *>(find("module:" + juce::String(peq)))->onClick();
+        editor->refreshFromProcessor();
+        curve = dynamic_cast<EqCurveView *>(find("peqCurve"));
+        curve->select(1);
+        editor->refreshFromProcessor();
+    }
+    CHECK(p.requestEditorParameter(peq, "b2_freq", 500)); settleIdle();
+    CHECK(std::abs(curve->dotAt(1).x - curve->xOf(500)) < .5f);
+    // Q: the wheel over a peak's dot (twice the Q per quarter step), and an Option-drag up 40 px.
+    curve->mouseWheelMove(event(curve->dotAt(1), {}, curve->dotAt(1)), juce::MouseWheelDetails{0, -.25f, false, false, false});
+    settleIdle();
+    CHECK_NEAR(shownValue(p, peq, "b2_q"), 2.83f, .01);
+    const auto at = curve->dotAt(1);
+    drag(at, {at.x, at.y - 40}, juce::ModifierKeys::altModifier);
+    CHECK_NEAR(shownValue(p, peq, "b2_q"), 5.66f, .02);
+    CHECK(std::abs(shownValue(p, peq, "b2_freq") - 500) < 1); // An Option-drag moves Q only.
+    // ... and only a peak's: on a shelf it does nothing.
+    CHECK(p.requestEditorParameter(peq, "b1_type", 1)); settleIdle();
+    const auto shelfQ = shownValue(p, peq, "b1_q"), shelfHz = shownValue(p, peq, "b1_freq");
+    const auto shelf = curve->dotAt(0);
+    drag(shelf, {shelf.x + 30, shelf.y - 40}, juce::ModifierKeys::altModifier);
+    CHECK(shownValue(p, peq, "b1_q") == shelfQ && shownValue(p, peq, "b1_freq") == shelfHz && !curve->dragging());
+    CHECK(p.requestEditorParameter(peq, "b1_type", 0)); settleIdle();
+    // Double-click where no dot is: of the bands that are off (2 at 500 Hz, 4), the nearest
+    // comes on there: band 4.
+    CHECK(p.requestEditorParameter(peq, "b2_on", 0)); settleIdle();
+    CHECK(p.requestEditorParameter(peq, "b4_on", 0)); settleIdle();
+    const juce::Point<float> empty{curve->xOf(5000), curve->yOf(-6)};
+    CHECK(curve->dotNear(empty) < 0);
+    curve->mouseDoubleClick(event(empty, juce::ModifierKeys::leftButtonModifier, empty, 2)); settleIdle();
+    CHECK(shownValue(p, peq, "b4_on") == 1 && std::abs(shownValue(p, peq, "b4_freq") - 5000) < 1 &&
+          std::abs(shownValue(p, peq, "b4_gain") + 6) < .05);
+    CHECK(curve->selected() == 3 && find("param:b4_freq")->isVisible());
+    CHECK(shownValue(p, peq, "b2_on") == 0 && std::abs(shownValue(p, peq, "b2_freq") - 500) < 1);
+    CHECK(p.requestEditorParameter(peq, "b2_on", 1)); settleIdle();
+    // All on: the nearest band in octaves moves there (band 1, 80 Hz, to 60 Hz).
+    const juce::Point<float> low{curve->xOf(60), curve->yOf(3)};
+    curve->mouseDoubleClick(event(low, juce::ModifierKeys::leftButtonModifier, low, 2)); settleIdle();
+    CHECK(std::abs(shownValue(p, peq, "b1_freq") - 60) < 1 && std::abs(shownValue(p, peq, "b1_gain") - 3) < .05);
+    // The right-click menu of band 3: flat, type, slope (pass filters only), on, reset.
+    curve->mouseDown(event(curve->dotAt(2), juce::ModifierKeys(juce::ModifierKeys::rightButtonModifier | juce::ModifierKeys::popupMenuClickModifier), curve->dotAt(2)));
+    juce::PopupMenu::dismissAllActiveMenus();
+    CHECK(curve->menuBand() == 2 && curve->selected() == 2);
+    const auto menu = curve->menuFor(2);
+    int items = 0;
+    for (juce::PopupMenu::MenuItemIterator it(menu); it.next();) {
+        CHECK(it.getItem().subMenu == nullptr); // No nested menu.
+        items += it.getItem().itemID > 0 ? 1 : 0;
+    }
+    CHECK(items == 9);
+    curve->runMenu(2, 4); settleIdle(); // High-pass.
+    CHECK(shownValue(p, peq, "b3_type") == 3);
+    curve->runMenu(2, 12); settleIdle();
+    CHECK(shownValue(p, peq, "b3_slope") == 1);
+    curve->runMenu(2, 21); settleIdle();
+    CHECK(shownValue(p, peq, "b3_on") == 0);
+    CHECK(p.requestEditorParameter(peq, "b3_gain", 5)); settleIdle();
+    curve->runMenu(2, 31); settleIdle(); // Reset: the band as a new module has it.
+    CHECK(shownValue(p, peq, "b3_type") == 0 && shownValue(p, peq, "b3_slope") == 0 && shownValue(p, peq, "b3_on") == 1 &&
+          shownValue(p, peq, "b3_freq") == 800 && shownValue(p, peq, "b3_gain") == 0 && shownValue(p, peq, "b3_q") == 1);
+    // The curve is the module's own response.
+    std::array<PeqBand, peqBands> bands;
+    for (std::size_t b = 0; b < peqBands; ++b) {
+        const auto k = "b" + std::to_string(b + 1) + "_";
+        bands[b] = {shownValue(p, peq, k + "on") >= .5f, static_cast<int>(shownValue(p, peq, k + "type")),
+                    static_cast<int>(shownValue(p, peq, k + "slope")), shownValue(p, peq, k + "freq"), shownValue(p, peq, k + "q"),
+                    shownValue(p, peq, k + "gain")};
+        const auto &c = curve->bands()[b];
+        CHECK(c.on == bands[b].on && c.type == bands[b].type && c.slope == bands[b].slope);
+        CHECK(std::abs(c.freq - bands[b].hz) < 1e-3 && std::abs(c.q - bands[b].q) < 1e-4 && std::abs(c.gain - bands[b].gainDb) < 1e-4);
+    }
+    // A graph edit and its undo / redo leave the bands as they were (band edits are not undo steps).
+    CHECK(editor->requestAddModule(3, "modulation.chorus")); settleIdle();
+    CHECK(editor->requestUndo(false)); settleIdle();
+    CHECK(editor->requestUndo(true)); settleIdle();
+    for (std::size_t b = 0; b < peqBands; ++b)
+        CHECK(std::abs(shownValue(p, peq, "b" + std::to_string(b + 1) + "_freq") - bands[b].hz) < 1e-3);
+    // Night and Day: the curve paints from the palette in use.
+    for (const int id : {BesselEditor::menuDay, BesselEditor::menuNight}) {
+        CHECK(editor->runMenuCommand(id));
+        const auto image = curve->createComponentSnapshot(curve->getLocalBounds());
+        CHECK(image.getPixelAt(curve->getWidth() / 2, 3) == currentPalette().field);
+    }
+    // 600 x 600: the curve, its dots and the band's knobs can be reached.
+    editor->setSize(600, 600);
+    editor->refreshFromProcessor();
+    expectControlsReachable(*editor, "Parametric EQ");
+    for (int b = 0; b < static_cast<int>(peqBands); ++b) {
+        const auto dot = editor->getLocalPoint(curve, curve->dotAt(b).roundToInt());
+        CHECK(editor->getComponentAt(dot) == curve);
+    }
+    editor->setSize(1000, 760);
+    editor->refreshFromProcessor();
+    // A drag cut short by selecting another module ends both gestures; the curve hides and its
+    // spectrum stops.
+    freqGestures = {}; gainGestures = {};
+    dynamic_cast<juce::Button *>(find("knobTab1"))->onClick();
+    drag(curve->dotAt(1), {curve->xOf(700), curve->yOf(2)}, {}, false);
+    CHECK(freqGestures.begun == 1 && freqGestures.ended == 0);
+    dynamic_cast<juce::Button *>(find("module:" + juce::String(delay)))->onClick();
+    editor->refreshFromProcessor();
+    CHECK(freqGestures.ended == 1 && gainGestures.ended == 1 && !curve->isVisible() && !curve->spectrumRunning());
+    // ... and so does the window closing.
+    dynamic_cast<juce::Button *>(find("module:" + juce::String(peq)))->onClick();
+    editor->refreshFromProcessor();
+    drag(curve->dotAt(1), {curve->xOf(900), curve->yOf(1)}, {}, false);
+    CHECK(freqGestures.begun == 2 && freqGestures.ended == 1);
+    editor.reset();
+    CHECK(freqGestures.ended == 2 && gainGestures.ended == 2);
+    p.getParameters()[freqSlot]->removeListener(&freqGestures);
+    p.getParameters()[gainSlot]->removeListener(&gainGestures);
+    // With audio, the module's tap has what it passed on (the spectrum behind the curve).
+    juce::AudioBuffer<float> audio(2, 128); juce::MidiBuffer midi;
+    std::vector<float> left, right;
+    for (int block = 0; block < 40; ++block) {
+        for (int n = 0; n < 128; ++n) audio.setSample(0, n, .25f * std::sin(.1f * static_cast<float>(block * 128 + n))), audio.setSample(1, n, audio.getSample(0, n));
+        p.processBlock(audio, midi);
+    }
+    CHECK(p.readAnalyser(peq, left, right, 4096));
+    CHECK(std::any_of(left.begin(), left.end(), [](float v) { return v != 0; }));
+}
+
+// An OUT marker's inspector: Preset Output (level, Stereo / Mono, Mute: saved with the preset) or
+// Global EQ (this machine's, in Global Setup: not in the preset, not in the project). The card
+// edits that output's EQ by pointer; another preset leaves it as it was; Tools > Global EQ shows
+// every output; in a plug-in, nothing it does changes the sound or the saved state.
+BESSEL_TEST(editor_output_inspector_tabs_and_global_eq, "editor_effects") {
+    juce::ScopedJuceInitialiser_GUI gui;
+    {
+        GlobalSetup setup; // This program's own file (beside its own library index).
+        auto fresh = setup.read();
+        fresh.outputEq = GlobalSettings{}.outputEq;
+        CHECK(setup.write(fresh));
+    }
+    BesselProcessor p;
+    p.prepareToPlay(48000, 128); CHECK(p.lastError().empty());
+    BesselEditor editor(p);
+    editor.setSize(1000, 760);
+    editor.setVisible(true);
+    const auto step = [&] { waitEffects(p); settle(p); settle(p); editor.refreshFromProcessor(); };
+    const auto find = [&](const juce::String &id) -> juce::Component * {
+        for (auto *child : editor.getChildren()) if (child->getComponentID() == id) return child;
+        throw std::runtime_error("no component " + id.toStdString());
+    };
+    const auto visible = [&](const juce::String &id) {
+        for (auto *child : editor.getChildren()) if (child->getComponentID() == id) return child->isVisible();
+        return false; // A knob not in use answers to no parameter.
+    };
+    std::vector<std::array<OutputEq, devicePairs>> live;
+    std::array<OutputEq, devicePairs> playing{}; // As the Standalone keeps it: one pair at a time.
+    std::vector<std::size_t> sent;
+    editor.setGlobalEqSink([&](std::size_t pair, const OutputEq &eq) {
+        sent.push_back(pair);
+        playing[pair] = eq;
+        live.push_back(playing);
+    });
+    // As the Standalone gives them: each pair's samples (here a test tone) and the device rate.
+    editor.setOutputSpectrum([](std::size_t, std::vector<float> &left, std::vector<float> &right) {
+        left.assign(4096, 0.f);
+        for (std::size_t n = 0; n < left.size(); ++n) left[n] = .1f * static_cast<float>(std::sin(.05 * static_cast<double>(n)));
+        right = left;
+        return true;
+    });
+    editor.setOutputSampleRate(96000);
+    CHECK(editor.requestAddModule(gridSlot(0, 1), "utility.gain")); step();
+    // A reference before any Global EQ: the sound and the saved state.
+    const auto before = impulse(p);
+    // Select OUT1.
+    const juce::Point<float> out(954.f, BesselEditor::gridTop);
+    const auto now = juce::Time::getCurrentTime();
+    editor.mouseUp(juce::MouseEvent(juce::Desktop::getInstance().getMainMouseSource(), out, juce::ModifierKeys::leftButtonModifier,
+                                    0, 0, 0, 0, 0, &editor, &editor, now, out, now, 1, false));
+    step();
+    auto *presetTab = dynamic_cast<juce::Button *>(find("outputPresetTab"));
+    auto *globalTab = dynamic_cast<juce::Button *>(find("outputGlobalEqTab"));
+    auto *card = dynamic_cast<GlobalEqPanel *>(find("globalEqCard"));
+    CHECK(presetTab && globalTab && card && presetTab->isVisible() && globalTab->isVisible());
+    CHECK(!editor.showsOutputGlobalEq() && !card->isVisible() && visible("gain") && visible("param:mute"));
+    globalTab->onClick();
+    CHECK(editor.showsOutputGlobalEq() && card->isVisible() && card->output() == 0);
+    CHECK(!visible("gain") && !visible("param:mute"));
+    expectControlsReachable(editor, "Global EQ card", card, 7); // Slope is off for a peak.
+    CHECK(card->curve().spectrumRunning() && card->curve().sampleRate == 96000);
+    // On, and band 3 dragged to +6 dB at 2 kHz: played at once (the sink), written once at the end.
+    auto *on = dynamic_cast<juce::ToggleButton *>(card->findChildWithID("globalEqCardOn"));
+    CHECK(on);
+    on->setToggleState(true, juce::sendNotificationSync);
+    CHECK(GlobalSetup().read().outputEq[0].on && !live.empty() && live.back()[0].on);
+    auto &curve = card->curve();
+    CHECK(curve.gainLimit == globalEqGainLimitDb);
+    const auto source = juce::Desktop::getInstance().getMainMouseSource();
+    const auto event = [&](juce::Point<float> at, bool down, juce::Point<float> from) {
+        const auto time = juce::Time::getCurrentTime();
+        return juce::MouseEvent(source, at, down ? juce::ModifierKeys::leftButtonModifier : juce::ModifierKeys{}, 1.f, 0.f, 0.f,
+                                0.f, 0.f, &curve, &curve, time, from, time, 1, at != from);
+    };
+    const auto from = curve.dotAt(2), to = juce::Point<float>(curve.xOf(2000), curve.yOf(6));
+    const auto liveBefore = live.size();
+    curve.mouseDown(event(from, true, from));
+    for (int k = 1; k <= 4; ++k) curve.mouseDrag(event(from + (to - from) * (k / 4.f), true, from));
+    CHECK(live.size() > liveBefore && std::abs(live.back()[0].bands[2].gainDb - 6) < .05);
+    CHECK(GlobalSetup().read().outputEq[0].bands[2].gainDb == 0); // Not written while dragging.
+    curve.mouseUp(event(to, false, from));
+    const auto written = GlobalSetup().read().outputEq[0];
+    CHECK(std::abs(written.bands[2].frequencyHz - 2000) < 1 && std::abs(written.bands[2].gainDb - 6) < .05);
+    // Past +-12 dB: limited.
+    const auto top = curve.dotAt(2);
+    curve.mouseDown(event(top, true, top));
+    curve.mouseDrag(event({top.x, curve.yOf(18)}, true, top));
+    curve.mouseUp(event({top.x, curve.yOf(18)}, false, top));
+    CHECK(GlobalSetup().read().outputEq[0].bands[2].gainDb == globalEqGainLimitDb);
+    // The band's knobs: Gain follows, and a knob turn is written at once.
+    auto *gainKnob = dynamic_cast<juce::Slider *>(card->findChildWithID("globalEqCard:gain"));
+    CHECK(gainKnob && curve.selected() == 2 && gainKnob->getValue() == globalEqGainLimitDb);
+    gainKnob->setValue(-3, juce::sendNotificationSync);
+    CHECK(GlobalSetup().read().outputEq[0].bands[2].gainDb == -3 && curve.bands()[2].gain == -3);
+    // Another preset (a new rig) leaves Global EQ as it was; so does the processor's state.
+    const auto kept = GlobalSetup().read().outputEq;
+    CHECK(editor.requestAddModule(gridSlot(0, 2), "modulation.chorus")); step();
+    CHECK(p.requestEditorBlankRig()); step();
+    CHECK(GlobalSetup().read().outputEq == kept);
+    // In a plug-in nothing of it is heard or saved: the same sound and the same state as before.
+    CHECK(editor.requestAddModule(gridSlot(0, 1), "utility.gain")); step();
+    const auto after = impulse(p);
+    CHECK(after == before);
+    juce::MemoryBlock savedAfter; p.getStateInformation(savedAfter);
+    CHECK(!juce::String::fromUTF8(static_cast<const char *>(savedAfter.getData()), static_cast<int>(savedAfter.getSize())).contains("outputEq"));
+    // The plug-in's card says where it plays.
+    bool noted = false;
+    for (auto *child : card->getChildren())
+        if (auto *label = dynamic_cast<juce::Label *>(child)) noted = noted || label->getText().contains("Standalone only");
+    CHECK(noted);
+    // Back to Preset Output.
+    editor.mouseUp(juce::MouseEvent(juce::Desktop::getInstance().getMainMouseSource(), out, juce::ModifierKeys::leftButtonModifier,
+                                    0, 0, 0, 0, 0, &editor, &editor, now, out, now, 1, false));
+    step();
+    presetTab->onClick();
+    CHECK(!card->isVisible() && visible("gain") && visible("param:mute"));
+    // Tools > Global EQ: every output, OUT2 edited apart from OUT1.
+    CHECK(editor.runMenuCommand(BesselEditor::menuGlobalEq));
+    auto *panel = dynamic_cast<GlobalEqPanel *>(find("globalEq"));
+    CHECK(panel && panel->isVisible() && panel->output() == 0);
+    CHECK(panel->shown() == kept[0]);
+    dynamic_cast<juce::Button *>(panel->findChildWithID("globalEqOut2"))->onClick();
+    CHECK(panel->output() == 1 && !panel->shown().on);
+    // Shown: its spectrum is read (the panel was hidden when it was made), drawn for the device's rate.
+    CHECK(panel->curve().spectrumRunning() && panel->curve().sampleRate == 96000);
+    dynamic_cast<juce::Slider *>(panel->findChildWithID("globalEq:freq"))->setValue(3000, juce::sendNotificationSync);
+    CHECK(!sent.empty() && sent.back() == 1); // Only the pair edited is sent to be played.
+    const auto both = GlobalSetup().read().outputEq;
+    CHECK(both[0] == kept[0] && std::abs(both[1].bands[0].frequencyHz - 3000) < 1);
+    dynamic_cast<juce::Button *>(panel->findChildWithID("globalEqReset"))->onClick();
+    CHECK(GlobalSetup().read().outputEq[1] == OutputEq{} && GlobalSetup().read().outputEq[0] == kept[0]);
+    for (const int side : {600, 1000}) {
+        editor.setSize(side, side == 600 ? 600 : 760);
+        expectControlsReachable(editor, "Global EQ panel", panel, 10);
+    }
+    dynamic_cast<juce::Button *>(panel->findChildWithID("globalEqClose"))->onClick();
+    CHECK(!panel->isVisible() && !panel->curve().spectrumRunning());
 }

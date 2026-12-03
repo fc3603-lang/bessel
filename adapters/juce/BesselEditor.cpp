@@ -110,6 +110,24 @@ std::vector<KnobPage> cabKnobPages(const std::vector<const EditorParameter *> &a
     return pages;
 }
 bool isCatalogueCab(const std::string &type) { return findCabModel(type) != nullptr; }
+// A Parametric EQ: its curve takes the card's first five columns; a page per band ("Band 1" ...),
+// whose Freq, Gain and Q fill the last three columns of the first row, Type, Slope and On those of
+// the second. The page shown is the band selected on the curve.
+std::vector<KnobPage> peqKnobPages(const std::vector<const EditorParameter *> &all, std::size_t perPage, std::size_t columns) {
+    std::vector<KnobPage> pages;
+    static constexpr std::array<const char *, 6> order{"freq", "gain", "q", "type", "slope", "on"};
+    for (std::size_t b = 0; b < peqBands; ++b) {
+        KnobPage page{"Band " + juce::String(static_cast<int>(b) + 1), std::vector<const EditorParameter *>(perPage, nullptr)};
+        for (std::size_t i = 0; i < order.size(); ++i) {
+            const auto id = "b" + std::to_string(b + 1) + "_" + order[i];
+            for (const auto *p : all)
+                if (p->id == id) page.slots[(i / 3) * columns + columns - 3 + i % 3] = p;
+        }
+        pages.push_back(std::move(page));
+    }
+    return pages;
+}
+bool isParametricEq(const std::string &type) { return type == "eq.parametric"; }
 // Colours by role from the appearance in use (they follow its changes: Global Setup > Display).
 const Palette &pal = currentPalette();
 const juce::Colour &paper = pal.background, &ink = pal.text, &line = pal.line, &accent = pal.accent;
@@ -546,6 +564,38 @@ BesselEditor::BesselEditor(BesselProcessor &processor)
         if (!begin) stageTarget_.clear();
     };
     addChildComponent(cabStage_);
+    peqView_.setComponentID("peqCurve");
+    peqView_.bandDefault = [](int band) {
+        return EqCurveView::Band{true, 0, 0, peqDefaultHz[static_cast<std::size_t>(band)], 0, 1};
+    };
+    peqView_.onEdit = [this](int band, const std::string &id, float value) {
+        if (!peqTarget_.empty() && peqTarget_ == knobsTarget_)
+            processor_.requestEditorParameter(peqTarget_, "b" + std::to_string(band + 1) + "_" + id, value);
+    };
+    peqView_.onGesture = [this](int band, const std::string &id, bool begin) {
+        if (begin && peqGestures_++ == 0) peqTarget_ = knobsTarget_;
+        if (!peqTarget_.empty()) processor_.editorParameterGesture(peqTarget_, "b" + std::to_string(band + 1) + "_" + id, begin);
+        if (!begin && peqGestures_ > 0 && --peqGestures_ == 0) peqTarget_.clear();
+    };
+    peqView_.onSelect = [this](int band) {
+        knobPage_ = static_cast<std::size_t>(band);
+        learning_.reset(); // Learn was for a knob of another band.
+        refreshFromProcessor();
+    };
+    // The spectrum of what the module passes on (its own tap, written by the audio thread).
+    peqView_.spectrum = [this](std::vector<float> &left, std::vector<float> &right) {
+        return !knobsTarget_.empty() && processor_.readAnalyser(knobsTarget_, left, right, 4096);
+    };
+    addChildComponent(peqView_);
+    addChildComponent(globalEq_);
+    addChildComponent(globalEqCard_);
+    for (std::size_t t = 0; t < outputTabs_.size(); ++t) {
+        outputTabs_[t].setComponentID(t == 0 ? "outputPresetTab" : "outputGlobalEqTab");
+        outputTabs_[t].setTooltip(t == 0 ? "This output's level, Stereo / Mono and Mute: saved with the preset"
+                                         : "This machine's Global EQ on this output: not saved with presets or projects");
+        outputTabs_[t].onClick = [this, t] { showOutputGlobalEq(t == 1); };
+        addChildComponent(outputTabs_[t]);
+    }
     port_.setComponentID("interfacePort");
     port_.setTooltip("Which interface this IN / OUT is: the one shown in its row now takes the other's row");
     port_.onChange = [this] {
@@ -597,10 +647,16 @@ BesselEditor::BesselEditor(BesselProcessor &processor)
                 processor_.requestEditorParameter(knobsTarget_, knobIds_[i],
                                                   static_cast<float>(knobs_[i].getValue()));
         };
+        // The gesture ends on what it began on, even if the knob was given another parameter
+        // meanwhile (a program change, a Scene, undo): the host must not be left with it open.
         knob.onDragStart = [this, i] {
+            knobGestures_[i] = {knobsTarget_, knobIds_[i]};
             if (!knobIds_[i].empty()) processor_.editorParameterGesture(knobsTarget_, knobIds_[i], true);
         };
-        knob.onDragEnd = [this, i] { processor_.editorParameterGesture(knobsTarget_, knobIds_[i], false); };
+        knob.onDragEnd = [this, i] {
+            const auto [target, id] = std::exchange(knobGestures_[i], {});
+            if (!id.empty()) processor_.editorParameterGesture(target, id, false);
+        };
         addChildComponent(knob);
         auto &automate = automate_[i];
         automate.onClick = [this, i] {
@@ -655,6 +711,12 @@ BesselEditor::BesselEditor(BesselProcessor &processor)
 BesselEditor::~BesselEditor() {
     closing_ = true;
     stopTimer();
+    // No host gesture outlives the window: drags in progress end, then whatever else is open.
+    cabStage_.cancelDrag();
+    peqView_.cancelDrag();
+    globalEq_.cancelDrag();
+    globalEqCard_.cancelDrag();
+    processor_.editorParameterGesture({}, {}, false);
     sendReleases(true); // A button pressed just before closing is not left held.
     processor_.setTunerShown(false); // A closed window never leaves the output muted.
     chooser_.reset();
@@ -2139,9 +2201,14 @@ void BesselEditor::configureKnobs(const EditorNode *selected, bool show, int shi
     // Every knob on one page of two rows of eight when they fit; otherwise tabs by function
     // (a newly selected module starts at its first tab).
     const bool cabStage = selected && show && isCatalogueCab(selected->typeId);
+    const bool peq = selected && show && isParametricEq(selected->typeId);
     // A drag in progress ends when its module is no longer the one shown.
     if (!stageTarget_.empty() && (!cabStage || knobsTarget_ != stageTarget_)) cabStage_.cancelDrag();
-    const auto pages = cabStage ? cabKnobPages(all, knobCount, knobColumns) : knobPages(all, knobCount, knobColumns);
+    if (peqGestures_ > 0 && (!peq || knobsTarget_ != peqTarget_)) peqView_.cancelDrag();
+    const auto pages = cabStage ? cabKnobPages(all, knobCount, knobColumns)
+                       : peq    ? peqKnobPages(all, knobCount, knobColumns)
+                                : knobPages(all, knobCount, knobColumns);
+    peqView_.setVisible(peq);
     cabStage_.setVisible(cabStage);
     if (cabStage) {
         CabStageView::State placement;
@@ -2180,6 +2247,25 @@ void BesselEditor::configureKnobs(const EditorNode *selected, bool show, int shi
         return j.instanceId == knobsTarget_ && !j.stored;
     });
     const bool enabled = ready && !unsaved;
+    if (peq) { // The curve shows every band; the knobs, the band selected on it.
+        EqCurveView::Bands bands;
+        for (const auto &p : selected->parameters) {
+            if (p.id.size() < 4 || p.id[0] != 'b' || p.id[2] != '_') continue;
+            const auto band = static_cast<std::size_t>(p.id[1] - '1');
+            if (band >= peqBands) continue;
+            const auto name = p.id.substr(3);
+            auto &b = bands[band];
+            if (name == "on") b.on = p.value >= .5f;
+            else if (name == "type") b.type = static_cast<int>(std::lround(p.value));
+            else if (name == "slope") b.slope = static_cast<int>(std::lround(p.value));
+            else if (name == "freq") b.freq = p.value;
+            else if (name == "q") b.q = p.value;
+            else if (name == "gain") b.gain = p.value;
+        }
+        peqView_.sampleRate = processor_.getSampleRate() > 0 ? processor_.getSampleRate() : 48000;
+        peqView_.select(static_cast<int>(knobPage_));
+        peqView_.show(bands, enabled);
+    }
     convert_.setVisible(unsaved);
     convert_.setEnabled(ready && state_.editToken.has_value() && !state_.pending);
     convertNote_.setVisible(unsaved);
@@ -2540,7 +2626,8 @@ std::vector<BesselEditor::MenuEntry> BesselEditor::menuEntries(std::size_t menu,
     if (menu == 2)
         return {item(menuTuner, "Tuner", tuner_.isEnabled(), tuner_.getToggleState()), separator(),
                 item(menuControlMap, "Control Map: MIDI, macros, Modifiers, Scene MIDI...", midi_.isEnabled(), mapPanel_.isVisible()),
-                item(menuLive, "Live: footswitches, Setlists, Songs, backup...", live_.isEnabled(), livePanel_.isVisible())};
+                item(menuLive, "Live: footswitches, Setlists, Songs, backup...", live_.isEnabled(), livePanel_.isVisible()),
+                separator(), item(menuGlobalEq, "Global EQ (this machine)...", true, globalEq_.isVisible())};
     if (menu == 3) {
         const auto global = GlobalSetup().read();
         return {item(menuGlobalSetup, "Global Setup...", panelsFree), separator(), header("Appearance"),
@@ -2587,6 +2674,7 @@ bool BesselEditor::runMenuCommand(int id, const std::string &blockId) {
     case menuTuner: tuner_.setToggleState(!tuner_.getToggleState(), juce::dontSendNotification); showTuner(tuner_.getToggleState()); break;
     case menuControlMap: toggleMapPanel(); break;
     case menuLive: toggleLivePanel(); break;
+    case menuGlobalEq: showGlobalEqPanel(); break;
     case menuGlobalSetup: openGlobalSetup(); break;
     case menuNight: storeGlobal([](GlobalSettings &g) { g.appearance = Appearance::night; }); break;
     case menuDay: storeGlobal([](GlobalSettings &g) { g.appearance = Appearance::day; }); break;
@@ -3273,7 +3361,20 @@ void BesselEditor::refreshFromProcessor() {
     // threshold; OUT: Stereo / Mono and Mute).
     const EditorNode *knobNode = levelSelected ? nullptr : selected;
     int knobShift = 0;
-    if (levelSelected)
+    // An OUT marker: its preset settings, or this machine's Global EQ of that output.
+    const auto outputMarker = showChain && levelSelected ? markerOf(state_, selected_) : std::nullopt;
+    const bool output = outputMarker && !outputMarker->input;
+    const bool globalCard = output && outputGlobal_;
+    for (std::size_t t = 0; t < outputTabs_.size(); ++t) {
+        const bool on = (t == 1) == outputGlobal_;
+        outputTabs_[t].setVisible(output);
+        outputTabs_[t].setColour(juce::TextButton::buttonColourId, on ? currentPalette().accent : currentPalette().raised);
+        outputTabs_[t].setColour(juce::TextButton::textColourOffId, on ? currentPalette().onAccent : currentPalette().text);
+    }
+    if (globalCard) globalEqCard_.showOutput(static_cast<std::size_t>(std::max(0, outputMarker->pair)));
+    if (globalCard != globalEqCard_.isVisible()) globalEqCard_.setVisible(globalCard);
+    if (globalCard) gain_.setVisible(false);
+    if (levelSelected && !globalCard)
         if (const auto marker = markerOf(state_, selected_))
             if (!marker->shown.parameters.empty()) {
                 markerKnobs_ = {marker->shown.endpointId, marker->input ? "utility.input" : "utility.output", {}, -1,
@@ -3442,6 +3543,11 @@ void BesselEditor::resized() {
         bounds(learn_[i], slot.getRight() - 18, slot.getY() + 12, 20, 13);
     }
     bounds(cabStage_, 196, 558, 240, 138); // A catalogue cab's placement: the first three knob columns.
+    bounds(peqView_, 196, 558, 404, 138);  // A Parametric EQ's curve: the first five knob columns.
+    bounds(globalEqCard_, 196, 556, 660, 140); // An OUT marker's Global EQ: the whole card.
+    bounds(outputTabs_[0], 600, 535, 104, 18);
+    bounds(outputTabs_[1], 708, 535, 146, 18);
+    globalEq_.setBounds(getLocalBounds());
     // The tabs, right of the card's header.
     {
         int right = 850, count = 0;
@@ -3811,6 +3917,35 @@ BesselEditor::TunerOverlay::TunerOverlay(BesselEditor &owner) : owner_(owner) {
     lower_.onClick = [step] { step(-1); };
     higher_.onClick = [step] { step(1); };
     for (auto *button : {&mute_, &thru_, &lower_, &higher_}) addAndMakeVisible(button);
+}
+void BesselEditor::showGlobalEqPanel(std::size_t pair) {
+    junctionDrag_.reset();
+    globalEq_.showOutput(pair);
+    globalEq_.setVisible(true);
+    globalEq_.toFront(true);
+}
+void BesselEditor::setGlobalEqSink(std::function<void(std::size_t, const OutputEq &)> sink) {
+    globalEq_.onLive = sink;
+    globalEqCard_.onLive = std::move(sink);
+}
+void BesselEditor::setOutputSampleRate(double rate) {
+    globalEq_.setSampleRate(rate);
+    globalEqCard_.setSampleRate(rate);
+}
+std::optional<std::size_t> BesselEditor::globalEqEditing() const {
+    if (globalEq_.editing()) return globalEq_.output();
+    if (globalEqCard_.editing()) return globalEqCard_.output();
+    return std::nullopt;
+}
+void BesselEditor::setOutputSpectrum(std::function<bool(std::size_t, std::vector<float> &, std::vector<float> &)> spectrum) {
+    globalEq_.spectrum = spectrum;
+    globalEqCard_.spectrum = std::move(spectrum);
+}
+void BesselEditor::showOutputGlobalEq(bool global) {
+    if (global == outputGlobal_) return;
+    if (!global) globalEqCard_.cancelDrag();
+    outputGlobal_ = global;
+    refreshFromProcessor();
 }
 void BesselEditor::showGlobalPanel() {
     junctionDrag_.reset();

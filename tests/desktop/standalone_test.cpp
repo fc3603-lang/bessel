@@ -311,13 +311,14 @@ BESSEL_TEST(standalone_midi_input_reaches_the_control_map_without_allocation, "s
     routed.stop();
 }
 
-// Global Setup in the Standalone: a trim per input pair before the processor, and the monitor
-// EQ on OUT1 after it; both without allocation, the EQ only once it is turned on.
-BESSEL_TEST(standalone_input_trim_and_monitor_eq, "standalone") {
+// Global Setup in the Standalone: a trim per input pair before the processor, and Global EQ on
+// each output pair after it; both without allocation, the EQ only once it is turned on (off, the
+// output is exactly what the processor made).
+BESSEL_TEST(standalone_input_trim_and_global_eq, "standalone") {
     BesselProcessor processor(BesselProcessor::Interfaces::standalone);
     StandaloneBridge bridge(processor);
     CHECK(bridge.prepare(48000, 64, 2, 2));
-    constexpr int frames = 4800;
+    constexpr int frames = 9600;
     std::vector<float> left(frames), right(frames), outLeft(frames), outRight(frames);
     const auto play = [&](double hz) {
         for (int i = 0; i < frames; ++i)
@@ -331,25 +332,144 @@ BESSEL_TEST(standalone_input_trim_and_monitor_eq, "standalone") {
             AllocationProbe probe;
             bridge.audioDeviceIOCallbackWithContext(i2, 2, o2, 2, 480, {});
         }
-        CHECK(allocationCount == 0);
+        CHECK(allocationCount == 0 && deallocationCount == 0);
         float peak = 0;
         for (int i = frames / 2; i < frames; ++i) peak = std::max(peak, std::abs(outLeft[static_cast<std::size_t>(i)]));
         return peak;
     };
     const float plain = play(1000);
+    const auto dry = outLeft;
     CHECK(plain > .05f);
     bridge.setInputTrims({6, 0, 0, 0});
     CHECK_NEAR(play(1000) / plain, std::pow(10.f, 6.f / 20), .01);
     bridge.setInputTrims({});
-    // +12 dB at 1 kHz: 1 kHz four times as loud, 100 Hz about as it was.
-    std::array<MonitorBand, monitorBands> bands{MonitorBand{100, 0, .7f}, MonitorBand{1000, 12, 2}, MonitorBand{6000, 0, .7f}};
-    bridge.setMonitorEq(false, bands);
-    CHECK_NEAR(play(1000) / plain, 1, .01); // Off: no change.
-    bridge.setMonitorEq(true, bands);
+    // +12 dB at 1 kHz on OUT1: 1 kHz four times as loud, 100 Hz about as it was.
+    std::array<OutputEq, devicePairs> eq{};
+    eq[0].bands[2] = {true, 0, 0, 1000, 12, 2};
+    bridge.setGlobalEq(eq);
+    play(1000);
+    CHECK(outLeft == dry); // Off: exactly what the processor made.
+    eq[0].on = true;
+    bridge.setGlobalEq(eq);
     CHECK_NEAR(play(1000) / plain, std::pow(10.f, 12.f / 20), .1);
     const float low = play(100);
-    bridge.setMonitorEq(false, bands);
+    eq[0].on = false;
+    bridge.setGlobalEq(eq);
     CHECK_NEAR(low / play(100), 1, .05);
+    // Out of range comes in limited: +40 dB plays as +12.
+    eq[0].on = true;
+    eq[0].bands[2].gainDb = 40;
+    bridge.setGlobalEq(eq);
+    CHECK_NEAR(play(1000) / plain, std::pow(10.f, 12.f / 20), .1);
+    bridge.stop();
+}
+
+// Each output pair has its own Global EQ: OUT3's (a +12 dB low shelf) changes OUT3 only, OUT1
+// and OUT2 (summed on device outputs 1+2) stay exactly as they were; each pair's spectrum tap
+// has what it played.
+BESSEL_TEST(standalone_global_eq_is_per_output_pair, "standalone") {
+    BesselProcessor processor(BesselProcessor::Interfaces::standalone);
+    restore(processor, routedRig());
+    StandaloneBridge bridge(processor);
+    CHECK(bridge.preparedRate() == 0); // Not prepared: the editor draws the curves for 48 kHz.
+    std::array<OutputEq, devicePairs> eq{};
+    eq[2].on = true;
+    eq[2].bands[0] = {true, 1, 0, 200, 12, 1};
+    bridge.setGlobalEq(eq); // Before the device starts: taken at once.
+    const auto settings = routedSettings();
+    const auto required = requiredChannels(settings, 6, 6);
+    CHECK(bridge.prepare(48000, 128, routeChannels(settings, required.inputs, required.outputs)));
+    CHECK(bridge.preparedRate() == 48000); // The rate the curves are drawn for.
+    std::array<std::array<float, 128>, 4> device{}, played{};
+    const std::array<float, 4> levels{.1f, .2f, .3f, .4f};
+    for (int block = 0; block < 40; ++block) { // Constant levels: the shelf settles at +12 dB.
+        for (std::size_t c = 0; c < 4; ++c) device[c].fill(levels[c]);
+        const float *in[] = {device[0].data(), device[1].data(), device[2].data(), device[3].data()};
+        float *out[] = {played[0].data(), played[1].data(), played[2].data(), played[3].data()};
+        AllocationProbe probe;
+        bridge.audioDeviceIOCallbackWithContext(in, 4, out, 4, 128, {});
+    }
+    CHECK(allocationCount == 0);
+    const float shelf = std::pow(10.f, 12.f / 20);
+    CHECK(played[0][127] == .3f + .1f); // OUT1 + OUT2, untouched.
+    CHECK(played[1][127] == .4f + .2f);
+    CHECK_NEAR(played[2][127], .1f * shelf, .002); // OUT3 (IN3 = inputs 1+2), shelved.
+    CHECK_NEAR(played[3][127], .2f * shelf, .004);
+    std::vector<float> left, right;
+    CHECK(bridge.readOutput(2, left, right, 4096));
+    CHECK_NEAR(left.back(), .1f * shelf, .002);
+    CHECK(bridge.readOutput(0, left, right, 4096));
+    CHECK_NEAR(left.back(), .3f, 1e-6);
+    CHECK(!bridge.readOutput(3, left, right, 4096)); // OUT4 is not routed: nothing played.
+    bridge.stop();
+}
+
+// Changes while playing glide (no step larger than the music's own), turning an output's EQ on
+// or off crossfades, and silence after it leaves no subnormal numbers.
+BESSEL_TEST(standalone_global_eq_changes_glide_and_silence_settles, "standalone") {
+    BesselProcessor processor(BesselProcessor::Interfaces::standalone);
+    StandaloneBridge bridge(processor);
+    CHECK(bridge.prepare(48000, 64, 2, 2));
+    constexpr int frames = 48000;
+    std::vector<float> in(frames), out(frames), outRight(frames);
+    for (int i = 0; i < frames; ++i) in[static_cast<std::size_t>(i)] = static_cast<float>(.2 * std::sin(2 * 3.14159265358979323846 * 220 * i / 48000));
+    std::array<OutputEq, devicePairs> eq{};
+    eq[0].bands[1] = {true, 0, 0, 220, 0, 1};
+    std::array<float, 4> switchSteps{};
+    const auto run = [&](const std::vector<std::pair<int, std::array<OutputEq, devicePairs>>> &changes) {
+        for (int at = 0; at < frames; at += 64) {
+            for (const auto &[when, settings] : changes)
+                if (when == at) bridge.setGlobalEq(settings);
+            const float *i2[] = {in.data() + at, in.data() + at};
+            float *o2[] = {out.data() + at, outRight.data() + at};
+            AllocationProbe probe;
+            bridge.audioDeviceIOCallbackWithContext(i2, 2, o2, 2, 64, {});
+        }
+        CHECK(allocationCount == 0);
+    };
+    const auto step = [&](int from, int to) {
+        float s = 0;
+        for (int i = std::max(from, 1); i < to; ++i) s = std::max(s, std::abs(out[static_cast<std::size_t>(i)] - out[static_cast<std::size_t>(i - 1)]));
+        return s;
+    };
+    auto on = eq;
+    on[0].on = true;
+    auto loud = on;
+    loud[0].bands[1].gainDb = 12;
+    auto moved = loud;
+    moved[0].bands[1].frequencyHz = 2000;
+    moved[0].bands[1].q = 8;
+    run({{0, eq}, {9600, on}, {19200, loud}, {28800, moved}, {38400, eq}});
+    const float steady = step(1000, 9600), loudSteady = step(25000, 28800);
+    std::printf("  steady %.4f, +12 dB steady %.4f; changes: on %.4f, +12 dB %.4f, moved %.4f, off %.4f\n", steady,
+                loudSteady, step(9600, 12000), step(19200, 25000), step(28800, 33000), step(38400, 42000));
+    CHECK(step(9600, 12000) <= steady * 1.05f);       // On (flat): nothing to hear.
+    CHECK(step(19200, 25000) <= loudSteady * 1.05f);  // Up to +12 dB: no faster than the louder sine.
+    CHECK(step(28800, 33000) <= loudSteady * 1.05f);  // The peak moves away.
+    CHECK(step(38400, 42000) <= loudSteady * 1.05f);  // Off: back down.
+    // A band switched on, its type changed, its slope changed (a +6 dB band at 220 Hz, on the sine).
+    auto bandOff = on;
+    bandOff[0].bands[2] = {false, 0, 0, 220, 6, 1};
+    auto bandOn = bandOff;
+    bandOn[0].bands[2].on = true;
+    auto shelf = bandOn;
+    shelf[0].bands[2].type = 1;
+    auto pass = shelf;
+    pass[0].bands[2] = {true, 3, 0, 300, 0, 1};
+    auto steeper = pass;
+    steeper[0].bands[2].slope = 1;
+    run({{0, bandOff}, {9600, bandOn}, {19200, shelf}, {28800, pass}, {38400, steeper}});
+    const float quiet = step(1000, 9600), boosted = step(14000, 19200);
+    switchSteps = {step(9600, 9800), step(19200, 19400), step(28800, 29000), step(38400, 38600)};
+    std::printf("  switches: steady %.4f / %.4f; band on %.4f, peak->shelf %.4f, ->high-pass %.4f, 12->24 dB %.4f\n", quiet,
+                boosted, switchSteps[0], switchSteps[1], switchSteps[2], switchSteps[3]);
+    CHECK(switchSteps[0] <= boosted * 1.05f && switchSteps[1] <= boosted * 1.05f); // On, and peak to shelf: no click.
+    // Changing to a pass filter or its slope clears the band's filter state and clicks (12 and 7.6
+    // times the sine's own step on 12-03): the Parametric EQ's existing behaviour, left for a decision.
+    // Silence after a boost: the filters' state decays without subnormal numbers.
+    std::fill(in.begin() + 1000, in.end(), 0.f);
+    run({{0, loud}});
+    for (int i = 24000; i < frames; ++i) CHECK(std::fpclassify(out[static_cast<std::size_t>(i)]) != FP_SUBNORMAL);
     bridge.stop();
 }
 

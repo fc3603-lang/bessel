@@ -56,7 +56,6 @@ GlobalSettings GlobalSetup::read() const {
     if (const auto *trims = root["inputTrimDb"].getArray(); trims && trims->size() == static_cast<int>(devicePairs))
         for (std::size_t i = 0; i < devicePairs; ++i)
             s.inputTrimDb[i] = number((*trims)[static_cast<int>(i)], 0, -inputTrimLimitDb, inputTrimLimitDb);
-    if (root["monitorEqOn"].isBool()) s.monitorEqOn = root["monitorEqOn"];
     if (const auto scale = static_cast<int>(number(root["displayScale"], 100, 0, 1000)); scale == 125 || scale == 150)
         s.displayScale = scale;
     if (root["smallTuner"].isBool()) s.smallTuner = root["smallTuner"];
@@ -72,14 +71,37 @@ GlobalSettings GlobalSetup::read() const {
         s.customTintHue = static_cast<int>(number(c["tintHue"], 210, 0, 359));
         s.customTint = static_cast<int>(number(c["tint"], 0, 0, 100));
     }
-    if (const auto *bands = root["monitorEq"].getArray(); bands && bands->size() == static_cast<int>(monitorBands))
-        for (std::size_t i = 0; i < monitorBands; ++i) {
-            const auto &b = (*bands)[static_cast<int>(i)];
-            auto &into = s.monitorEq[i];
-            into.frequencyHz = number(b["frequency"], into.frequencyHz, 20, 20000);
-            into.gainDb = number(b["gain"], 0, -monitorGainLimitDb, monitorGainLimitDb);
-            into.q = number(b["q"], into.q, 0.1f, 10);
+    if (const auto *outputs = root["outputEq"].getArray(); outputs && outputs->size() == static_cast<int>(devicePairs)) {
+        for (std::size_t pair = 0; pair < devicePairs; ++pair) {
+            const auto &o = (*outputs)[static_cast<int>(pair)];
+            auto &into = s.outputEq[pair];
+            if (o["on"].isBool()) into.on = o["on"];
+            const auto *bands = o["bands"].getArray();
+            if (!bands || bands->size() != static_cast<int>(globalEqBands)) continue;
+            for (std::size_t b = 0; b < globalEqBands; ++b) {
+                const auto &v = (*bands)[static_cast<int>(b)];
+                auto &band = into.bands[b];
+                if (v["on"].isBool()) band.on = v["on"];
+                band.type = static_cast<int>(std::lround(number(v["type"], 0, 0, 4)));
+                band.slope = number(v["slope"], 0, 0, 1) >= .5f ? 1 : 0;
+                band.frequencyHz = number(v["frequency"], band.frequencyHz, 20, 20000);
+                band.gainDb = number(v["gain"], 0, -globalEqGainLimitDb, globalEqGainLimitDb);
+                band.q = number(v["q"], 1, .2f, 16);
+            }
         }
+    } else if (const auto *bands = root["monitorEq"].getArray(); bands && bands->size() == 3) {
+        // Before Global EQ: three peaks on OUT1.
+        auto &out1 = s.outputEq[0];
+        if (root["monitorEqOn"].isBool()) out1.on = root["monitorEqOn"];
+        for (std::size_t b = 0; b < globalEqBands; ++b) {
+            auto &band = out1.bands[b];
+            if (b >= 3) { band.on = false; continue; }
+            const auto &v = (*bands)[static_cast<int>(b)];
+            band.frequencyHz = number(v["frequency"], std::array{100.f, 1000.f, 6000.f}[b], 20, 20000);
+            band.gainDb = number(v["gain"], 0, -globalEqGainLimitDb, globalEqGainLimitDb);
+            band.q = number(v["q"], .7f, .2f, 16); // The old floor was 0.1; the Parametric EQ's is 0.2.
+        }
+    }
     return s;
 }
 
@@ -113,16 +135,25 @@ bool GlobalSetup::write(const GlobalSettings &s) const {
     juce::Array<juce::var> trims;
     for (auto v : s.inputTrimDb) trims.add(v);
     root->setProperty("inputTrimDb", trims);
-    root->setProperty("monitorEqOn", s.monitorEqOn);
-    juce::Array<juce::var> bands;
-    for (const auto &b : s.monitorEq) {
+    juce::Array<juce::var> outputs;
+    for (const auto &output : s.outputEq) {
         auto *o = new juce::DynamicObject;
-        o->setProperty("frequency", b.frequencyHz);
-        o->setProperty("gain", b.gainDb);
-        o->setProperty("q", b.q);
-        bands.add(juce::var(o));
+        o->setProperty("on", output.on);
+        juce::Array<juce::var> bands;
+        for (const auto &b : output.bands) {
+            auto *v = new juce::DynamicObject;
+            v->setProperty("on", b.on);
+            v->setProperty("type", b.type);
+            v->setProperty("slope", b.slope);
+            v->setProperty("frequency", b.frequencyHz);
+            v->setProperty("gain", b.gainDb);
+            v->setProperty("q", b.q);
+            bands.add(juce::var(v));
+        }
+        o->setProperty("bands", bands);
+        outputs.add(juce::var(o));
     }
-    root->setProperty("monitorEq", bands);
+    root->setProperty("outputEq", outputs);
     root->setProperty("displayScale", s.displayScale);
     root->setProperty("smallTuner", s.smallTuner);
     root->setProperty("appearance", s.appearance == Appearance::day      ? "day"

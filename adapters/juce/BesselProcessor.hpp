@@ -445,8 +445,9 @@ class BesselProcessor final : public juce::AudioProcessor {
     std::int32_t lastProgramChange() const noexcept;
     bool requestEditorAutomation(const std::string &instanceId, const std::string &parameterId,
                                  bool assign);
-    // Brackets a knob drag for the host (touch/latch automation). The end call
-    // closes whichever gesture is open; calls for unmapped parameters do nothing.
+    // Brackets a knob drag for the host (touch/latch automation). Several may be open at once (an
+    // EQ dot moves frequency and gain); an end closes that parameter's gesture, and an end with
+    // empty IDs closes every open one. Calls for unmapped parameters do nothing.
     void editorParameterGesture(const std::string &instanceId, const std::string &parameterId,
                                 bool begin);
     bool requestEditorBank(std::string root);

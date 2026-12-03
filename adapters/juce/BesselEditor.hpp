@@ -1,10 +1,14 @@
 #pragma once
+
+#include <optional>
 #include "BesselProcessor.hpp"
 #include "AnalyserView.hpp"
 #include "PresetSaveForm.hpp"
 #include "LivePanel.hpp"
 #include "ModelBrowser.hpp"
 #include "CabStageView.hpp"
+#include "EqCurveView.hpp"
+#include "GlobalEqPanel.hpp"
 #include "GlobalPanel.hpp"
 #include "Appearance.hpp"
 #include <array>
@@ -52,6 +56,20 @@ class BesselEditor final : public juce::AudioProcessorEditor, private juce::Time
     bool assignPort(bool input, std::int32_t row, std::int32_t pair);
     // Shows Global Setup's tuner and display page (Settings > Global Setup... does in the plug-in).
     void showGlobalPanel();
+    // Global EQ (Tools > Global EQ...): the panel over the window, OUT1 first (or pair).
+    void showGlobalEqPanel(std::size_t pair = 0);
+    // Standalone: where Global EQ edits play at once (the audio bridge), and each output pair's
+    // recent samples for the spectrum behind its curve, and the rate they play at (the curves
+    // are drawn for it). A plug-in sets none of them. The sink gets one pair at a time.
+    void setGlobalEqSink(std::function<void(std::size_t pair, const OutputEq &)>);
+    void setOutputSpectrum(std::function<bool(std::size_t pair, std::vector<float> &, std::vector<float> &)>);
+    void setOutputSampleRate(double);
+    // The output pair whose Global EQ a drag is changing (not yet in the file), if any.
+    std::optional<std::size_t> globalEqEditing() const;
+    // An OUT marker's inspector: its preset settings (level, Stereo / Mono, Mute) or this
+    // machine's Global EQ of that output. Public for tests.
+    void showOutputGlobalEq(bool global);
+    bool showsOutputGlobalEq() const { return outputGlobal_; }
     void paint(juce::Graphics &) override;
     void paintOverChildren(juce::Graphics &) override;
     void resized() override;
@@ -124,7 +142,7 @@ class BesselEditor final : public juce::AudioProcessorEditor, private juce::Time
     enum MenuCommand : int {
         menuPresets = 1, menuSave, menuSaveAs, menuChooseLibrary,
         menuUndo = 10, menuRedo, menuMoveLeft, menuMoveRight,
-        menuTuner = 20, menuControlMap, menuLive,
+        menuTuner = 20, menuControlMap, menuLive, menuGlobalEq,
         menuGlobalSetup = 30, menuNight, menuDay, menuSystem, menuCustom,
         menuSize100 = 40, menuSize125, menuSize150,
     };
@@ -285,6 +303,7 @@ class BesselEditor final : public juce::AudioProcessorEditor, private juce::Time
     static constexpr std::size_t knobCount = 16, knobColumns = 8; // Two rows of eight.
     std::array<juce::Slider, knobCount> knobs_;
     std::array<std::string, knobCount> knobIds_;
+    std::array<std::pair<std::string, std::string>, knobCount> knobGestures_; // (target, id) a knob drag began on.
     // Per knob: assigns or releases a host automation slot ("A" / "A2").
     std::array<juce::TextButton, knobCount> automate_;
     // MIDI Learn beside each knob (when the processor takes MIDI): the next
@@ -473,6 +492,16 @@ class BesselEditor final : public juce::AudioProcessorEditor, private juce::Time
     std::string stageTarget_; // The module a canvas drag edits, from its gesture's begin to its end.
     juce::TextButton live_{"Live"};
     GlobalPanel globalPanel_{processor_, [this](const GlobalSettings &g) { applyDisplay(g); }};
+    // A Parametric EQ's curve, beside its selected band's knobs; the module a curve drag edits
+    // (from the first gesture's begin to the last one's end) and how many of its gestures are open.
+    EqCurveView peqView_;
+    std::string peqTarget_;
+    int peqGestures_{};
+    // Global EQ: the panel over the window, and the card in an OUT marker's inspector.
+    GlobalEqPanel globalEq_{GlobalEqPanel::Mode::overlay, processor_.isStandalone()};
+    GlobalEqPanel globalEqCard_{GlobalEqPanel::Mode::card, processor_.isStandalone()};
+    std::array<juce::TextButton, 2> outputTabs_{juce::TextButton{"Preset Output"}, juce::TextButton{"Global EQ (this machine)"}};
+    bool outputGlobal_{};
     void applyDisplay(const GlobalSettings &); // Window size (when it changed) and the small tuner.
     int displayScale_{100};
     bool smallTunerOn_{};

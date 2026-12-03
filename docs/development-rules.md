@@ -95,6 +95,9 @@ M7正式面板已有模型／IR选择与移除，见 `docs/validation/2026-11-10
 
 模块参数的宿主自动化见 `docs/validation/2026-11-12-host-automation-results.md`：用 `requestEditorAutomation` 分配／释放 Host Slot（001 固定给 Gain），被自动化的参数由宿主参数驱动；调用宿主通知前必须先放开处理器主锁。
 
+- **多个手势（12-03）**：处理器可同时开着多个宿主手势，按（实例、参数、槽）区分；重复的开始忽略，结束按匹配关闭，空 ID 的结束关闭全部（只在编辑器析构时用）。结束时用开始时记下的目标和参数，不要用结束时控件当前指向的（拖动中目标可能已变）；各面板只关自己的手势。
+- **对数参数的宿主读回（12-03 修正）**：被自动化的对数参数，编辑器显示的值按对数映射从宿主值换算（以前按线性换算，显示错，声音不受影响）。
+
 ## MIDI 与 Control Map
 
 第 3 步结果见 `docs/validation/2026-11-19-midi-control-map-results.md`。
@@ -122,6 +125,13 @@ M7正式面板已有模型／IR选择与移除，见 `docs/validation/2026-11-10
 - **参数名 `gain`**：只有 `utility.gain` 的 `gain` 从节点上存的值起步。效果模块可以用 `gain` 作参数名。
 - **检查器旋钮（11-29 本人要求）**：小旋钮，两行各 8 个，一页 16 个；放得下就全部放在一页、不分页（箱头 15 个一页）。放不下的模块按功能分标签页（`knobPages`）：同组参数（`b1_` 段、`t2_` 抽头、`v3_` 声部；其余为 Main，排最前）不拆开、从有空位的行开始，一个标签页放得下几组就放几组，按组命名（“Band 1-2”“Main, Tap 1-2”）。数值框随窗口缩放。不要回到固定 6 个一页或上一页／下一页按钮。
 - **三段 EQ**：`eq.three_band` 已经不存在，读取旧文件时转成 `eq.parametric`。新代码不要再引用它。
+- **EQ 曲线（12-03，Phase 5，schema 仍为 10）**：结果见 `docs/validation/2026-12-03-phase5-visual-eq-global-eq-results.md`。
+  - 曲线画布在 `EqCurveView`（不要写进 `BesselEditor.cpp`），参数化 EQ 卡片和 Global EQ 共用。曲线只用 `peqBandResponseDb`／`peqResponseDb` 算；它和 DSP 共用 `designPeqBand`，改滤波器设计只改这一处，不要在界面里另写一套公式（`peq_curve_is_the_measured_response` 对照实际渲染）。
+  - JUCE 只把可见性变化通知给变化的那个组件：曲线的计时器在自身可见且在窗口里时一直走，被父组件或最小化挡住时慢速空转、不读数据。
+  - 背景频谱来自模块的 `SignalTap`（处理器的 `analysers()` 给 `eq.parametric` 接上），在消息线程上约 15 Hz 读取，只在画布和所有父组件可见、窗口未最小化时运行；不要把 FFT 或平均挪进音频回调。频谱取自旁通淡变之前的输出。
+  - 指针编辑只发参数名（`bN_freq` 等），经 `requestEditorParameter`，拖动是一次宿主手势（频率和增益各一对开始／结束）；Option 拖动和滚轮只改 Q（仅 Peak）；右键菜单平铺。目标变化、行重建、窗口关闭前先 `cancelDrag` 结束手势。
+  - 参数编辑不是撤销步骤（与旋钮相同）；频段改成高通／低通或改斜率会清滤波器状态、出咔嗒（参数化 EQ 原有行为，Global EQ 同样，12-03 待本人决定是否改）。
+  - 双击空白：打开离点击处最近（倍频程）的关着的频段；全开时移动最近的频段。
 
 ## 预设 Schema 演进
 
@@ -254,7 +264,12 @@ M7正式面板已有模型／IR选择与移除，见 `docs/validation/2026-11-10
   - 屏幕开关直接调用 `requestEditorSwitch`。
 - **一个 CC 只有一个主人**：开关占用的 CC 不能再映射（参数映射与宏映射）；当前声音已映射的 CC 不能设为开关；以后加载的预设若有冲突，开关优先，Control Map 窗口标出该条不生效。开关 CC 限 1–119 且不是 32（Bank Select 和宿主停止键发的通道模式消息不能做开关）。
 - **Performance 页**：它是视图，不是参数的新主人。改值走 `requestEditorParameter`（限在上下限内），增删走 `startGraphJob`（可撤销）；删除模块时由 `forgetControls` 一起删掉。
-- **只在独立版生效的全局处理**：输入校准和监听 EQ 在 `StandaloneBridge` 里做。音频线程只 try_lock 取新设置，取不到就下一块再取。插件里不做，否则同一个工程在不同机器上声音不同。
+- **只在独立版生效的全局处理**：输入校准和 Global EQ 在 `StandaloneBridge` 里做。音频线程只 try_lock 取新设置，取不到就下一块再取。插件里不做，否则同一个工程在不同机器上声音不同。
+- **Global EQ（12-03，Phase 5，取代三段监听 EQ）**：
+  - 每个输出对（OUT1–OUT4）五段，各段 On、Type、Slope、Freq、Gain（±12 dB）、Q，外加每路总开关；只存在 `Global Setup.json` 的 `outputEq`，绝不进预设、DAW State 或撤销历史。旧文件的 `monitorEq`（三段）读成 OUT1 的 1–3 段（Q 最低 0.2），4–5 段关闭，OUT2–4 关闭；两者都在时以 `outputEq` 为准；只写 `outputEq`。
+  - 处理用四个内置 `eq.parametric`（与模块同一套滤波器和平滑），`prepare` 时立即套用当前设置；回调只 try_lock，非有限样本时复位并静音该路，不分配。
+  - 写文件的各处只改自己的字段：`GlobalEqPanel::store` 先读文件、只换正在编辑的那一路；独立版的 Global Setup 保存先重读文件、只写自己的字段。拖动中只把正在编辑的那一路推给音频（`onLive(pair, eq)`，独立版合并进自己持有的四路，文件变化时不覆盖正在拖动的那一路），手势结束才写文件；写失败要提示、保留未保存状态。曲线按设备实际采样率画（`setOutputSampleRate`，取桥接器 `preparedRate()`，不是会话里请求的采样率）。
+  - 插件里面板可看可改（改的是本机文件），但不处理、也没有频谱；面板说明写明“Standalone only”。入口：Tools → Global EQ… 面板（OUT 1–4 标签）和 OUT 标记检查器的 `Global EQ (this machine)` 标签。
 - **后来补做的规则**：
   - 预设专用布局在载入任务提交时才换（载入失败不换）；只有有专用布局的预设才换布局，同一布局保持当前页，手动选的布局不被没有专用布局的预设覆盖；
   - 锁定式开关没有长按（请求时拒绝；旧文件读入时去掉）；音频线程对锁定式开关不按“重复”丢弃；
