@@ -24,6 +24,7 @@
 | OUT 静音与单声道：选中 OUT1，把 Mute 拧到 On，再拧回；Stereo／Mono 切到 Mono（立体声轨） | 静音时无声、OUT1 变红并写 MUTED，恢复时无爆音；Mono 时左右相同；保存工程重开后保持 | 待本人验证 |
 | 新布局：全屏或拉宽窗口；单击空格再右键；点 Tap 四下 | 圆形不变形、色带铺满；单击只高亮空格，右键（及双击、Add module...）出添加菜单且所选生效；宿主播放时 Tap 不可用并显示宿主速度 | 待本人验证 |
 | 可视 EQ 与 Global EQ（Phase 5）：插一个 Parametric EQ，拖动曲线上的点、Option 拖动、滚轮、双击空白、右键点选类型；把一个频段的 Freq 设为宿主自动化，写一段自动化再回放；选中 OUT1，切到 Global EQ (this machine) 标签并改动，再打开 Tools → Global EQ... | 曲线与旋钮一致、改动可听且平滑（Parametric EQ 模块的频段开关／类型／斜率切换未测是否咔嗒；独立版 Global EQ 实测开关与 Peak↔搁架切换无咔嗒，高通／低通与斜率切换有咔嗒，待决定）；一次拖动在 Logic 里是一次撤销／一段自动化；回放时旋钮和点随自动化走、频率读数正确；Global EQ 在插件里不改变声音（说明写 Standalone only），保存工程重开后预设与工程里没有它，独立版里同一台机器的设置仍在 | 待本人验证 |
+| DI 试听（Phase 6）：Tools → DI Audition，Load DI 选一段自己录的干 DI，Play，拖 Loop 两端；Capture A，换个箱头 Capture B，Hear A／B，开 Match，最后 Adopt 或 Reset；之后保存工程并重开 | 打开工程不会自己播放；播放时轨道输入被静音、Loop 回绕无咔嗒；A／B 切换与 Match 后音量接近；Reset 回到原音色；保存的工程与预设里没有 DI、补偿和 A／B；Adopt 后 OUT 电平变了（记下能否用 Logic 撤销）；导出（离线）不含 DI | 待本人验证 |
 | 有延迟测试 Rig，双轨同源比较 | 宿主补偿对齐；主动处理期间延迟变化按当前拒绝策略报告，不把 Gain 的零延迟代替此项 |
 
 关闭本轮创建的工程及进程，保留日志、输入／输出、工程、版本和包身份。实际播放前先确认声卡、监听环境与允许音量。

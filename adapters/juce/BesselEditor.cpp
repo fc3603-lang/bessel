@@ -588,6 +588,7 @@ BesselEditor::BesselEditor(BesselProcessor &processor)
     };
     addChildComponent(peqView_);
     addChildComponent(globalEq_);
+    addChildComponent(audition_);
     addChildComponent(globalEqCard_);
     for (std::size_t t = 0; t < outputTabs_.size(); ++t) {
         outputTabs_[t].setComponentID(t == 0 ? "outputPresetTab" : "outputGlobalEqTab");
@@ -719,6 +720,7 @@ BesselEditor::~BesselEditor() {
     processor_.editorParameterGesture({}, {}, false);
     sendReleases(true); // A button pressed just before closing is not left held.
     processor_.setTunerShown(false); // A closed window never leaves the output muted.
+    if (audition_.isVisible()) audition_.close(); // Stops the DI and puts the rig from before A/B back.
     chooser_.reset();
     savePanel_.close(false);
     saveForm_.reset();
@@ -2627,7 +2629,8 @@ std::vector<BesselEditor::MenuEntry> BesselEditor::menuEntries(std::size_t menu,
         return {item(menuTuner, "Tuner", tuner_.isEnabled(), tuner_.getToggleState()), separator(),
                 item(menuControlMap, "Control Map: MIDI, macros, Modifiers, Scene MIDI...", midi_.isEnabled(), mapPanel_.isVisible()),
                 item(menuLive, "Live: footswitches, Setlists, Songs, backup...", live_.isEnabled(), livePanel_.isVisible()),
-                separator(), item(menuGlobalEq, "Global EQ (this machine)...", true, globalEq_.isVisible())};
+                separator(), item(menuGlobalEq, "Global EQ (this machine)...", true, globalEq_.isVisible()),
+                item(menuAudition, "DI Audition", true, audition_.isVisible())};
     if (menu == 3) {
         const auto global = GlobalSetup().read();
         return {item(menuGlobalSetup, "Global Setup...", panelsFree), separator(), header("Appearance"),
@@ -2675,6 +2678,7 @@ bool BesselEditor::runMenuCommand(int id, const std::string &blockId) {
     case menuControlMap: toggleMapPanel(); break;
     case menuLive: toggleLivePanel(); break;
     case menuGlobalEq: showGlobalEqPanel(); break;
+    case menuAudition: if (audition_.isVisible()) audition_.close(); else audition_.open(); break;
     case menuGlobalSetup: openGlobalSetup(); break;
     case menuNight: storeGlobal([](GlobalSettings &g) { g.appearance = Appearance::night; }); break;
     case menuDay: storeGlobal([](GlobalSettings &g) { g.appearance = Appearance::day; }); break;
@@ -3548,6 +3552,7 @@ void BesselEditor::resized() {
     bounds(outputTabs_[0], 600, 535, 104, 18);
     bounds(outputTabs_[1], 708, 535, 146, 18);
     globalEq_.setBounds(getLocalBounds());
+    bounds(audition_, 16, 478, 968, 44); // Under track D's modules, over the grid's foot.
     // The tabs, right of the card's header.
     {
         int right = 850, count = 0;

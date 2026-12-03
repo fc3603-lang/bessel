@@ -3,6 +3,7 @@
 //   BESSEL_EDITOR_SNAPSHOT_DIR=/some/dir bessel_editor_tests --group editor_snapshot
 // A picture cannot prove sound or host behaviour.
 #include "BesselEditor.hpp"
+#include <juce_audio_formats/juce_audio_formats.h>
 #include "ModelBrowser.hpp"
 #include "bessel/application/graph_edit.hpp"
 #include <cmath>
@@ -304,4 +305,33 @@ BESSEL_TEST(editor_snapshot_writes_review_images, "editor_snapshot") {
     save(eqEditor, directory, "30-output-global-eq-card");
     eqEditor.showGlobalEqPanel(1);
     save(eqEditor, directory, "31-global-eq-panel");
+    // Phase 6: the DI Audition bar (Tools > DI Audition) with a DI loaded and A captured.
+    eqEditor.showGlobalEqPanel(1);
+    for (auto *child : eqEditor.getChildren())
+        if (child->getComponentID() == "globalEq") child->setVisible(false);
+    eqd.prepareToPlay(48000, 128);
+    {
+        const auto di = directory.getChildFile("di.wav");
+        std::unique_ptr<juce::OutputStream> stream = std::make_unique<juce::FileOutputStream>(di);
+        auto writer = juce::WavAudioFormat().createWriterFor(
+            stream, juce::AudioFormatWriterOptions{}.withSampleRate(48000).withNumChannels(1).withBitsPerSample(24));
+        juce::AudioBuffer<float> buffer(1, 48000 * 4);
+        for (int n = 0; n < buffer.getNumSamples(); ++n) buffer.setSample(0, n, .2f * std::sin(.03f * static_cast<float>(n)));
+        CHECK(writer && writer->writeFromAudioSampleBuffer(buffer, 0, buffer.getNumSamples()));
+        writer.reset();
+        auto &bar = eqEditor.auditionBar();
+        bar.open();
+        bar.loadFile(di);
+        for (int i = 0; i < 2000 && eqd.readAudition().clip == AuditionReading::Clip::loading; ++i)
+            std::this_thread::sleep_for(std::chrono::milliseconds(5));
+        juce::AudioBuffer<float> audio(2, 128);
+        juce::MidiBuffer midi;
+        for (int b = 0; b < 4; ++b) { audio.clear(); eqd.processBlock(audio, midi); }
+        bar.press(AuditionBar::Action::captureA);
+        bar.refresh();
+        save(eqEditor, directory, "32-di-audition");
+        bar.close();
+        di.deleteFile();
+    }
+    eqd.releaseResources();
 }

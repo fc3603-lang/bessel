@@ -9,6 +9,7 @@
 #include "CabStageView.hpp"
 #include "EqCurveView.hpp"
 #include "GlobalEqPanel.hpp"
+#include "AuditionBar.hpp"
 #include "GlobalPanel.hpp"
 #include "Appearance.hpp"
 #include <array>
@@ -142,7 +143,7 @@ class BesselEditor final : public juce::AudioProcessorEditor, private juce::Time
     enum MenuCommand : int {
         menuPresets = 1, menuSave, menuSaveAs, menuChooseLibrary,
         menuUndo = 10, menuRedo, menuMoveLeft, menuMoveRight,
-        menuTuner = 20, menuControlMap, menuLive, menuGlobalEq,
+        menuTuner = 20, menuControlMap, menuLive, menuGlobalEq, menuAudition,
         menuGlobalSetup = 30, menuNight, menuDay, menuSystem, menuCustom,
         menuSize100 = 40, menuSize125, menuSize150,
     };
@@ -501,6 +502,11 @@ class BesselEditor final : public juce::AudioProcessorEditor, private juce::Time
     GlobalEqPanel globalEq_{GlobalEqPanel::Mode::overlay, processor_.isStandalone()};
     GlobalEqPanel globalEqCard_{GlobalEqPanel::Mode::card, processor_.isStandalone()};
     std::array<juce::TextButton, 2> outputTabs_{juce::TextButton{"Preset Output"}, juce::TextButton{"Global EQ (this machine)"}};
+    // DI Audition (Tools): the strip over the bottom of the grid. Closing the window is its Reset.
+    AuditionBar audition_{processor_};
+  public:
+    AuditionBar &auditionBar() noexcept { return audition_; }
+  private:
     bool outputGlobal_{};
     void applyDisplay(const GlobalSettings &); // Window size (when it changed) and the small tuner.
     int displayScale_{100};

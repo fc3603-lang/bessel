@@ -283,6 +283,41 @@ M7正式面板已有模型／IR选择与移除，见 `docs/validation/2026-11-10
   - 不认识的格式什么都不改；
   - 测试只用临时目录。
 
+## DI 试听与等响 A/B（Phase 6，12-03）
+
+设计 §13.1。证据：`docs/validation/2026-12-03-phase6-di-audition-results.md`；打磨清单：`docs/validation/2026-12-03-listening-pass-checklist.md`。
+
+- **组成**：
+  - 核心 `include/bessel/engine/audition.hpp`、`src/engine/audition.cpp`：解码后 DI 的检查（单声道或立体声、0.25 s–5 min、8–384 kHz、全有限）、离线重采样（Kaiser 窗 sinc，制表）、哈希，以及音频线程上的 `AuditionPlayer`。
+  - 处理器：`BesselProcessor::audition*` 与 `readAudition`。
+  - 界面：`AuditionBar`（Tools → DI Audition，网格底部的一条）。
+  - 都不写进预设、DAW State、Global Setup 或撤销历史；DI 路径也不保存。
+- **播放**：
+  - 只有 `auditionPlay(true)` 会开始播放：加载、`prepareToPlay`、宿主状态、打开编辑器都不会；`prepare`、宿主 `setStateInformation`、新加载、Reset、关闭工作台或编辑器都会让它停止。
+  - 播放时 DI 替换主输入，所有实时输入（主输入、IN2 侧链、IN3／IN4）一起淡出；开始、停止、每次跳转（Loop 回绕、Loop 改变、Restart）都是 10 ms 直线交叉淡化。直线交叉淡化保证“整周期 Loop 原样连续”，不要换成等功率。淡出的一侧要读过终点，所以终点离素材末尾不到一个淡化长度的 Loop（包括默认的整段）提前一个淡化长度结束。
+  - DI 在 `render` 开头、电平表和调音表读输入之前写入；独立版的输入校准在处理器之前做，所以 DI 不会再被校准一次。
+  - 空闲应用和离线渲染（`isNonRealtime`）都不给 DI。
+- **实时安全**：
+  - clip 由消息端的 `shared_ptr` 持有，音频线程只在 `try_lock` 下读裸指针，抢不到这一块就是静音；换 clip 在非音频线程，旧 clip 也在那里释放。
+  - 解码与重采样在处理器拥有的 `jthread` 里做，线程本身由 `auditionLoaderMutex` 管：锁顺序为 auditionLoaderMutex → auditionMutex → assetLifecycle → mutex。加载线程结束时要取 auditionMutex，所以持有 auditionMutex 时不得 join 它。
+  - `prepareToPlay` 和析构先停止并 join 加载线程，然后才 `prepare` 播放器、取主锁。采样率改变时按新采样率重新转换；正在加载的文件（`loading`）重新加载，不退回到上一个 DI。转换期间不能播放。
+  - 加载失败时旧的 DI 也一并移除：工作台显示的就是会播放的。
+  - 会通知宿主的调用（`readEditorState`）在取 auditionMutex 之前做，防止宿主同步回调 `setStateInformation` 时死锁。
+  - 音频线程不分配（`audition_audio_thread_does_not_allocate`，以及处理器、桥接器的 `AllocationProbe` 用例）。
+- **测量与补偿**：
+  - 测的是链末端主输出（补偿之前），K 加权（BS.1770 预滤波＋RLB 高通，各声道相加，无门限），只算完整的 Loop 遍数，且至少 2 s。
+  - 只在 DI 完全在响、该块没被门控时测；每次重新开始（换了 rig 请求、引擎控制修订号变了即拧了旋钮、Loop 长度变了、Restart、Capture／切换）先跳过 0.5 s 预热。改 Loop 或加载新 DI 时清掉两个槽的读数：不同素材的电平不互相比较。
+  - 读数带 `applied`（rig 请求号）和 `generation`（`restartLevel` 计数），只有两者都对得上时才记到当前槽，旧读数不会被当成新槽的读数。
+  - Match：B 的补偿为 A 减 B，限 ±18 dB；任一槽未测好或低于 −70 dB 时拒绝并说明原因，开着时重新测得太小也让补偿回到 0；B 补偿后峰值超过 −0.5 dBFS 时提示可能削波。补偿只作用于主输出末端、只在 DI 播放时（停止后实时输入不被补偿），20 ms 斜坡，不改任何参数。
+- **A／B 与零污染**：
+  - Capture 存当时的宿主状态字节和它的键（`auditionKey`），以及当时的预设库绑定（等待中或忙时拒绝）。键只含用户设定的东西：三个引擎计数置 0，运行中的回读（Modifier 下的实际值、参数来源、MIDI 绑定的接管状态、来源是否已连接）去掉，因为恢复会重置它们、音频线程会改写它们。
+  - 切换走 `restoreState(…, audition=true)`：与宿主恢复相同，但不清撤销历史（历史项是整个 rig，退回去仍成立）、只丢掉候选 rig 里没有的模块的音色匹配采集、不清预设库绑定。切换时，槽与第一次切换前的 rig 在同一个预设上 Capture 的，绑定该预设；否则解除绑定，保存永远不会写进别的预设。
+  - 第一次切换前的 rig 和绑定存在 `auditionOriginal`（主锁下）。`auditionHeld()` 要同时满足三条：original 不为空；`latest` 还是那次切换的请求；切换仍在等待应用，或当前 rig 的键等于所播槽的键（等待期间 `saved()` 可能还是切换前的 rig，不能拿来比较）。满足时 `getStateInformation` 原样写 original，四个预设保存入口都拒绝。
+  - 在候选音色上做的任何改动（拧旋钮、宿主自动化、Scene、MIDI、图编辑、载入预设）都让键或 `latest` 变化，original 随之放开并清掉（之后改回原值也不再持有），那就是用户自己的 rig 了：可保存，Reset 不把它改回去。
+  - Reset（以及关闭工作台或编辑器）在仍持有时恢复 original 和它的绑定。Adopt：把补偿写进 OUT 1 的 `level.gain`（普通参数编辑；OUT 1 没有电平模块、被宿主自动化或超出范围时拒绝），并放开 original。
+  - 宿主 `setStateInformation` 结束整个 A／B 会话；original 只在宿主状态真正载入后才放开，载入失败时仍保存 original。
+  - 例外：引擎自己的计数（`ControlFrame` 的 generation、controlRevision、lastSequence）每应用一次 rig 都会前进，宿主的普通恢复也一样，所以 Reset 之后保存的字节只在这三个计数上与切换前不同。测试比较时把它们置 0 再逐字节比较（`audition_ab_session_never_reaches_a_saved_state`）。
+
 ## 宿主不送音频与空闲应用
 
 宿主可能长期不送音频块（Logic 停止状态下的非活动轨）：已发布未应用的 Rig 会一直等待。编辑器状态与工程保存都必须在这种状态下正确，测试里要有“恢复后不调用 processBlock”的用例；不要假设 pending 是瞬时的。

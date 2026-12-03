@@ -9,6 +9,7 @@
 #include "bessel/modules/effects.hpp"
 #include "bessel/engine/pitch.hpp"
 #include "bessel/desktop/host_contract.hpp"
+#include <juce_audio_formats/juce_audio_formats.h>
 #include <algorithm>
 #include <tuple>
 #include <array>
@@ -48,6 +49,23 @@ std::string interfaceLevelId(bool input, std::int32_t pair) {
 }
 namespace {
 constexpr std::uint64_t preparing = UINT64_MAX;
+// DI audition: what the user set in a host state, as bytes, so two states of the same rig compare
+// equal. Left out: the engine's counters (they move at every apply, a host restore's too) and what
+// it reads back while running (effective values under a Modifier, a binding's takeover, whether a
+// MIDI source is connected), which a restore resets and the audio thread rewrites.
+std::string auditionKey(HostState state) {
+    if (auto *daw = std::get_if<DawState>(&state.core)) {
+        daw->applied.generation = daw->applied.controlRevision = daw->applied.lastSequence = 0;
+        for (auto &parameter : daw->applied.state.parameters) {
+            parameter.effectiveValue = 0;
+            parameter.source = ControlSource::base;
+        }
+        daw->applied.state.bindings.clear();
+        daw->applied.state.sources.clear();
+    }
+    auto encoded = encodeHostState(state);
+    return encoded ? std::move(*encoded.value) : std::string{};
+}
 using HostWords = std::array<std::uint64_t, hostSlotCount>;
 std::atomic<std::uint64_t> nextSaveSnapshotOwner{};
 static_assert(std::atomic<float>::is_always_lock_free);
@@ -1058,6 +1076,80 @@ struct BesselProcessor::Impl {
     RigService::Task deferred;
     PlanTicket latest;
     PlanTicket explicitRestore;
+    // DI audition. The player belongs to the audio thread (render) and its prepare to
+    // prepareToPlay. Under mutex: auditionOriginal, the rig from before the first A/B switch, and
+    // its bank binding; auditionHeard, the key of the slot that switch plays. It is held while
+    // latest is still the request that switch made (auditionTicket) and the rig still sounds as
+    // that slot; while it is held, getStateInformation writes the original and preset saves are
+    // refused. Any other change (a knob, automation, a Scene, an edit, a preset, a host state)
+    // lets it go: that rig is the user's again.
+    struct AuditionBinding {
+        std::string root, name;
+        std::optional<std::uint32_t> slot;
+        PresetSlotToken token;
+        bool operator==(const AuditionBinding &) const = default;
+    };
+    AuditionBinding binding() const { return {bankRoot, activePresetName, activePresetSlot, activePresetToken}; }
+    AuditionPlayer audition;
+    std::string auditionOriginal, auditionHeard;
+    AuditionBinding auditionOriginalBinding;
+    PlanTicket auditionTicket;
+    // While the switch is still on its way (assets preparing, no audio yet) saved() may still give
+    // the rig before it: it is held then without comparing. Once let go it stays let go (a knob
+    // turned back is still the user's rig). Caller holds mutex.
+    bool auditionHeld() {
+        if (auditionOriginal.empty()) return false;
+        if (latest == auditionTicket && (graphPending() || auditionKey(saved()) == auditionHeard)) return true;
+        auditionOriginal.clear();
+        return false;
+    }
+    // Binds the rig to b's bank preset (when it is in the open library), else to none.
+    void bindAudition(const AuditionBinding &b) {
+        if (b.slot && b.root == bankRoot) {
+            activePresetSlot = b.slot;
+            activePresetToken = b.token;
+            activePresetName = b.name;
+            pendingBankBinding.reset();
+        } else
+            clearBankBinding();
+    }
+    // The session, message thread only, under auditionMutex (taken before the locks above, never
+    // inside them).
+    std::mutex auditionMutex;
+    struct AuditionSession {
+        AuditionReading::Clip clip{AuditionReading::Clip::none};
+        std::string name, error, note;
+        std::optional<std::string> loading;          // The file being loaded (prepare loads it again).
+        std::shared_ptr<const AuditionClip> source; // As decoded, at its own rate.
+        std::uint64_t hash{};
+        std::array<std::string, 2> slots;            // Host-state bytes of A and B.
+        std::array<std::string, 2> slotKeys;         // auditionKey of each.
+        std::array<AuditionBinding, 2> slotBinding;  // The bank preset each was captured on.
+        std::array<std::uint64_t, 2> slotApplied{};  // The request each sounds under.
+        std::array<std::optional<AuditionLevel>, 2> slotLevel;
+        std::int32_t slot{-1};
+        std::uint32_t slotGeneration{};
+        bool matching{}, candidate{};
+        // Match's trim for the sounding slot: B to A's level, A (and a slot too quiet) at 0.
+        float matchTrim() const {
+            if (slot != 1 || !slotLevel[0] || !slotLevel[1]) return 0;
+            if (slotLevel[0]->averageDb < auditionSilentDb || slotLevel[1]->averageDb < auditionSilentDb) return 0;
+            return std::clamp(slotLevel[0]->averageDb - slotLevel[1]->averageDb, -auditionTrimLimitDb, auditionTrimLimitDb);
+        }
+    } auditionSession;
+    // The loader decodes and converts in the background. auditionLoaderMutex owns the thread: it is
+    // taken first (before auditionMutex), and nothing joins the loader while holding
+    // auditionMutex, which the loader takes when it finishes. Prepare and destruction stop it.
+    std::mutex auditionLoaderMutex;
+    std::jthread auditionLoader;
+    void stopAuditionLoader() {
+        if (!auditionLoader.joinable()) return;
+        auditionLoader.request_stop();
+        auditionLoader.join();
+    }
+    // Caller holds auditionLoaderMutex (the loader stopped), not auditionMutex: loads the session's
+    // file being loaded, else converts its decoded source, to rate. Nothing to do: nothing.
+    void startAuditionLoader(double rate);
     ProcessSpec spec;
     BusLayout layout;
     HostClock clock;
@@ -1697,6 +1789,10 @@ BesselProcessor::BesselProcessor(Interfaces interfaces, bool midiInput)
 }
 BesselProcessor::~BesselProcessor() {
     stopProgramChanges();
+    {
+        std::lock_guard loader(impl_->auditionLoaderMutex);
+        impl_->stopAuditionLoader();
+    }
     impl_->alive->store(false);
     std::lock_guard lifecycle(impl_->assetLifecycle);
     impl_->cancelAndJoinAssetWork();
@@ -1722,11 +1818,20 @@ void BesselProcessor::prepareToPlay(double rate, int block) {
         impl_->tunerRing[n].store(0.f, std::memory_order_relaxed);
 
     auto &x = *impl_;
+    // The DI is converted again for this rate (its loader joined before the player is prepared:
+    // callbacks are stopped here). Nothing plays until asked again.
+    {
+        std::lock_guard loader(x.auditionLoaderMutex);
+        x.stopAuditionLoader();
+        x.audition.prepare(rate);
+        if (std::isfinite(rate) && rate >= 8000 && rate <= 384000) x.startAuditionLoader(rate);
+    }
     std::lock_guard lifecycle(x.assetLifecycle);
     x.cancelAndJoinAssetWork();
     std::lock_guard lock(x.mutex);
     try {
         x.cancelStoppedBankLoad();
+        const bool auditionHeld = x.auditionHeld();
         if (x.engine)
             x.configured = x.lifecycleState();
         x.shutdown();
@@ -1774,6 +1879,7 @@ void BesselProcessor::prepareToPlay(double rate, int block) {
         auto result = x.publish(x.configured, mode, true, true, false);
         if (result.outcome != RequestOutcome::accepted)
             throw std::runtime_error(x.error);
+        if (auditionHeld) x.auditionTicket = x.latest; // The same candidate, prepared again.
         // Sequential pre-roll before the host owns the audio consumer. Settle all utility
         // 64-frame parameter ramps on silence without consuming host input or clock.
         std::array<std::array<float, 128>, 4> samples{};
@@ -1870,6 +1976,22 @@ void BesselProcessor::processBlock(juce::AudioBuffer<float> &buffer, juce::MidiB
 void BesselProcessor::render(juce::AudioBuffer<float> &buffer, bool idle) {
     auto &x = *impl_;
     const auto frames = buffer.getNumSamples();
+    // DI audition: in place of every live input while it sounds, before the meters and the tuner
+    // read the input. Host audio only: never in an idle apply or an offline render.
+    const bool auditioning = !idle && !isNonRealtime() && x.engine;
+    if (auditioning) {
+        std::array<float *, 2> main{};
+        std::array<float *, 8> others{};
+        std::size_t mains = 0, rest = 0;
+        for (int bus = 0; bus < getBusCount(true); ++bus) {
+            auto view = getBusBuffer(buffer, true, bus);
+            for (int c = 0; c < view.getNumChannels(); ++c) {
+                if (bus == 0 && mains < main.size()) main[mains++] = view.getWritePointer(c);
+                else if (rest < others.size()) others[rest++] = view.getWritePointer(c);
+            }
+        }
+        x.audition.processInput({main.data(), mains}, {others.data(), rest}, static_cast<std::uint32_t>(frames));
+    }
     auto meterInput = getBusBuffer(buffer, true, 0);
     auto meterOutput = getBusBuffer(buffer, false, 0);
     // An idle apply is not host audio: no meters, tuner or host clock.
@@ -2029,6 +2151,11 @@ void BesselProcessor::render(juce::AudioBuffer<float> &buffer, bool idle) {
     x.tailSeconds.store(x.engine->audioApplied().tailFrames / x.spec.sampleRate,
                         std::memory_order_release);
     const auto after = x.gate.load(std::memory_order_acquire);
+    // The audition trim at the end of the main output, measured before it (never while gated).
+    if (auditioning)
+        x.audition.processOutput({outs.data(), x.layout.mainOutputs}, static_cast<std::uint32_t>(frames),
+                                 x.engine->audioApplied().requestId, gate || after,
+                                 x.engine->audioApplied().controlRevision);
     const bool cacheReady =
         (gate == 0 && after == 0) ||
         (after != 0 && after != preparing && x.engine->audioApplied().requestId == after);
@@ -2063,6 +2190,11 @@ void BesselProcessor::getStateInformation(juce::MemoryBlock &destination) {
     auto &x = *impl_;
     std::lock_guard lock(x.mutex);
     try {
+        // An A/B candidate is never saved: the rig from before the first switch is.
+        if (x.auditionHeld()) {
+            destination.replaceAll(x.auditionOriginal.data(), x.auditionOriginal.size());
+            return;
+        }
         auto encoded = encodeHostState(x.saved());
         if (!encoded) {
             x.error = diagnostic(encoded.diagnostics);
@@ -2074,6 +2206,23 @@ void BesselProcessor::getStateInformation(juce::MemoryBlock &destination) {
     }
 }
 void BesselProcessor::setStateInformation(const void *bytes, int size) {
+    // The host's state replaces everything, the audition's A/B session too (its DI stays loaded,
+    // stopped).
+    // The rig from before the first switch is let go only once the host's state is in (restoreState).
+    {
+        auto &x = *impl_;
+        std::lock_guard session(x.auditionMutex);
+        x.audition.setPlaying(false);
+        x.audition.setTrimDb(0);
+        x.auditionSession.slots = {};
+        x.auditionSession.slotKeys = {};
+        x.auditionSession.slotLevel = {};
+        x.auditionSession.slot = -1;
+        x.auditionSession.matching = false;
+    }
+    (void)restoreState(bytes, size, false);
+}
+std::optional<PlanTicket> BesselProcessor::restoreState(const void *bytes, int size, bool audition) {
     auto &x = *impl_;
     // The restored rig may automate other parameters: refresh the names the
     // host shows even with no editor open. Later and outside every lock here,
@@ -2097,21 +2246,31 @@ void BesselProcessor::setStateInformation(const void *bytes, int size) {
             decodeHostState({static_cast<const char *>(bytes), static_cast<std::size_t>(size)});
         if (!decoded)
             throw std::runtime_error(diagnostic(decoded.diagnostics));
-        x.clearHistory(); // Another document: its past is not this session's.
+        // Another document: its past is not this session's. An A/B switch plays a version of the
+        // same one (the history holds whole rigs, so stepping back from it stays sound).
+        if (!audition) x.clearHistory();
         if (!x.engine)
             x.layout = layoutOf(getBusesLayout());
         auto mode = std::holds_alternative<DawState>(decoded.value->core) ? RigLoadMode::restoreDaw
                                                                           : RigLoadMode::replaceRig;
         x.preflight(*decoded.value, mode, true);
-        const auto forgotten = x.taps->forgetToneMatches(); // Nor are its tone matches' captures.
+        // Nor are its tone matches' captures; a switch keeps those its rig keeps (as an edit does).
+        std::vector<std::string> keptMatches;
+        if (audition)
+            for (const auto &node : presetOf(*decoded.value).graph.nodes) keptMatches.push_back(node.instanceId);
+        const auto forgotten = x.taps->forgetToneMatches(keptMatches);
+        std::optional<PlanTicket> accepted;
         if (x.engine) {
             const auto result = keepOnThrow(*x.taps, forgotten, [&] { return x.publish(*decoded.value, mode, true, true); });
             if (result.outcome != RequestOutcome::accepted) {
                 x.taps->keepToneMatches(forgotten);
-                return;
+                return std::nullopt;
             }
             x.explicitRestore = result.ticket;
-        } else
+            accepted = result.ticket;
+        } else if (audition)
+            throw std::runtime_error("Not prepared");
+        else
             for (std::size_t i = 0; i < hostSlotCount; ++i) {
                 const auto before = x.parameters[i]->snapshot();
                 x.parameters[i]->restore(decoded.value->hostValues[i], before);
@@ -2121,15 +2280,20 @@ void BesselProcessor::setStateInformation(const void *bytes, int size) {
         ++x.editEpoch;
         x.custom = true;
         x.pickerLayout.reset();
-        x.clearBankBinding();
-        x.presetStatus = "Current host sound is not linked to a bank preset";
+        if (!audition) { // An A/B switch plays another version of the same document.
+            x.clearBankBinding();
+            x.presetStatus = "Current host sound is not linked to a bank preset";
+            x.auditionOriginal.clear(); // The host's state is the rig now.
+        }
         const auto requested = inspectRig(presetOf(x.configured), controlsOf(x.configured), x.layout);
         x.requestedAmpPath = requested.ampPath;
         x.requestedCabPath = requested.cabPath;
         x.error.clear();
+        return accepted;
     } catch (const std::exception &e) {
         x.error = e.what();
     }
+    return std::nullopt;
 }
 std::optional<DawState> BesselProcessor::readAppliedState() const {
     std::lock_guard lock(impl_->mutex);
@@ -3889,6 +4053,7 @@ CodecResult<RigPreset> BesselProcessor::snapshotEditorPresetForSave() const {
     auto &x = *impl_;
     std::unique_lock lock(x.mutex, std::try_to_lock);
     if (!lock.owns_lock()) return {std::nullopt, {{"editor.busy", "", "", "Editor is busy; retry saving"}}};
+    if (x.auditionHeld()) return {std::nullopt, {{"audition.candidate", "", "", "DI Audition: Adopt or Reset the A/B comparison before saving"}}};
     auto captured = x.captureSound(layoutOf(getBusesLayout()));
     if (!captured) return {std::nullopt, std::move(captured.diagnostics)};
     return {std::move(captured.value->preset), {}};
@@ -3898,6 +4063,7 @@ CodecResult<EditorPresetSaveSnapshotPtr> BesselProcessor::captureEditorPresetSav
     std::unique_lock lock(x.mutex, std::try_to_lock);
     if (!lock.owns_lock())
         return {std::nullopt, {{"editor.busy", "", "", "Editor is busy; retry saving"}}};
+    if (x.auditionHeld()) return {std::nullopt, {{"audition.candidate", "", "", "DI Audition: Adopt or Reset the A/B comparison before saving"}}};
     return x.captureSaveSnapshot(layoutOf(getBusesLayout()));
 }
 bool BesselProcessor::requestEditorSavePresetSnapshot(EditorPresetSaveSnapshotPtr snapshot,
@@ -3954,6 +4120,7 @@ bool BesselProcessor::requestEditorSavePreset(std::uint32_t slot, std::string na
     if (!lifecycle.owns_lock()) return false;
     std::unique_lock lock(x.mutex, std::try_to_lock);
     if (!lock.owns_lock() || x.editorBusy.load()) return false;
+    if (x.auditionHeld()) { x.error = x.presetStatus = "DI Audition: Adopt or Reset the A/B comparison before saving"; return false; }
     if (!x.bank || x.bankRoot.empty() || slot >= presetBankSlotCount) {
         x.error = x.presetStatus = "Choose a library and preset position 001..120"; return false;
     }
@@ -4368,6 +4535,366 @@ BeginResult BesselProcessor::loadPreset(RigPreset preset, RigLoadMode mode, bool
         x.error = e.what();
         return {};
     }
+}
+namespace {
+// Non-RT: a WAV / AIFF file as a DI clip at its own rate (checked: mono or stereo, length, finite).
+AuditionClip decodeAuditionFile(const std::string &path) {
+    juce::AudioFormatManager formats;
+    formats.registerBasicFormats();
+    const juce::File file(juce::String::fromUTF8(path.c_str()));
+    if (!file.existsAsFile()) throw std::invalid_argument("The DI file cannot be found");
+    std::unique_ptr<juce::AudioFormatReader> reader(formats.createReaderFor(file));
+    if (!reader) throw std::invalid_argument("Not an audio file BESSEL can read (WAV or AIFF)");
+    if (reader->numChannels < 1 || reader->numChannels > 2) throw std::invalid_argument("The DI must be mono or stereo");
+    const double rate = reader->sampleRate;
+    if (!std::isfinite(rate) || rate < 8000 || rate > 384000)
+        throw std::invalid_argument("The DI's sample rate is not supported (8-384 kHz)");
+    if (reader->lengthInSamples > static_cast<juce::int64>(auditionMaximumClipSeconds * rate) + 1)
+        throw std::invalid_argument("The DI is too long (at most 5 minutes)");
+    const int frames = static_cast<int>(reader->lengthInSamples);
+    juce::AudioBuffer<float> buffer(static_cast<int>(reader->numChannels), std::max(frames, 1));
+    buffer.clear();
+    if (frames > 0 && !reader->read(&buffer, 0, frames, 0, true, true))
+        throw std::invalid_argument("The DI file could not be read");
+    AuditionClip clip;
+    clip.sampleRate = rate;
+    for (int c = 0; c < buffer.getNumChannels(); ++c)
+        clip.channels.emplace_back(buffer.getReadPointer(c), buffer.getReadPointer(c) + frames);
+    checkAuditionClip(clip);
+    return clip;
+}
+} // namespace
+void BesselProcessor::Impl::startAuditionLoader(double rate) {
+    std::optional<std::string> path;
+    std::shared_ptr<const AuditionClip> source;
+    {
+        std::lock_guard session(auditionMutex);
+        path = auditionSession.loading;
+        source = auditionSession.source;
+        if (!path && !source) return;
+        auditionSession.clip = AuditionReading::Clip::loading;
+        auditionSession.error.clear();
+    }
+    auditionLoader = std::jthread([this, path = std::move(path), rate, source = std::move(source)](std::stop_token stop) {
+        try {
+            auto decoded = source;
+            if (path) decoded = std::make_shared<const AuditionClip>(decodeAuditionFile(*path));
+            if (stop.stop_requested()) return; // Still loading: whoever stopped it starts it again.
+            auto converted = std::make_shared<const AuditionClip>(resampleAudition(*decoded, rate, stop));
+            if (stop.stop_requested()) return;
+            std::shared_ptr<const AuditionClip> handed = converted;
+            const bool taken = audition.setClip(handed); // handed: the clip it replaced, freed here.
+            std::lock_guard session(auditionMutex);
+            auditionSession.loading.reset();
+            if (!taken) {
+                auditionSession.clip = AuditionReading::Clip::failed;
+                auditionSession.error = "The sample rate changed while loading: load the DI again";
+                return;
+            }
+            auditionSession.source = decoded;
+            auditionSession.hash = auditionHash(*decoded);
+            auditionSession.clip = AuditionReading::Clip::ready;
+        } catch (const std::exception &e) {
+            // The DI before it is gone as well: what the bar names is what would play.
+            std::shared_ptr<const AuditionClip> none;
+            (void)audition.setClip(none);
+            std::lock_guard session(auditionMutex);
+            auditionSession.loading.reset();
+            auditionSession.source.reset();
+            auditionSession.hash = 0;
+            auditionSession.clip = AuditionReading::Clip::failed;
+            auditionSession.error = e.what();
+        }
+    });
+}
+bool BesselProcessor::auditionRefuse(std::string *refusal, std::string why) {
+    if (refusal) *refusal = why;
+    impl_->auditionSession.note = std::move(why);
+    return false;
+}
+bool BesselProcessor::auditionLoad(std::string path, std::string *refusal) {
+    auto &x = *impl_;
+    if (path.empty()) {
+        std::lock_guard session(x.auditionMutex);
+        return auditionRefuse(refusal, "Choose a DI file");
+    }
+    std::lock_guard loader(x.auditionLoaderMutex);
+    x.stopAuditionLoader(); // Before the session lock: the loader takes it when it finishes.
+    {
+        std::lock_guard session(x.auditionMutex);
+        x.audition.setPlaying(false);
+        auto &a = x.auditionSession;
+        a.name = std::filesystem::path(path).filename().string();
+        a.note.clear();
+        a.loading = std::move(path);
+        a.slotLevel = {}; // Levels of another DI are not compared with this one's.
+        x.audition.restartLevel();
+        a.slotGeneration = x.audition.levelGeneration();
+    }
+    x.startAuditionLoader(x.audition.sampleRate());
+    return true;
+}
+bool BesselProcessor::auditionPlay(bool play, std::string *refusal) {
+    auto &x = *impl_;
+    std::lock_guard session(x.auditionMutex);
+    if (play && x.auditionSession.clip != AuditionReading::Clip::ready)
+        return auditionRefuse(refusal, "Load a DI first");
+    if (!x.audition.setPlaying(play)) return auditionRefuse(refusal, "Load a DI first");
+    x.auditionSession.note.clear();
+    return true;
+}
+void BesselProcessor::auditionLoop(double startSeconds, double endSeconds) {
+    auto &x = *impl_;
+    std::lock_guard session(x.auditionMutex);
+    const auto before = x.audition.loop();
+    x.audition.setLoop(startSeconds, endSeconds);
+    if (x.audition.loop() != before) { // Other material: measured again (no older reading counts).
+        x.auditionSession.slotLevel = {};
+        x.audition.restartLevel();
+        x.auditionSession.slotGeneration = x.audition.levelGeneration();
+    }
+}
+bool BesselProcessor::auditionCapture(std::int32_t slot, std::string *refusal) {
+    auto &x = *impl_;
+    // Before the session lock: reading may notify the host, which may call straight back in.
+    const auto state = readEditorState();
+    std::lock_guard session(x.auditionMutex);
+    if (slot < 0 || slot > 1) return auditionRefuse(refusal, "No such slot");
+    if (!state.prepared || state.pending || state.contended)
+        return auditionRefuse(refusal, "Busy: capture again when the rig is ready");
+    std::string bytes, key;
+    std::uint64_t applied{};
+    Impl::AuditionBinding binding;
+    {
+        std::lock_guard lock(x.mutex);
+        if (!x.engine) return auditionRefuse(refusal, "Not running");
+        const auto current = x.saved();
+        auto encoded = encodeHostState(current);
+        if (!encoded) return auditionRefuse(refusal, diagnostic(encoded.diagnostics));
+        bytes = std::move(*encoded.value);
+        key = auditionKey(current);
+        applied = x.engine->readApplied().ticket.requestId;
+        binding = x.binding();
+    }
+    auto &a = x.auditionSession;
+    const auto index = static_cast<std::size_t>(slot);
+    a.slots[index] = std::move(bytes);
+    a.slotKeys[index] = std::move(key);
+    a.slotBinding[index] = std::move(binding);
+    a.slotApplied[index] = applied;
+    a.slotLevel[index].reset();
+    a.slot = slot;
+    x.audition.restartLevel(); // This slot's level: measured from now on.
+    a.slotGeneration = x.audition.levelGeneration();
+    a.note.clear();
+    return true;
+}
+bool BesselProcessor::auditionSwitch(std::int32_t slot, std::string *refusal) {
+    auto &x = *impl_;
+    const auto state = readEditorState(); // Before the session lock (see auditionCapture).
+    std::lock_guard session(x.auditionMutex);
+    auto &a = x.auditionSession;
+    if (slot < 0 || slot > 1 || a.slots[static_cast<std::size_t>(slot)].empty())
+        return auditionRefuse(refusal, slot == 1 ? "Capture B first" : "Capture A first");
+    if (!state.prepared || state.pending || state.contended)
+        return auditionRefuse(refusal, "Busy: switch again when the rig is ready");
+    const auto index = static_cast<std::size_t>(slot);
+    std::string original;
+    Impl::AuditionBinding originalBinding;
+    {
+        std::lock_guard lock(x.mutex);
+        if (!x.auditionHeld()) { // The first switch (or the rig was changed since): keep this rig.
+            auto encoded = encodeHostState(x.saved());
+            if (!encoded) return auditionRefuse(refusal, diagnostic(encoded.diagnostics));
+            original = std::move(*encoded.value);
+            originalBinding = x.binding();
+        } else {
+            original = x.auditionOriginal;
+            originalBinding = x.auditionOriginalBinding;
+        }
+    }
+    const auto &bytes = a.slots[index];
+    const auto ticket = restoreState(bytes.data(), static_cast<int>(bytes.size()), true);
+    if (!ticket) return auditionRefuse(refusal, "Could not switch: " + lastError());
+    {
+        std::lock_guard lock(x.mutex);
+        x.auditionOriginal = std::move(original);
+        x.auditionOriginalBinding = std::move(originalBinding);
+        x.auditionHeard = a.slotKeys[index];
+        x.auditionTicket = *ticket;
+        // Linked to the original's bank preset only if captured on it: never to another.
+        if (a.slotBinding[index] == x.auditionOriginalBinding) x.bindAudition(x.auditionOriginalBinding);
+        else {
+            x.clearBankBinding();
+            x.presetStatus = "DI Audition: this sound is not linked to a bank preset";
+        }
+    }
+    a.slotApplied[index] = ticket->requestId;
+    a.slot = slot;
+    if (a.matching) x.audition.setTrimDb(a.matchTrim()); // At once, not at the next reading.
+    x.audition.restart(); // From the loop start, measured anew.
+    a.slotGeneration = x.audition.levelGeneration();
+    a.note.clear();
+    return true;
+}
+bool BesselProcessor::auditionMatch(bool on, std::string *refusal) {
+    auto &x = *impl_;
+    std::lock_guard session(x.auditionMutex);
+    auto &a = x.auditionSession;
+    if (!on) {
+        a.matching = false;
+        x.audition.setTrimDb(0);
+        a.note.clear();
+        return true;
+    }
+    if (!a.slotLevel[0] || !a.slotLevel[1])
+        return auditionRefuse(refusal, "Play the DI loop on A and on B first (whole passes, at least 2 s each)");
+    if (a.slotLevel[0]->averageDb < auditionSilentDb || a.slotLevel[1]->averageDb < auditionSilentDb)
+        return auditionRefuse(refusal, "Too quiet to match: is the DI silent?");
+    a.matching = true;
+    a.note.clear();
+    return true;
+}
+void BesselProcessor::auditionReset() {
+    auto &x = *impl_;
+    std::lock_guard session(x.auditionMutex);
+    auto &a = x.auditionSession;
+    x.audition.setPlaying(false);
+    x.audition.setTrimDb(0);
+    a.slots = {};
+    a.slotKeys = {};
+    a.slotLevel = {};
+    a.slot = -1;
+    a.matching = false;
+    a.note.clear();
+    std::string original;
+    Impl::AuditionBinding binding;
+    {
+        std::lock_guard lock(x.mutex);
+        if (x.auditionHeld()) {
+            original = x.auditionOriginal;
+            binding = x.auditionOriginalBinding;
+        } else x.auditionOriginal.clear();
+    }
+    if (original.empty()) {
+        a.candidate = false;
+        return;
+    }
+    if (!restoreState(original.data(), static_cast<int>(original.size()), true)) {
+        a.note = "Could not put the earlier rig back: " + lastError();
+        return; // Still held: saves keep writing it.
+    }
+    std::lock_guard lock(x.mutex);
+    x.auditionOriginal.clear();
+    x.bindAudition(binding); // Its bank preset again (unless the library changed since).
+    x.presetStatus = x.activePresetSlot ? "DI Audition: back to " + std::to_string(*x.activePresetSlot + 1) + ": " + x.activePresetName
+                                        : "Current host sound is not linked to a bank preset";
+    a.candidate = false;
+}
+bool BesselProcessor::auditionAdopt(std::string *refusal) {
+    auto &x = *impl_;
+    const auto state = readEditorState(); // Before the session lock (see auditionCapture).
+    std::lock_guard session(x.auditionMutex);
+    auto &a = x.auditionSession;
+    bool held{};
+    {
+        std::lock_guard lock(x.mutex);
+        held = x.auditionHeld();
+    }
+    const float trim = x.audition.trimDb();
+    if (!held && trim == 0) return auditionRefuse(refusal, "Nothing to adopt: no level change and no A/B switch");
+    if (trim != 0) {
+        const EditorParameter *gain = nullptr;
+        for (const auto &node : state.nodes)
+            if (node.instanceId == outputLevelId)
+                for (const auto &parameter : node.parameters)
+                    if (parameter.id == "gain") gain = &parameter;
+        if (!gain) return auditionRefuse(refusal, "This rig has no OUT 1 level yet: select OUT 1 once, then Adopt");
+        if (gain->hostSlot >= 0) return auditionRefuse(refusal, "OUT 1 level is automated by the host: change it there");
+        const float value = gain->value * std::pow(10.f, trim / 20.f);
+        if (!std::isfinite(value) || value < gain->minimum || value > gain->maximum)
+            return auditionRefuse(refusal, "Adopting this trim would take OUT 1 level out of its range");
+        if (!requestEditorParameter(outputLevelId, "gain", value))
+            return auditionRefuse(refusal, "Busy: adopt again when the rig is ready");
+    }
+    {
+        std::lock_guard lock(x.mutex);
+        x.auditionOriginal.clear(); // The sounding rig is the rig now.
+    }
+    a.candidate = false;
+    x.audition.setTrimDb(0);
+    a.slots = {};
+    a.slotKeys = {};
+    a.slotLevel = {};
+    a.slot = -1;
+    a.matching = false;
+    char text[96];
+    if (trim != 0) std::snprintf(text, sizeof text, "Adopted: OUT 1 level %+.1f dB; this sound is the rig now", trim);
+    else std::snprintf(text, sizeof text, "Adopted: this sound is the rig now");
+    a.note = text;
+    return true;
+}
+AuditionReading BesselProcessor::readAudition() {
+    auto &x = *impl_;
+    std::lock_guard session(x.auditionMutex);
+    auto &a = x.auditionSession;
+    AuditionReading r;
+    r.clip = a.clip;
+    r.name = a.name;
+    r.error = a.error;
+    r.note = a.note;
+    if (a.source) {
+        r.seconds = static_cast<double>(a.source->frames()) / a.source->sampleRate;
+        r.sourceRate = a.source->sampleRate;
+        r.channels = static_cast<std::uint32_t>(a.source->channels.size());
+        r.hash = a.hash;
+    }
+    r.playing = x.audition.playing();
+    r.sounding = x.audition.sounding();
+    r.position = x.audition.positionSeconds();
+    r.loop = x.audition.loop();
+    r.level = x.audition.level();
+    // A reading belongs to the slot that sounds when it was measured after that slot's capture or
+    // switch, under the request that slot's rig runs as, while the rig still sounds as captured.
+    // Any other change since (a knob, an edit, a preset): no slot sounds. Never waits for the
+    // processor (the bar polls this).
+    if (std::unique_lock lock(x.mutex, std::try_to_lock); lock.owns_lock()) {
+        a.candidate = x.auditionHeld();
+        if (a.slot >= 0) {
+            const auto index = static_cast<std::size_t>(a.slot);
+            if (x.latest.requestId != a.slotApplied[index] ||
+                (!x.graphPending() && auditionKey(x.saved()) != a.slotKeys[index]))
+                a.slot = -1;
+        }
+    }
+    r.candidate = a.candidate;
+    if (a.slot >= 0) {
+        const auto index = static_cast<std::size_t>(a.slot);
+        r.levelCurrent = r.level.generation == a.slotGeneration && r.level.applied == a.slotApplied[index];
+        if (r.levelCurrent && r.level.valid()) a.slotLevel[index] = r.level;
+    }
+    if (a.matching) {
+        const bool quiet = (a.slotLevel[0] && a.slotLevel[0]->averageDb < auditionSilentDb) ||
+                           (a.slotLevel[1] && a.slotLevel[1]->averageDb < auditionSilentDb);
+        if (quiet) a.note = "Too quiet to match: is the DI silent?"; // Measured again since Match was turned on.
+        const float trim = a.matchTrim();
+        x.audition.setTrimDb(trim);
+        if (quiet) {
+        } else if (a.slot == 1 && a.slotLevel[1] && a.slotLevel[1]->peakDb + trim > -0.5f) {
+            char text[96];
+            std::snprintf(text, sizeof text, "B may clip after matching (peak %+.1f dBFS)", a.slotLevel[1]->peakDb + trim);
+            a.note = text;
+        } else if (a.slotLevel[0] && a.slotLevel[1] &&
+                   std::abs(a.slotLevel[0]->averageDb - a.slotLevel[1]->averageDb) > auditionTrimLimitDb)
+            a.note = "Match limited to 18 dB";
+        r.note = a.note;
+    }
+    r.trimDb = x.audition.trimDb();
+    r.captured = {!a.slots[0].empty(), !a.slots[1].empty()};
+    r.slotLevel = a.slotLevel;
+    r.slot = a.slot;
+    r.matching = a.matching;
+    return r;
 }
 } // namespace bessel::desktop
 juce::AudioProcessor *JUCE_CALLTYPE createPluginFilter() {

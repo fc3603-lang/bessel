@@ -3,6 +3,7 @@
 #include "bessel/application/graph_edit.hpp"
 #include "bessel/application/preset_bank.hpp"
 #include "bessel/application/serial_asset_order.hpp"
+#include "bessel/engine/audition.hpp"
 #include "PerformanceSet.hpp"
 #include <juce_audio_processors/juce_audio_processors.h>
 #include <array>
@@ -231,6 +232,34 @@ struct EditorState {
     std::uint32_t tunerToggles{};           // Counts tuner switches: show / hide it on a change.
     std::optional<std::uint32_t> activePresetSlot;
     PresetSlotToken activePresetToken;
+};
+// DI audition (design 13.1, Phase 6): a loaded DI played in place of the live input, two captured
+// rigs (A and B) to switch between, and a trim at the end of the chain that can make B as loud as
+// A. None of it is saved with a preset or the host state, and nothing plays until asked.
+struct AuditionReading {
+    enum class Clip { none, loading, ready, failed };
+    Clip clip{Clip::none};
+    std::string name;  // The file's name (never saved anywhere).
+    std::string error; // Why the last load failed.
+    std::string note;  // The last refusal or warning, for the user.
+    double seconds{}, sourceRate{};
+    std::uint32_t channels{};
+    std::uint64_t hash{}; // auditionHash of the decoded file: which DI a comparison used.
+    bool playing{}, sounding{};
+    double position{};
+    std::array<double, 2> loop{};
+    // What the chain plays now: measured under the rig now sounding, after the last capture or
+    // switch (levelCurrent), and the level each slot got that way.
+    AuditionLevel level;
+    bool levelCurrent{};
+    std::array<bool, 2> captured{};
+    std::array<std::optional<AuditionLevel>, 2> slotLevel;
+    std::int32_t slot{-1}; // The captured rig that sounds (-1: none, or changed since).
+    // A captured rig was switched in: saves keep the rig from before the first switch until Adopt
+    // (or another rig change); Reset puts that rig back.
+    bool candidate{};
+    bool matching{};
+    float trimDb{};
 };
 // The footswitch page shown, if the set has it.
 const FootswitchPage *footPageOf(const EditorState &);
@@ -490,9 +519,35 @@ class BesselProcessor final : public juce::AudioProcessor {
                                          bool replaceOccupied);
     BeginResult loadPreset(RigPreset, RigLoadMode = RigLoadMode::replaceRig,
                            bool adoptPresetHostBindings = false);
+    // DI audition, message thread. A refusal says why in refusal (when given) and in the reading's
+    // note. Load: decodes and converts the file in the background (stops playing first). Play:
+    // never otherwise (not on load, prepare, a host state or the editor opening). The DI replaces
+    // every live input while it sounds; an offline render never gets it.
+    bool auditionLoad(std::string path, std::string *refusal = nullptr);
+    bool auditionPlay(bool play, std::string *refusal = nullptr);
+    void auditionLoop(double startSeconds, double endSeconds);
+    // Capture: the rig as it sounds now becomes slot A (0) or B (1). Switch: that slot's rig
+    // replaces the sounding one (the first switch keeps the rig from before it), the loop starts
+    // again and the slot's level is measured anew.
+    bool auditionCapture(std::int32_t slot, std::string *refusal = nullptr);
+    bool auditionSwitch(std::int32_t slot, std::string *refusal = nullptr);
+    // Match: B gets A's level (A minus B, within auditionTrimLimitDb) once both are measured; off:
+    // no trim. Only the audition trim moves, never a parameter of the rig.
+    bool auditionMatch(bool on, std::string *refusal = nullptr);
+    // Adopt: the trim goes into OUT 1's level (an ordinary parameter edit) and the sounding rig
+    // stays as the rig; the A/B session ends.
+    bool auditionAdopt(std::string *refusal = nullptr);
+    // Reset (and closing the bar or editor): stops, no trim, no slots, and the rig from before the
+    // first switch comes back, unless the rig was changed by other means since.
+    void auditionReset();
+    AuditionReading readAudition();
 
   private:
     static BusesProperties busesFor(Interfaces);
+    // setStateInformation's work; audition: an A/B switch (keeps the library binding and the
+    // audition session). Returns the accepted request's ticket, or none.
+    std::optional<PlanTicket> restoreState(const void *, int, bool audition);
+    bool auditionRefuse(std::string *refusal, std::string why);
     void startProgramChanges();
     static void reportAfterRecall(BesselProcessor &, std::shared_ptr<std::atomic<bool>> alive, int left);
     void stopProgramChanges() noexcept; // Joins; call before taking the processor's locks.

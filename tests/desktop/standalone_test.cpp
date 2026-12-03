@@ -4,6 +4,8 @@
 #include "StandaloneBridge.hpp"
 #include "support/allocation_probe.hpp"
 #include "support/test_harness.hpp"
+#include <juce_audio_formats/juce_audio_formats.h>
+#include <unistd.h>
 #include <array>
 #include <algorithm>
 #include <chrono>
@@ -544,4 +546,126 @@ BESSEL_TEST(standalone_midi_out_and_output_mute, "standalone") {
     block();
     CHECK(std::any_of(outLeft.begin(), outLeft.end(), [](float v) { return v != 0; }));
     bridge.stop();
+}
+
+namespace {
+// A DI file of `seconds` at 48 kHz, mono 32-bit float, in a private folder.
+juce::File auditionDi(const juce::String &name, double seconds, const std::function<float(int)> &sample) {
+    const auto folder = juce::File::getSpecialLocation(juce::File::tempDirectory)
+                            .getChildFile("bessel-audition-processor-" + juce::String(getpid()));
+    folder.createDirectory();
+    const auto file = folder.getChildFile(name);
+    file.deleteFile();
+    std::unique_ptr<juce::OutputStream> stream = std::make_unique<juce::FileOutputStream>(file);
+    auto writer = juce::WavAudioFormat().createWriterFor(
+        stream, juce::AudioFormatWriterOptions{}.withSampleRate(48000).withNumChannels(1).withBitsPerSample(32)
+                    .withSampleFormat(juce::AudioFormatWriterOptions::SampleFormat::floatingPoint));
+    CHECK(writer != nullptr);
+    const int frames = static_cast<int>(seconds * 48000);
+    juce::AudioBuffer<float> buffer(1, frames);
+    for (int n = 0; n < frames; ++n) buffer.setSample(0, n, sample(n));
+    CHECK(writer->writeFromAudioSampleBuffer(buffer, 0, frames));
+    return file;
+}
+bool auditionReady(BesselProcessor &p) {
+    for (int i = 0; i < 2000 && p.readAudition().clip == AuditionReading::Clip::loading; ++i)
+        std::this_thread::sleep_for(std::chrono::milliseconds(5));
+    return p.readAudition().clip == AuditionReading::Clip::ready;
+}
+float diSample(int n) { return .3f * static_cast<float>(std::sin(2 * 3.14159265358979323846 * 330 * n / 48000.0)); }
+} // namespace
+
+// DI audition in the processor: loaded, it never plays by itself (load, prepare, host state);
+// playing, it replaces the live input (the default rig passes it unchanged) with no allocation over
+// loop wraps, a loop change, a restart and a stop; an offline render never gets it.
+BESSEL_TEST(audition_replaces_the_live_input_only_when_asked, "standalone") {
+    BesselProcessor p;
+    p.prepareToPlay(48000, 128);
+    CHECK(p.lastError().empty());
+    const auto file = auditionDi("di.wav", 1, diSample);
+    CHECK(p.auditionLoad(file.getFullPathName().toStdString()));
+    CHECK(auditionReady(p));
+    juce::AudioBuffer<float> audio(2, 128);
+    juce::MidiBuffer midi;
+    std::vector<float> out;
+    const auto play = [&](int blocks, float live, bool probe) {
+        out.clear();
+        for (int b = 0; b < blocks; ++b) {
+            for (int c = 0; c < 2; ++c) std::fill_n(audio.getWritePointer(c), 128, live);
+            if (probe) {
+                AllocationProbe allocations;
+                p.processBlock(audio, midi);
+                CHECK(allocationCount == 0 && deallocationCount == 0);
+            } else p.processBlock(audio, midi);
+            out.insert(out.end(), audio.getReadPointer(0), audio.getReadPointer(0) + 128);
+        }
+    };
+    play(50, .5f, false);
+    CHECK(std::all_of(out.begin(), out.end(), [](float v) { return std::abs(v - .5f) < 1e-6f; }));
+    CHECK(!p.readAudition().playing);
+    // Played: the DI from the loop start (after the 10 ms crossover), the live input gone.
+    p.auditionLoop(.2, .4);
+    CHECK(p.auditionPlay(true));
+    play(375, .5f, true); // One second: about five loop wraps.
+    for (std::size_t n = 480; n < 9600; ++n) CHECK(std::abs(out[n] - diSample(static_cast<int>(n) + 9600)) < 1e-5f);
+    p.auditionLoop(.5, .9);
+    play(100, .5f, true);
+    CHECK(p.auditionPlay(false));
+    play(20, .5f, true);
+    CHECK(std::abs(out.back() - .5f) < 1e-6f);
+    // An offline render: the live input, whatever the audition is doing.
+    CHECK(p.auditionPlay(true));
+    p.setNonRealtime(true);
+    play(20, .5f, false);
+    CHECK(std::all_of(out.begin(), out.end(), [](float v) { return std::abs(v - .5f) < 1e-6f; }));
+    p.setNonRealtime(false);
+    // A host state and a new prepare stop it; at 96 kHz the DI is converted again, still stopped.
+    juce::MemoryBlock saved;
+    p.getStateInformation(saved);
+    p.setStateInformation(saved.getData(), static_cast<int>(saved.getSize()));
+    CHECK(!p.readAudition().playing);
+    CHECK(p.auditionPlay(true));
+    p.releaseResources();
+    p.prepareToPlay(96000, 128);
+    CHECK(auditionReady(p));
+    CHECK(!p.readAudition().playing);
+    CHECK(std::abs(p.readAudition().seconds - 1) < 1e-9);
+    CHECK(p.auditionPlay(true));
+    play(200, .5f, true);
+    float peak = 0;
+    for (std::size_t n = 960; n < out.size(); ++n) peak = std::max(peak, std::abs(out[n]));
+    CHECK(std::abs(peak - .3f) < .01f);
+    // A file that is not audio: refused with a reason, the old DI gone, nothing playing.
+    const auto bad = file.getSiblingFile("bad.wav");
+    CHECK(bad.replaceWithText("not audio"));
+    CHECK(p.auditionLoad(bad.getFullPathName().toStdString()));
+    CHECK(!auditionReady(p) && !p.readAudition().error.empty() && !p.readAudition().playing);
+    file.getParentDirectory().deleteRecursively();
+}
+
+// In the Standalone the DI goes in after the input trim (it is not trimmed again) and replaces the
+// device input.
+BESSEL_TEST(standalone_audition_is_not_trimmed_and_mutes_the_device_input, "standalone") {
+    BesselProcessor processor(BesselProcessor::Interfaces::standalone);
+    StandaloneBridge bridge(processor);
+    CHECK(bridge.prepare(48000, 64, 2, 2));
+    const auto file = auditionDi("bridge.wav", 1, diSample);
+    CHECK(processor.auditionLoad(file.getFullPathName().toStdString()));
+    CHECK(auditionReady(processor));
+    bridge.setInputTrims({6, 0, 0, 0});
+    CHECK(processor.auditionPlay(true));
+    std::vector<float> live(480, .5f), outLeft(480), outRight(480);
+    float peak = 0;
+    for (int block = 0; block < 100; ++block) {
+        const float *in[] = {live.data(), live.data()};
+        float *out[] = {outLeft.data(), outRight.data()};
+        AllocationProbe probe;
+        bridge.audioDeviceIOCallbackWithContext(in, 2, out, 2, 480, {});
+        CHECK(allocationCount == 0 && deallocationCount == 0);
+        if (block >= 2)
+            for (const float v : outLeft) peak = std::max(peak, std::abs(v));
+    }
+    CHECK(std::abs(peak - .3f) < .005f); // The DI's own level: no trim, no live input under it.
+    bridge.stop();
+    file.getParentDirectory().deleteRecursively();
 }
