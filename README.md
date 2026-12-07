@@ -10,12 +10,7 @@
 
 ## 入口
 
-- [AGENTS.md](AGENTS.md) 与 [开发技能](.agents/skills/bessel-development/SKILL.md)
-- [顶层设计](docs/design/2026-11-04-bessel-platform-design.md)
-- [核心契约](docs/design/2026-11-04-bessel-core-contracts-design.md)
-- [工作流与网格](docs/design/2026-11-04-bessel-workflows-design.md)
-- [控制栏与参数区](docs/design/2026-11-06-bessel-performance-shell-design.md)
-- [音频核心与产品开发顺序、分阶段验收计划](docs/superpowers/plans/2026-11-06-bessel-audio-development-plan.md)
+- [AGENTS.md](AGENTS.md)（规则检查：`tools/validation/check-repo-rules.py`）
 - [原型及验证说明](docs/prototypes/README.md)
 - [验收矩阵](docs/validation/acceptance-matrix.md)
 - [离线音频构建与渲染入口](docs/validation/audio-entrypoints.md)

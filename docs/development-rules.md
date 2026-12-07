@@ -1,6 +1,6 @@
 # BESSEL 分区域开发细则
 
-本文件是各区域细则的单一事实源：承接根 `AGENTS.md` 中按区域划分的细则与里程碑背景。`AGENTS.md` 只保留通用规则、每个区域的硬性禁令和指向这里的指针；改动某个区域前先读对应小节。两处冲突时以 `AGENTS.md` 和用户最新指令为准。`docs/design/` 下 2026-11-04、11-06、11-17 的文件是历史设计基线，不再更新，与本文件冲突时以本文件为准；`docs/validation/` 下的记录是当时的证据，规则以本文件的最新写法为准。
+能机械检查的规则在 `tools/validation/check-repo-rules.py`（CTest `repo_rules`），本文件不再重复。本文件是各区域细则的单一事实源：承接根 `AGENTS.md` 中按区域划分的细则与里程碑背景。`AGENTS.md` 只保留通用规则、每个区域的硬性禁令和指向这里的指针；改动某个区域前先读对应小节。两处冲突时以 `AGENTS.md` 和用户最新指令为准。早期设计基线（11-04、11-06、11-17）已删除，需要时从 Git 历史取回；`docs/validation/` 下的记录是当时的证据，规则以本文件的最新写法为准。
 
 ## 里程碑现状
 
@@ -10,7 +10,7 @@
 
 ## 入口与文档
 
-设计文档见 `docs/design/`（11-19 路线图与 11-25 第 12 步设计仍在用，其余为历史基线）；原型和 Node 检查见 `docs/prototypes/README.md`，浏览器原型不是正式实现的证据；当前音频源码在 `include/`、`src/`，桌面适配在 `adapters/juce/`，构建／渲染／验收入口见 `docs/validation/audio-entrypoints.md` 和 `docs/validation/desktop-entrypoints.md`，验收选择见 `docs/validation/acceptance-matrix.md`。`.superpowers/` 是本机工作快照（已忽略、不在 Git 中），旧记录里指向它的路径只在原机器上有效。
+设计文档见 `docs/design/`（11-19 路线图与 11-25 第 12 步设计）；原型和 Node 检查见 `docs/prototypes/README.md`，浏览器原型不是正式实现的证据；当前音频源码在 `include/`、`src/`，桌面适配在 `adapters/juce/`，构建／渲染／验收入口见 `docs/validation/audio-entrypoints.md` 和 `docs/validation/desktop-entrypoints.md`，验收选择见 `docs/validation/acceptance-matrix.md`。`.superpowers/` 是本机工作快照（已忽略、不在 Git 中），旧记录里指向它的路径只在原机器上有效。
 
 ## 实时引擎（M1／M2）
 
@@ -22,7 +22,7 @@ M3 控制命令、迁移、快照与 Rig／DAW 区别见 `docs/validation/contro
 
 ## 桌面适配（M4）
 
-M4 构建／参数／状态／生命周期与签名暂存见 `docs/validation/desktop-entrypoints.md`。默认核心不依赖 JUCE；桌面构建只消费锁定源目录、不自动安装。Objective-C++ 的 JUCE 符号须与 C++ 一样隐藏，实际格式加载回归覆盖宿主符号混用问题。prepare／release／销毁必须先停回调并 join；只允许一个音频消费者。
+M4 构建／参数／状态／生命周期与签名暂存见 `docs/validation/desktop-entrypoints.md`。桌面构建只消费锁定源目录、不自动安装。prepare／release／销毁必须先停回调并 join；只允许一个音频消费者。
 
 ## NAM 与 Cab 素材（M5）
 
@@ -59,7 +59,7 @@ M7正式面板已有模型／IR选择与移除，见 `docs/validation/2026-11-10
 
 ## 效果模块与参数
 
-无素材效果模块在 `src/modules/effects/`，见 `docs/validation/2026-11-12-effects-and-parameters-results.md`。改变已有参数的含义、范围或默认值时，把 `currentPresetSchema` 加一，并在 `src/persistence/parameter_migration.cpp` 加一步（旧定义＋换算函数），旧工程和预设打开后声音必须不变；`tests/fixtures/v1-state*`、`v2-state` 是 schema 1、2 的旧版样本，不能重新生成；已经安装给本人试用的版本用过的 schema 号不能再赋予新含义。见 `docs/validation/2026-11-19-parameter-migration-compressor-results.md`。各版本含义见下面“预设 Schema 演进”。新增效果时：参数只在 `effectParameters()` 定义一次；继承共用的旁路基类；用按设计意图推导的参考信号测试（不是复算自己的公式），并加入无分配检查。编辑器参数一律走 `requestEditorParameter`，不要为某个模块手写面板或直接触碰 DSP 对象。
+无素材效果模块在 `src/modules/effects/`，见 `docs/validation/2026-11-12-effects-and-parameters-results.md`。改变已有参数的含义、范围或默认值时，把 `currentPresetSchema` 加一，并在 `src/persistence/parameter_migration.cpp` 加一步（旧定义＋换算函数），旧工程和预设打开后声音必须不变；已经安装给本人试用的版本用过的 schema 号不能再赋予新含义。见 `docs/validation/2026-11-19-parameter-migration-compressor-results.md`。各版本含义见下面“预设 Schema 演进”。新增效果时：参数只在 `effectParameters()` 定义一次；继承共用的旁路基类；用按设计意图推导的参考信号测试（不是复算自己的公式），并加入无分配检查。编辑器参数一律走 `requestEditorParameter`，不要为某个模块手写面板或直接触碰 DSP 对象。
 
 ## Drive 型号
 
@@ -103,7 +103,6 @@ M7正式面板已有模型／IR选择与移除，见 `docs/validation/2026-11-10
 第 3 步结果见 `docs/validation/2026-11-19-midi-control-map-results.md`。
 
 - **Control Map**：映射存在 `ControlDocument::bindings`（schema 4），在每个 Scene 中都生效，关闭 Scene 时也生效（运行时编进每个 Scene，或编进一个 ID 为 "" 的隐藏 Scene）。同一参数不能既在 Control Map 里，又被某个 Scene 自己的绑定占用。
-- **来源 ID**：一律用 `midiCcSourceId`／`midiCcKey`，不要手写字符串。
 - **音频线程**：CC 经 `RealtimeEngine::process` 的 `PhysicalEvent` 进入，不经 `postControl`。
 - **编辑**：一律用 `requestEditorMidiMap`，走 `startGraphJob`，可撤销。图编辑后，失去目标的映射由 `dropStaleMaps` 删除。
 - **插件目标**：
@@ -124,7 +123,6 @@ M7正式面板已有模型／IR选择与移除，见 `docs/validation/2026-11-10
 - **迁移中的类型变化**：迁移步骤可以改变模块类型（`TypeChange::newType`）。从线性参数移到对数参数的绑定，要设 `BindingTarget::linear`，保持原来的扫动曲线。
 - **参数名 `gain`**：只有 `utility.gain` 的 `gain` 从节点上存的值起步。效果模块可以用 `gain` 作参数名。
 - **检查器旋钮（11-29 本人要求）**：小旋钮，两行各 8 个，一页 16 个；放得下就全部放在一页、不分页（箱头 15 个一页）。放不下的模块按功能分标签页（`knobPages`）：同组参数（`b1_` 段、`t2_` 抽头、`v3_` 声部；其余为 Main，排最前）不拆开、从有空位的行开始，一个标签页放得下几组就放几组，按组命名（“Band 1-2”“Main, Tap 1-2”）。数值框随窗口缩放。不要回到固定 6 个一页或上一页／下一页按钮。
-- **三段 EQ**：`eq.three_band` 已经不存在，读取旧文件时转成 `eq.parametric`。新代码不要再引用它。
 - **EQ 曲线（12-03，Phase 5，schema 仍为 10）**：结果见 `docs/validation/2026-12-03-phase5-visual-eq-global-eq-results.md`。
   - 曲线画布在 `EqCurveView`（不要写进 `BesselEditor.cpp`），参数化 EQ 卡片和 Global EQ 共用。曲线只用 `peqBandResponseDb`／`peqResponseDb` 算；它和 DSP 共用 `designPeqBand`，改滤波器设计只改这一处，不要在界面里另写一套公式（`peq_curve_is_the_measured_response` 对照实际渲染）。
   - JUCE 只把可见性变化通知给变化的那个组件：曲线的计时器在自身可见且在窗口里时一直走，被父组件或最小化挡住时慢速空转、不读数据。
@@ -222,7 +220,7 @@ M7正式面板已有模型／IR选择与移除，见 `docs/validation/2026-11-10
 
 第 10 步结果见 `docs/validation/2026-11-21-pitch-results.md`。
 
-- **模块里的音高检测**：用 `RealtimePitchTracker`，不要在 `process` 里调用 `detectPitch`（它会分配内存，而且计算量很大）。调音表的分析仍在读取方线程上做。这两者不同，不算违反调音表规则。
+- **模块里的音高检测**：用 `RealtimePitchTracker`。
 - **第二输入口**：声码器的调制端、音色匹配的参考端都是 `effectPorts` 里的第二个 audio 口，作为辅助输入在模块卡片里选来源（例如 IN 2，`setAuxInput`）。第一口放载波或本地信号，它走轨道，旁通和删除时保留的是它。
 - **存在工程里、由处理器生成的数据**（如音色匹配的曲线）：存成单位为 "curve" 的参数，不出旋钮，不进 Scene。写回用 `requestEditorParameters`，要么全部写入，要么全不写。
 - **移调为 0 时直接输出原信号**：移调器在比例为 1 时仍有延迟，与干声混合会产生梳状滤波。
@@ -322,15 +320,15 @@ M7正式面板已有模型／IR选择与移除，见 `docs/validation/2026-11-10
 
 宿主可能长期不送音频块（Logic 停止状态下的非活动轨）：已发布未应用的 Rig 会一直等待。编辑器状态与工程保存都必须在这种状态下正确，测试里要有“恢复后不调用 processBlock”的用例；不要假设 pending 是瞬时的。
 
-宿主不送音频时的空闲应用与宿主参数名见 `docs/validation/2026-11-13-idle-apply-and-host-names-results.md`：引擎只能由 `processBlock` 或 `readEditorState` 的空闲应用运行，二者靠 `consumer` 互斥，音频回调抢不到时输出静音而不等待；不要新增第三个运行引擎的入口。自己逐块推进音频的测试程序把 `idleApplyMilliseconds` 设为 −1。
+宿主不送音频时的空闲应用与宿主参数名见 `docs/validation/2026-11-13-idle-apply-and-host-names-results.md`：引擎只能由 `processBlock` 或 `readEditorState` 的空闲应用运行，二者靠 `consumer` 互斥，音频回调抢不到时输出静音而不等待。自己逐块推进音频的测试程序把 `idleApplyMilliseconds` 设为 −1。
 
 ## 调音表
 
-调音表见 `docs/validation/2026-11-13-tuner-results.md`：音频线程只把主输入拷进固定的无锁环形缓冲，音高分析（`detectPitch`）在读取方线程上做；不要把分析挪进 process。
+调音表见 `docs/validation/2026-11-13-tuner-results.md`：音频线程只把主输入拷进固定的无锁环形缓冲。
 
 ## 宿主速度与选项参数
 
-宿主速度与“选项”参数见 `docs/validation/2026-11-13-delay-tempo-sync-results.md`：模块通过 `Processor::setTempo` 得到速度，包装别的模块的类必须转发；选项型离散参数的名称只在 `effectParameterChoices` 定义，编辑器显示为步进旋钮。
+宿主速度与“选项”参数见 `docs/validation/2026-11-13-delay-tempo-sync-results.md`：模块通过 `Processor::setTempo` 得到速度；选项型离散参数的名称只在 `effectParameterChoices` 定义，编辑器显示为步进旋钮。
 
 ## Scene
 
@@ -338,7 +336,7 @@ Scene 见 `docs/validation/2026-11-13-scenes-results.md`：每个 Scene 对每�
 
 ## 电平与型号选择
 
-电平与型号选择见 `docs/validation/2026-11-14-levels-drive-models-replace-results.md`：输入电平 `g` 与输出电平 `level` 是不上网格的模块（`offGridSlot`），显示在 IN／OUT 圆圈里，不可移动、交换、替换或删除；界面一律用分贝，宿主参数 001 的线性映射与文字往返约定不变。同一类别下的多个型号（Drive、箱头）在卡片的 MODEL 按钮打开的型号浏览器里切换（11-29 起，原为下拉框），走 `replace` 图编辑。暂不用嵌套子菜单：右键 Replace 在 Logic 中无反应，原因推断为嵌套子菜单不回传选择，改为平铺菜单后尚未得到本人确认。检查器标题等纯文字组件不接收鼠标点击（`setInterceptsMouseClicks(false, false)`），并由 `editor_every_visible_control_is_reachable_by_the_pointer` 守住“看得见的控件点得到”。Drive 型号的输出按参考电平自动补偿，见 `docs/validation/2026-11-17-model-menu-and-drive-calibration-results.md`。
+电平与型号选择见 `docs/validation/2026-11-14-levels-drive-models-replace-results.md`：输入电平 `g` 与输出电平 `level` 是不上网格的模块（`offGridSlot`），显示在 IN／OUT 圆圈里，不可移动、交换、替换或删除；界面一律用分贝，宿主参数 001 的线性映射与文字往返约定不变。同一类别下的多个型号（Drive、箱头）在卡片的 MODEL 按钮打开的型号浏览器里切换（11-29 起，原为下拉框），走 `replace` 图编辑。检查器标题等纯文字组件不接收鼠标点击（`setInterceptsMouseClicks(false, false)`），并由 `editor_every_visible_control_is_reachable_by_the_pointer` 守住“看得见的控件点得到”。Drive 型号的输出按参考电平自动补偿，见 `docs/validation/2026-11-17-model-menu-and-drive-calibration-results.md`。
 
 ## 外观（Night／Day／跟随系统／自定义）
 
@@ -350,7 +348,7 @@ Scene 见 `docs/validation/2026-11-13-scenes-results.md`：每个 Scene 对每�
 
 - **行的顺序**（设计坐标 1000×760）：最上面一行是品牌、Preset／Block／Tools／Settings 四个菜单、Undo／Redo、Tap 和速度、Library／MIDI／Live、小调音表读数，Tuner 在最右；第二行紧挨网格上方：预设、Save／Save As、Scene、NAM／IR 素材库、IN／OUT 电平表；中间是网格；下面是模块编辑区（身份卡、旋钮、电平与操作三张卡）；最底一行是状态和提示。
 - **等比缩放**：设计按宽高比例中较小的一个等比缩放并居中（`View`／`viewOf`），圆形在任何窗口形状下都保持圆形；色带横跨整个窗口。绘制、`resized`、命中、连线手柄、菜单锚点和调音表层都经过它；不要再用分开的 x／y 比例。网格几何只在 `BesselEditor::gridLeft／gridStepX／gridTop／gridStepY` 定义一次。
-- **菜单**：一律平铺（分组标题＋分隔线，不用嵌套子菜单），每一项只调用已有命令。菜单项每次打开时现建，执行前 `runMenuCommand` 再校验一次；Block 菜单复用模块右键菜单的 `moduleMenuEntries`／`runModuleCommand`。Settings 里的外观和窗口大小与 Global Setup 走同一条写入路径（`storeGlobal` → `applyDisplay`）。
+- **菜单**：分组标题＋分隔线，每一项只调用已有命令。菜单项每次打开时现建，执行前 `runMenuCommand` 再校验一次；Block 菜单复用模块右键菜单的 `moduleMenuEntries`／`runModuleCommand`。Settings 里的外观和窗口大小与 Global Setup 走同一条写入路径（`storeGlobal` → `applyDisplay`）。
 - **网格点击**：单击空格只选中并高亮它（`selectedCell`），右键或双击打开添加菜单，模块编辑区的 Add module... 也行（Logic 中右键菜单的回传仍未确认，所以不能只靠右键）。单击开着的轨道上的间隙打开 Split 菜单；IN／OUT 标记单击选中它的电平（没有电平或不是本轨道自己的接口时打开它的菜单），右键打开菜单。（11-27 的拖拽画线、画线穿过模块、O|I 端口和 11-28 的 Split／Merge 点已随四条轨道下线。）
 - **Tap tempo**：Tap 键按原型规则（间隔超过 3 秒重新开始，取最近 5 次，20–300 BPM）算速度，处理器在每块处理前交给内部时钟（时钟复位后仍保持）；宿主送速度时用宿主的，Tap 禁用。速度不存进预设。
 - **扁平外观**（11-27 起，替代玻璃效果；这是现行外观）：模块圆盘、旋钮、按钮、下拉框、勾选框、数值框和面板卡片都是单色填充加细边，没有渐变、高光或阴影；按钮等由 `FlatLook` 画。悬停／按下在网格模块（`ModuleButton::Spring`）和下方控件（`FlatLook` 的 `eased`，每次只多要一次重绘、不保留定时器）上都有短暂过渡，首次绘制即为静止状态。模块颜色由 `moduleTint` 在强调色色相附近的窄范围内取低饱和色调，路由／工具类为灰色，不用彩虹色。仍须通过调色板对比度测试。

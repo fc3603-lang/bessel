@@ -1,6 +1,6 @@
 # BESSEL 新平台验收矩阵
 
-状态：2026-12-01 按当前基线更新。核心（M0–M3）、桌面适配（M4）、可选 NAM 与 Cab（M5）、正式编辑器（M7）及路线图第 0–12 步都已有离线与组件测试证据；之后的外观、菜单栏、网格连线与 Split／Merge 点、IN／OUT 行和目录型号见 `docs/development-rules.md` 各小节指向的记录。下表“当前状态”只写到证据层次：**离线／组件测试通过不等于原生窗口、实际宿主或实琴听音通过**，后三者在各行单独列为“待本人验证”。构建与测试入口见 [音频入口](audio-entrypoints.md)、[桌面入口](desktop-entrypoints.md)；常用 8 配置矩阵见 `.agents/skills/bessel-development/SKILL.md`。顶层设计的其他默认参数不因此自动获批。
+状态：2026-12-01 按当前基线更新。核心（M0–M3）、桌面适配（M4）、可选 NAM 与 Cab（M5）、正式编辑器（M7）及路线图第 0–12 步都已有离线与组件测试证据；之后的外观、菜单栏、网格连线与 Split／Merge 点、IN／OUT 行和目录型号见 `docs/development-rules.md` 各小节指向的记录。下表“当前状态”只写到证据层次：**离线／组件测试通过不等于原生窗口、实际宿主或实琴听音通过**，后三者在各行单独列为“待本人验证”。构建与测试入口见 [音频入口](audio-entrypoints.md)、[桌面入口](desktop-entrypoints.md)；常用 8 配置矩阵见 `CMakePresets.json`（根 `AGENTS.md` 的“测试”一条）。顶层设计的其他默认参数不因此自动获批。
 
 ## 验证层次
 

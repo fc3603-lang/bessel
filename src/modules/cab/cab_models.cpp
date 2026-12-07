@@ -317,6 +317,7 @@ class CatalogueCab final : public fx::Effect {
                                     mic(static_cast<int>(value("mic_b")), value("mic_b_axis"), value("mic_b_distance")))
                         .processor;
     }
+    void setTempo(double beatsPerMinute) noexcept override { controls_->setTempo(beatsPerMinute); }
 
   protected:
     void render(const float *const *in, float *const *out, std::uint32_t frames) noexcept override {

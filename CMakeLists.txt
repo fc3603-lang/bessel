@@ -117,6 +117,10 @@ if(BUILD_TESTING)
         "${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/test_state_process.py"
         "$<TARGET_FILE:bessel_state_probe>")
     set_tests_properties(state_process PROPERTIES LABELS "state;process" TIMEOUT 120)
+    # Rules that used to be prose in AGENTS.md / docs/development-rules.md, with a seeded self-test.
+    add_test(NAME repo_rules COMMAND "${Python3_EXECUTABLE}"
+        "${CMAKE_CURRENT_SOURCE_DIR}/tools/validation/check-repo-rules.py" --self-test)
+    set_tests_properties(repo_rules PROPERTIES LABELS "rules;smoke" TIMEOUT 60)
 endif()
 
 if(BESSEL_ENABLE_NAM)
