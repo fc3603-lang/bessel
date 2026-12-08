@@ -4169,7 +4169,7 @@ BESSEL_TEST(editor_add_amp_head_shows_its_panel, "editor_effects") {
 }
 
 // The Standalone's editor (no audio, as on launch): refreshing it stays quick. Each refresh
-// well under 50 ms, 50 times over. (The editor only; the Standalone window's own settings panel
+// well under 50 ms, 50 times over. (The editor only; the Standalone's device sections in Global Setup
 // is not covered.)
 BESSEL_TEST(editor_standalone_refresh_stays_quick, "editor_effects") {
     juce::ScopedJuceInitialiser_GUI gui;
@@ -5052,6 +5052,85 @@ BESSEL_TEST(editor_global_setup_page_tuner_and_display, "editor_effects") {
     GlobalSetup().file().deleteFile();
 }
 
+// Global Setup (12-08): a panel over the dimmed editor, with a rail of sections (the Standalone's
+// device sections first), a notice line, and closed by its x or a click beside it.
+BESSEL_TEST(editor_global_setup_is_a_sectioned_modal, "editor_effects") {
+    juce::ScopedJuceInitialiser_GUI gui;
+    GlobalSetup().file().deleteFile();
+    BesselProcessor p;
+    BesselEditor editor(p);
+    const auto find = [&](const juce::String &id) -> juce::Component * {
+        std::function<juce::Component *(juce::Component *)> walk = [&](juce::Component *c) -> juce::Component * {
+            if (c->getComponentID() == id) return c;
+            for (auto *child : c->getChildren()) if (auto *f = walk(child)) return f;
+            return nullptr;
+        };
+        return walk(&editor);
+    };
+    auto &panel = editor.globalSetup();
+    CHECK(panel.sectionCount() == 3 && find("globalTabTuner") && find("globalTabDisplay") && find("globalTabGeneral"));
+    GlobalPanel::Body audio, trims;
+    panel.addSection("Audio", audio, [] { return 300; });
+    panel.addSection("Input & EQ", trims, [] { return 120; });
+    CHECK(panel.sectionCount() == 5 && find("globalTabAudio") && find("globalTabInputEQ"));
+    CHECK(editor.runMenuCommand(BesselEditor::menuGlobalSetup));
+    CHECK(panel.isVisible() && panel.getBounds() == editor.getLocalBounds());
+    // Added sections come first, in the order added; their tabs sit above the panel's own.
+    CHECK(find("globalTabAudio")->getY() < find("globalTabInputEQ")->getY() &&
+          find("globalTabInputEQ")->getY() < find("globalTabTuner")->getY());
+    CHECK(audio.getHeight() == 300 && audio.getY() < trims.getY());
+    // A tab scrolls its section to the top of the view.
+    const auto shownAt = [&](juce::Component &c) { return panel.getLocalPoint(&c, juce::Point<int>{}).y; };
+    const auto audioTop = shownAt(audio);
+    dynamic_cast<juce::Button *>(find("globalTabInputEQ"))->onClick();
+    CHECK(shownAt(trims) == audioTop); // Where the first section's body was.
+    CHECK(shownAt(audio) < audioTop);
+    panel.showSection(0);
+    CHECK(shownAt(audio) == audioTop);
+    // The notice: shown in the danger colour, gone when cleared.
+    panel.setNotice("Not found: Interface X");
+    CHECK(find("globalNotice")->isVisible() && panel.notice() == "Not found: Interface X");
+    panel.setNotice({});
+    CHECK(!find("globalNotice")->isVisible());
+    // A click on the panel keeps it; beside it (the dimmed editor) closes it; so does the x.
+    const auto clickAt = [&](juce::Point<float> at) {
+        const auto now = juce::Time::getCurrentTime();
+        panel.mouseDown(juce::MouseEvent(juce::Desktop::getInstance().getMainMouseSource(), at,
+            juce::ModifierKeys::leftButtonModifier, 0, 0, 0, 0, 0, &panel, &panel, now, at, now, 1, false));
+    };
+    clickAt(panel.panel().getCentre().toFloat());
+    CHECK(panel.isVisible());
+    clickAt({3, 3});
+    CHECK(!panel.isVisible());
+    CHECK(editor.runMenuCommand(BesselEditor::menuGlobalSetup) && panel.isVisible());
+    dynamic_cast<juce::Button *>(find("globalPanelClose"))->onClick();
+    CHECK(!panel.isVisible());
+    GlobalSetup().file().deleteFile();
+}
+
+// The Standalone at launch: no saved devices (the first run) asks; a saved device not there now
+// asks with a notice naming it and does not start; otherwise audio starts.
+BESSEL_TEST(standalone_launch_reopens_saved_devices_or_asks, "editor_effects") {
+    const juce::StringArray ins{"Built-in Mic", "Interface X"}, outs{"Built-in Output", "Interface X"},
+        midiIns{"Pedal"}, midiOuts{"Synth"};
+    auto first = deviceStartup(std::nullopt, ins, outs, midiIns, midiOuts);
+    CHECK(!first.start && first.ask && first.notice.isEmpty());
+    DeviceSettings saved;
+    saved.inputName = "Interface X";
+    saved.outputName = "Interface X";
+    saved.midiInputName = "Pedal";
+    auto there = deviceStartup(saved, ins, outs, midiIns, midiOuts);
+    CHECK(there.start && !there.ask && there.notice.isEmpty());
+    DeviceSettings defaults; // System default and no MIDI: always there.
+    CHECK(deviceStartup(defaults, {}, {}, {}, {}).start);
+    auto gone = deviceStartup(saved, {"Built-in Mic"}, {"Built-in Output"}, midiIns, midiOuts);
+    CHECK(!gone.start && gone.ask && gone.notice.contains("Interface X") &&
+          gone.notice.indexOf("Interface X") == gone.notice.lastIndexOf("Interface X")); // Named once.
+    saved.midiOutputName = "Synth 2";
+    auto midiGone = deviceStartup(saved, ins, outs, midiIns, midiOuts);
+    CHECK(!midiGone.start && midiGone.ask && midiGone.notice.contains("Synth 2"));
+}
+
 // Appearance in Global Setup's file: read back as written; unknown or out-of-range values read
 // as the defaults or brought into range.
 BESSEL_TEST(global_setup_appearance_round_trips_and_clamps, "editor_effects") {
@@ -5258,42 +5337,43 @@ BESSEL_TEST(editor_menu_bar, "editor_effects") {
     };
     const auto step = [&] { waitEffects(p); settle(p); settle(p); editor.refreshFromProcessor(); };
     editor.refreshFromProcessor();
-    // The four menus, flat: no item opens a submenu (Logic did not deliver one's choice).
+    // The four menus, Settings first (12-08), flat: no item opens a submenu (Logic did not deliver one's choice).
+    CHECK(juce::String(BesselEditor::menuNames[BesselEditor::settingsMenu]) == "Settings" && BesselEditor::settingsMenu == 0);
     for (const auto *name : BesselEditor::menuNames) CHECK(find("menu" + juce::String(name)) && find("menu" + juce::String(name))->isVisible());
     // Settings: appearance and window size, ticked as Global Setup has them, written the same way.
-    CHECK(entry(3, BesselEditor::menuNight)->ticked && !entry(3, BesselEditor::menuDay)->ticked);
-    CHECK(entry(3, BesselEditor::menuSize100)->ticked);
+    CHECK(entry(BesselEditor::settingsMenu, BesselEditor::menuNight)->ticked && !entry(BesselEditor::settingsMenu, BesselEditor::menuDay)->ticked);
+    CHECK(entry(BesselEditor::settingsMenu, BesselEditor::menuSize100)->ticked);
     CHECK(editor.runMenuCommand(BesselEditor::menuDay));
     CHECK(GlobalSetup().read().appearance == Appearance::day && currentPalette() == dayPalette());
-    CHECK(entry(3, BesselEditor::menuDay)->ticked && !entry(3, BesselEditor::menuNight)->ticked);
+    CHECK(entry(BesselEditor::settingsMenu, BesselEditor::menuDay)->ticked && !entry(BesselEditor::settingsMenu, BesselEditor::menuNight)->ticked);
     CHECK(editor.runMenuCommand(BesselEditor::menuSize125));
     CHECK(GlobalSetup().read().displayScale == 125 && editor.getWidth() == 1250 && editor.getHeight() == 950);
     CHECK(editor.runMenuCommand(BesselEditor::menuSize100) && editor.getWidth() == 1000);
-    // Custom: chosen, and its colours are picked in the editor's Global Setup panel,
-    // even where Global Setup itself opens another page (the Standalone's).
+    // Custom: chosen, and its colours are picked in the editor's Global Setup panel; Global
+    // Setup opens that panel everywhere (the Standalone's hook only reads its device lists).
     int callbacks = 0;
     editor.setGlobalSetupCallback([&] { ++callbacks; });
     CHECK(editor.runMenuCommand(BesselEditor::menuCustom) && callbacks == 0);
-    CHECK(editor.runMenuCommand(BesselEditor::menuGlobalSetup) && callbacks == 1);
+    CHECK(editor.runMenuCommand(BesselEditor::menuGlobalSetup) && callbacks == 1 && find("globalPanel")->isVisible());
     editor.setGlobalSetupCallback({});
     CHECK(GlobalSetup().read().appearance == Appearance::custom && find("globalCustomBase")->isVisible());
     find("globalPanel")->setVisible(false);
     // Tools: the tuner and the two panels, ticked while shown.
-    CHECK(editor.runMenuCommand(BesselEditor::menuTuner) && entry(2, BesselEditor::menuTuner)->ticked);
-    CHECK(editor.runMenuCommand(BesselEditor::menuTuner) && !entry(2, BesselEditor::menuTuner)->ticked);
-    CHECK(editor.runMenuCommand(BesselEditor::menuControlMap) && entry(2, BesselEditor::menuControlMap)->ticked);
-    CHECK(editor.runMenuCommand(BesselEditor::menuControlMap) && !entry(2, BesselEditor::menuControlMap)->ticked);
+    CHECK(editor.runMenuCommand(BesselEditor::menuTuner) && entry(BesselEditor::toolsMenu, BesselEditor::menuTuner)->ticked);
+    CHECK(editor.runMenuCommand(BesselEditor::menuTuner) && !entry(BesselEditor::toolsMenu, BesselEditor::menuTuner)->ticked);
+    CHECK(editor.runMenuCommand(BesselEditor::menuControlMap) && entry(BesselEditor::toolsMenu, BesselEditor::menuControlMap)->ticked);
+    CHECK(editor.runMenuCommand(BesselEditor::menuControlMap) && !entry(BesselEditor::toolsMenu, BesselEditor::menuControlMap)->ticked);
     // Block: the selected module's own menu, plus Undo / Redo and Move.
     CHECK(editor.requestAddModule(4, "delay.digital")); step();
     CHECK(editor.requestAddModule(5, "dynamics.gate")); step();
     dynamic_cast<juce::Button *>(find("module:delay"))->onClick(); editor.refreshFromProcessor();
-    CHECK(editor.menuEntries(1)[3].kind == BesselEditor::MenuEntry::Kind::header);
-    CHECK(entry(1, BesselEditor::menuUndo)->enabled && entry(1, 1000)->enabled && !entry(1, 1000)->ticked);
+    CHECK(editor.menuEntries(BesselEditor::blockMenu)[3].kind == BesselEditor::MenuEntry::Kind::header);
+    CHECK(entry(BesselEditor::blockMenu, BesselEditor::menuUndo)->enabled && entry(BesselEditor::blockMenu, 1000)->enabled && !entry(BesselEditor::blockMenu, 1000)->ticked);
     CHECK(editor.runMenuCommand(1000)); step(); // Bypass.
-    CHECK(shownValue(p, "delay", "bypass") == 1 && entry(1, 1000)->ticked);
+    CHECK(shownValue(p, "delay", "bypass") == 1 && entry(BesselEditor::blockMenu, 1000)->ticked);
     CHECK(editor.runMenuCommand(1000)); step();
     CHECK(shownValue(p, "delay", "bypass") == 0);
-    CHECK(entry(1, BesselEditor::menuMoveLeft)->enabled || entry(1, BesselEditor::menuMoveRight)->enabled);
+    CHECK(entry(BesselEditor::blockMenu, BesselEditor::menuMoveLeft)->enabled || entry(BesselEditor::blockMenu, BesselEditor::menuMoveRight)->enabled);
     // The menu was opened for the delay; it is gone when the item is picked:
     // nothing is run, on it or on another module.
     CHECK(editor.runMenuCommand(1001, "delay")); step(); // Remove.

@@ -36,8 +36,8 @@ enum class Appearance { night, day, system, custom };
 struct GlobalSettings {
     // Tuner (every window): A4. (Mute is the tuner's own button, never kept: 12-08.)
     double tunerReference{440};
-    // Standalone only. The device choice is put back in the settings panel at
-    // launch; audio stays off until the user enables it.
+    // Standalone only: the device choice, saved as soon as it is made and opened again at
+    // launch when every device it names is there (deviceStartup).
     std::optional<DeviceSettings> device;
     // Standalone only: a trim per input pair (dB), apart from any preset's input gain.
     std::array<float, devicePairs> inputTrimDb{};
@@ -55,6 +55,16 @@ struct GlobalSettings {
     friend bool operator==(const GlobalSettings &, const GlobalSettings &) = default;
 };
 inline constexpr float inputTrimLimitDb = 12;
+// What the Standalone does at launch with the saved device choice (12-08): none saved (the first
+// run), open Global Setup; a device it names is not on this computer now, open Global Setup with a
+// notice naming it and stay silent (never another device in its place); otherwise start audio.
+struct DeviceStartup {
+    bool start{}, ask{};
+    juce::String notice;
+};
+DeviceStartup deviceStartup(const std::optional<DeviceSettings> &saved, const juce::StringArray &inputs,
+                            const juce::StringArray &outputs, const juce::StringArray &midiInputs,
+                            const juce::StringArray &midiOutputs);
 class GlobalSetup {
   public:
     // This account's file. BESSEL_GLOBAL_SETUP names another one; otherwise,

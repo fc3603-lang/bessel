@@ -19,13 +19,14 @@ class JuceDeviceBackend final : public DeviceBackend {
     bool isStreaming() const noexcept;
     juce::String description() const;
     // Peaks per logical pair and the open device's channel names (empty
-    // while no device is open: nothing is enumerated before Enable audio).
+    // while no device is open).
     StandaloneBridge &bridge() noexcept;
     const std::vector<std::string> &conflicts() const noexcept;
     juce::StringArray channelNames(bool input) const;
     // The CoreAudio input or output devices of this computer, by name. Only lists them: no
-    // device is opened (the settings panel asks when it is shown).
+    // device is opened (asked at launch and when Global Setup opens).
     static juce::StringArray deviceNames(bool input);
+    static juce::StringArray midiNames(bool input); // The MIDI inputs or outputs, by name (none opened).
     juce::String midiInputName() const; // The open MIDI input, or empty.
     juce::String midiOutputName() const; // The open MIDI output, or empty.
 

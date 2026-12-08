@@ -167,4 +167,19 @@ bool GlobalSetup::write(const GlobalSettings &s) const {
     if (!temporary.getFile().replaceWithText(juce::JSON::toString(keep))) return false;
     return temporary.overwriteTargetFileWithTemporary();
 }
+DeviceStartup deviceStartup(const std::optional<DeviceSettings> &saved, const juce::StringArray &inputs,
+                            const juce::StringArray &outputs, const juce::StringArray &midiInputs,
+                            const juce::StringArray &midiOutputs) {
+    if (!saved) return {false, true, {}};
+    juce::StringArray missing;
+    const auto check = [&](const std::string &name, const juce::StringArray &present) {
+        if (!name.empty() && !present.contains(juce::String(name))) missing.addIfNotAlreadyThere(juce::String(name));
+    };
+    check(saved->inputName, inputs);
+    check(saved->outputName, outputs);
+    check(saved->midiInputName, midiInputs);
+    check(saved->midiOutputName, midiOutputs);
+    if (missing.isEmpty()) return {true, false, {}};
+    return {false, true, "Not found: " + missing.joinIntoString(", ") + ". Choose the hardware again; audio stays off."};
+}
 } // namespace bessel::desktop

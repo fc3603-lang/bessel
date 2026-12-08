@@ -113,7 +113,7 @@ M7正式面板已有模型／IR选择与移除，见 `docs/validation/2026-11-10
   - `desktop_plugin_identity` 守住这三个身份；
   - 不要给 `bessel_plugin` 打开 `NEEDS_MIDI_INPUT`，否则 JUCE 会把它变成 aumf。
 - **Program Change**：由处理器拥有的线程处理，只在 prepare 之后运行，prepare／release／销毁之前先 join；只有收到 PC 时才调用 `readEditorState`。
-- **Standalone MIDI**：设备只在 Enable 时枚举和打开；经固定的无锁队列交给音频回调，不能加锁。
+- **Standalone MIDI**：设备名只在启动和打开 Global Setup 时列出（不打开），随音频设备一起打开；经固定的无锁队列交给音频回调，不能加锁。
 
 ## 滤波与均衡、对数参数
 
@@ -348,9 +348,13 @@ Scene 见 `docs/validation/2026-11-13-scenes-results.md`：每个 Scene 对每�
 
 结果见 `docs/validation/2026-11-26-menu-bar-layout-results.md` 和 `docs/validation/2026-11-27-layout-tap-glass-results.md`。
 
-- **行的顺序**（设计坐标 1000×760）：最上面一行是品牌、Preset／Block／Tools／Settings 四个菜单、Undo／Redo、Tap 和速度（可直接输入）、Library／MIDI／Live，调音表和 Mute 在最右；第二行紧挨网格上方：预设、Save／Save As、Scene、NAM／IR 素材库、IN／OUT 电平表；中间是网格；下面是模块编辑区（身份卡、旋钮、电平与操作三张卡）；最底一行是状态和提示。
+- **行的顺序**（设计坐标 1000×760）：最上面一行是品牌、Settings／Preset／Block／Tools 四个菜单（12-08 起 Settings 在前，插件里也一样）、Undo／Redo、Tap 和速度（可直接输入）、Library／MIDI／Live，调音表和 Mute 在最右；第二行紧挨网格上方：预设、Save／Save As、Scene、NAM／IR 素材库、IN／OUT 电平表；中间是网格；下面是模块编辑区（身份卡、旋钮、电平与操作三张卡）；最底一行是状态和提示。
 - **等比缩放**：设计按宽高比例中较小的一个等比缩放并居中（`View`／`viewOf`），圆形在任何窗口形状下都保持圆形；色带横跨整个窗口。绘制、`resized`、命中、连线手柄、菜单锚点和调音表层都经过它；不要再用分开的 x／y 比例。网格几何只在 `BesselEditor::gridLeft／gridStepX／gridTop／gridStepY` 定义一次。
 - **菜单**：分组标题＋分隔线，每一项只调用已有命令。菜单项每次打开时现建，执行前 `runMenuCommand` 再校验一次；Block 菜单复用模块右键菜单的 `moduleMenuEntries`／`runModuleCommand`。Settings 里的外观和窗口大小与 Global Setup 走同一条写入路径（`storeGlobal` → `applyDisplay`）。
+- **Global Setup（12-08 本人要求）**：编辑器里居中的面板（`GlobalPanel`），下面的编辑器变暗；点左上 ✕ 或面板外关闭。左边是分区名，右边各分区（标题＋分隔线）滚动。没有 Apply／Enable：每个选择立即应用并保存。插件里只有 Tuner（A4）、Display、General；Standalone 用 `addSection` 把 Audio、Channels、MIDI、Input & EQ 放在前面（`GlobalPanel::Body`，控件仍归 `StandaloneMain` 所有）。
+  - Standalone 改设备、采样率、缓冲、主声道对、通道或 MIDI：先 `DeviceSession::disable`（停回调并 join、关设备），再 `configure`，Audio on 时 `enable`；打开成功（或音频关着）才写进 `Global Setup.json`，打不开就取消勾选 Audio on 并显示原因，下次启动仍用上次能用的选择。等待选择硬件时，Global Setup 开着就每 2 秒重读设备列表。Audio on 开关不保存，Mute output 也不保存。MIDI 输入输出是下拉框（None＋本机设备名）。
+  - 启动时按 `deviceStartup` 决定：没有保存过设备（第一次运行）就打开 Global Setup；保存的设备（含 MIDI）有一个不在本机，就打开 Global Setup、用 `globalNotice` 写明哪个找不到，保持静音，用户选了任何一项才开声音；都在就直接打开音频。运行中设备停止（拔掉）同样关闭音频并提示。任何情况下都不自动换成别的设备。
+  - 自动化启动设 `BESSEL_STANDALONE_NO_AUDIO`（非空）：启动时不打开声卡，改选项也不会自己打开（只有手动勾 Audio on 才开）；`--verify-closed` 不建窗口也不开设备。
 - **添加菜单（12-08 本人要求）**：一层、只列模块名（不加“类别 /”前缀），按分隔线分组，不加小标题。分组和每个模块的种类只在 `ModelBrowser.cpp` 的 `blockGroups()` 定义一次，添加菜单、替换菜单和卡片的 TYPE 下拉都读它，不要在编辑器里写类型 ID 的判断。合并的种类（Drive 含 Dynamic Distortion；Compressor 含 Multiband；Filter 含 Formant、Resonator；EQ 是 Parametric／Graphic；Delay 含 Multitap、Ten-Tap、Dense、Matrix）在 TYPE 里换，换种类就是 `replace` 图编辑（参数回新类型默认值，可撤销）；同一目录的型号仍在 MODEL 浏览器里选。Cab IR 与 IR Player 不在菜单里（Cab IR 是 Cab 浏览器 User 边的文件；IR Player 只为旧预设保留）。`editor_block_menu_reaches_every_module_type` 守住“每个类型只属于一个种类”。
 - **网格点击**：单击空格只选中并高亮它（`selectedCell`），右键或双击打开添加菜单，模块编辑区的 Add module... 也行（Logic 中右键菜单的回传仍未确认，所以不能只靠右键）。单击开着的轨道上的间隙打开 Split 菜单；IN／OUT 标记单击选中它的电平（没有电平或不是本轨道自己的接口时打开它的菜单），右键打开菜单。（11-27 的拖拽画线、画线穿过模块、O|I 端口和 11-28 的 Split／Merge 点已随四条轨道下线。）
 - **Tap tempo**：Tap 键按原型规则（间隔超过 3 秒重新开始，取最近 5 次，20–300 BPM）算速度，处理器在每块处理前交给内部时钟（时钟复位后仍保持）；宿主送速度时用宿主的，Tap 与速度输入禁用。速度框可直接输入 20–300 BPM（12-08），其他输入显示回当前速度。速度不存进预设。
@@ -363,7 +367,7 @@ Scene 见 `docs/validation/2026-11-13-scenes-results.md`：每个 Scene 对每�
 - **模块动画**：模块圆盘的外观见上一节“扁平外观”（`moduleTint` 着色，文字黑白按对比度取，`textOn`）。悬停、按下、选中走 `ModuleButton::Spring`，只在有东西在动时以 60 Hz 重绘、静止即停；不要提高编辑器自己的 30 Hz 定时器（它驱动 `refreshFromProcessor` 和空闲应用）。命中测试和测试断言不得依赖动画相位；静止帧必须完整画出选中状态。
 - **连线点（shunt）**：12-01 起不再放；只在整理不了、路由锁定的旧预设里照原样显示（线上的“+”槽，没有动作）。
 - **IN／OUT 行**：每行旁的 IN／OUT 可以显示任意一个接口对。行存在 `RigDocument::inputRows／outputRows`（总是 0–3 的排列，预设 schema 9 起保存，旧预设读作各在自己的行）。接口对、端点 ID、电平与通道都不变，宿主参数 001 仍是主对的输入电平。12-01 起由轨道决定：轨道选了哪个 IN／OUT，那一对就画在这条轨道旁（`buildTracks` 交换排列）；没有单独的“改行”编辑。所有“标记在哪一行”的计算都经过 `interfaceRow`／`interfacePairAt`（核心）或编辑器的 `markerPoint(state, …)`，不要再把 pair 当行号。
-- **声卡通道**：Standalone 里 IN／OUT 菜单也能选声卡通道，经 `BesselEditor::setDeviceChannels` 交给设备页同一行的选择并按 Apply 应用，仍是本机设置、不进预设；音频开着时拒绝并提示先关闭音频。插件里没有这一组。
+- **声卡通道**：Standalone 里 IN／OUT 菜单也能选声卡通道，经 `BesselEditor::setDeviceChannels` 交给 Global Setup Channels 同一行的选择并立即应用（音频开着时先停回调、关设备，再按新通道打开；打不开时退回原来的选择并提示），仍是本机设置、不进预设。插件里没有这一组。
 
 ## IN／OUT 设置：电平、静音、立体声／单声道、电平表
 

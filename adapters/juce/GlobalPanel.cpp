@@ -14,15 +14,12 @@ GlobalPanel::GlobalPanel(BesselProcessor &processor, std::function<void(const Gl
     setComponentID("globalPanel");
     setAlwaysOnTop(true);
     devices_.setText(processor.isStandalone()
-                         ? "Audio devices, input trims and the monitor EQ are on the Standalone's device page."
+                         ? "Audio devices, input trims and the monitor EQ are in the sections above."
                          : "Audio devices, sample rate and buffer are managed by your host. Input trims and the "
                            "monitor EQ work in the Standalone only, so a project sounds the same on every computer.",
                      juce::dontSendNotification);
     devices_.setJustificationType(juce::Justification::topLeft);
     maintenance_.setText("Backup and import of the library and Global Setup: Live window.", juce::dontSendNotification);
-    tunerTitle_.setText("Tuner", juce::dontSendNotification);
-    displayTitle_.setText("Display", juce::dontSendNotification);
-    for (auto *l : {&tunerTitle_, &displayTitle_}) l->setFont(juce::FontOptions(14.0f, juce::Font::bold));
     for (int hz = static_cast<int>(BesselProcessor::tunerReferenceMin); hz <= static_cast<int>(BesselProcessor::tunerReferenceMax); ++hz)
         reference_.addItem("A4 = " + juce::String(hz) + " Hz", hz);
     reference_.setComponentID("globalReference");
@@ -83,7 +80,7 @@ GlobalPanel::GlobalPanel(BesselProcessor &processor, std::function<void(const Gl
         owned->setSize(260, 260);
         owned->setCurrentColour(juce::Colour(GlobalSetup().read().customAccent), juce::dontSendNotification);
         // On this panel, inside the editor: a host need not serve a window of the plug-in's own.
-        picker_ = &juce::CallOutBox::launchAsynchronously(std::move(owned), moreAccent_.getBounds(), this);
+        picker_ = &juce::CallOutBox::launchAsynchronously(std::move(owned), getLocalArea(&moreAccent_, moreAccent_.getLocalBounds()), this);
     };
     for (const auto &t : tints) tint_.addItem(juce::String("Tint: ") + t.name, static_cast<int>(&t - tints) + 1);
     tint_.setComponentID("globalCustomTint");
@@ -110,7 +107,7 @@ GlobalPanel::GlobalPanel(BesselProcessor &processor, std::function<void(const Gl
     customNote_.setText("The accent is made lighter or darker where needed so it stays readable.", juce::dontSendNotification);
     customNote_.setFont(juce::FontOptions(12.0f));
     defaults_.setComponentID("globalPanelDefaults");
-    defaults_.setTooltip("The tuner and display settings back to their defaults (the Standalone's device page has its own)");
+    defaults_.setTooltip("The tuner and display settings back to their defaults (the Standalone's Input & EQ section has its own)");
     defaults_.onClick = [this] {
         const GlobalSettings fresh;
         processor_.setTunerReference(fresh.tunerReference);
@@ -125,14 +122,101 @@ GlobalPanel::GlobalPanel(BesselProcessor &processor, std::function<void(const Gl
         });
     };
     close_.setComponentID("globalPanelClose");
+    close_.setTooltip("Close Global Setup (or click beside it)");
     close_.onClick = [this] { setVisible(false); };
-    for (auto *c : std::initializer_list<juce::Component *>{&devices_, &maintenance_, &tunerTitle_, &displayTitle_,
-                                                            &reference_, &scale_, &defaults_, &close_,
-                                                            &appearance_})
-        addAndMakeVisible(c);
+    addAndMakeVisible(close_);
+    notice_.setComponentID("globalNotice");
+    addChildComponent(notice_);
+    viewport_.setViewedComponent(&content_, false);
+    viewport_.setScrollBarsShown(true, false);
+    addAndMakeVisible(viewport_);
+    // The panel's own sections.
+    tunerBody_.addAndMakeVisible(reference_);
+    tunerBody_.layout = [this](juce::Rectangle<int> a) { reference_.setBounds(a.removeFromTop(30).removeFromLeft(220).reduced(0, 3)); };
+    for (auto *c : std::initializer_list<juce::Component *>{&scale_, &appearance_}) displayBody_.addAndMakeVisible(c);
     for (auto *c : std::initializer_list<juce::Component *>{&base_, &tint_, &tintStrength_, &moreAccent_, &customNote_})
-        addChildComponent(c);
-    for (auto &b : accents_) addChildComponent(b);
+        displayBody_.addChildComponent(c);
+    for (auto &b : accents_) displayBody_.addChildComponent(b);
+    displayBody_.layout = [this](juce::Rectangle<int> area) {
+        auto row = area.removeFromTop(30);
+        scale_.setBounds(row.removeFromLeft(200).reduced(0, 3));
+        row.removeFromLeft(12);
+        appearance_.setBounds(row.removeFromLeft(240).reduced(0, 3));
+        if (!base_.isVisible()) return; // Custom: base and tint, the accents, the tint's strength.
+        row = area.removeFromTop(30);
+        base_.setBounds(row.removeFromLeft(140).reduced(0, 3));
+        row.removeFromLeft(12);
+        tint_.setBounds(row.removeFromLeft(160).reduced(0, 3));
+        row.removeFromLeft(12);
+        tintStrength_.setBounds(row.reduced(0, 3));
+        row = area.removeFromTop(32);
+        for (auto &b : accents_) {
+            b.setBounds(row.removeFromLeft(26).reduced(0, 3));
+            row.removeFromLeft(6);
+        }
+        moreAccent_.setBounds(row.removeFromLeft(80).reduced(0, 3));
+        customNote_.setBounds(area.removeFromTop(22));
+    };
+    for (auto *c : std::initializer_list<juce::Component *>{&devices_, &maintenance_, &defaults_}) generalBody_.addAndMakeVisible(c);
+    generalBody_.layout = [this](juce::Rectangle<int> area) {
+        devices_.setBounds(area.removeFromTop(48));
+        maintenance_.setBounds(area.removeFromTop(24));
+        area.removeFromTop(6);
+        defaults_.setBounds(area.removeFromTop(30).removeFromLeft(170).reduced(0, 2));
+    };
+    addSection("Tuner", tunerBody_, [] { return 32; });
+    addSection("Display", displayBody_, [this] { return base_.isVisible() ? 30 + 30 + 32 + 22 : 30; });
+    addSection("General", generalBody_, [] { return 110; });
+    ownFirst_ = 0;
+}
+void GlobalPanel::addSection(const juce::String &title, juce::Component &body, std::function<int()> height) {
+    Section s{title, &body, std::move(height), std::make_unique<juce::TextButton>(title), std::make_unique<juce::Label>(), 0};
+    s.tab->setComponentID("globalTab" + title.removeCharacters(" &/"));
+    s.heading->setText(title, juce::dontSendNotification);
+    s.heading->setFont(juce::FontOptions(14.0f, juce::Font::bold));
+    addAndMakeVisible(*s.tab);
+    content_.addAndMakeVisible(*s.heading);
+    content_.addAndMakeVisible(body);
+    // Added from outside: before the panel's own sections, in the order added.
+    sections_.insert(sections_.begin() + static_cast<std::ptrdiff_t>(ownFirst_), std::move(s));
+    ++ownFirst_;
+    for (std::size_t i = 0; i < sections_.size(); ++i)
+        sections_[i].tab->onClick = [this, i] { showSection(static_cast<int>(i)); };
+    resized();
+}
+void GlobalPanel::showSection(int index) {
+    if (index < 0 || index >= sectionCount()) return;
+    viewport_.setViewPosition(0, sections_[static_cast<std::size_t>(index)].top);
+}
+void GlobalPanel::setNotice(const juce::String &text) {
+    notice_.setText(text, juce::dontSendNotification);
+    notice_.setColour(juce::Label::textColourId, currentPalette().danger);
+    notice_.setVisible(text.isNotEmpty());
+    resized();
+}
+void GlobalPanel::mouseDown(const juce::MouseEvent &e) {
+    if (!panel().contains(e.getPosition())) setVisible(false);
+}
+void GlobalPanel::Content::paint(juce::Graphics &g) {
+    g.setColour(currentPalette().line);
+    for (const int y : dividers) g.fillRect(0, y, getWidth(), 1);
+}
+void GlobalPanel::layoutSections() {
+    const int width = juce::jmax(100, viewport_.getMaximumVisibleWidth() - 4);
+    int y = 0;
+    content_.dividers.clear();
+    for (auto &s : sections_) {
+        s.top = y;
+        s.heading->setBounds(0, y, width, 24);
+        content_.dividers.push_back(y + 26);
+        y += 32;
+        const int h = s.height ? s.height() : 0;
+        s.body->setBounds(0, y, width, h);
+        y += h + 18;
+    }
+    // Room to bring the last section to the top.
+    content_.setSize(width, y + juce::jmax(0, viewport_.getHeight() - (sections_.empty() ? 0 : y - sections_.back().top)));
+    content_.repaint();
 }
 void GlobalPanel::store(const std::function<void(GlobalSettings &)> &change) {
     GlobalSetup setup;
@@ -181,56 +265,44 @@ void GlobalPanel::sync(const GlobalSettings &global) {
     for (auto *c : std::initializer_list<juce::Component *>{&base_, &tint_, &tintStrength_, &moreAccent_, &customNote_})
         c->setVisible(custom);
     for (auto &b : accents_) b.setVisible(custom);
-    resized(); // The Custom rows take room only when shown.
+    notice_.setColour(juce::Label::textColourId, currentPalette().danger); // The palette may have changed.
+    layoutSections(); // The Custom rows take room only when shown.
     repaint();
 }
 juce::Rectangle<int> GlobalPanel::panel() const {
-    return getLocalBounds().withSizeKeepingCentre(juce::jmin(getWidth() - 20, 620), juce::jmin(getHeight() - 20, 500));
+    return getLocalBounds().withSizeKeepingCentre(juce::jmin(getWidth() - 20, 760), juce::jmin(getHeight() - 20, 560));
 }
 void GlobalPanel::paint(juce::Graphics &g) {
     const auto &p = currentPalette();
-    g.fillAll(juce::Colours::black.withAlpha(.45f));
+    g.fillAll(juce::Colours::black.withAlpha(.5f)); // The editor beneath, dimmed.
     const auto area = panel().toFloat();
     g.setColour(p.panel);
     g.fillRoundedRectangle(area, 8);
     g.setColour(p.line);
     g.drawRoundedRectangle(area, 8, 1);
+    // The rail's edge.
+    g.fillRect(juce::Rectangle<float>(area.getX() + 160, area.getY() + 52, 1, area.getHeight() - 64));
     g.setColour(p.text);
     g.setFont(juce::FontOptions(18.0f, juce::Font::bold));
-    g.drawText("Global Setup", area.reduced(20, 14).removeFromTop(26), juce::Justification::centredLeft);
+    g.drawText("Global Setup", area.reduced(16, 12).removeFromTop(28).withTrimmedLeft(40), juce::Justification::centredLeft);
 }
 void GlobalPanel::resized() {
-    auto area = panel().reduced(20, 14);
-    area.removeFromTop(34);
-    auto bottom = area.removeFromBottom(32);
-    close_.setBounds(bottom.removeFromRight(100));
-    defaults_.setBounds(bottom.removeFromLeft(160));
-    devices_.setBounds(area.removeFromTop(48));
-    tunerTitle_.setBounds(area.removeFromTop(24));
-    reference_.setBounds(area.removeFromTop(30).removeFromLeft(200).reduced(0, 3));
-    area.removeFromTop(8);
-    displayTitle_.setBounds(area.removeFromTop(24));
-    auto row = area.removeFromTop(30);
-    scale_.setBounds(row.removeFromLeft(200).reduced(0, 3));
-    row.removeFromLeft(12);
-    appearance_.setBounds(row.removeFromLeft(240).reduced(0, 3));
-    // Custom: base and tint, the accents, the tint's strength.
-    if (base_.isVisible()) {
-    row = area.removeFromTop(30);
-    base_.setBounds(row.removeFromLeft(140).reduced(0, 3));
-    row.removeFromLeft(12);
-    tint_.setBounds(row.removeFromLeft(160).reduced(0, 3));
-    row.removeFromLeft(12);
-    tintStrength_.setBounds(row.reduced(0, 3));
-    row = area.removeFromTop(32);
-    for (auto &b : accents_) {
-        b.setBounds(row.removeFromLeft(26).reduced(0, 3));
-        row.removeFromLeft(6);
+    auto area = panel().reduced(16, 12);
+    auto top = area.removeFromTop(28);
+    close_.setBounds(top.removeFromLeft(28));
+    area.removeFromTop(12);
+    if (notice_.isVisible()) {
+        notice_.setColour(juce::Label::textColourId, currentPalette().danger);
+        notice_.setBounds(area.removeFromTop(24));
+        area.removeFromTop(4);
     }
-    moreAccent_.setBounds(row.removeFromLeft(80).reduced(0, 3));
-    customNote_.setBounds(area.removeFromTop(22));
+    auto rail = area.removeFromLeft(140);
+    area.removeFromLeft(20);
+    for (auto &s : sections_) {
+        s.tab->setBounds(rail.removeFromTop(30).reduced(0, 2));
+        rail.removeFromTop(2);
     }
-    area.removeFromTop(6);
-    maintenance_.setBounds(area.removeFromTop(24));
+    viewport_.setBounds(area);
+    layoutSections();
 }
 } // namespace bessel::desktop

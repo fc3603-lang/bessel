@@ -20,8 +20,8 @@ std::string JuceDeviceBackend::open(const DeviceSettings &settings) {
         !isSupported({settings.inputChannels, settings.outputChannels, 2, 2, 3}) ||
         !validName(settings.inputName) || !validName(settings.outputName))
         return "Invalid device settings";
-    // The device is opened and allocated only after explicit enable (the settings panel only
-    // lists device names, through deviceNames, when it is shown).
+    // The device is opened and allocated only here, on enable (Global Setup only lists device
+    // names, through deviceNames, at launch and when it opens).
     type_.reset(juce::AudioIODeviceType::createAudioIODeviceType_CoreAudio());
     if (!type_)
         return "CoreAudio is unavailable";
@@ -73,7 +73,7 @@ std::string JuceDeviceBackend::open(const DeviceSettings &settings) {
         return routing.error;
     conflicts_ = routing.conflicts;
     bridge_.configure(std::move(routing));
-    // MIDI devices too are listed only now, on Enable audio.
+    // The named MIDI devices are opened with the audio device.
     if (!settings.midiInputName.empty()) {
         for (const auto &device : juce::MidiInput::getAvailableDevices())
             if (device.name.toStdString() == settings.midiInputName) {
@@ -148,6 +148,12 @@ juce::StringArray JuceDeviceBackend::deviceNames(bool input) {
     if (!type) return {};
     type->scanForDevices();
     return type->getDeviceNames(input);
+}
+juce::StringArray JuceDeviceBackend::midiNames(bool input) {
+    juce::StringArray names;
+    for (const auto &device : input ? juce::MidiInput::getAvailableDevices() : juce::MidiOutput::getAvailableDevices())
+        names.add(device.name);
+    return names;
 }
 juce::StringArray JuceDeviceBackend::channelNames(bool input) const {
     if (!isOpen()) return {};

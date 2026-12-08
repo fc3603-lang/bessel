@@ -2627,12 +2627,12 @@ void BesselEditor::runModuleCommand(const std::string &id, int result) {
 }
 std::vector<BesselEditor::MenuEntry> BesselEditor::menuEntries(std::size_t menu, const std::string &blockId) const {
     const bool panelsFree = !chooserActive_ && !presetDialogOpen_;
-    if (menu == 0)
+    if (menu == presetMenu)
         return {item(menuPresets, "Presets...", preset_.isEnabled()),
                 item(menuSave, "Save", save_.isEnabled()),
                 item(menuSaveAs, "Save As...", saveAs_.isEnabled()), separator(),
                 item(menuChooseLibrary, "Choose library...", library_.isEnabled())};
-    if (menu == 1) {
+    if (menu == blockMenu) {
         std::vector<MenuEntry> entries{item(menuUndo, "Undo", undo_.isEnabled(), false, "Cmd+Z"),
                                        item(menuRedo, "Redo", redo_.isEnabled(), false, "Shift+Cmd+Z"), separator()};
         auto module = moduleMenuEntries(blockId);
@@ -2645,13 +2645,13 @@ std::vector<BesselEditor::MenuEntry> BesselEditor::menuEntries(std::size_t menu,
         entries.push_back(item(menuMoveRight, "Move right", selected && swapNext_.isVisible() && swapNext_.isEnabled()));
         return entries;
     }
-    if (menu == 2)
+    if (menu == toolsMenu)
         return {item(menuTuner, "Tuner", true, tunerOpen_), separator(),
                 item(menuControlMap, "Control Map: MIDI, macros, Modifiers, Scene MIDI...", midi_.isEnabled(), mapPanel_.isVisible()),
                 item(menuLive, "Live: footswitches, Setlists, Songs, backup...", live_.isEnabled(), livePanel_.isVisible()),
                 separator(), item(menuGlobalEq, "Global EQ (this machine)...", true, globalEq_.isVisible()),
                 item(menuAudition, "DI Audition", true, audition_.isVisible())};
-    if (menu == 3) {
+    if (menu == settingsMenu) {
         const auto global = GlobalSetup().read();
         return {item(menuGlobalSetup, "Global Setup...", panelsFree), separator(), header("Appearance"),
                 item(menuNight, "Night", true, global.appearance == Appearance::night),
@@ -2705,7 +2705,7 @@ bool BesselEditor::runMenuCommand(int id, const std::string &blockId) {
     case menuSystem: storeGlobal([](GlobalSettings &g) { g.appearance = Appearance::system; }); break;
     case menuCustom: // Its colours are chosen in Global Setup.
         storeGlobal([](GlobalSettings &g) { g.appearance = Appearance::custom; });
-        // The editor's own panel, also in the Standalone (whose Global Setup callback opens its device page).
+        // Global Setup, where the Custom colours are chosen.
         if (!globalPanel_.isVisible()) showGlobalPanel();
         break;
     case menuSize100: case menuSize125: case menuSize150:
@@ -2732,8 +2732,8 @@ void BesselEditor::toggleLivePanel() {
     }
 }
 void BesselEditor::openGlobalSetup() {
-    if (setupCallback_) setupCallback_();
-    else if (!globalPanel_.isVisible()) showGlobalPanel();
+    if (setupCallback_) setupCallback_(); // The Standalone reads its device lists now.
+    if (!globalPanel_.isVisible()) showGlobalPanel();
 }
 void BesselEditor::storeGlobal(const std::function<void(GlobalSettings &)> &change) {
     // The same path as Global Setup's own controls.
@@ -3639,7 +3639,7 @@ void BesselEditor::resized() {
     // Save As, Scenes, the NAM / IR libraries, IN / OUT meters. Grid (92-525). Block editor
     // (525-738): identity card, knobs, level and actions. Status line (738-760).
     for (std::size_t m = 0; m < menus_.size(); ++m)
-        bounds(menus_[m], 130 + static_cast<int>(m) * 58, 7, m + 1 == menus_.size() ? 62 : 54, 26);
+        bounds(menus_[m], 130 + static_cast<int>(m) * 58 + (m > 0 ? 8 : 0), 7, m == settingsMenu ? 62 : 54, 26);
     bounds(undo_, 380, 7, 50, 26);
     bounds(redo_, 434, 7, 50, 26);
     bounds(tap_, 498, 7, 44, 26);

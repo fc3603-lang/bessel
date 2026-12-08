@@ -63,6 +63,8 @@ class BesselEditor final : public juce::AudioProcessorEditor, private juce::Time
     bool assignPort(bool input, std::int32_t row, std::int32_t pair);
     // Shows Global Setup's tuner and display page (Settings > Global Setup... does in the plug-in).
     void showGlobalPanel();
+    GlobalPanel &globalSetup() { return globalPanel_; } // The Standalone adds its device sections.
+    bool dialogOpen() const { return chooserActive_ || presetDialogOpen_; } // A file chooser or the preset form.
     // Global EQ (Tools > Global EQ...): the panel over the window, OUT1 first (or pair).
     void showGlobalEqPanel(std::size_t pair = 0);
     // Standalone: where Global EQ edits play at once (the audio bridge), and each output pair's
@@ -145,7 +147,8 @@ class BesselEditor final : public juce::AudioProcessorEditor, private juce::Time
         juce::String label, shortcut;
         bool enabled{true}, ticked{};
     };
-    static constexpr std::array<const char *, 4> menuNames{"Preset", "Block", "Tools", "Settings"};
+    static constexpr std::array<const char *, 4> menuNames{"Settings", "Preset", "Block", "Tools"};
+    static constexpr std::size_t settingsMenu = 0, presetMenu = 1, blockMenu = 2, toolsMenu = 3;
     enum MenuCommand : int {
         menuPresets = 1, menuSave, menuSaveAs, menuChooseLibrary,
         menuUndo = 10, menuRedo, menuMoveLeft, menuMoveRight,
