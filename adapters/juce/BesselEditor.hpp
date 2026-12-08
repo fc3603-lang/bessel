@@ -340,6 +340,8 @@ class BesselEditor final : public juce::AudioProcessorEditor, private juce::Time
     std::int32_t pendingSlot_{-1};
     juce::TextButton modelButton_;      // The selected module's model (a head, a drive): opens the model browser.
     bool modelEditable_{};              // Whether the module shown may be replaced now.
+    juce::ComboBox kindBox_;            // The selected block's kind (Delay: Multitap...), when it has several: replaces it.
+    static const EditorModuleType *kindDefault(const BlockKind &);
     // Calls then with a chosen file, or at once with "" for types that need none.
     void withModuleFile(const EditorModuleType &, std::function<void(std::string)> then);
     std::array<juce::TextButton, menuNames.size()> menus_;

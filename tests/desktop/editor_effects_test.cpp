@@ -1285,6 +1285,80 @@ BESSEL_TEST(editor_head_model_is_chosen_in_the_amp_browser, "editor_effects") {
     p.releaseResources();
 }
 
+// The add menu (12-08) lists blocks, not types: every module type is in exactly one block's
+// kind, except the Cab IR and the IR Player (reached from the Cab's browser / old presets only).
+BESSEL_TEST(editor_block_menu_reaches_every_module_type, "editor_effects") {
+    for (const auto &type : BesselProcessor::editorModuleTypes()) {
+        int places = 0;
+        for (const auto &group : blockGroups())
+            for (const auto &kind : group.kinds) places += blockKindHas(kind, type.typeId) ? 1 : 0;
+        const bool hidden = type.typeId == "cab" || type.typeId == "ir.player";
+        CHECK(places == (hidden ? 0 : 1));
+        if (places != (hidden ? 0 : 1)) std::cerr << "  type " << type.typeId << " is in " << places << " kinds\n";
+    }
+    // Every kind adds a type, and the models a browser offers stay in their kind.
+    std::set<std::string_view> names;
+    for (const auto &group : blockGroups()) {
+        CHECK(names.insert(group.name).second);
+        CHECK(juce::String(std::string(group.name)).containsChar('/') == (group.name == "Volume/Pan")); // No "Category /".
+        for (const auto &kind : group.kinds) {
+            const auto at = std::find_if(BesselProcessor::editorModuleTypes().begin(), BesselProcessor::editorModuleTypes().end(),
+                                         [&](const EditorModuleType &t) { return blockKindHas(kind, t.typeId); });
+            CHECK(at != BesselProcessor::editorModuleTypes().end());
+            if (const auto *c = modelCatalogueFor(kind.anchor))
+                for (const auto &e : c->entries)
+                    if (e.typeId != "cab.ir") CHECK(blockPlaceOf(e.typeId).group == &group);
+        }
+    }
+    CHECK(blockPlaceOf("cab.ir").group && blockPlaceOf("cab.ir").group->name == "Cab"); // A Cab IR module is a Cab.
+    CHECK(blockPlaceOf("distortion.dynamic").group->name == "Drive" && blockPlaceOf("dynamics.multiband").group->name == "Compressor");
+    CHECK(blockPlaceOf("delay.m019").group->name == "Delay" && blockPlaceOf("delay.matrix").kind == 4);
+}
+
+// A block with several kinds shows Type in its card: another kind replaces the module in its cell
+// (its settings start from the new type's defaults), and Undo brings the old one back.
+BESSEL_TEST(editor_block_type_replaces_the_module, "editor_effects") {
+    juce::ScopedJuceInitialiser_GUI gui;
+    BesselProcessor p;
+    p.prepareToPlay(48000, 128); CHECK(p.lastError().empty());
+    BesselEditor editor(p);
+    const auto find = [&](const juce::String &id) -> juce::Component * {
+        for (auto *child : editor.getChildren()) if (child->getComponentID() == id) return child;
+        return nullptr;
+    };
+    const auto step = [&] { waitEffects(p); settle(p); settle(p); editor.refreshFromProcessor(); };
+    const auto at5 = [&]() -> std::optional<EditorNode> {
+        for (const auto &node : p.readEditorState().nodes) if (node.slot == 5) return node;
+        return std::nullopt;
+    };
+    auto *kind = dynamic_cast<juce::ComboBox *>(find("moduleKind"));
+    CHECK(kind && !kind->isVisible());
+    CHECK(editor.requestAddModule(3, "modulation.chorus")); step();
+    CHECK(editor.requestAddModule(5, "delay.digital")); step();
+    for (const auto &node : p.readEditorState().nodes)
+        if (node.slot == 3) dynamic_cast<juce::Button *>(find("module:" + juce::String(node.instanceId)))->onClick();
+    editor.refreshFromProcessor();
+    CHECK(!kind->isVisible()); // Chorus has one kind.
+    const auto delay = at5();
+    CHECK(delay.has_value());
+    dynamic_cast<juce::Button *>(find("module:" + juce::String(delay->instanceId)))->onClick();
+    editor.refreshFromProcessor();
+    CHECK(kind->isVisible() && kind->isEnabled() && kind->getNumItems() == 5 && kind->getSelectedId() == 1);
+    CHECK(kind->getItemText(1) == "Multitap");
+    CHECK(p.requestEditorParameter(delay->instanceId, "time", 700)); step();
+    kind->setSelectedId(2, juce::sendNotificationSync); step();
+    const auto multitap = at5();
+    CHECK(multitap && multitap->typeId == "delay.multitap" && multitap->instanceId != delay->instanceId);
+    CHECK(kind->isVisible() && kind->getSelectedId() == 2); // The new module is selected.
+    CHECK(editor.requestUndo(false)); step();
+    const auto back = at5();
+    CHECK(back && back->typeId == "delay.digital");
+    if (back)
+        for (const auto &parameter : back->parameters)
+            if (parameter.id == "time") CHECK(std::abs(parameter.value - 700) < .5f);
+    p.releaseResources();
+}
+
 // Every model catalogue (amps, drives, the effect families): a group button or style for each group
 // or style that has models and none for an empty one (the 12-01 selection emptied some, such as
 // the reverbs' Sfx), so no filter opens an empty page; each fits on one page without number ranges.
@@ -3983,7 +4057,7 @@ BESSEL_TEST(processor_program_change_recalls_a_library_position, "editor_effects
     p.releaseResources();
 }
 
-// The IR Player (16) from the add menu: its own module ("ir"), the file played as recorded
+// The IR Player (16), kept for old presets (no longer in the add menu): its own module ("ir"), the file played as recorded
 // (0.5, not raised to unit energy as the Cab does), Channel and Level on its panel, kept as an IR
 // Player through a new file and a project restore.
 BESSEL_TEST(editor_add_ir_player_plays_file_as_recorded, "editor_effects") {

@@ -121,6 +121,56 @@ const ModelCatalogue *modelCatalogueFor(std::string_view typeId) {
     return nullptr;
 }
 
+const std::vector<BlockGroup> &blockGroups() {
+    static const std::vector<BlockGroup> groups{
+        {"Amp", {{"Amp", "head.clean"}}, false},
+        {"NAM Amp", {{"NAM Amp", "amp"}}},
+        {"Cab", {{"Cab", "cab.m001"}}},
+        {"Drive", {{"Drive", "drive.overdrive"}, {"Dynamic Distortion", "distortion.dynamic"}}, true},
+        {"Compressor", {{"Compressor", "dynamics.compressor"}, {"Multiband", "dynamics.multiband"}}, true},
+        {"Gate", {{"Gate", "dynamics.gate"}}},
+        {"Wah", {{"Wah", "filter.wah"}}, true},
+        {"Filter", {{"Filter", "filter.basic"}, {"Formant", "filter.formant"}, {"Resonator", "filter.resonator"}}},
+        {"EQ", {{"Parametric", "eq.parametric"}, {"Graphic", "eq.graphic"}}},
+        {"Tone Match", {{"Tone Match", "eq.tonematch"}}},
+        {"Chorus", {{"Chorus", "modulation.chorus"}}, true},
+        {"Flanger", {{"Flanger", "modulation.flanger"}}},
+        {"Phaser", {{"Phaser", "modulation.phaser"}}},
+        {"Tremolo", {{"Tremolo", "modulation.tremolo"}}},
+        {"Rotary", {{"Rotary", "modulation.rotary"}}},
+        {"Ring Modulator", {{"Ring Modulator", "modulation.ring"}}},
+        {"Delay", {{"Delay", "delay.digital"}, {"Multitap", "delay.multitap"}, {"Ten-Tap", "delay.tentap"},
+                   {"Dense", "delay.dense"}, {"Matrix", "delay.matrix"}}, true},
+        {"Reverb", {{"Reverb", "reverb.room"}}},
+        {"Pitch", {{"Pitch", "pitch.shifter"}}, true},
+        {"Synth", {{"Synth", "pitch.synth"}}},
+        {"Vocoder", {{"Vocoder", "pitch.vocoder"}}},
+        {"Looper", {{"Looper", "tool.looper"}}, true},
+        {"Volume/Pan", {{"Volume/Pan", "volume.pan"}}},
+        {"Gain", {{"Gain", "utility.gain"}}},
+        {"Stereo Enhancer", {{"Stereo Enhancer", "stereo.enhancer"}}},
+        {"Spectrum Analyzer", {{"Spectrum Analyzer", "analysis.rta"}}},
+        {"Crossover", {{"Crossover", "routing.crossover"}}, true},
+        {"Mixer", {{"Mixer", "routing.mixer"}}},
+        {"Multiplexer", {{"Multiplexer", "routing.multiplexer"}}},
+        {"Send", {{"Send", "routing.send"}}},
+        {"Return", {{"Return", "routing.return"}}},
+    };
+    return groups;
+}
+bool blockKindHas(const BlockKind &kind, std::string_view typeId) {
+    if (typeId == kind.anchor) return true;
+    if (kind.anchor == "amp") return typeId.rfind("amp.", 0) == 0; // A NAM module's own type.
+    const auto *catalogue = modelCatalogueFor(kind.anchor);
+    return catalogue && catalogue == modelCatalogueFor(typeId);
+}
+BlockPlace blockPlaceOf(std::string_view typeId) {
+    for (const auto &group : blockGroups())
+        for (std::size_t k = 0; k < group.kinds.size(); ++k)
+            if (blockKindHas(group.kinds[k], typeId)) return {&group, static_cast<int>(k)};
+    return {};
+}
+
 int ModelBrowser::match(const juce::String &query, const juce::String &name) {
     const auto words = juce::StringArray::fromTokens(query.toLowerCase(), " \t", "");
     const auto lower = name.toLowerCase(), squeezed = compact(name);

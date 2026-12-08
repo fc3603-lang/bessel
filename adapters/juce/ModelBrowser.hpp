@@ -26,6 +26,27 @@ struct ModelCatalogue {
 // The catalogue a module type belongs to (heads, drives, reverbs, delays, choruses, flangers, phasers), or nullptr.
 const ModelCatalogue *modelCatalogueFor(std::string_view typeId);
 
+// The add menu (12-08): one flat list of block names, in sections. A block with several kinds
+// (Delay: the catalogue, Multitap, Ten-Tap...) offers them in the card's Type list, which
+// replaces the module. A kind is a module type and every type of the same model catalogue.
+struct BlockKind {
+    std::string_view label, anchor;
+};
+struct BlockGroup {
+    std::string_view name;
+    std::vector<BlockKind> kinds;
+    bool sectionStart{}; // A separator goes before it.
+};
+const std::vector<BlockGroup> &blockGroups();
+bool blockKindHas(const BlockKind &, std::string_view typeId);
+// Where a type is listed: its group and kind, or {nullptr, -1} (hidden: the Cab IR and the IR
+// Player, reached from the Cab's browser or kept only for old presets).
+struct BlockPlace {
+    const BlockGroup *group{};
+    int kind{-1};
+};
+BlockPlace blockPlaceOf(std::string_view typeId);
+
 // The model browser: every model of one catalogue (the amp heads, the drives) a page at a time, in
 // name order, narrowed by group, style, a number range and a fuzzy name search. The pages lie
 // side by side and scroll continuously under a swipe or a drag, settling on a page when it ends

@@ -554,6 +554,19 @@ BesselEditor::BesselEditor(BesselProcessor &processor)
             if (const auto *catalogue = modelCatalogueFor(node->typeId)) modelBrowser_.open(*catalogue, node->typeId, modelEditable_);
     };
     addChildComponent(modelButton_);
+    kindBox_.setComponentID("moduleKind");
+    kindBox_.setTooltip("The kind of this block: another kind replaces the module, which starts from its own "
+                        "default settings (Undo brings this one back).");
+    kindBox_.onChange = [this] {
+        const auto *node = shownNode(selected_);
+        const auto place = node ? blockPlaceOf(node->typeId) : BlockPlace{};
+        const auto chosen = kindBox_.getSelectedId() - 1;
+        if (!place.group || chosen < 0 || chosen == place.kind || chosen >= static_cast<int>(place.group->kinds.size())) return;
+        // A refusal says why and the box shows the module as it is (sendGraphEdit, refresh).
+        if (const auto *type = kindDefault(place.group->kinds[static_cast<std::size_t>(chosen)]))
+            replaceAndSelect(selected_, type->typeId, {});
+    };
+    addChildComponent(kindBox_);
     addChildComponent(modelBrowser_);
     cabStage_.onChange = [this](const std::string &id, float value) {
         if (!stageTarget_.empty() && stageTarget_ == knobsTarget_) processor_.requestEditorParameter(stageTarget_, id, value);
@@ -2431,26 +2444,29 @@ void BesselEditor::withModuleFile(const EditorModuleType &type, std::function<vo
 namespace {
 void addModuleTypes(juce::PopupMenu &menu, const std::vector<EditorModuleType> &types, bool nam,
                     const std::string &except = {}) {
-    // A family whose members are models of one kind of module (a model catalogue: the amp heads,
-    // the drives, reverbs, delays, choruses...) is one entry, its first type (the original one):
-    // the model is chosen in the model browser, not here. Named by its category, or "category /
-    // kind" where a category has several kinds (Modulation / Chorus).
-    const auto *exceptFamily = modelCatalogueFor(except);
-    std::vector<const ModelCatalogue *> listed;
-    for (std::size_t i = 0; i < types.size(); ++i) {
-        if (types[i].typeId == except) continue;
-        if (const auto *family = modelCatalogueFor(types[i].typeId)) {
-            if (family == exceptFamily || std::find(listed.begin(), listed.end(), family) != listed.end()) continue;
-            listed.push_back(family);
-            const auto kind = juce::String(std::string(family->menuName));
-            menu.addItem(static_cast<int>(i + 1), kind == juce::String(types[i].category) ? kind : juce::String(types[i].category) + "  /  " + kind);
-            continue;
-        }
-        menu.addItem(static_cast<int>(i + 1), juce::String(types[i].category) + "  /  " +
-                     juce::String(types[i].title) + (types[i].file.empty() ? "" : "..."),
-                     types[i].typeId != "amp" || nam);
+    // One entry per block (blockGroups), adding its first kind's first type; the kind and the
+    // model are chosen in the card (Type, the model browser). The block of `except` is left out.
+    const auto exceptGroup = except.empty() ? nullptr : blockPlaceOf(except).group;
+    bool first = true, section = false; // A section's separator, even when its first block is left out.
+    for (const auto &group : blockGroups()) {
+        section |= group.sectionStart;
+        if (&group == exceptGroup) continue;
+        const auto at = std::find_if(types.begin(), types.end(), [&](const EditorModuleType &t) {
+            return blockKindHas(group.kinds.front(), t.typeId);
+        });
+        if (at == types.end()) continue;
+        if (section && !first) menu.addSeparator();
+        first = section = false;
+        menu.addItem(static_cast<int>(at - types.begin()) + 1,
+                     juce::String(std::string(group.name)) + (at->file.empty() ? "" : "..."), at->typeId != "amp" || nam);
     }
 }
+}
+// The first module type of a kind, as the add menu adds it.
+const EditorModuleType *BesselEditor::kindDefault(const BlockKind &kind) {
+    for (const auto &type : BesselProcessor::editorModuleTypes())
+        if (blockKindHas(kind, type.typeId)) return &type;
+    return nullptr;
 }
 void BesselEditor::showAddMenu(std::int32_t slot) {
     const auto &types = BesselProcessor::editorModuleTypes();
@@ -3400,6 +3416,23 @@ void BesselEditor::refreshFromProcessor() {
         for (const auto &type : BesselProcessor::editorModuleTypes())
             if (type.typeId == selected->typeId) modelButton_.setButtonText(juce::String(type.title) + "  ...");
     if (customIr) modelButton_.setButtonText(juce::String(std::string(cabCustomIrTitle)) + "  ...");
+    {
+        const auto place = generic ? blockPlaceOf(selected->typeId) : BlockPlace{};
+        const bool kinds = place.group && place.group->kinds.size() > 1;
+        kindBox_.setVisible(kinds);
+        kindBox_.setEnabled(canEdit);
+        if (kinds) {
+            bool same = kindBox_.getNumItems() == static_cast<int>(place.group->kinds.size());
+            for (int i = 0; same && i < kindBox_.getNumItems(); ++i)
+                same = kindBox_.getItemText(i) == juce::String(std::string(place.group->kinds[static_cast<std::size_t>(i)].label));
+            if (!same) {
+                kindBox_.clear(juce::dontSendNotification);
+                for (std::size_t k = 0; k < place.group->kinds.size(); ++k)
+                    kindBox_.addItem(juce::String(std::string(place.group->kinds[k].label)), static_cast<int>(k) + 1);
+            }
+            if (kindBox_.getSelectedId() != place.kind + 1) kindBox_.setSelectedId(place.kind + 1, juce::dontSendNotification);
+        }
+    }
     if (modelBrowser_.isVisible()) {
         if (head && modelCatalogueFor(selected->typeId) == modelBrowser_.catalogue()) modelBrowser_.sync(selected->typeId, canEdit);
         else modelBrowser_.setVisible(false); // Its module is gone or no longer selected.
@@ -3524,6 +3557,7 @@ void BesselEditor::resized() {
     // Block editor. Identity card (12-182): the module, its model or port, its file.
     // The knob card's header (name, Channel, status) is laid out with the knob tabs below.
     bounds(modelButton_, 16, 630, 162, 24);
+    bounds(kindBox_, 76, 556, 102, 22); // Right of the badge, under its caption.
     modelBrowser_.setBounds(getLocalBounds());
     bounds(port_, 16, 630, 162, 24);
     bounds(ampFile_, 16, 660, 162, 22);
@@ -3861,6 +3895,7 @@ void BesselEditor::paint(juce::Graphics &g) {
         }
     }
     if (modelButton_.isVisible()) caption("MODEL", 16, 616, 100);
+    if (kindBox_.isVisible()) caption("TYPE", 76, 542, 100);
     if (port_.isVisible()) caption("PORT", 16, 616, 100);
     if (ampFile_.isVisible() || cabFile_.isVisible()) caption("FILE", 16, 646, 100);
     if (gain_.isVisible()) caption("LEVEL", 868, 534, 100);
