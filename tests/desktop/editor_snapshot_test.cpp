@@ -177,13 +177,11 @@ BESSEL_TEST(editor_snapshot_writes_review_images, "editor_snapshot") {
         }
         tuned.processBlock(block, midi);
     }
-    for (auto *child : tunerEditor.getChildren())
-        if (child->getComponentID() == "tuner") dynamic_cast<juce::Button *>(child)->setToggleState(true, juce::sendNotificationSync);
+    CHECK(tunerEditor.runMenuCommand(BesselEditor::menuTuner));
     tunerEditor.refreshFromProcessor();
     save(tunerEditor, directory, "10-tuner");
     // Scene 3 in force.
-    for (auto *child : tunerEditor.getChildren())
-        if (child->getComponentID() == "tuner") dynamic_cast<juce::Button *>(child)->setToggleState(false, juce::sendNotificationSync);
+    CHECK(tunerEditor.runMenuCommand(BesselEditor::menuTuner)); // Closed again.
     CHECK(tunerEditor.requestScene(2)); wait(tuned);
     for (int b = 0; b < 6; ++b) { block.clear(); tuned.processBlock(block, midi); tuned.readEditorState(); }
     tunerEditor.refreshFromProcessor();

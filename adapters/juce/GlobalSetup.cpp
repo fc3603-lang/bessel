@@ -29,7 +29,6 @@ GlobalSettings GlobalSetup::read() const {
     const auto root = parse(file_);
     if (!root.isObject()) return s;
     s.tunerReference = number(root["tunerReference"], 440, 430, 450);
-    if (root["tunerMutes"].isBool()) s.tunerMutes = root["tunerMutes"];
     if (const auto &d = root["device"]; d.isObject()) {
         DeviceSettings device;
         device.inputName = d["input"].toString().toStdString();
@@ -58,7 +57,6 @@ GlobalSettings GlobalSetup::read() const {
             s.inputTrimDb[i] = number((*trims)[static_cast<int>(i)], 0, -inputTrimLimitDb, inputTrimLimitDb);
     if (const auto scale = static_cast<int>(number(root["displayScale"], 100, 0, 1000)); scale == 125 || scale == 150)
         s.displayScale = scale;
-    if (root["smallTuner"].isBool()) s.smallTuner = root["smallTuner"];
     const auto appearance = root["appearance"].toString();
     if (appearance == "day") s.appearance = Appearance::day;
     else if (appearance == "system") s.appearance = Appearance::system;
@@ -112,7 +110,6 @@ bool GlobalSetup::write(const GlobalSettings &s) const {
     const juce::var keep(root);
     root->setProperty("format", 1);
     root->setProperty("tunerReference", s.tunerReference);
-    root->setProperty("tunerMutes", s.tunerMutes);
     if (s.device) {
         auto *d = new juce::DynamicObject;
         root->setProperty("device", juce::var(d));
@@ -155,7 +152,6 @@ bool GlobalSetup::write(const GlobalSettings &s) const {
     }
     root->setProperty("outputEq", outputs);
     root->setProperty("displayScale", s.displayScale);
-    root->setProperty("smallTuner", s.smallTuner);
     root->setProperty("appearance", s.appearance == Appearance::day      ? "day"
                                     : s.appearance == Appearance::system ? "system"
                                     : s.appearance == Appearance::custom ? "custom"

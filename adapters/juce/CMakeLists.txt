@@ -7,7 +7,7 @@ include("${PROJECT_SOURCE_DIR}/cmake/JuceDependency.cmake")
 #   bessel_midi_au  AU   aumf Bsmc Hnkl, MIDI-controlled effect with MIDI output: a trial, staged only.
 # MIDI output does not change an AU's type (only MIDI input makes it aumf).
 set(_bessel_plugin_sources BesselProcessor.cpp HostParameter.cpp BesselEditor.cpp PresetSaveForm.cpp
-    AssetLibrary.cpp GlobalSetup.cpp PerformanceSet.cpp LivePanel.cpp LibraryBackup.cpp GlobalPanel.cpp AnalyserView.cpp Appearance.cpp ModelBrowser.cpp CabStageView.cpp EqCurveView.cpp GlobalEqPanel.cpp AuditionBar.cpp)
+    AssetLibrary.cpp GlobalSetup.cpp PerformanceSet.cpp LivePanel.cpp LibraryBackup.cpp GlobalPanel.cpp AnalyserView.cpp Appearance.cpp ModelBrowser.cpp CabStageView.cpp EqCurveView.cpp GlobalEqPanel.cpp AuditionBar.cpp InlineTuner.cpp)
 function(bessel_add_plugin target formats code product bundle midi)
     juce_add_plugin(${target}
         COMPANY_NAME "HANKEL DSP"

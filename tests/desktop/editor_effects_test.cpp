@@ -1481,8 +1481,7 @@ BESSEL_TEST(editor_every_visible_control_is_reachable_by_the_pointer, "editor_ef
     click("module:level");
     both("output level");
     // With the tuner open its own controls are reachable and nothing else is.
-    dynamic_cast<juce::Button *>(find("tuner"))->setToggleState(true, juce::dontSendNotification);
-    click("tuner");
+    CHECK(editor.runMenuCommand(BesselEditor::menuTuner)); editor.refreshFromProcessor();
     CHECK(find("tunerOverlay")->isVisible());
     for (const int side : {600, 1000}) {
         editor.setSize(side, side == 600 ? 600 : 760); editor.refreshFromProcessor();
@@ -1586,9 +1585,10 @@ BESSEL_TEST(editor_busy_read_hold_rule, "editor_effects") {
     CHECK(shownBusy);
 }
 
-// The tuner takes every click while shown: its own controls inside its panel,
-// a click anywhere else closes it. A4 can be moved; Mute silences the output
-// only while the tuner is shown, Thru leaves it playing.
+// The tuner (12-08): always on in the top bar; a click on it opens the full tuner, which takes
+// every click while shown: its own controls inside its panel, a click anywhere else (or its x)
+// closes it. A4 can be moved; Mute (the top bar's, or the full tuner's) silences the output
+// whether the full tuner is open or not, and never while the window is hidden.
 BESSEL_TEST(editor_tuner_closes_on_outside_click_and_mutes_or_passes, "editor_effects") {
     juce::ScopedJuceInitialiser_GUI gui;
     GlobalSetup().file().deleteFile(); // This program's own Global Setup: the defaults.
@@ -1615,7 +1615,8 @@ BESSEL_TEST(editor_tuner_closes_on_outside_click_and_mutes_or_passes, "editor_ef
         for (auto *child : root->getChildren()) if (child->getComponentID() == id) return child;
         throw std::runtime_error("no component " + id.toStdString());
     };
-    auto *tuner = dynamic_cast<juce::Button *>(find("tuner", editor.get()));
+    auto *tuner = dynamic_cast<InlineTuner *>(find("tuner", editor.get()));
+    auto *mute = dynamic_cast<juce::Button *>(find("mute", editor.get()));
     auto *overlay = find("tunerOverlay", editor.get());
     const auto press = [&](const char *id) {
         auto *button = dynamic_cast<juce::Button *>(find(id, overlay));
@@ -1629,10 +1630,18 @@ BESSEL_TEST(editor_tuner_closes_on_outside_click_and_mutes_or_passes, "editor_ef
     play(220, 40);
     CHECK(lastPeak > .05f); // Tuner closed: the output plays.
     CHECK(!overlay->isVisible());
-    tuner->setToggleState(true, juce::dontSendNotification); tuner->onClick();
+    CHECK(tuner && tuner->isVisible() && mute && mute->isVisible() && !mute->getToggleState());
+    // Its LEDs: in tune within 3 cents, then a step every 10 cents, the last one past 43.
+    CHECK(InlineTuner::ledFor(3) == 0 && InlineTuner::ledFor(-3) == 0 && InlineTuner::ledFor(3.01) == 1 &&
+          InlineTuner::ledFor(-13) == -1 && InlineTuner::ledFor(13.01) == 2 && InlineTuner::ledFor(-200) == -5 &&
+          InlineTuner::ledFor(std::nan("")) == 6);
+    tuner->onOpen();
     CHECK(overlay->isVisible() && editor->getComponentAt(juce::Point<int>{40, 400}) == overlay); // Over the grid.
-    // Mute is the first choice: the output fades out over one block, then stays silent.
-    CHECK(p.tunerMutes());
+    play(220, 4);
+    CHECK(lastPeak > .05f); // Open, not muted: the output plays.
+    // Mute: the output fades out over one block, then stays silent.
+    press("tunerMute");
+    CHECK(editor->tunerMuted() && mute->getToggleState());
     play(220, 1);
     play(220, 4);
     CHECK(lastPeak == 0.f);
@@ -1650,13 +1659,12 @@ BESSEL_TEST(editor_tuner_closes_on_outside_click_and_mutes_or_passes, "editor_ef
     for (int i = 0; i < 40; ++i) press("tunerReferenceDown");
     CHECK(p.tunerReference() == BesselProcessor::tunerReferenceMin);
     p.setTunerReference(440);
-    // Thru: the output plays while the tuner is shown.
-    press("tunerThru");
-    CHECK(!p.tunerMutes());
+    // Mute again: the output plays.
+    press("tunerMute");
+    CHECK(!editor->tunerMuted());
     play(220, 1); play(220, 4);
     CHECK(lastPeak > .05f);
     press("tunerMute");
-    CHECK(p.tunerMutes());
     play(220, 2);
     CHECK(lastPeak == 0.f);
     // The output meter reads what leaves the plug-in: nothing.
@@ -1678,13 +1686,21 @@ BESSEL_TEST(editor_tuner_closes_on_outside_click_and_mutes_or_passes, "editor_ef
     // A click inside the panel keeps the tuner; one outside closes it, and the
     // output plays again.
     clickAt({500.f, 300.f}); // Between the note and the scale.
-    CHECK(tuner->getToggleState() && overlay->isVisible());
+    CHECK(overlay->isVisible());
     clickAt({40.f, 400.f}); // Over the grid's first column.
-    CHECK(!tuner->getToggleState() && !overlay->isVisible());
+    CHECK(!overlay->isVisible());
+    // Closed, still muted (Mute is its own choice), until the top bar's Mute is clicked off.
+    play(220, 2);
+    CHECK(lastPeak == 0.f && mute->getToggleState());
+    mute->onClick();
     play(220, 1); play(220, 2);
-    CHECK(lastPeak > .05f);
-    // Closing the editor while the tuner mutes never leaves the output silent.
-    tuner->setToggleState(true, juce::dontSendNotification); tuner->onClick();
+    CHECK(lastPeak > .05f && !editor->tunerMuted());
+    // The full tuner's x closes it.
+    tuner->onOpen();
+    press("tunerClose");
+    CHECK(!overlay->isVisible());
+    // Closing the editor while muted never leaves the output silent.
+    mute->onClick();
     play(220, 3);
     CHECK(lastPeak == 0.f);
     editor.reset();
@@ -1694,8 +1710,8 @@ BESSEL_TEST(editor_tuner_closes_on_outside_click_and_mutes_or_passes, "editor_ef
     GlobalSetup().file().deleteFile();
 }
 
-// The tuner's A4 and Mute / Thru are this user's (Global Setup): a choice made in one
-// window is what the next window, in any project, starts with.
+// The tuner's A4 is this user's (Global Setup): a choice made in one window is what the next
+// window, in any project, starts with. Mute is never kept: every window opens unmuted.
 BESSEL_TEST(editor_tuner_settings_are_kept_for_every_window, "editor_effects") {
     juce::ScopedJuceInitialiser_GUI gui;
     GlobalSetup setup;
@@ -1712,17 +1728,17 @@ BESSEL_TEST(editor_tuner_settings_are_kept_for_every_window, "editor_effects") {
     {
         BesselProcessor p;
         BesselEditor editor(p);
-        CHECK(p.tunerReference() == 440.0 && p.tunerMutes());
+        CHECK(p.tunerReference() == 440.0);
         auto *overlay = find("tunerOverlay", &editor);
         CHECK(overlay);
         dynamic_cast<juce::Button *>(find("tunerReferenceUp", overlay))->onClick();
         dynamic_cast<juce::Button *>(find("tunerReferenceUp", overlay))->onClick();
-        dynamic_cast<juce::Button *>(find("tunerThru", overlay))->onClick();
-        CHECK(setup.read().tunerReference == 442.0 && !setup.read().tunerMutes);
+        dynamic_cast<juce::Button *>(find("tunerMute", overlay))->onClick();
+        CHECK(setup.read().tunerReference == 442.0 && editor.tunerMuted());
     }
     BesselProcessor other;
     BesselEditor editor(other);
-    CHECK(other.tunerReference() == 442.0 && !other.tunerMutes());
+    CHECK(other.tunerReference() == 442.0 && !editor.tunerMuted());
     setup.file().deleteFile();
 }
 
@@ -1736,7 +1752,6 @@ BESSEL_TEST(global_setup_file_round_trips_clamps_and_keeps_a_bad_file, "editor_e
     CHECK(setup.read() == GlobalSettings{}); // No file: the defaults.
     GlobalSettings s;
     s.tunerReference = 436;
-    s.tunerMutes = false;
     DeviceSettings d;
     d.inputName = "Interface A";
     d.outputName = "Interface B";
@@ -1754,7 +1769,6 @@ BESSEL_TEST(global_setup_file_round_trips_clamps_and_keeps_a_bad_file, "editor_e
     s.outputEq[1].bands[2] = {true, 4, 1, 2500, -4, 2};
     s.outputEq[3].bands[0] = {false, 1, 0, 90, 6, 1};
     s.displayScale = 150;
-    s.smallTuner = true;
     CHECK(setup.write(s));
     CHECK(setup.read() == s);
     // Out of range.
@@ -2605,24 +2619,18 @@ BESSEL_TEST(editor_tuner_reads_the_input_note_whatever_the_rig_does, "editor_eff
         reading = p.readTuner();
         CHECK(reading && reading->note == "A" && reading->octave == 2);
         if (reading) CHECK(std::abs(reading->cents) < 1.5);
-        // The editor shows it only while the Tuner button is on.
-        juce::Button *tuner = nullptr;
-        for (auto *child : editor.getChildren())
-            if (child->getComponentID() == "tuner") tuner = dynamic_cast<juce::Button *>(child);
-        CHECK(tuner && tuner->isEnabled() && !tuner->getToggleState());
-        editor.refreshFromProcessor();
-        CHECK(!editor.shownTuner());
-        tuner->triggerClick(); tuner->setToggleState(true, juce::sendNotificationSync);
+        // The editor always shows it while its window shows (the full tuner open reads at every refresh).
+        editor.setVisible(true);
+        CHECK(editor.runMenuCommand(BesselEditor::menuTuner));
         editor.refreshFromProcessor();
         CHECK(editor.shownTuner() && editor.shownTuner()->note == "A");
         // When the note stops, so does the reading.
         play(0, 0, 60);
         editor.refreshFromProcessor();
         CHECK(!editor.shownTuner());
-        tuner->setToggleState(false, juce::sendNotificationSync);
         play(196, .1f, 60);
         editor.refreshFromProcessor();
-        CHECK(!editor.shownTuner() && p.readTuner() && p.readTuner()->note == "G");
+        CHECK(editor.shownTuner() && editor.shownTuner()->note == "G");
         // A new sample rate starts from nothing.
         p.releaseResources();
         p.prepareToPlay(96000, 256);
@@ -5002,8 +5010,8 @@ BESSEL_TEST(processor_performance_page_controls_stay_within_limits, "editor_effe
     p.releaseResources();
 }
 
-// Settings > Global Setup... opens the tuner and display page: A4, Mute / Thru, the window
-// size (the next window opens at it) and the small tuner in the top bar; Restore defaults.
+// Settings > Global Setup... opens the tuner and display page: A4 and the window size (the
+// next window opens at it); Restore defaults.
 BESSEL_TEST(editor_global_setup_page_tuner_and_display, "editor_effects") {
     juce::ScopedJuceInitialiser_GUI gui;
     GlobalSetup().file().deleteFile();
@@ -5024,20 +5032,11 @@ BESSEL_TEST(editor_global_setup_page_tuner_and_display, "editor_effects") {
     CHECK(find("globalPanel")->isVisible());
     dynamic_cast<juce::ComboBox *>(find("globalReference"))->setSelectedId(443, juce::sendNotificationSync);
     CHECK(p.tunerReference() == 443.0 && GlobalSetup().read().tunerReference == 443.0);
-    auto *mutes = dynamic_cast<juce::ToggleButton *>(find("globalMutes"));
-    mutes->setToggleState(false, juce::dontSendNotification);
-    mutes->onClick();
-    CHECK(!p.tunerMutes() && !GlobalSetup().read().tunerMutes);
     dynamic_cast<juce::ComboBox *>(find("globalScale"))->setSelectedId(125, juce::sendNotificationSync);
     CHECK(editor->getWidth() == 1250 && editor->getHeight() == 950);
     editor->setSize(1100, 800); // Resized by hand: another setting leaves that size.
     dynamic_cast<juce::ComboBox *>(find("globalReference"))->setSelectedId(441, juce::sendNotificationSync);
     CHECK(editor->getWidth() == 1100 && editor->getHeight() == 800);
-    auto *small = dynamic_cast<juce::ToggleButton *>(find("globalSmallTuner"));
-    small->setToggleState(true, juce::dontSendNotification);
-    small->onClick();
-    editor->refreshFromProcessor();
-    CHECK(find("smallTuner")->isVisible());
     editor.reset();
     {
         BesselEditor again(p); // The next window: as chosen.
@@ -5047,8 +5046,8 @@ BESSEL_TEST(editor_global_setup_page_tuner_and_display, "editor_effects") {
     CHECK(editor->runMenuCommand(BesselEditor::menuGlobalSetup));
     dynamic_cast<juce::Button *>(find("globalPanelDefaults"))->onClick();
     CHECK(GlobalSetup().read() == GlobalSettings{} || GlobalSetup().read().device.has_value());
-    CHECK(p.tunerReference() == 440.0 && p.tunerMutes());
-    CHECK(editor->getWidth() == 1000 && !find("smallTuner")->isVisible());
+    CHECK(p.tunerReference() == 440.0);
+    CHECK(editor->getWidth() == 1000);
     editor.reset();
     GlobalSetup().file().deleteFile();
 }
@@ -5420,6 +5419,19 @@ BESSEL_TEST(editor_tap_tempo_drives_a_synced_delay, "editor_effects") {
     CHECK(firstEcho(p, 20000) == 14400); // 1/8 at 100 BPM = 300 ms.
     CHECK(editor.tapTempoAt(9000) == 0);  // A long pause starts again.
     CHECK(editor.tapTempoAt(9020) == 300); // Clamped.
+    // The tempo can be typed (12-08): 20-300 BPM; anything else shows the tempo in force again.
+    juce::Label *field = nullptr;
+    for (auto *child : editor.getChildren())
+        if (child->getComponentID() == "tempo") field = dynamic_cast<juce::Label *>(child);
+    CHECK(field && field->isVisible() && field->isEditable());
+    CHECK(editor.typeTempo("96.5") && p.tempoInForce() == 96.5 && field->getText() == "96.5");
+    for (const auto *bad : {"19", "301", "abc", "", "1.2.3", "-80"}) {
+        CHECK(!editor.typeTempo(bad));
+        CHECK(p.tempoInForce() == 96.5 && field->getText() == "96.5");
+    }
+    field->setText("250", juce::sendNotificationSync); // As typing does.
+    CHECK(p.tempoInForce() == 250);
+    CHECK(editor.typeTempo("300"));
     // A clock reset (re-prepare) keeps the tapped tempo.
     p.releaseResources(); p.prepareToPlay(48000, 128); impulse(p);
     CHECK(p.tempoInForce() == 300);
@@ -5430,6 +5442,9 @@ BESSEL_TEST(editor_tap_tempo_drives_a_synced_delay, "editor_effects") {
     CHECK(p.tempoFromHost() && p.tempoInForce() == 150);
     for (auto *child : editor.getChildren())
         if (child->getComponentID() == "tapTempo") CHECK(!child->isEnabled());
+        else if (child->getComponentID() == "tempo") CHECK(!dynamic_cast<juce::Label *>(child)->isEditable() &&
+                                                          dynamic_cast<juce::Label *>(child)->getText() == "150.0");
+    CHECK(!editor.typeTempo("90") && p.tempoInForce() == 150);
     p.setPlayHead(nullptr);
     p.releaseResources();
 }

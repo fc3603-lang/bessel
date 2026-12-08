@@ -735,8 +735,20 @@ BESSEL_TEST(editor_presets_footswitches_press_hold_and_page, "editor_presets") {
     cc(23, 127); cc(23, 0);
     CHECK(until(p, audio, [](const EditorState &s) { return s.footPage == 1; }));
     const auto toggles = p.readEditorState().tunerToggles;
-    cc(20, 127); cc(20, 0);
-    CHECK(until(p, audio, [toggles](const EditorState &s) { return s.tunerToggles == toggles + 1; }));
+    {
+        // The editor follows (12-08): the full tuner and Mute on, then both off.
+        BesselEditor editor(p);
+        editor.refreshFromProcessor();
+        CHECK(!editor.tunerMuted());
+        cc(20, 127); cc(20, 0);
+        CHECK(until(p, audio, [toggles](const EditorState &s) { return s.tunerToggles == toggles + 1; }));
+        editor.refreshFromProcessor();
+        CHECK(editor.tunerMuted() && editor.tunerOpen());
+        cc(20, 127); cc(20, 0);
+        CHECK(until(p, audio, [toggles](const EditorState &s) { return s.tunerToggles == toggles + 2; }));
+        editor.refreshFromProcessor();
+        CHECK(!editor.tunerMuted() && !editor.tunerOpen());
+    }
     cc(23, 127); cc(23, 0);
     CHECK(until(p, audio, [](const EditorState &s) { return s.footPage == 0; }));
     // On screen: the same switches.

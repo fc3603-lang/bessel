@@ -493,7 +493,6 @@ void LivePanel::applyImport() {
         say("Imported. The library is busy: choose it again to see the imported presets");
     const auto global = GlobalSetup().read();
     processor_.setTunerReference(global.tunerReference);
-    processor_.setTunerMutes(global.tunerMutes);
     refreshSoon();
 }
 void LivePanel::showReport(const BackupReport &report, const juce::String &what) {

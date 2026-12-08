@@ -37,8 +37,6 @@ class GlobalPanel final : public juce::Component {
     juce::Slider tintStrength_;
     juce::Label customNote_;
     juce::Component::SafePointer<juce::CallOutBox> picker_; // The accent picker while open.
-    juce::ToggleButton mutes_{"Silence the output while the tuner is shown (else Thru)"},
-        smallTuner_{"Small tuner reading in the top bar"};
     juce::TextButton defaults_{"Restore defaults"}, close_{"Close"};
 };
 } // namespace bessel::desktop

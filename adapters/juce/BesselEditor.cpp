@@ -360,9 +360,7 @@ BesselEditor::BesselEditor(BesselProcessor &processor)
     { // The tuner's settings are this user's (Global Setup), the same in every window.
         const auto global = GlobalSetup().read();
         processor_.setTunerReference(global.tunerReference);
-        processor_.setTunerMutes(global.tunerMutes);
         displayScale_ = global.displayScale;
-        smallTunerOn_ = global.smallTuner;
         useAppearance(global);
         shownAppearance_ = global.appearance;
     }
@@ -442,6 +440,11 @@ BesselEditor::BesselEditor(BesselProcessor &processor)
     tap_.setComponentID("tapTempo");
     tap_.setTooltip("Tap the tempo (used while the host sends none)");
     tap_.onClick = [this] { tapTempoAt(juce::Time::getMillisecondCounterHiRes()); };
+    tempo_.setComponentID("tempo");
+    tempo_.setJustificationType(juce::Justification::centred);
+    tempo_.setEditable(true, true, false);
+    tempo_.onTextChange = [this] { typeTempo(tempo_.getText()); };
+    addAndMakeVisible(tempo_);
     addHere_.setComponentID("addHere");
     addHere_.onClick = [this] { if (selectedCell_ >= 0) showAddMenu(selectedCell_); };
     addChildComponent(addHere_);
@@ -463,14 +466,12 @@ BesselEditor::BesselEditor(BesselProcessor &processor)
     addAndMakeVisible(live_);
     addChildComponent(livePanel_);
     addChildComponent(globalPanel_);
-    smallTuner_.setComponentID("smallTuner");
-    smallTuner_.setJustificationType(juce::Justification::centred);
-    smallTuner_.setTooltip("What the tuner hears (Global Setup > Display)");
-    addChildComponent(smallTuner_);
     tuner_.setComponentID("tuner");
-    tuner_.setClickingTogglesState(true);
-    tuner_.setTooltip("Show the tuner: the pitch of the main input, before any processing");
-    tuner_.onClick = [this] { showTuner(tuner_.getToggleState()); };
+    tuner_.onOpen = [this] { showTuner(true); };
+    addAndMakeVisible(tuner_);
+    tunerMute_.setComponentID("mute");
+    tunerMute_.setTooltip("Silence the output (to tune quietly); click again to play");
+    tunerMute_.onClick = [this] { setTunerMuted(!tunerMuted_); }; // Shown on / off by refresh.
     tunerOverlay_.setComponentID("tunerOverlay");
     tunerOverlay_.setAlwaysOnTop(true); // Module buttons added later go beneath it.
     addChildComponent(tunerOverlay_);
@@ -696,7 +697,7 @@ BesselEditor::BesselEditor(BesselProcessor &processor)
     cabFile_.setComponentID("cabFile");
     assetState_.setComponentID("assetState");
     for (auto *component : std::initializer_list<juce::Component *>{
-             &gain_, &tap_, &tuner_, &midi_, &save_, &saveAs_,
+             &gain_, &tap_, &tunerMute_, &midi_, &save_, &saveAs_,
              &stateLabel_, &meterIn_, &meterOut_, &setupNote_,
              &selectAmp_, &selectCab_, &removeAmp_, &removeCab_, &micB_, &spectrum_, &ampFile_, &cabFile_, &assetState_,
              &library_, &preset_, &presetState_, &inspectorTitle_, &swapPrev_, &swapNext_,
@@ -735,7 +736,7 @@ BesselEditor::~BesselEditor() {
     globalEqCard_.cancelDrag();
     processor_.editorParameterGesture({}, {}, false);
     sendReleases(true); // A button pressed just before closing is not left held.
-    processor_.setTunerShown(false); // A closed window never leaves the output muted.
+    processor_.setTunerMuted(false); // A closed window never leaves the output muted.
     if (audition_.isVisible()) audition_.close(); // Stops the DI and puts the rig from before A/B back.
     chooser_.reset();
     savePanel_.close(false);
@@ -2645,7 +2646,7 @@ std::vector<BesselEditor::MenuEntry> BesselEditor::menuEntries(std::size_t menu,
         return entries;
     }
     if (menu == 2)
-        return {item(menuTuner, "Tuner", tuner_.isEnabled(), tuner_.getToggleState()), separator(),
+        return {item(menuTuner, "Tuner", true, tunerOpen_), separator(),
                 item(menuControlMap, "Control Map: MIDI, macros, Modifiers, Scene MIDI...", midi_.isEnabled(), mapPanel_.isVisible()),
                 item(menuLive, "Live: footswitches, Setlists, Songs, backup...", live_.isEnabled(), livePanel_.isVisible()),
                 separator(), item(menuGlobalEq, "Global EQ (this machine)...", true, globalEq_.isVisible()),
@@ -2693,7 +2694,7 @@ bool BesselEditor::runMenuCommand(int id, const std::string &blockId) {
     case menuRedo: requestUndo(true); break;
     case menuMoveLeft: swapSelected(-1); break;
     case menuMoveRight: swapSelected(1); break;
-    case menuTuner: tuner_.setToggleState(!tuner_.getToggleState(), juce::dontSendNotification); showTuner(tuner_.getToggleState()); break;
+    case menuTuner: showTuner(!tunerOpen_); break;
     case menuControlMap: toggleMapPanel(); break;
     case menuLive: toggleLivePanel(); break;
     case menuGlobalEq: showGlobalEqPanel(); break;
@@ -3239,9 +3240,15 @@ void BesselEditor::refreshFromProcessor() {
     {
         const auto tempo = processor_.tempoInForce();
         const bool host = processor_.tempoFromHost();
-        if (tempo != shownTempo_) { shownTempo_ = tempo; repaint(); }
-        tap_.setEnabled(!host);
-        tap_.setTooltip(host ? "Following the host's clock" : "Tap the tempo (used while the host sends none)");
+        if (tempo != shownTempo_) shownTempo_ = tempo;
+        if (!tempo_.isBeingEdited()) tempo_.setText(juce::String(shownTempo_, 1), juce::dontSendNotification);
+        if (host != tempoLocked_ || tempo_.getTooltip().isEmpty()) { // Only on a change (setEditable resets accessibility).
+            tempoLocked_ = host;
+            tempo_.setEditable(!host, !host, false);
+            tempo_.setTooltip(host ? "The host's tempo" : "Click to type the tempo (20-300 BPM)");
+            tap_.setEnabled(!host);
+            tap_.setTooltip(host ? "Following the host's clock" : "Tap the tempo (used while the host sends none)");
+        }
     }
     sendReleases(false);
     checkLearn();
@@ -3572,31 +3579,33 @@ void BesselEditor::refreshFromProcessor() {
         if (std::abs(state_.requestedGain - *state_.appliedGain) > .0001f) status += "  |  Pending";
     }
     stateLabel_.setText(status, juce::dontSendNotification);
-    const bool tunerShown = tuner_.getToggleState();
     // Mutes only while it can be seen: a hidden window never leaves the track silent.
     // (An editor in no window at all, as in tests, counts as seen.)
-    processor_.setTunerShown(tunerShown && isVisible() && (getPeer() == nullptr || isShowing()));
-    tunerOverlay_.setVisible(tunerShown);
+    processor_.setTunerMuted(tunerMuted_ && isVisible() && (getPeer() == nullptr || isShowing()));
+    tunerOverlay_.setVisible(tunerOpen_);
+    tunerMute_.setToggleState(tunerMuted_, juce::dontSendNotification);
+    tunerMute_.setColour(juce::TextButton::buttonOnColourId, pal.danger);
     if (mapPanel_.isVisible()) mapPanel_.sync();
     if (livePanel_.isVisible()) livePanel_.sync(state_);
-    smallTuner_.setVisible(smallTunerOn_);
-    // The small tuner reads at most ten times a second (the analysis takes a few ms).
-    if (const auto now = juce::Time::getMillisecondCounterHiRes(); smallTunerOn_ && now - smallTunerAt_ >= 100) {
-        smallTunerAt_ = now;
-        const auto reading = tunerShown ? tunerReading_ : processor_.readTuner();
-        smallTuner_.setText(reading ? juce::String(reading->note) + juce::String(reading->octave) + "  " +
-                                          (reading->cents >= 0 ? "+" : "") + juce::String(juce::roundToInt(reading->cents)) + " cents"
-                                    : juce::String("-"),
-                            juce::dontSendNotification);
-    }
-    // A footswitch asked for the tuner: shown or hidden as its button would.
+    // A footswitch asked for the tuner: the full tuner and Mute, or neither (for the stage).
     const bool toggled = tunerToggles_ && *tunerToggles_ != state_.tunerToggles;
     tunerToggles_ = state_.tunerToggles;
     if (toggled) {
-        showTuner(!tuner_.getToggleState()); // Refreshes again, with the count seen.
+        const bool open = !tunerOpen_;
+        tunerMuted_ = open;
+        showTuner(open); // Refreshes again, with the count seen.
         return;
     }
-    tunerReading_ = tunerShown ? processor_.readTuner() : std::nullopt;
+    // Always on while the window shows: read at every refresh while the full tuner is open, else ten
+    // times a second, less often at high sample rates (the analysis grows with the rate; about
+    // 2 ms a read at 48 kHz, 29 ms at 192 kHz in a release build).
+    const double every = 100 * juce::jmax(1.0, processor_.getSampleRate() / 48000);
+    const bool seen = isVisible() && (getPeer() == nullptr || isShowing());
+    if (const auto now = juce::Time::getMillisecondCounterHiRes(); seen && (tunerOpen_ || now - tunerAt_ >= every)) {
+        tunerAt_ = now;
+        tunerReading_ = processor_.readTuner();
+        tuner_.show(tunerReading_);
+    }
     auto next = processor_.readMeters();
     const auto now = juce::Time::getMillisecondCounterHiRes();
     if (next.sequence == 0) { lastSequence_ = 0; observedCallback_ = false; }
@@ -3637,8 +3646,9 @@ void BesselEditor::resized() {
     bounds(library_, 614, 7, 72, 26);
     bounds(midi_, 690, 7, 50, 26);
     bounds(live_, 744, 7, 46, 26);
-    bounds(smallTuner_, 798, 10, 102, 20);
-    bounds(tuner_, 906, 7, 78, 26);
+    bounds(tempo_, 545, 7, 40, 26);
+    bounds(tuner_, 798, 7, 130, 26);
+    bounds(tunerMute_, 934, 7, 50, 26);
     bounds(preset_, 16, 56, 240, 30);
     bounds(save_, 262, 56, 58, 30);
     bounds(saveAs_, 324, 56, 70, 30);
@@ -3756,9 +3766,7 @@ void BesselEditor::paint(juce::Graphics &g) {
     g.setColour(accent);
     g.fillEllipse(71, 16, 5, 5);
     caption("HANKEL DSP", 16, 22, 110);
-    // Tap tempo: the tempo in force (the host's when it sends one).
-    text(juce::String(shownTempo_, 1), 545, 8, 44, 24, 13, true);
-    caption("BPM", 586, 12, 20);
+    caption("BPM", 586, 12, 20); // Beside the tempo field.
     caption("PRESET", 16, 41, 100);
     caption("SCENE", 410, 41, 100);
     const auto meter = [&](float x, juce::String name, float value) {
@@ -4028,19 +4036,12 @@ void BesselEditor::paintOverChildren(juce::Graphics &g) {
 // Tuner layer ----------------------------------------------------------------
 BesselEditor::TunerOverlay::TunerOverlay(BesselEditor &owner) : owner_(owner) {
     mute_.setComponentID("tunerMute");
-    thru_.setComponentID("tunerThru");
     lower_.setComponentID("tunerReferenceDown");
     higher_.setComponentID("tunerReferenceUp");
-    mute_.setTooltip("Silence the output while the tuner is shown");
-    thru_.setTooltip("Keep the output playing while the tuner is shown");
+    mute_.setTooltip("Silence the output (the same Mute as the top bar's)");
     lower_.setTooltip("Lower the reference pitch of A4 by 1 Hz");
     higher_.setTooltip("Raise the reference pitch of A4 by 1 Hz");
-    for (auto *button : {&mute_, &thru_}) {
-        button->setClickingTogglesState(true);
-        button->setRadioGroupId(1);
-    }
-    mute_.onClick = [this] { owner_.processor_.setTunerMutes(true); owner_.saveTuner(); sync(); };
-    thru_.onClick = [this] { owner_.processor_.setTunerMutes(false); owner_.saveTuner(); sync(); };
+    mute_.onClick = [this] { owner_.setTunerMuted(!owner_.tunerMuted_); }; // Shown on / off by sync.
     const auto step = [this](double by) {
         owner_.processor_.setTunerReference(std::round(owner_.processor_.tunerReference()) + by);
         owner_.saveTuner();
@@ -4049,7 +4050,10 @@ BesselEditor::TunerOverlay::TunerOverlay(BesselEditor &owner) : owner_(owner) {
     };
     lower_.onClick = [step] { step(-1); };
     higher_.onClick = [step] { step(1); };
-    for (auto *button : {&mute_, &thru_, &lower_, &higher_}) addAndMakeVisible(button);
+    close_.setComponentID("tunerClose");
+    close_.setTooltip("Close the tuner");
+    close_.onClick = [this] { owner_.showTuner(false); };
+    for (auto *button : {&mute_, &lower_, &higher_, &close_}) addAndMakeVisible(button);
 }
 void BesselEditor::showGlobalEqPanel(std::size_t pair) {
     junctionDrag_.reset();
@@ -4128,7 +4132,6 @@ void BesselEditor::applyDisplay(const GlobalSettings &g) {
     useAppearance(g);
     if (shownAppearance_ != g.appearance) { shownAppearance_ = g.appearance; repaint(); }
     if (paletteSeen_ != appearanceGeneration()) applyTheme();
-    smallTunerOn_ = g.smallTuner;
     // Only a new size resizes: another Global Setup change leaves a window the user resized.
     if (g.displayScale != displayScale_) {
         displayScale_ = g.displayScale;
@@ -4141,13 +4144,10 @@ void BesselEditor::saveTuner() {
     GlobalSetup setup;
     auto global = setup.read();
     global.tunerReference = processor_.tunerReference();
-    global.tunerMutes = processor_.tunerMutes();
     setup.write(global);
 }
 void BesselEditor::TunerOverlay::sync() {
-    const bool mutes = owner_.processor_.tunerMutes();
-    mute_.setToggleState(mutes, juce::dontSendNotification);
-    thru_.setToggleState(!mutes, juce::dontSendNotification);
+    mute_.setToggleState(owner_.tunerMuted_, juce::dontSendNotification);
     const auto reference = owner_.processor_.tunerReference();
     lower_.setEnabled(reference > BesselProcessor::tunerReferenceMin);
     higher_.setEnabled(reference < BesselProcessor::tunerReferenceMax);
@@ -4164,8 +4164,8 @@ void BesselEditor::TunerOverlay::resized() {
     };
     at(lower_, 24, 30);
     at(higher_, 174, 30);
-    at(mute_, 340, 64);
-    at(thru_, 410, 64);
+    at(mute_, 410, 64);
+    close_.setBounds(juce::Rectangle<float>(area.getX() + 10 * sx, area.getY() + 10 * sy, 26 * sx, 26 * sy).toNearestInt());
 }
 void BesselEditor::TunerOverlay::mouseDown(const juce::MouseEvent &event) {
     // Inside the panel a click does nothing; anywhere else it closes the tuner.
@@ -4222,11 +4222,30 @@ void BesselEditor::TunerOverlay::paint(juce::Graphics &g) {
     const auto row = area.getBottom() - 46 * sy;
     g.drawText("A4 = " + juce::String(juce::roundToInt(owner_.processor_.tunerReference())) + " Hz",
                juce::Rectangle<float>(area.getX() + 58 * sx, row, 112 * sx, 30 * sy), juce::Justification::centred);
-    g.drawText("Output", juce::Rectangle<float>(area.getX() + 270 * sx, row, 66 * sx, 30 * sy), juce::Justification::centredRight);
+
 }
 void BesselEditor::showTuner(bool shown) {
-    tuner_.setToggleState(shown, juce::dontSendNotification);
+    tunerOpen_ = shown;
     tunerOverlay_.sync();
     refreshFromProcessor();
+}
+void BesselEditor::setTunerMuted(bool muted) {
+    tunerMuted_ = muted;
+    tunerOverlay_.sync();
+    refreshFromProcessor();
+}
+// A typed tempo: a number of 20-300 BPM is the tap tempo; anything else shows the tempo again.
+bool BesselEditor::typeTempo(const juce::String &text) {
+    const auto t = text.trim();
+    const bool number = t.isNotEmpty() && t.containsOnly("0123456789.") && t.indexOfChar('.') == t.lastIndexOfChar('.');
+    const auto bpm = t.getDoubleValue();
+    const bool ok = number && !processor_.tempoFromHost() && bpm >= 20 && bpm <= 300;
+    if (ok) {
+        processor_.setTapTempo(std::round(bpm * 10) / 10);
+        tapTimes_.clear();
+    }
+    shownTempo_ = processor_.tempoInForce();
+    tempo_.setText(juce::String(shownTempo_, 1), juce::dontSendNotification);
+    return ok;
 }
 }

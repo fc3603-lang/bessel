@@ -359,16 +359,13 @@ class BesselProcessor final : public juce::AudioProcessor {
     std::optional<LooperReading> readLooper(const std::string &instanceId) const;
     // Tuner settings, kept for this processor's lifetime (not in the project).
     // Reference: the pitch of A4 that notes are named against (clamped to
-    // tunerReferenceMin..Max, 440 Hz at first). Mutes: whether the main output
-    // is silenced while the tuner is shown (true at first; false is "Thru").
-    // The editor reports whether the tuner is shown; the audio thread fades the
-    // output out and back in over one block when that and Mutes are both on.
+    // tunerReferenceMin..Max, 440 Hz at first). Muted: the tuner's Mute, as the
+    // editor reports it (only while its window shows); the audio thread fades
+    // the output out and back in over one block.
     static constexpr double tunerReferenceMin = 430, tunerReferenceMax = 450;
     void setTunerReference(double hz);
     double tunerReference() const;
-    void setTunerMutes(bool mutes);
-    bool tunerMutes() const;
-    void setTunerShown(bool shown);
+    void setTunerMuted(bool muted);
     // Steps back (or forward again) through the rig edits made in this editor
     // session: add, remove, replace, move, swap, parallel paths and file
     // choices. Parameter values and automation of modules that exist on both

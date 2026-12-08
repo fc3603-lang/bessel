@@ -152,10 +152,8 @@ class MainContent final : public juce::Component, private juce::Timer {
             global.inputTrimDb = fresh.inputTrimDb;
             global.outputEq = fresh.outputEq;
             global.tunerReference = fresh.tunerReference;
-            global.tunerMutes = fresh.tunerMutes;
             if (!setup.write(global)) uiError_ = "Global Setup could not be saved";
             processor_.setTunerReference(global.tunerReference);
-            processor_.setTunerMutes(global.tunerMutes);
             showGlobal(global);
             refresh();
         };
@@ -387,7 +385,6 @@ class MainContent final : public juce::Component, private juce::Timer {
         if (!(focused && settingsPanel_.isParentOf(focused)) && GlobalSetup().file().getLastModificationTime() != globalSeen_) {
             const auto global = GlobalSetup().read();
             processor_.setTunerReference(global.tunerReference);
-            processor_.setTunerMutes(global.tunerMutes);
             showGlobal(global);
         }
         if (session_.state() == DeviceSessionState::active && !backend_.isStreaming()) {

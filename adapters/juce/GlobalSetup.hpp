@@ -34,9 +34,8 @@ enum class Appearance { night, day, system, custom };
 // processing; a missing or unreadable file reads as the defaults, and an
 // unreadable one is never overwritten.
 struct GlobalSettings {
-    // Tuner (every window): A4 and whether the output is silenced while shown.
+    // Tuner (every window): A4. (Mute is the tuner's own button, never kept: 12-08.)
     double tunerReference{440};
-    bool tunerMutes{true};
     // Standalone only. The device choice is put back in the settings panel at
     // launch; audio stays off until the user enables it.
     std::optional<DeviceSettings> device;
@@ -45,10 +44,8 @@ struct GlobalSettings {
     // Standalone only: Global EQ on OUT1-OUT4, after the processor, before the device. Never in a
     // preset or a project (a project sounds the same on every machine).
     std::array<OutputEq, devicePairs> outputEq{};
-    // Display: the window's size on opening (percent of 1000 x 760: 100, 125 or 150) and the
-    // small tuner reading in the top bar.
+    // Display: the window's size on opening (percent of 1000 x 760: 100, 125 or 150).
     int displayScale{100};
-    bool smallTuner{};
     Appearance appearance{Appearance::night};
     // Custom: its base (Day when light), accent (0xffRRGGBB), and background tint hue
     // (0-359 degrees) and strength (0-100).

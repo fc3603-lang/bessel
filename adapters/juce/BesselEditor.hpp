@@ -12,6 +12,7 @@
 #include "EqCurveView.hpp"
 #include "GlobalEqPanel.hpp"
 #include "AuditionBar.hpp"
+#include "InlineTuner.hpp"
 #include "GlobalPanel.hpp"
 #include "Appearance.hpp"
 #include <array>
@@ -53,6 +54,9 @@ class BesselEditor final : public juce::AudioProcessorEditor, private juce::Time
     // Tap tempo, as the Tap button does at this time (ms): taps more than 3 s apart start
     // again; the last five give the tempo, 20-300 BPM. Returns the tempo set, or 0.
     double tapTempoAt(double milliseconds);
+    bool typeTempo(const juce::String &); // What typing in the tempo field does: a number of 20-300 BPM is the tempo.
+    bool tunerMuted() const { return tunerMuted_; }
+    bool tunerOpen() const { return tunerOpen_; }
     // The empty grid cell a click selected (-1: none); right-click or double-click, or Add
     // module..., offers what to put there.
     std::int32_t selectedCell() const { return selectedCell_; }
@@ -277,7 +281,7 @@ class BesselEditor final : public juce::AudioProcessorEditor, private juce::Time
         void sync(); // Shows the processor's reference and mute choice.
       private:
         BesselEditor &owner_;
-        juce::TextButton mute_{"Mute"}, thru_{"Thru"}, lower_{"-"}, higher_{"+"};
+        juce::TextButton mute_{"Mute"}, lower_{"-"}, higher_{"+"}, close_{"x"};
     };
     // Save As, inside the editor rather than in a window of its own: a host
     // (Logic) need not pass key presses to a window a plug-in opens, so the
@@ -297,8 +301,12 @@ class BesselEditor final : public juce::AudioProcessorEditor, private juce::Time
         std::function<void(bool)> done_;
         juce::TextButton save_{"Save"}, cancel_{"Cancel"};
     };
+    // The full tuner (over the grid), opened from the top bar's tuner; Mute silences the output
+    // whether it is open or not (only while the window shows: a hidden one never leaves it silent).
     void showTuner(bool shown);
-    static constexpr double tunerInTuneCents = 3.0;
+    void setTunerMuted(bool);
+    bool tunerOpen_{}, tunerMuted_{}, tempoLocked_{};
+    static constexpr double tunerInTuneCents = InlineTuner::inTuneCents;
     std::optional<TunerReading> tunerReading_;
     double lastFullReadMs_{};
     // Generic inspector: one knob per continuous parameter of the selected
@@ -355,8 +363,10 @@ class BesselEditor final : public juce::AudioProcessorEditor, private juce::Time
     void toggleLivePanel();
     void openGlobalSetup();
     void storeGlobal(const std::function<void(GlobalSettings &)> &change);
-    juce::TextButton tap_{"Tap"}, tuner_{"Tuner"}, midi_{"MIDI"},
+    juce::TextButton tap_{"Tap"}, tunerMute_{"Mute"}, midi_{"MIDI"},
         save_{"Save"}, saveAs_{"Save As"}, library_{"Library..."}, preset_{"Choose library..."};
+    juce::Label tempo_;      // The tempo in force; typed in (20-300 BPM) while the host sends none.
+    InlineTuner tuner_;      // Always on; a click opens the full tuner.
     juce::TextButton spectrum_{"Spectrum"}; // The selected analyser module's display.
     // The selected looper's transport: a click sends its button 1, the next refresh 0 (the
     // engine takes one value per parameter a block, so the two must not arrive together).
@@ -523,11 +533,9 @@ class BesselEditor final : public juce::AudioProcessorEditor, private juce::Time
     AuditionBar &auditionBar() noexcept { return audition_; }
   private:
     bool outputGlobal_{};
-    void applyDisplay(const GlobalSettings &); // Window size (when it changed) and the small tuner.
+    void applyDisplay(const GlobalSettings &); // Window size (when it changed) and the appearance.
     int displayScale_{100};
-    bool smallTunerOn_{};
-    double smallTunerAt_{}; // When the small tuner last read.
-    juce::Label smallTuner_;
+    double tunerAt_{}; // When the top bar's tuner last read (the analysis takes a few ms).
     std::optional<std::uint32_t> tunerToggles_; // The processor's count last seen (a switch shows / hides the tuner).
     std::unique_ptr<PresetSaveForm> saveForm_;
     juce::String assetNote_;

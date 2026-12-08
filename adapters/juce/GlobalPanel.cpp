@@ -31,11 +31,6 @@ GlobalPanel::GlobalPanel(BesselProcessor &processor, std::function<void(const Gl
         processor_.setTunerReference(hz);
         store([&](GlobalSettings &g) { g.tunerReference = hz; });
     };
-    mutes_.setComponentID("globalMutes");
-    mutes_.onClick = [this] {
-        processor_.setTunerMutes(mutes_.getToggleState());
-        store([&](GlobalSettings &g) { g.tunerMutes = mutes_.getToggleState(); });
-    };
     for (int s : {100, 125, 150}) scale_.addItem("Window size " + juce::String(s) + "%", s);
     scale_.setComponentID("globalScale");
     scale_.onChange = [this] { store([&](GlobalSettings &g) { g.displayScale = scale_.getSelectedId(); }); };
@@ -114,19 +109,14 @@ GlobalPanel::GlobalPanel(BesselProcessor &processor, std::function<void(const Gl
     };
     customNote_.setText("The accent is made lighter or darker where needed so it stays readable.", juce::dontSendNotification);
     customNote_.setFont(juce::FontOptions(12.0f));
-    smallTuner_.setComponentID("globalSmallTuner");
-    smallTuner_.onClick = [this] { store([&](GlobalSettings &g) { g.smallTuner = smallTuner_.getToggleState(); }); };
     defaults_.setComponentID("globalPanelDefaults");
     defaults_.setTooltip("The tuner and display settings back to their defaults (the Standalone's device page has its own)");
     defaults_.onClick = [this] {
         const GlobalSettings fresh;
         processor_.setTunerReference(fresh.tunerReference);
-        processor_.setTunerMutes(fresh.tunerMutes);
         store([&](GlobalSettings &g) {
             g.tunerReference = fresh.tunerReference;
-            g.tunerMutes = fresh.tunerMutes;
             g.displayScale = fresh.displayScale;
-            g.smallTuner = fresh.smallTuner;
             g.appearance = fresh.appearance;
             g.customLight = fresh.customLight;
             g.customAccent = fresh.customAccent;
@@ -137,7 +127,7 @@ GlobalPanel::GlobalPanel(BesselProcessor &processor, std::function<void(const Gl
     close_.setComponentID("globalPanelClose");
     close_.onClick = [this] { setVisible(false); };
     for (auto *c : std::initializer_list<juce::Component *>{&devices_, &maintenance_, &tunerTitle_, &displayTitle_,
-                                                            &reference_, &mutes_, &scale_, &smallTuner_, &defaults_, &close_,
+                                                            &reference_, &scale_, &defaults_, &close_,
                                                             &appearance_})
         addAndMakeVisible(c);
     for (auto *c : std::initializer_list<juce::Component *>{&base_, &tint_, &tintStrength_, &moreAccent_, &customNote_})
@@ -169,9 +159,7 @@ void GlobalPanel::storeAppearance(const std::function<void(GlobalSettings &)> &c
 void GlobalPanel::sync() { sync(GlobalSetup().read()); }
 void GlobalPanel::sync(const GlobalSettings &global) {
     reference_.setSelectedId(static_cast<int>(std::lround(processor_.tunerReference())), juce::dontSendNotification);
-    mutes_.setToggleState(processor_.tunerMutes(), juce::dontSendNotification);
     scale_.setSelectedId(global.displayScale, juce::dontSendNotification);
-    smallTuner_.setToggleState(global.smallTuner, juce::dontSendNotification);
     appearance_.setSelectedId(global.appearance == Appearance::day      ? 2
                               : global.appearance == Appearance::system ? 3
                               : global.appearance == Appearance::custom ? 4
@@ -220,14 +208,12 @@ void GlobalPanel::resized() {
     devices_.setBounds(area.removeFromTop(48));
     tunerTitle_.setBounds(area.removeFromTop(24));
     reference_.setBounds(area.removeFromTop(30).removeFromLeft(200).reduced(0, 3));
-    mutes_.setBounds(area.removeFromTop(28));
     area.removeFromTop(8);
     displayTitle_.setBounds(area.removeFromTop(24));
     auto row = area.removeFromTop(30);
     scale_.setBounds(row.removeFromLeft(200).reduced(0, 3));
     row.removeFromLeft(12);
     appearance_.setBounds(row.removeFromLeft(240).reduced(0, 3));
-    smallTuner_.setBounds(area.removeFromTop(28));
     // Custom: base and tint, the accents, the tint's strength.
     if (base_.isVisible()) {
     row = area.removeFromTop(30);

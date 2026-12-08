@@ -835,7 +835,7 @@ struct BesselProcessor::Impl {
     std::atomic<std::uint32_t> tunerCursor{};
     std::atomic<double> tunerRate{};
     std::atomic<double> tunerReference{440};
-    std::atomic<bool> tunerMutes{true}, tunerShown{};
+    std::atomic<bool> tunerMuted{};
     float tunerOutputGain{1}; // Audio thread only.
     void captureTuner(const juce::AudioBuffer<float> &input) noexcept {
         const int channels = input.getNumChannels(), frames = input.getNumSamples();
@@ -2039,8 +2039,7 @@ void BesselProcessor::render(juce::AudioBuffer<float> &buffer, bool idle) {
         bool active;
         ~TunerMute() {
             if (!active) return;
-            const float target = impl.tunerShown.load(std::memory_order_relaxed) &&
-                                         impl.tunerMutes.load(std::memory_order_relaxed) ? 0.f : 1.f;
+            const float target = impl.tunerMuted.load(std::memory_order_relaxed) ? 0.f : 1.f;
             if (target == 1.f && impl.tunerOutputGain == 1.f) return;
             for (int bus = 0; bus < processor.getBusCount(false); ++bus) {
                 auto output = processor.getBusBuffer(buffer, false, bus);
@@ -4043,9 +4042,7 @@ void BesselProcessor::setTunerReference(double hz) {
         impl_->tunerReference.store(std::clamp(hz, tunerReferenceMin, tunerReferenceMax), std::memory_order_relaxed);
 }
 double BesselProcessor::tunerReference() const { return impl_->tunerReference.load(std::memory_order_relaxed); }
-void BesselProcessor::setTunerMutes(bool mutes) { impl_->tunerMutes.store(mutes, std::memory_order_relaxed); }
-bool BesselProcessor::tunerMutes() const { return impl_->tunerMutes.load(std::memory_order_relaxed); }
-void BesselProcessor::setTunerShown(bool shown) { impl_->tunerShown.store(shown, std::memory_order_relaxed); }
+void BesselProcessor::setTunerMuted(bool muted) { impl_->tunerMuted.store(muted, std::memory_order_relaxed); }
 bool BesselProcessor::requestEditorSwapAssets(NativeEditToken expected) {
     return requestEditorGraphEdit({EditorGraphEdit::Kind::swap, "amp", "cab", -1, {}, {}}, expected);
 }
