@@ -1,5 +1,7 @@
 #pragma once
 
+#include <deque>
+
 #include <optional>
 #include "BesselProcessor.hpp"
 #include "AnalyserView.hpp"
@@ -486,10 +488,21 @@ class BesselEditor final : public juce::AudioProcessorEditor, private juce::Time
     ModelBrowser modelBrowser_{[this](const std::string &type) {
         const auto *node = shownNode(selected_);
         if (!node || node->typeId == type) return;
-        if (type == "cab.ir") { chooseCustomIr(); return; } // The Cab IR needs its WAV file.
+        if (type.rfind("file:", 0) == 0) { useFile(type.substr(5)); return; } // A User file.
         replaceAndSelect(selected_, type, {});
     }};
-    void chooseCustomIr(); // Replaces the selected catalogue cab with a Cab IR, once a file is chosen.
+    // The Cab's and the NAM Amp's browser: Factory (the catalogue cabs) and User (the asset
+    // library's files). Kind 0: NAM, 1: IR; -1: neither.
+    static int shelfKind(const EditorNode &);
+    static std::string shelfCurrent(const EditorNode &); // "file:" + its file, or its type.
+    std::array<ModelCatalogue, 2> shelves_;
+    std::array<std::deque<std::string>, 2> shelfText_; // What the shelves' entries point into.
+    int shownShelf_{-1};
+    void fillShelf(int kind);
+    void openShelf(const EditorNode &);
+    void useFile(const std::string &path);
+    void importToShelf(int kind);
+    void exportFromShelf(int kind);
     // A catalogue cab's microphone placement, beside its knobs.
     CabStageView cabStage_;
     std::string stageTarget_; // The module a canvas drag edits, from its gesture's begin to its end.

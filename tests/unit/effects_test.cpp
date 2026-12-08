@@ -5763,7 +5763,7 @@ BESSEL_TEST(topology_compressors_input_never_blooms, "fxcores") {
 
 // Catalogue cabs (Phase 4): numbered 01-14 with names under the 12-01 rules (new, ASCII, at most
 // 23 characters, no brand words), grouped by size, with the Cab's own controls plus each
-// microphone's voicing and placement; listed after the amp heads; the Custom IR is number 15.
+// microphone's voicing and placement; listed after the amp heads.
 BESSEL_TEST(catalogue_cabs_are_named_and_listed, "effects") {
     std::set<std::string> names;
     int number = 0;
@@ -5777,7 +5777,6 @@ BESSEL_TEST(catalogue_cabs_are_named_and_listed, "effects") {
         CHECK(names.insert(std::string(name)).second);
         CHECK(m.group < cabModelGroups.size());
     }
-    CHECK(modelNumber(cabCustomIrTitle) == 15);
     for (const auto mic : cabMicNames) CHECK(!hasBrandWord(mic) && mic.size() <= 23);
     std::size_t at = 0;
     while (at < effectTypes().size() && effectTypes()[at].category != "Cab") ++at;

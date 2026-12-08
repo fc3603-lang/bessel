@@ -551,7 +551,10 @@ BesselEditor::BesselEditor(BesselProcessor &processor)
                             "the new model starts from its own default settings.");
     modelButton_.onClick = [this] {
         if (const auto *node = shownNode(selected_))
-            if (const auto *catalogue = modelCatalogueFor(node->typeId)) modelBrowser_.open(*catalogue, node->typeId, modelEditable_);
+        {
+            if (shelfKind(*node) >= 0) openShelf(*node);
+            else if (const auto *catalogue = modelCatalogueFor(node->typeId)) modelBrowser_.open(*catalogue, node->typeId, modelEditable_);
+        }
     };
     addChildComponent(modelButton_);
     kindBox_.setComponentID("moduleKind");
@@ -2765,15 +2768,97 @@ bool BesselEditor::replaceAndSelect(const std::string &id, const std::string &ty
     if (accepted) { pendingSlot_ = slot; refreshFromProcessor(); }
     return accepted;
 }
-void BesselEditor::chooseCustomIr() {
+// The Cab and NAM Amp browsers ----------------------------------------------
+int BesselEditor::shelfKind(const EditorNode &node) {
+    if (isAmp(node.typeId)) return 0;
+    return node.typeId == "cab.ir" || findCabModel(node.typeId) ? 1 : -1;
+}
+std::string BesselEditor::shelfCurrent(const EditorNode &node) {
+    return (shelfKind(node) == 0 || node.typeId == "cab.ir") && !node.assetPath.empty() ? "file:" + node.assetPath : node.typeId;
+}
+void BesselEditor::fillShelf(int kind) {
+    auto &c = shelves_[static_cast<std::size_t>(kind)];
+    auto &text = shelfText_[static_cast<std::size_t>(kind)];
+    c = ModelCatalogue{kind == 0 ? "NAM capture" : "Cab model", kind == 0 ? "NAM Amp" : "Cab", {"User"}, {}, {}, 0};
+    text.clear();
+    for (const auto &entry : AssetLibrary().entries(kind == 0 ? AssetLibrary::Kind::nam : AssetLibrary::Kind::ir)) {
+        const auto &type = text.emplace_back("file:" + entry.path.toStdString());
+        const auto &title = text.emplace_back((juce::String(entry.number).paddedLeft('0', 3) + " " + entry.name +
+                                               (entry.exists() ? "" : " (file missing)")).toStdString());
+        c.entries.push_back({type, title, entry.number, 0, 0});
+        c.lastNumber = std::max(c.lastNumber, entry.number);
+    }
+}
+void BesselEditor::openShelf(const EditorNode &node) {
+    const int kind = shelfKind(node);
+    fillShelf(kind);
+    shownShelf_ = kind;
+    const auto noun = juce::String(kind == 0 ? "NAM" : "IR");
+    modelBrowser_.openShelf({kind == 0 ? nullptr : modelCatalogueFor(node.typeId), &shelves_[static_cast<std::size_t>(kind)],
+                             "Import " + noun + "...", "Export " + noun + "...",
+                             [this, kind] { importToShelf(kind); }, [this, kind] { exportFromShelf(kind); }},
+                            shelfCurrent(node), modelEditable_);
+}
+// The selected NAM Amp / Cab IR takes the file; a catalogue cab becomes a Cab IR with it.
+void BesselEditor::useFile(const std::string &path) {
+    const auto *node = shownNode(selected_);
+    if (!node) return;
+    if (isAmp(node->typeId) || node->typeId == "cab.ir") {
+        const bool accepted = state_.editToken && processor_.requestEditorModuleAsset(selected_, path, *state_.editToken);
+        assetNote_ = accepted ? juce::String{} : juce::String("Processor busy or rig changed. Try again when ready.");
+        refreshFromProcessor();
+    } else {
+        replaceAndSelect(selected_, "cab", path);
+    }
+}
+void BesselEditor::importToShelf(int kind) {
+    if (chooserActive_ || presetDialogOpen_ || !modelEditable_) return;
+    // The module and rig as shown now: a restore or preset load while the dialog is open makes
+    // the file go to the library only.
     const auto id = selected_;
-    for (const auto &type : BesselProcessor::editorModuleTypes())
-        if (type.typeId == "cab") { // The Cab IR with its file (cancelled: nothing changes).
-            withModuleFile(type, [safe = juce::Component::SafePointer<BesselEditor>(this), id](std::string file) {
-                if (safe) safe->replaceAndSelect(id, "cab", file);
-            });
-            return;
-        }
+    const auto token = state_.editToken;
+    chooser_ = std::make_unique<juce::FileChooser>(kind == 0 ? "Import a NAM capture" : "Import an IR (WAV)",
+        juce::File::getSpecialLocation(juce::File::userDocumentsDirectory), kind == 0 ? "*.nam" : "*.wav");
+    chooserActive_ = true;
+    refreshFromProcessor();
+    chooser_->launchAsync(juce::FileBrowserComponent::openMode | juce::FileBrowserComponent::canSelectFiles,
+        [safe = juce::Component::SafePointer<BesselEditor>(this), kind, id, token](const juce::FileChooser &chooser) {
+            if (!safe || safe->closing_) return;
+            safe->chooserActive_ = false;
+            safe->refreshFromProcessor(); // What may be edited now, with the dialog gone.
+            const auto file = chooser.getResult();
+            if (file.getFullPathName().isEmpty()) return;
+            const auto stored = AssetLibrary().store(kind == 0 ? AssetLibrary::Kind::nam : AssetLibrary::Kind::ir, file);
+            // The new file goes to the module it was imported for, if the rig is still the same.
+            const bool same = token && safe->state_.editToken == token && safe->selected_ == id && safe->shownNode(id);
+            if (same && safe->modelEditable_) safe->useFile((stored ? stored->path : file.getFullPathName()).toStdString());
+            else safe->assetNote_ = "Imported to the library; the rig changed meanwhile, so no module took it.";
+            if (!stored) safe->assetNote_ = "The library could not keep the file (full, unreadable or not writable).";
+            if (const auto *node = safe->shownNode(safe->selected_); node && safe->modelBrowser_.isVisible() && shelfKind(*node) >= 0)
+                safe->openShelf(*node);
+            safe->refreshFromProcessor();
+        });
+}
+void BesselEditor::exportFromShelf(int kind) {
+    const auto *node = shownNode(selected_);
+    if (!node || chooserActive_ || presetDialogOpen_ || shelfCurrent(*node).rfind("file:", 0) != 0) return;
+    const juce::File source(juce::String(node->assetPath)); // Only a user file: factory cabs are not exported.
+    chooser_ = std::make_unique<juce::FileChooser>(kind == 0 ? "Export the NAM capture" : "Export the IR",
+        juce::File::getSpecialLocation(juce::File::userDocumentsDirectory).getChildFile(source.getFileName()),
+        kind == 0 ? "*.nam" : "*.wav");
+    chooserActive_ = true;
+    refreshFromProcessor();
+    chooser_->launchAsync(juce::FileBrowserComponent::saveMode | juce::FileBrowserComponent::canSelectFiles |
+                              juce::FileBrowserComponent::warnAboutOverwriting,
+        [safe = juce::Component::SafePointer<BesselEditor>(this), source](const juce::FileChooser &chooser) {
+            if (!safe || safe->closing_) return;
+            safe->chooserActive_ = false;
+            const auto target = chooser.getResult();
+            if (target.getFullPathName().isNotEmpty() && target != source)
+                safe->assetNote_ = source.copyFileTo(target) ? "Exported to " + target.getFullPathName()
+                                                             : juce::String("Export failed: ") + target.getFullPathName();
+            safe->refreshFromProcessor();
+        });
 }
 bool BesselEditor::isShunt(std::string_view id) const {
     const auto *node = shownNode(id);
@@ -3406,16 +3491,20 @@ void BesselEditor::refreshFromProcessor() {
     const bool generic = showChain && selected && !levelSelected && !selectedAmp && !selectedCab;
     // A module with models (a head, a drive, a reverb): its card has a button that opens the
     // model browser (too many for a list box).
-    // A Cab IR is the cab catalogue's Custom IR: its card can go back to a catalogue cab.
+    // A Cab IR's card can go back to a catalogue cab (its browser's Factory side).
+    // A Cab IR and a NAM Amp: their files, in the browser's User side (openShelf).
     const bool customIr = showChain && selected && selectedCab && selected->typeId == "cab.ir";
-    const bool head = (generic || customIr) && modelCatalogueFor(selected->typeId) != nullptr;
-    modelEditable_ = canEdit;
+    const bool namCard = showChain && selected && selectedAmp;
+    const bool head = ((generic || customIr) && modelCatalogueFor(selected->typeId) != nullptr) || namCard;
+    modelEditable_ = canEdit && (!namCard || state_.namAvailable);
     modelButton_.setVisible(head);
     modelButton_.setEnabled(true); // The browser shows the list even when no choice can be made now.
     if (head)
         for (const auto &type : BesselProcessor::editorModuleTypes())
             if (type.typeId == selected->typeId) modelButton_.setButtonText(juce::String(type.title) + "  ...");
-    if (customIr) modelButton_.setButtonText(juce::String(std::string(cabCustomIrTitle)) + "  ...");
+    if (customIr || namCard)
+        modelButton_.setButtonText(selected->assetPath.empty() ? juce::String(namCard ? "Choose a capture  ..." : "Choose an IR  ...")
+                                   : juce::File(juce::String(selected->assetPath)).getFileNameWithoutExtension() + "  ...");
     {
         const auto place = generic ? blockPlaceOf(selected->typeId) : BlockPlace{};
         const bool kinds = place.group && place.group->kinds.size() > 1;
@@ -3434,7 +3523,11 @@ void BesselEditor::refreshFromProcessor() {
         }
     }
     if (modelBrowser_.isVisible()) {
-        if (head && modelCatalogueFor(selected->typeId) == modelBrowser_.catalogue()) modelBrowser_.sync(selected->typeId, canEdit);
+        const bool shelf = head && shelfKind(*selected) >= 0;
+        if (shelf && modelBrowser_.showsShelf() && shelfKind(*selected) == shownShelf_)
+            modelBrowser_.sync(shelfCurrent(*selected), modelEditable_);
+        else if (head && !shelf && !modelBrowser_.showsShelf() && modelCatalogueFor(selected->typeId) == modelBrowser_.catalogue())
+            modelBrowser_.sync(selected->typeId, canEdit);
         else modelBrowser_.setVisible(false); // Its module is gone or no longer selected.
     }
     removeModule_.setVisible(generic);

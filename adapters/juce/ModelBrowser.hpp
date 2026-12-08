@@ -79,6 +79,16 @@ class ModelBrowser final : public juce::Component {
     // is another catalogue's); enabled: whether a choice may be made now.
     void open(const ModelCatalogue &, const std::string &currentType, bool enabled);
     const ModelCatalogue *catalogue() const { return catalogue_; }
+    // The Cab's and the NAM Amp's browser (12-08): Factory (a catalogue) and User (the files of
+    // the asset library, as entries whose typeId is "file:" + path), with Import and Export.
+    // Export is offered only for a User file (factory cabs are not exported).
+    struct Shelf {
+        const ModelCatalogue *factory{}, *user{}; // NAM: no factory.
+        juce::String importText, exportText;
+        std::function<void()> onImport, onExport;
+    };
+    void openShelf(const Shelf &, const std::string &currentType, bool enabled);
+    bool showsShelf() const { return shelf_.user != nullptr; }
     // Follows the shown state while open (the head may have been replaced meanwhile).
     void sync(const std::string &currentType, bool enabled);
     void paint(juce::Graphics &) override;
@@ -118,6 +128,10 @@ class ModelBrowser final : public juce::Component {
     std::vector<std::unique_ptr<juce::TextButton>> rangeButtons_; // All, then each range.
     juce::ComboBox styleBox_;
     juce::TextButton close_{"Close"};
+    Shelf shelf_;
+    juce::TextButton factoryTab_{"Factory"}, userTab_{"User"}, import_, export_;
+    void showSide(const ModelCatalogue &); // One side of the shelf, its filters cleared.
+    void show(const ModelCatalogue &, const std::string &currentType, bool enabled);
     juce::Label pageLabel_, count_;
     std::unique_ptr<Grid> grid_;
     struct PageKeys final : juce::KeyListener {

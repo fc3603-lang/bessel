@@ -28,8 +28,6 @@ struct CabModel {
     std::uint32_t seed;
 };
 inline constexpr std::array<std::string_view, 4> cabModelGroups{"1x12", "2x12", "4x12", "Bass"};
-// The Cab IR (cab.ir, a WAV file) is the catalogue's fifteenth entry in the model browser.
-inline constexpr std::string_view cabCustomIrTitle = "15 Custom IR";
 inline constexpr std::array<std::string_view, 6> cabMicNames{"Dyn 57", "Dyn 421", "Rbn 121", "Rbn 160", "Cnd 87", "Cnd 414"};
 [[nodiscard]] std::span<const CabModel> cabModels();
 [[nodiscard]] const CabModel *findCabModel(std::string_view typeId);

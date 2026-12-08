@@ -2770,6 +2770,51 @@ BESSEL_TEST(asset_library_numbers_files_and_keeps_kinds_apart, "editor_effects")
     directory.deleteRecursively();
 }
 
+// The Cab's browser (12-08): Factory (the catalogue cabs) and User (the IR library's files),
+// with Import / Export; a user file turns a catalogue cab into a Cab IR with that file, and only
+// a user file can be exported. The NAM Amp's browser has the User side only.
+BESSEL_TEST(editor_cab_browser_has_factory_and_user_sides, "editor_effects") {
+    juce::ScopedJuceInitialiser_GUI gui;
+    IrFile ir;
+    CHECK(AssetLibrary().store(AssetLibrary::Kind::ir, juce::File(juce::String(ir.path.string()))).has_value());
+    BesselProcessor p;
+    p.prepareToPlay(48000, 128); CHECK(p.lastError().empty());
+    BesselEditor editor(p);
+    const auto find = [&](const juce::String &id) -> juce::Component * {
+        for (auto *child : editor.getChildren()) if (child->getComponentID() == id) return child;
+        return nullptr;
+    };
+    const auto step = [&] { waitEffects(p); settle(p); settle(p); editor.refreshFromProcessor(); };
+    CHECK(editor.requestAddModule(3, "cab.m008")); step();
+    dynamic_cast<juce::Button *>(find("module:spkr"))->onClick(); editor.refreshFromProcessor();
+    auto *browse = dynamic_cast<juce::Button *>(find("moduleModelBrowse"));
+    auto *browser = dynamic_cast<ModelBrowser *>(find("modelBrowser"));
+    CHECK(browse && browse->isVisible() && browser);
+    browse->onClick();
+    const auto in = [&](const char *id) { return dynamic_cast<juce::Button *>(browser->findChildWithID(id)); };
+    CHECK(browser->isVisible() && browser->showsShelf() && browser->shown().size() == bessel::cabModels().size());
+    CHECK(in("shelfFactory")->isVisible() && in("shelfUser")->isVisible() && in("shelfImport")->isVisible());
+    CHECK(!in("shelfUser")->getBounds().isEmpty() && !in("shelfUser")->getBounds().intersects(browser->findChildWithID("modelGroup0")->getBounds()));
+    CHECK(in("shelfImport")->getButtonText() == "Import IR..." && !in("shelfExport")->isEnabled()); // A factory cab.
+    in("shelfUser")->onClick();
+    CHECK(browser->shown().size() == 1 && browser->shown()[0]->typeId == "file:" + ir.path.string());
+    CHECK(!browser->findChildWithID("modelGroup0")); // No group filters on the User side.
+    browser->choose(0, false); step();
+    std::optional<EditorNode> cab;
+    for (const auto &node : p.readEditorState().nodes) if (node.slot == 3) cab = node;
+    CHECK(cab && cab->typeId == "cab.ir" && cab->assetPath == ir.path.string());
+    CHECK(browser->isVisible() && in("shelfExport")->isEnabled()); // The new Cab IR, still in the browser.
+    CHECK(browse->getButtonText().startsWith(juce::File(juce::String(ir.path.string())).getFileNameWithoutExtension()));
+    // Back to a catalogue cab from the Factory side.
+    in("shelfFactory")->onClick();
+    CHECK(browser->shown().size() == bessel::cabModels().size());
+    browser->choose(0, true); step();
+    for (const auto &node : p.readEditorState().nodes) if (node.slot == 3) cab = node;
+    CHECK(cab && cab->typeId == std::string(browser->shown()[0]->typeId) && !browser->isVisible());
+    CHECK(AssetLibrary().remove(AssetLibrary::Kind::ir, AssetLibrary().entries(AssetLibrary::Kind::ir).front().number));
+    p.releaseResources();
+}
+
 // Picking another IR for a Cab module keeps the module: its identity, cell,
 // settings, Scene values and automation stay; only the file changes.
 BESSEL_TEST(editor_a_cab_module_takes_another_file_and_stays_itself, "editor_effects") {
@@ -5870,7 +5915,7 @@ BESSEL_TEST(editor_catalogue_cab_placement_follows_the_canvas, "editor_effects")
     CHECK(browse && browse->isVisible());
     browse->onClick();
     auto *browser = dynamic_cast<ModelBrowser *>(find("modelBrowser"));
-    CHECK(browser && browser->isVisible() && browser->shown().size() == 15);
+    CHECK(browser && browser->isVisible() && browser->shown().size() == 14); // The catalogue cabs (the user's files: the User side).
     std::size_t bass = browser->shown().size();
     for (std::size_t i = 0; i < browser->shown().size(); ++i) if (browser->shown()[i]->typeId == "cab.m014") bass = i;
     CHECK(bass < browser->shown().size());

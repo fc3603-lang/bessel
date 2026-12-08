@@ -104,12 +104,11 @@ const ModelCatalogue *modelCatalogueFor(std::string_view typeId) {
     const auto *preset = findPresetModel(typeId);
     for (std::size_t i = 0; i < presetFamilies().size(); ++i)
         if (presetFamilies()[i].base == typeId || (preset && preset->base == presetFamilies()[i].base)) return &families[i];
-    // The catalogue cabs by size, and the Cab IR (a file of the user's) as the fifteenth.
+    // The catalogue cabs by size. A Cab IR module (a file of the user's) belongs here too: its
+    // files are the browser's User side, not entries.
     static const ModelCatalogue cabs = [] {
         ModelCatalogue c{"Cab model", "Cab", {cabModelGroups.begin(), cabModelGroups.end()}, {}, {}, 0};
-        c.groups.push_back("Custom IR");
         for (const auto &m : cabModels()) c.entries.push_back({m.typeId, m.title, modelNumber(m.title), m.group, 0});
-        c.entries.push_back({"cab.ir", cabCustomIrTitle, modelNumber(cabCustomIrTitle), static_cast<int>(cabModelGroups.size()), 0});
         for (const auto &e : c.entries) c.lastNumber = std::max(c.lastNumber, e.number);
         return c;
     }();
@@ -427,6 +426,15 @@ ModelBrowser::ModelBrowser(std::function<void(const std::string &)> choose) : ch
     close_.setComponentID("modelClose");
     close_.onClick = [this] { setVisible(false); };
     addAndMakeVisible(close_);
+    factoryTab_.setComponentID("shelfFactory");
+    userTab_.setComponentID("shelfUser");
+    import_.setComponentID("shelfImport");
+    export_.setComponentID("shelfExport");
+    factoryTab_.onClick = [this] { if (shelf_.factory) showSide(*shelf_.factory); };
+    userTab_.onClick = [this] { if (shelf_.user) showSide(*shelf_.user); };
+    import_.onClick = [this] { if (shelf_.onImport) shelf_.onImport(); };
+    export_.onClick = [this] { if (shelf_.onExport) shelf_.onExport(); };
+    for (auto *b : {&factoryTab_, &userTab_, &import_, &export_}) addChildComponent(*b);
     pageLabel_.setJustificationType(juce::Justification::centredRight);
     for (auto *l : {&pageLabel_, &count_}) addAndMakeVisible(*l);
     grid_ = std::make_unique<Grid>(*this);
@@ -455,7 +463,7 @@ void ModelBrowser::rebuild() {
         return std::any_of(catalogue_->entries.begin(), catalogue_->entries.end(),
                            [&](const ModelEntry &e) { return (style ? e.style : e.group) == index; });
     };
-    for (int i = 0; i <= static_cast<int>(catalogue_->groups.size()); ++i) {
+    for (int i = 0; i <= static_cast<int>(catalogue_->groups.size()) && catalogue_ != shelf_.user; ++i) { // User: no groups.
         if (i > 0 && !used(false, i - 1)) continue;
         auto b = std::make_unique<juce::TextButton>(i == 0 ? juce::String("All") : juce::String(std::string(catalogue_->groups[static_cast<std::size_t>(i - 1)])));
         b->setComponentID("modelGroup" + juce::String(i));
@@ -464,7 +472,7 @@ void ModelBrowser::rebuild() {
         addAndMakeVisible(*b);
         groupButtons_.push_back(std::move(b));
     }
-    for (int r = 0; ranges() > 0 && r <= ranges(); ++r) {
+    for (int r = 0; ranges() > 0 && catalogue_ != shelf_.user && r <= ranges(); ++r) { // User: library numbers, no ranges.
         auto b = std::make_unique<juce::TextButton>(
             r == 0 ? juce::String("All Nos.")
                    : juce::String((r - 1) * rangeSize + 1).paddedLeft('0', 2) + "-" +
@@ -502,6 +510,26 @@ void ModelBrowser::choose(std::size_t index, bool close) {
 }
 
 void ModelBrowser::open(const ModelCatalogue &catalogue, const std::string &currentType, bool enabled) {
+    if (shelf_.user) catalogue_ = nullptr; // From a shelf to a catalogue: rebuilt.
+    shelf_ = {};
+    show(catalogue, currentType, enabled);
+}
+void ModelBrowser::openShelf(const Shelf &shelf, const std::string &currentType, bool enabled) {
+    if (!shelf.user) return;
+    shelf_ = shelf;
+    import_.setButtonText(shelf.importText);
+    export_.setButtonText(shelf.exportText);
+    const bool file = currentType.rfind("file:", 0) == 0;
+    // The side that holds the current one; refilled (an import may have changed the files).
+    const auto &side = file || !shelf.factory ? *shelf.user : *shelf.factory;
+    if (&side == shelf.user) catalogue_ = nullptr;
+    show(side, currentType, enabled);
+}
+void ModelBrowser::showSide(const ModelCatalogue &side) {
+    if (&side == catalogue_) return;
+    show(side, current_, enabled_);
+}
+void ModelBrowser::show(const ModelCatalogue &catalogue, const std::string &currentType, bool enabled) {
     if (&catalogue != catalogue_) { // Another kind of module: its own filters, cleared.
         catalogue_ = &catalogue;
         group_ = style_ = -1;
@@ -516,6 +544,7 @@ void ModelBrowser::open(const ModelCatalogue &catalogue, const std::string &curr
     int at = 0;
     for (std::size_t i = 0; i < shown_.size(); ++i)
         if (shown_[i]->typeId == current_) at = static_cast<int>(i) / perPage;
+    resized(); // The shelf's tabs shown or hidden by update().
     grid_->jump(at);
     setVisible(true);
     toFront(true);
@@ -543,7 +572,21 @@ void ModelBrowser::relabel() {
         rangeButtons_[r]->setColour(juce::TextButton::buttonColourId, on ? pal.accent : pal.raised);
         rangeButtons_[r]->setColour(juce::TextButton::textColourOffId, on ? pal.onAccent : pal.text);
     }
-    count_.setText(shown_.empty() ? juce::String("No model matches") : juce::String(static_cast<int>(shown_.size())) + " models"
+    const bool userSide = catalogue_ && catalogue_ == shelf_.user, both = shelf_.user && shelf_.factory;
+    factoryTab_.setVisible(both);
+    userTab_.setVisible(both);
+    import_.setVisible(shelf_.user != nullptr);
+    export_.setVisible(shelf_.user != nullptr);
+    export_.setEnabled(enabled_ && current_.rfind("file:", 0) == 0);
+    import_.setEnabled(enabled_);
+    for (auto *tab : {&factoryTab_, &userTab_}) {
+        const bool on = (tab == &userTab_) == userSide;
+        tab->setColour(juce::TextButton::buttonColourId, on ? pal.accent : pal.raised);
+        tab->setColour(juce::TextButton::textColourOffId, on ? pal.onAccent : pal.text);
+    }
+    if (userSide && catalogue_->entries.empty())
+        count_.setText("The library is empty: " + shelf_.importText + " adds a file", juce::dontSendNotification);
+    else count_.setText(shown_.empty() ? juce::String("No model matches") : juce::String(static_cast<int>(shown_.size())) + " models"
                    + (pages() > 1 ? "  |  Swipe, drag or scroll for more" : "")
                    + (enabled_ ? "  |  Right click: choose and close" : "  |  Wait until the current sound is ready to choose"),
                    juce::dontSendNotification);
@@ -589,6 +632,9 @@ void ModelBrowser::resized() {
         top.removeFromLeft(130); // The title.
         close_.setBounds(top.removeFromRight(90).reduced(2, 0));
         search_.setBounds(top.removeFromLeft(juce::jmin(320, top.getWidth())).reduced(2, 0));
+        top.removeFromLeft(10);
+        import_.setBounds(top.removeFromLeft(juce::jmin(110, top.getWidth())).reduced(2, 0));
+        export_.setBounds(top.removeFromLeft(juce::jmin(110, top.getWidth())).reduced(2, 0));
     }
     area.removeFromTop(8);
     if (!rangeButtons_.empty()) { // No row for a catalogue without number ranges.
@@ -603,6 +649,11 @@ void ModelBrowser::resized() {
         if (styleBox_.isVisible()) {
             styleBox_.setBounds(filters.removeFromRight(juce::jmin(180, filters.getWidth() / 3)).reduced(2, 0));
             filters.removeFromRight(10);
+        }
+        if (factoryTab_.isVisible()) {
+            factoryTab_.setBounds(filters.removeFromLeft(80).reduced(2, 0));
+            userTab_.setBounds(filters.removeFromLeft(70).reduced(2, 0));
+            filters.removeFromLeft(14);
         }
         const int each = juce::jmin(96, filters.getWidth() / juce::jmax(1, static_cast<int>(groupButtons_.size())));
         for (auto &b : groupButtons_) b->setBounds(filters.removeFromLeft(each).reduced(2, 0));
