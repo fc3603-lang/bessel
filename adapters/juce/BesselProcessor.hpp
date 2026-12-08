@@ -487,6 +487,10 @@ class BesselProcessor final : public juce::AudioProcessor {
     // A refusal sets refusal (when given) to why: busy now, or a reason that
     // lasts for this rig.
     // scene: the Scene (0..3) the preset opens in instead of its default one; -1 keeps the default.
+    // Whether the sound differs from the preset as last loaded or saved (the Scene in force aside).
+    // None when that cannot be told now: busy, still applying, or a rig that cannot be saved.
+    // Message thread.
+    std::optional<bool> editorSoundEdited();
     bool requestEditorLoadPreset(std::uint32_t slot, PresetSlotToken expected, std::string *refusal = nullptr,
                                  std::int32_t scene = -1);
     // Plays a Song section: preset position slot in Scene scene (-1: the preset's default).

@@ -1231,6 +1231,11 @@ struct BesselProcessor::Impl {
     std::vector<RigPreset> undoStack, redoStack;
     History nextHistory{History::record};
     void clearHistory() { undoStack.clear(); redoStack.clear(); }
+    // The sound as last loaded or saved (12-09): what the preset browser's "unsaved edits" are
+    // measured against. Dropped only once another document (a preset, a blank rig, a host state)
+    // has been taken (a load that fails leaves the edited sound edited), then taken again from it
+    // when it has settled; set again by a save.
+    std::optional<RigPreset> savedSound;
     RigPreset historyPoint() const {
         if (engine)
             if (const auto frame = engine->readDawState())
@@ -1516,6 +1521,15 @@ struct BesselProcessor::Impl {
         captured.preset = std::move(*normalized.value);
         return {std::move(captured), {}};
     }
+    // Caller holds mutex. The sound now, if it can be read whole (not while busy or applying).
+    std::optional<RigPreset> settledSound(BusLayout buses) const {
+        auto captured = captureSound(buses);
+        if (!captured) return std::nullopt;
+        return std::move(captured.value->preset);
+    }
+    void adoptSound(BusLayout buses) {
+        if (!savedSound) savedSound = settledSound(buses);
+    }
     CodecResult<std::string> identityFor(const SoundCapture &captured) const {
         auto encoded = encodePreset(captured.preset);
         if (!encoded) return {std::nullopt, std::move(encoded.diagnostics)};
@@ -1581,11 +1595,13 @@ struct BesselProcessor::Impl {
                     : CodecResult<std::string>{std::nullopt, {}};
                 if (currentIdentity && *currentIdentity.value == originalIdentity) {
                     bindBank({root, entry->name, saved.value->slot, saved.value->token, {}});
+                    savedSound = current.value->preset;
                     presetStatus = "Saved " + std::to_string(saved.value->slot + 1) + ": " + entry->name;
                 } else if (activePresetSlot == request.slot && activePresetToken == request.expected) {
                     // Advance our own bound Save version without binding a
                     // different program to later changes of the sound.
                     bindBank({root, entry->name, saved.value->slot, saved.value->token, {}});
+                    savedSound = request.preset; // What was saved; the later edits stay unsaved.
                     presetStatus = "Saved " + std::to_string(saved.value->slot + 1) +
                         "; later sound edits remain unsaved";
                 } else {
@@ -2300,6 +2316,7 @@ std::optional<PlanTicket> BesselProcessor::restoreState(const void *bytes, int s
             x.clearBankBinding();
             x.presetStatus = "Current host sound is not linked to a bank preset";
             x.auditionOriginal.clear(); // The host's state is the rig now.
+            x.savedSound.reset();
         }
         const auto requested = inspectRig(presetOf(x.configured), controlsOf(x.configured), x.layout);
         x.requestedAmpPath = requested.ampPath;
@@ -2365,6 +2382,8 @@ EditorState BesselProcessor::readEditorState() const {
     EditorState state;
     x.resolveBankBinding();
     x.flushParameters();
+    // Before any edit can be made on it (edits need the token this read gives).
+    x.adoptSound(layoutOf(getBusesLayout()));
     // A host may send no audio at all (Logic: transport stopped and another
     // track selected). Whatever waits for the next audio block would then
     // wait indefinitely, so after a quiet period run silent blocks here.
@@ -4228,6 +4247,20 @@ bool BesselProcessor::requestEditorSavePreset(std::uint32_t slot, std::string na
                              replaceOccupied, buses);
 }
 
+std::optional<bool> BesselProcessor::editorSoundEdited() {
+    readEditorState();
+    auto &x = *impl_;
+    std::unique_lock lock(x.mutex, std::try_to_lock);
+    if (!lock.owns_lock()) return std::nullopt;
+    const auto buses = layoutOf(getBusesLayout());
+    x.adoptSound(buses);
+    auto now = x.settledSound(buses);
+    if (!now || !x.savedSound) return std::nullopt;
+    // The Scene in force is not an edit.
+    now->controls.defaultScene = x.savedSound->controls.defaultScene;
+    const auto a = encodePreset(*now), b = encodePreset(*x.savedSound);
+    return !a || !b || *a.value != *b.value;
+}
 bool BesselProcessor::requestEditorLoadPreset(std::uint32_t slot, PresetSlotToken expected, std::string *refusal,
                                              std::int32_t scene) {
     const auto refuse = [&](std::string why) { if (refusal) *refusal = std::move(why); return false; };
@@ -4317,6 +4350,7 @@ bool BesselProcessor::requestEditorLoadPreset(std::uint32_t slot, PresetSlotToke
                     " (configured; waiting for audio)";
             }
             x.custom = true; x.pickerLayout = buses; x.error.clear(); ++x.editEpoch;
+            x.savedSound.reset();
             x.requestedAmpPath = assets.ampPath; x.requestedCabPath = assets.cabPath;
             x.showPresetLayout(slot);
         });
@@ -4602,6 +4636,7 @@ bool BesselProcessor::requestEditorBlankRig(std::string *refusal) {
         }
         x.clearBankBinding(); // Only once the blank rig was taken.
         x.custom = true; x.pickerLayout = buses; x.error.clear(); ++x.editEpoch;
+        x.savedSound.reset();
         x.requestedAmpPath.clear(); x.requestedCabPath.clear();
     });
 }

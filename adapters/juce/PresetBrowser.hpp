@@ -27,6 +27,12 @@ class PresetBrowser final : public juce::Component, private juce::ListBoxModel {
     std::function<void(const PresetRow &, bool close)> onChoose;
     std::function<void(const PresetRow &)> onRowMenu;
     std::function<void()> onFileMenu, onClose;
+    // Over the browser, before a click replaces a sound with unsaved edits (12-09): Save, Don't Save
+    // or Cancel (also Esc). A click beside it does nothing.
+    enum class Unsaved { cancel, save, discard };
+    void askUnsaved(const juce::String &question, std::function<void(Unsaved)> answer);
+    bool asking() const { return prompt_.isVisible(); }
+    void answerUnsaved(Unsaved); // As its buttons do.
     void paint(juce::Graphics &) override;
     void resized() override;
     bool keyPressed(const juce::KeyPress &) override;
@@ -49,5 +55,20 @@ class PresetBrowser final : public juce::Component, private juce::ListBoxModel {
     juce::ListBox list_;
     juce::Label note_;
     juce::String status_; // The editor's line; an empty list adds why.
+    class Prompt final : public juce::Component {
+      public:
+        explicit Prompt(PresetBrowser &);
+        void paint(juce::Graphics &) override;
+        void resized() override;
+        bool keyPressed(const juce::KeyPress &) override;
+        void mouseDown(const juce::MouseEvent &) override {} // Nothing behind it takes the click.
+        juce::Rectangle<int> panel() const { return getLocalBounds().withSizeKeepingCentre(juce::jmin(getWidth() - 20, 460), 150); }
+        juce::String question;
+        juce::TextButton save{"Save"}, discard{"Don't Save"}, cancel{"Cancel"};
+      private:
+        PresetBrowser &owner_;
+    };
+    Prompt prompt_{*this};
+    std::function<void(Unsaved)> answer_;
 };
 } // namespace bessel::desktop

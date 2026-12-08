@@ -951,6 +951,11 @@ void BesselEditor::fillPresetBrowser() {
 }
 void BesselEditor::choosePreset(const PresetRow &row, bool close) {
     const auto &bank = state_.bank;
+    // A question waiting for this click: the rest of a double click only marks it to close after.
+    if (waitingChoice_) {
+        if (close && waitingChoice_->slot == row.slot && !row.factory) waitingChoice_->close = true;
+        return;
+    }
     if (row.factory || !bank || row.slot >= presetBankSlotCount || !bank->slots[row.slot]) return;
     // The preset this click (or the one before, of a double click) loaded, or the one playing:
     // not loaded again (edits would go); a double click only closes.
@@ -959,9 +964,40 @@ void BesselEditor::choosePreset(const PresetRow &row, bool close) {
         if (close) presetBrowser_.setVisible(false);
         return;
     }
+    const auto token = bank->slots[row.slot]->token;
+    if (chooserActive_ || presetDialogOpen_) return;
+    // Asked only of a settled sound that differs. Not settled (a load still applying, a busy
+    // processor): the load itself is refused as busy; a rig that cannot be saved: nothing to save.
+    if (processor_.editorSoundEdited() != true) { loadChosen(row.slot, token, close); return; }
+    waitingChoice_ = WaitingChoice{row.slot, token, state_.bankRoot, close, false};
+    presetDialogOpen_ = true;
+    const auto current = state_.activePresetSlot
+        ? juce::String(*state_.activePresetSlot + 1).paddedLeft('0', 3) + " " + juce::String(state_.activePresetName)
+        : juce::String("The current sound");
+    presetBrowser_.askUnsaved(current + " has unsaved changes. Save them before loading " +
+                                  juce::String(row.slot + 1).paddedLeft('0', 3) + " " + row.name + "?",
+        [safe = juce::Component::SafePointer<BesselEditor>(this)](PresetBrowser::Unsaved answer) {
+            if (!safe || safe->closing_ || !safe->waitingChoice_) return;
+            safe->presetDialogOpen_ = false;
+            using Unsaved = PresetBrowser::Unsaved;
+            if (answer == Unsaved::cancel) {
+                safe->waitingChoice_.reset();
+            } else if (answer == Unsaved::discard) {
+                const auto chosen = *std::exchange(safe->waitingChoice_, std::nullopt);
+                safe->loadChosen(chosen.slot, chosen.token, chosen.close);
+                return;
+            } else {
+                safe->waitingChoice_->saving = true;
+                safe->savePreset(); // Save, or Save As for a sound with no position yet.
+            }
+            safe->refreshFromProcessor();
+        });
+    refreshFromProcessor();
+}
+void BesselEditor::loadChosen(std::uint32_t slot, PresetSlotToken token, bool close) {
     std::string why;
-    if (processor_.requestEditorLoadPreset(row.slot, bank->slots[row.slot]->token, &why)) {
-        presetChosen_ = row.slot;
+    if (processor_.requestEditorLoadPreset(slot, std::move(token), &why)) {
+        presetChosen_ = slot;
         presetNote_ = {};
         if (close) presetBrowser_.setVisible(false);
     } else {
@@ -969,6 +1005,18 @@ void BesselEditor::choosePreset(const PresetRow &row, bool close) {
         presetNote_ = "Preset not loaded: " + juce::String(why); // The current sound stays.
     }
     refreshFromProcessor();
+}
+void BesselEditor::settleWaitingChoice() {
+    // Saving: once the save (or the Save As form) is done, load if the edits are saved now.
+    if (!waitingChoice_ || !waitingChoice_->saving) return;
+    if (!presetBrowser_.isVisible() || state_.bankRoot != waitingChoice_->root) { waitingChoice_.reset(); return; }
+    if (presetDialogOpen_ || chooserActive_ || state_.editorBusy || state_.pending) return;
+    const auto chosen = *std::exchange(waitingChoice_, std::nullopt);
+    if (processor_.editorSoundEdited() != false) {
+        presetNote_ = "Not loaded: the changes were not saved." + (presetNote_.isEmpty() ? juce::String{} : " " + presetNote_);
+        return;
+    }
+    loadChosen(chosen.slot, chosen.token, chosen.close);
 }
 void BesselEditor::toggleFavorite(std::uint32_t slot) {
     const bool on = std::find(favorites_.begin(), favorites_.end(), slot) == favorites_.end();
@@ -3485,6 +3533,7 @@ void BesselEditor::refreshFromProcessor() {
         : juce::String("Preset"));
     preset_.setTooltip("Library: " + juce::String(state_.bankRoot) + "\nPreset: " +
                       juce::String(state_.activePresetName) + "\nRig: " + juce::String(state_.rigName));
+    settleWaitingChoice(); // Before the note below shows: it may leave one.
     presetState_.setText(presetNote_.isNotEmpty() ? presetNote_ : juce::String(state_.presetStatus), juce::dontSendNotification);
     presetState_.setTooltip(presetState_.getText());
     // The browser's last load done and something else playing since (a footswitch, another

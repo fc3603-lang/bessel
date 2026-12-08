@@ -237,6 +237,17 @@ class BesselEditor final : public juce::AudioProcessorEditor, private juce::Time
     // The preset browser's rows, its choices, its menus and their file actions.
     void fillPresetBrowser();
     void choosePreset(const PresetRow &, bool close);
+    void loadChosen(std::uint32_t slot, PresetSlotToken token, bool close);
+    // A click on a preset while the sound has unsaved edits (12-09): asked first; with Save, it waits
+    // here until the save is done (loaded then) or failed or cancelled (dropped, with a note).
+    struct WaitingChoice {
+        std::uint32_t slot{};
+        PresetSlotToken token;
+        std::string root;
+        bool close{}, saving{};
+    };
+    std::optional<WaitingChoice> waitingChoice_;
+    void settleWaitingChoice();
     void presetRowMenu(const PresetRow &);
     void presetFileMenu();
     void exportLibrary();

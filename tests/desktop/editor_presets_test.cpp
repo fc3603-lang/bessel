@@ -1632,6 +1632,150 @@ BESSEL_TEST(editor_presets_browser_clicks_filters_and_favorites, "editor_presets
     editor.reset();
 }
 
+// Unsaved changes (12-09): a click on another preset while the sound differs from the preset as
+// loaded or saved asks first. Cancel (or Esc) keeps the sound; Don't Save loads; Save saves (Save
+// As for a sound with no position) and loads once that is done, and nothing loads when the save
+// is cancelled. A change undone by hand is no change. The rest of a double click asks no more.
+BESSEL_TEST(editor_presets_click_asks_before_dropping_unsaved_changes, "editor_presets") {
+    juce::ScopedJuceInitialiser_GUI gui;
+    PresetDirectory directory;
+    store(directory.bank(), 4, nativeRig(2, "four"), "Four");
+    store(directory.bank(), 9, nativeRig(4, "nine"), "Nine");
+    BesselProcessor p;
+    chooseBank(p, directory.bank());
+    auto editor = std::make_unique<BesselEditor>(p);
+    editor->refreshFromProcessor();
+    const auto find = [&](const juce::String &id) -> juce::Component * {
+        std::function<juce::Component *(juce::Component *)> walk = [&](juce::Component *c) -> juce::Component * {
+            if (c->getComponentID() == id) return c;
+            for (auto *child : c->getChildren()) if (auto *f = walk(child)) return f;
+            return nullptr;
+        };
+        return walk(editor.get());
+    };
+    const auto settled = [&] { waitEditor(p); editor->refreshFromProcessor(); waitEditor(p); editor->refreshFromProcessor(); };
+    dynamic_cast<juce::Button *>(find("presetSelector"))->onClick();
+    auto *browser = dynamic_cast<PresetBrowser *>(find("presetBrowser"));
+    CHECK(browser && browser->isVisible() && browser->shown().size() == 2);
+    const auto click = [&](std::uint32_t slot, bool twice = false) {
+        for (int i = 0; i < static_cast<int>(browser->shown().size()); ++i)
+            if (browser->shown()[static_cast<std::size_t>(i)].slot == slot) browser->clickRow(i, twice);
+    };
+    // The sound at start, changed, with no position: Save opens Save As; cancelling it loads nothing.
+    setGain(p, 5);
+    click(4);
+    CHECK(browser->asking() && !p.readEditorState().editorBusy && editor->dialogOpen());
+    browser->answerUnsaved(PresetBrowser::Unsaved::save);
+    auto *form = find("presetDialog");
+    CHECK(form && form->isVisible());
+    dynamic_cast<juce::Button *>(find("presetCancel"))->onClick();
+    settled();
+    CHECK(!p.readEditorState().activePresetSlot && !browser->asking());
+    CHECK_NEAR(p.readEditorState().requestedGain, 5, 1e-5);
+    CHECK(dynamic_cast<juce::Label *>(find("presetBrowserNote"))->getText().startsWith("Not loaded"));
+    // Again, saved this time (the first empty position, 001): then 005 loads.
+    click(4);
+    CHECK(browser->asking());
+    browser->answerUnsaved(PresetBrowser::Unsaved::save);
+    dynamic_cast<juce::Button *>(find("presetConfirm"))->onClick();
+    settled();
+    auto state = p.readEditorState();
+    CHECK(state.bank->slots[0] && state.activePresetSlot == 4 && !browser->asking());
+    CHECK_NEAR(slotValue(PresetBank(directory.bank()).readSlot(0, state.bank->slots[0]->token).value->preset), normalized(5), 1e-6);
+    // As loaded: no question.
+    click(9);
+    CHECK(!browser->asking());
+    settled();
+    CHECK(p.readEditorState().activePresetSlot == 9);
+    // Changed and changed back: no question either.
+    setGain(p, 6);
+    setGain(p, 4);
+    click(4);
+    CHECK(!browser->asking());
+    settled();
+    CHECK(p.readEditorState().activePresetSlot == 4);
+    // Changed: a double click asks once; Esc cancels the question only.
+    setGain(p, 7);
+    click(9);
+    click(9);
+    click(9, true);
+    CHECK(browser->asking() && browser->isVisible());
+    auto *prompt = find("presetUnsaved");
+    CHECK(prompt && prompt->keyPressed(juce::KeyPress(juce::KeyPress::escapeKey)));
+    CHECK(!browser->asking() && browser->isVisible() && !editor->dialogOpen());
+    settled();
+    CHECK(p.readEditorState().activePresetSlot == 4);
+    CHECK_NEAR(p.readEditorState().requestedGain, 7, 1e-5);
+    // Don't Save: loads at once (a double click: closes too).
+    click(9);
+    click(9, true);
+    browser->answerUnsaved(PresetBrowser::Unsaved::discard);
+    settled();
+    CHECK(p.readEditorState().activePresetSlot == 9 && !browser->isVisible());
+    CHECK_NEAR(p.readEditorState().requestedGain, 4, 1e-5);
+    CHECK_NEAR(slotValue(PresetBank(directory.bank()).readSlot(4, p.readEditorState().bank->slots[4]->token).value->preset), normalized(2), 1e-6);
+    // Save of a preset with a position: saved there, then the other one loads.
+    dynamic_cast<juce::Button *>(find("presetSelector"))->onClick();
+    setGain(p, 8);
+    click(4);
+    CHECK(browser->asking());
+    browser->answerUnsaved(PresetBrowser::Unsaved::save);
+    settled();
+    state = p.readEditorState();
+    CHECK(state.activePresetSlot == 4);
+    CHECK_NEAR(slotValue(PresetBank(directory.bank()).readSlot(9, state.bank->slots[9]->token).value->preset), normalized(8), 1e-6);
+    // The question open when the browser closes: nothing loads.
+    setGain(p, 9);
+    click(9);
+    CHECK(browser->asking());
+    browser->setVisible(false);
+    settled();
+    CHECK(!editor->dialogOpen() && p.readEditorState().activePresetSlot == 4);
+    // A click while another load still applies: not asked (that load is refused as busy, if at all).
+    setGain(p, 2); // As 005 was stored: no change.
+    dynamic_cast<juce::Button *>(find("presetSelector"))->onClick();
+    click(9);
+    CHECK(!browser->asking());
+    click(4);
+    CHECK(!browser->asking());
+    settled();
+    editor.reset();
+}
+
+// What counts as unsaved (12-09): a load that fails leaves the edited sound edited; a sound still
+// applying cannot be told (and a click on another preset then is not asked about).
+BESSEL_TEST(editor_presets_unsaved_changes_survive_a_failed_load, "editor_presets") {
+    PresetDirectory directory;
+    const auto good = store(directory.bank(), 0, nativeRig(), "Good");
+    auto cab = halfCab(directory);
+    std::ifstream file(cab, std::ios::binary);
+    std::string bytes{std::istreambuf_iterator<char>(file), {}};
+    file.close();
+    auto bad = nativeRig();
+    bad.graph.nodes.push_back({"cab", "cab.ir", 2});
+    bad.graph.connections = {{"in", "out", "g", "in"}, {"g", "out", "cab", "in"}, {"cab", "out", "out", "in"}};
+    bad.assets = {{"cab", cab, sha256(bytes)}};
+    const auto missing = store(directory.bank(), 1, bad, "Now missing");
+    BesselProcessor p;
+    p.prepareToPlay(48000, 128);
+    chooseBank(p, directory.bank());
+    juce::AudioBuffer<float> audio(2, 128);
+    CHECK(p.requestEditorLoadPreset(0, good));
+    CHECK(!p.editorSoundEdited()); // Loading: cannot be told yet.
+    waitEditor(p);
+    settle(p, audio);
+    CHECK(p.readEditorState().activePresetSlot == 0 && p.editorSoundEdited() == false);
+    setGain(p, 5);
+    settle(p, audio);
+    CHECK(p.editorSoundEdited() == true);
+    CHECK(std::filesystem::remove(cab));
+    CHECK(p.requestEditorLoadPreset(1, missing));
+    waitEditor(p);
+    CHECK(!p.lastError().empty());
+    settle(p, audio);
+    CHECK(p.readEditorState().activePresetSlot == 0 && p.editorSoundEdited() == true);
+}
+
 // Two windows: a tag ticked in one does not undo a tag the other set meanwhile (only the bits
 // asked are written); a rename while this window's load still waits for audio binds the window
 // to the renamed version once audio comes.

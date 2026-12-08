@@ -50,6 +50,61 @@ PresetBrowser::PresetBrowser() {
     note_.setComponentID("presetBrowserNote");
     for (auto *c : std::initializer_list<juce::Component *>{&close_, &file_, &factory_, &user_, &favorites_, &tags_, &search_, &list_, &note_})
         addAndMakeVisible(c);
+    addChildComponent(prompt_);
+}
+PresetBrowser::Prompt::Prompt(PresetBrowser &owner) : owner_(owner) {
+    setComponentID("presetUnsaved");
+    setWantsKeyboardFocus(true);
+    save.setComponentID("presetUnsavedSave");
+    discard.setComponentID("presetUnsavedDiscard");
+    cancel.setComponentID("presetUnsavedCancel");
+    save.onClick = [&owner] { owner.answerUnsaved(Unsaved::save); };
+    discard.onClick = [&owner] { owner.answerUnsaved(Unsaved::discard); };
+    cancel.onClick = [&owner] { owner.answerUnsaved(Unsaved::cancel); };
+    for (auto *b : {&save, &discard, &cancel}) addAndMakeVisible(b);
+}
+void PresetBrowser::Prompt::paint(juce::Graphics &g) {
+    const auto &pal = currentPalette();
+    g.fillAll(juce::Colours::black.withAlpha(.45f));
+    const auto area = panel().toFloat();
+    g.setColour(pal.panel);
+    g.fillRoundedRectangle(area, 8);
+    g.setColour(pal.line);
+    g.drawRoundedRectangle(area, 8, 1);
+    auto text = panel().reduced(20, 14);
+    g.setColour(pal.text);
+    g.setFont(juce::FontOptions(18.0f, juce::Font::bold));
+    g.drawText("Unsaved changes", text.removeFromTop(26), juce::Justification::centredLeft);
+    g.setFont(juce::FontOptions(14.0f));
+    g.setColour(pal.muted);
+    g.drawFittedText(question, text.removeFromTop(48), juce::Justification::centredLeft, 2);
+}
+void PresetBrowser::Prompt::resized() {
+    auto buttons = panel().reduced(20, 14).removeFromBottom(32);
+    cancel.setBounds(buttons.removeFromRight(100));
+    buttons.removeFromRight(10);
+    discard.setBounds(buttons.removeFromRight(110));
+    buttons.removeFromRight(10);
+    save.setBounds(buttons.removeFromRight(100));
+}
+bool PresetBrowser::Prompt::keyPressed(const juce::KeyPress &key) {
+    if (key == juce::KeyPress::escapeKey) owner_.answerUnsaved(Unsaved::cancel);
+    return true; // The browser's own keys (Esc closes it) wait while this is open.
+}
+void PresetBrowser::askUnsaved(const juce::String &question, std::function<void(Unsaved)> answer) {
+    answer_ = std::move(answer);
+    prompt_.question = question;
+    prompt_.setBounds(getLocalBounds());
+    prompt_.setVisible(true);
+    prompt_.toFront(false);
+    if (prompt_.isShowing()) prompt_.grabKeyboardFocus();
+    prompt_.repaint();
+}
+void PresetBrowser::answerUnsaved(Unsaved choice) {
+    if (!prompt_.isVisible()) return;
+    prompt_.setVisible(false);
+    if (isShowing()) search_.grabKeyboardFocus();
+    if (auto answer = std::exchange(answer_, nullptr)) answer(choice);
 }
 void PresetBrowser::setRows(std::vector<PresetRow> rows, std::optional<std::uint32_t> activeUserSlot) {
     rows_ = std::move(rows);
@@ -182,6 +237,7 @@ void PresetBrowser::resized() {
     note_.setBounds(area.removeFromBottom(24));
     area.removeFromBottom(6);
     list_.setBounds(area);
+    prompt_.setBounds(getLocalBounds());
 }
 bool PresetBrowser::keyPressed(const juce::KeyPress &key) {
     if (key == juce::KeyPress::escapeKey) {
@@ -191,6 +247,7 @@ bool PresetBrowser::keyPressed(const juce::KeyPress &key) {
     return false;
 }
 void PresetBrowser::visibilityChanged() {
-    if (isShowing()) search_.grabKeyboardFocus();
+    if (!isVisible()) answerUnsaved(Unsaved::cancel); // Closed with the question open: nothing loads.
+    if (isShowing()) (prompt_.isVisible() ? static_cast<juce::Component &>(prompt_) : search_).grabKeyboardFocus();
 }
 } // namespace bessel::desktop
