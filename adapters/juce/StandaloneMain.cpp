@@ -296,6 +296,7 @@ class MainContent final : public juce::Component, private juce::Timer {
         if (audioOn_.getToggleState() && !session_.enable()) {
             uiError_ = session_.error();
             audioOn_.setToggleState(false, juce::dontSendNotification);
+            awaitingChoice_ = true; // The next choice tries again.
             ok = false;
         }
         if (ok && save) {
