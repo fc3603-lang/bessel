@@ -5,6 +5,7 @@
 #include "bessel/application/serial_asset_order.hpp"
 #include "bessel/engine/audition.hpp"
 #include "PerformanceSet.hpp"
+#include "PresetTags.hpp"
 #include <juce_audio_processors/juce_audio_processors.h>
 #include <array>
 #include <thread>
@@ -223,6 +224,10 @@ struct EditorState {
     std::string ampPath, cabPath, requestedAmpPath, requestedCabPath;
     std::string bankRoot, activePresetName, presetStatus;
     std::shared_ptr<const PresetBankSnapshot> bank;
+    // Each position's tags (PresetTags.hpp; none without a library or when its file cannot be
+    // read: presetTagsError says why).
+    std::shared_ptr<const PresetTagSet> presetTags;
+    std::string presetTagsError;
     // The library's Songs, Setlists and layouts (empty set without a library), why they could
     // not be read, and where the player is in them (none until a section is played).
     std::shared_ptr<const PerformanceSet> performance;
@@ -511,9 +516,21 @@ class BesselProcessor final : public juce::AudioProcessor {
     bool requestEditorBlankRig(std::string *refusal = nullptr);
     CodecResult<RigPreset> snapshotEditorPresetForSave() const;
     CodecResult<EditorPresetSaveSnapshotPtr> captureEditorPresetSaveSnapshot() const;
+    // tags: the position's tags once saved (none: as they are).
     bool requestEditorSavePresetSnapshot(EditorPresetSaveSnapshotPtr snapshot, std::uint32_t slot,
                                          std::string name, PresetSlotToken expected,
-                                         bool replaceOccupied);
+                                         bool replaceOccupied, std::optional<TagMask> tags = std::nullopt);
+    // Writes a library position without touching the sound (12-08 preset browser). Without a
+    // preset: renames the one there (read from the library, so edits not saved stay unsaved; this
+    // window stays bound to it). With one: imports it into the empty position (expected empty).
+    // tags: the position's tags once written (none: as they are). A refusal says why.
+    // tagBits: which tags are written (the rest stay as the file has them: a Rename writes only
+    // the ones the user changed, so another window's tags are not undone).
+    bool requestEditorStorePreset(std::uint32_t slot, std::string name, PresetSlotToken expected,
+                                  std::optional<RigPreset> preset, std::optional<TagMask> tags,
+                                  std::string *refusal = nullptr, TagMask tagBits = ~TagMask{});
+    // Sets a position's tags only: the bits in tagBits become those of tags.
+    bool requestEditorPresetTags(std::uint32_t slot, TagMask tags, TagMask tagBits, std::string *refusal = nullptr);
     BeginResult loadPreset(RigPreset, RigLoadMode = RigLoadMode::replaceRig,
                            bool adoptPresetHostBindings = false);
     // DI audition, message thread. A refusal says why in refusal (when given) and in the reading's

@@ -1,5 +1,6 @@
 #include "BesselEditor.hpp"
 #include "AssetLibrary.hpp"
+#include "LibraryBackup.hpp"
 #include "GlobalSetup.hpp"
 #include "Appearance.hpp"
 #include "bessel/application/graph_edit.hpp"
@@ -475,8 +476,13 @@ BesselEditor::BesselEditor(BesselProcessor &processor)
     tunerOverlay_.setComponentID("tunerOverlay");
     tunerOverlay_.setAlwaysOnTop(true); // Module buttons added later go beneath it.
     addChildComponent(tunerOverlay_);
+    addChildComponent(presetBrowser_);
     addChildComponent(savePanel_);
     addChildComponent(mapPanel_);
+    presetBrowser_.onClose = [this] { presetBrowser_.setVisible(false); };
+    presetBrowser_.onChoose = [this](const PresetRow &row, bool close) { choosePreset(row, close); };
+    presetBrowser_.onRowMenu = [this](const PresetRow &row) { presetRowMenu(row); };
+    presetBrowser_.onFileMenu = [this] { presetFileMenu(); };
     tunerOverlay_.sync();
     for (std::size_t i = 0; i < auxCount; ++i) {
         aux_[i].setComponentID("auxInput" + juce::String(static_cast<int>(i)));
@@ -911,64 +917,239 @@ void BesselEditor::showPresets() {
     const auto &current = state_; // As shown; see chooseLibrary.
     if (chooserActive_ || presetDialogOpen_) return;
     if (!current.bank) { chooseLibrary(); return; }
-    // One flat menu in three columns of 40: no submenus, whose choices a host
-    // may not pass back.
-    juce::PopupMenu menu;
-    menu.addItem(1001, "Choose library...");
-    menu.addSeparator();
-    for (std::uint32_t slot = 0; slot < presetBankSlotCount; ++slot) {
-        if (slot > 0 && slot % 40 == 0) menu.addColumnBreak();
-        const auto &entry = current.bank->slots[slot];
-        const auto title = juce::String(slot + 1).paddedLeft('0', 3) + "  " +
-            (entry ? juce::String(entry->name) : juce::String("Empty / Save here..."));
-        menu.addItem(static_cast<int>(slot + 1), title, true, current.activePresetSlot == slot);
-    }
-    menu.showMenuAsync(juce::PopupMenu::Options().withTargetComponent(&preset_),
-        [safe = juce::Component::SafePointer<BesselEditor>(this), bank = current.bank,
-         root = current.bankRoot](int result) {
-            if (!safe || safe->closing_ || result == 0) return;
-            if (result == 1001) { safe->chooseLibrary(); return; }
-            if (result < 1 || result > static_cast<int>(presetBankSlotCount)) return;
-            const auto slot = static_cast<std::uint32_t>(result - 1);
-            if (safe->state_.bankRoot != root) {
-                safe->presetNote_ = "Library changed. Open the preset list again.";
-            } else if (!bank->slots[slot]) {
-                safe->chooseEmptySlot(slot);
-                return;
-            } else {
-                // A refusal says why; the current sound stays.
-                std::string why;
-                safe->presetNote_ = safe->processor_.requestEditorLoadPreset(slot, bank->slots[slot]->token, &why)
-                    ? juce::String{} : "Preset not loaded: " + juce::String(why);
-            }
-            safe->refreshFromProcessor();
-        });
+    junctionDrag_.reset();
+    favorites_ = AssetLibrary().favorites(juce::String(current.bankRoot));
+    favoritesRoot_ = current.bankRoot;
+    presetChosen_.reset();
+    presetRowsFrom_ = {};
+    fillPresetBrowser();
+    presetBrowser_.setVisible(true);
+    presetBrowser_.toFront(true);
 }
-// An empty position: start a new blank preset there, or save the current
-// sound to it.
-void BesselEditor::chooseEmptySlot(std::uint32_t slot) {
-    const auto number = juce::String(slot + 1).paddedLeft('0', 3);
-    juce::PopupMenu menu;
-    menu.addItem(1, "New blank preset at " + number);
-    menu.addItem(2, "Save the current sound to " + number + "...");
-    menu.showMenuAsync(juce::PopupMenu::Options().withTargetComponent(&preset_),
-        [safe = juce::Component::SafePointer<BesselEditor>(this), slot, root = state_.bankRoot](int result) {
+TagMask BesselEditor::tagsOf(std::uint32_t slot) const {
+    return state_.presetTags && slot < presetBankSlotCount ? state_.presetTags->slots[slot] : TagMask{};
+}
+void BesselEditor::fillPresetBrowser() {
+    // Rebuilt only when what it shows changed (refresh runs ten times a second).
+    if (favoritesRoot_ != state_.bankRoot) { // Another library: its favourites.
+        favoritesRoot_ = state_.bankRoot;
+        favorites_ = AssetLibrary().favorites(juce::String(state_.bankRoot));
+    }
+    decltype(presetRowsFrom_) from{state_.bank.get(), state_.presetTags.get(), state_.activePresetSlot, favorites_};
+    if (from != presetRowsFrom_) {
+        presetRowsFrom_ = from;
+        std::vector<PresetRow> rows; // The factory library ships empty for now (12-08).
+        for (std::uint32_t slot = 0; state_.bank && slot < presetBankSlotCount; ++slot) {
+            const auto &entry = state_.bank->slots[slot];
+            rows.push_back({false, slot, entry ? juce::String(entry->name) : juce::String(), entry ? tagsOf(slot) : TagMask{},
+                            std::find(favorites_.begin(), favorites_.end(), slot) != favorites_.end()});
+        }
+        presetBrowser_.setRows(std::move(rows), state_.activePresetSlot);
+    }
+    const auto status = presetNote_.isNotEmpty() ? presetNote_ : juce::String(state_.presetStatus);
+    presetBrowser_.setNote(state_.presetTagsError.empty() ? status : status + "  " + juce::String(state_.presetTagsError));
+}
+void BesselEditor::choosePreset(const PresetRow &row, bool close) {
+    const auto &bank = state_.bank;
+    if (row.factory || !bank || row.slot >= presetBankSlotCount || !bank->slots[row.slot]) return;
+    // The preset this click (or the one before, of a double click) loaded, or the one playing:
+    // not loaded again (edits would go); a double click only closes.
+    const bool playing = state_.activePresetSlot == row.slot && state_.activePresetToken == bank->slots[row.slot]->token;
+    if (presetChosen_ == row.slot || playing) {
+        if (close) presetBrowser_.setVisible(false);
+        return;
+    }
+    std::string why;
+    if (processor_.requestEditorLoadPreset(row.slot, bank->slots[row.slot]->token, &why)) {
+        presetChosen_ = row.slot;
+        presetNote_ = {};
+        if (close) presetBrowser_.setVisible(false);
+    } else {
+        presetChosen_.reset();
+        presetNote_ = "Preset not loaded: " + juce::String(why); // The current sound stays.
+    }
+    refreshFromProcessor();
+}
+void BesselEditor::toggleFavorite(std::uint32_t slot) {
+    const bool on = std::find(favorites_.begin(), favorites_.end(), slot) == favorites_.end();
+    if (!AssetLibrary().setFavorite(juce::String(state_.bankRoot), slot, on)) presetNote_ = "Favourites could not be saved";
+    favorites_ = AssetLibrary().favorites(juce::String(state_.bankRoot));
+    refreshFromProcessor();
+}
+void BesselEditor::presetRowMenu(const PresetRow &row) {
+    if (row.factory || chooserActive_ || presetDialogOpen_) return;
+    const auto number = juce::String(row.slot + 1).paddedLeft('0', 3);
+    juce::PopupMenu menu; // Flat: headings and ticks, no submenus.
+    if (row.empty()) {
+        menu.addItem(1, "New blank preset at " + number);
+        menu.addItem(2, "Save the current sound to " + number + "...");
+        menu.addItem(3, "Import preset to " + number + "...");
+    } else {
+        menu.addItem(10, "Favorite", true, row.favorite);
+        int bit = 0;
+        for (const auto &group : presetTagGroups()) {
+            menu.addSectionHeader(juce::String(std::string(group.name)));
+            for (std::size_t i = 0; i < group.tags.size(); ++i, ++bit)
+                menu.addItem(100 + bit, juce::String(std::string(group.tags[i])), true, (row.tags >> bit) & 1u);
+        }
+        menu.addSeparator();
+        menu.addItem(11, "Rename...");
+        menu.addItem(12, "Export preset...");
+    }
+    menu.showMenuAsync(juce::PopupMenu::Options(),
+        [safe = juce::Component::SafePointer<BesselEditor>(this), row, root = state_.bankRoot](int result) {
             if (!safe || safe->closing_ || result == 0) return;
-            const auto &bank = safe->state_.bank;
-            if (safe->state_.bankRoot != root || !bank || bank->slots[slot]) {
+            if (safe->state_.bankRoot != root) {
                 safe->presetNote_ = "Library changed. Open the preset list again.";
                 safe->refreshFromProcessor();
                 return;
             }
-            if (result == 2) { safe->showSaveAs(slot); return; }
-            std::string why;
-            if (safe->processor_.requestEditorBlankRig(&why)) {
-                safe->blankSlot_ = slot;
-                safe->blankRoot_ = root;
-                safe->presetNote_ = {};
-            } else safe->presetNote_ = "Blank preset not opened: " + juce::String(why);
+            if (result == 1 || result == 2) {
+                // As the empty position's own menu: a blank preset there, or the sound saved there.
+                if (result == 2) { safe->showSaveAs(row.slot); return; }
+                std::string why;
+                if (safe->processor_.requestEditorBlankRig(&why)) {
+                    safe->blankSlot_ = row.slot;
+                    safe->blankRoot_ = root;
+                    safe->presetNote_ = {};
+                } else safe->presetNote_ = "Blank preset not opened: " + juce::String(why);
+            } else if (result == 3) safe->importPresetFile(row.slot);
+            else if (result == 10) safe->toggleFavorite(row.slot);
+            else if (result == 11) safe->renamePreset(row.slot);
+            else if (result == 12) safe->exportPresetFile(row.slot);
+            else if (result >= 100 && result < 100 + presetTagCount()) {
+                std::string why;
+                const auto bit = TagMask{1} << (result - 100); // Only this one: another window's stay.
+                const auto mask = (row.tags & bit) ? TagMask{} : bit;
+                safe->presetNote_ = safe->processor_.requestEditorPresetTags(row.slot, mask, bit, &why)
+                    ? juce::String{} : "Tags not saved: " + juce::String(why);
+            }
             safe->refreshFromProcessor();
         });
+}
+void BesselEditor::presetFileMenu() {
+    if (chooserActive_ || presetDialogOpen_) return;
+    const auto chosen = presetBrowser_.selected();
+    const bool emptyUser = chosen && !chosen->factory && chosen->empty();
+    const bool savedUser = chosen && !chosen->factory && !chosen->empty();
+    juce::PopupMenu menu;
+    menu.addItem(1, "Import library...");
+    menu.addItem(2, "Export library...", state_.bank != nullptr);
+    menu.addSeparator();
+    menu.addItem(3, "Import preset..." + (emptyUser ? juce::String{} : juce::String("  (select an empty position)")), emptyUser);
+    menu.addItem(4, "Export preset...", savedUser);
+    menu.addItem(5, "Rename...", savedUser);
+    menu.showMenuAsync(juce::PopupMenu::Options(),
+        [safe = juce::Component::SafePointer<BesselEditor>(this), slot = chosen ? chosen->slot : 0u](int result) {
+            if (!safe || safe->closing_ || result == 0) return;
+            switch (result) {
+            case 1: safe->chooseLibrary(); break;
+            case 2: safe->exportLibrary(); break;
+            case 3: safe->importPresetFile(slot); break;
+            case 4: safe->exportPresetFile(slot); break;
+            case 5: safe->renamePreset(slot); break;
+            default: break;
+            }
+        });
+}
+void BesselEditor::chooseFile(const juce::String &title, const juce::File &initial, int flags, const juce::String &patterns,
+                              std::function<void(const juce::File &)> then) {
+    if (chooserActive_ || presetDialogOpen_) return;
+    chooser_ = std::make_unique<juce::FileChooser>(title, initial, patterns);
+    chooserActive_ = true;
+    refreshFromProcessor();
+    chooser_->launchAsync(flags, [safe = juce::Component::SafePointer<BesselEditor>(this), then = std::move(then)](const juce::FileChooser &c) {
+        if (!safe || safe->closing_) return;
+        safe->chooserActive_ = false;
+        const auto file = c.getResult();
+        if (file != juce::File()) then(file);
+        safe->refreshFromProcessor();
+    });
+}
+void BesselEditor::exportLibrary() {
+    if (!state_.bank) return;
+    const auto root = state_.bankRoot;
+    chooseFile("Export the preset library", juce::File::getSpecialLocation(juce::File::userDocumentsDirectory)
+                                                .getChildFile("BESSEL Library.besselbackup"),
+               juce::FileBrowserComponent::saveMode | juce::FileBrowserComponent::canSelectFiles, "*.besselbackup",
+               [this, root](const juce::File &chosen) {
+                   // The same backup as the Live window's (presets, their tags, Songs and layouts,
+                   // Global Setup).
+                   const auto destination = chosen.withFileExtension(".besselbackup");
+                   if (destination.exists()) {
+                       presetNote_ = destination.getFileName() + " exists already: choose a new name";
+                       return;
+                   }
+                   const auto report = writeBackup(root, GlobalSetup().file(), destination, BackupChoice{});
+                   presetNote_ = "Exported " + juce::String(static_cast<int>(report.done.size())) + " items to " +
+                                 destination.getFileName() +
+                                 (report.failed.empty() ? juce::String{} : "; failed: " + juce::String(report.failed.front()));
+               });
+}
+void BesselEditor::importPresetFile(std::uint32_t slot) {
+    if (!state_.bank || slot >= presetBankSlotCount || state_.bank->slots[slot]) {
+        presetNote_ = "Select an empty position to import a preset into";
+        refreshFromProcessor();
+        return;
+    }
+    const auto root = state_.bankRoot;
+    chooseFile("Import a preset", juce::File::getSpecialLocation(juce::File::userDocumentsDirectory),
+               juce::FileBrowserComponent::openMode | juce::FileBrowserComponent::canSelectFiles,
+               juce::String("*") + presetFileExtension, [this, slot, root](const juce::File &file) {
+                   std::string why;
+                   auto contents = readPresetFile(file, &why);
+                   if (!contents) { presetNote_ = "Not imported: " + juce::String(why); return; }
+                   if (state_.bankRoot != root || !state_.bank || state_.bank->slots[slot]) {
+                       presetNote_ = "Not imported: the position is no longer empty";
+                       return;
+                   }
+                   presetNote_ = processor_.requestEditorStorePreset(slot, contents->name, {}, std::move(contents->preset),
+                                                                     contents->tags, &why)
+                       ? juce::String{} : "Not imported: " + juce::String(why);
+               });
+}
+void BesselEditor::exportPresetFile(std::uint32_t slot) {
+    if (!state_.bank || slot >= presetBankSlotCount || !state_.bank->slots[slot]) return;
+    const auto root = state_.bankRoot;
+    const auto entry = *state_.bank->slots[slot];
+    const auto tags = tagsOf(slot);
+    const auto name = juce::File::createLegalFileName(juce::String(slot + 1).paddedLeft('0', 3) + " " + juce::String(entry.name));
+    chooseFile("Export the preset", juce::File::getSpecialLocation(juce::File::userDocumentsDirectory).getChildFile(name + presetFileExtension),
+               juce::FileBrowserComponent::saveMode | juce::FileBrowserComponent::canSelectFiles | juce::FileBrowserComponent::warnAboutOverwriting,
+               juce::String("*") + presetFileExtension, [this, slot, root, entry, tags](const juce::File &chosen) {
+                   // The preset as the library holds it (not the sound now).
+                   auto loaded = PresetBank(std::filesystem::path(root)).readSlot(slot, entry.token);
+                   std::string why = loaded || loaded.diagnostics.empty() ? std::string{} : loaded.diagnostics.front().message;
+                   const auto file = chosen.withFileExtension(presetFileExtension);
+                   const bool ok = loaded && writePresetFile(file, {entry.name, tags, std::move(loaded.value->preset)}, &why);
+                   presetNote_ = ok ? "Exported " + file.getFileName() : "Not exported: " + juce::String(why);
+               });
+}
+void BesselEditor::renamePreset(std::uint32_t slot) {
+    const auto current = processor_.readEditorState();
+    if (chooserActive_ || presetDialogOpen_ || !current.bank || slot >= presetBankSlotCount || !current.bank->slots[slot]) return;
+    const auto entry = *current.bank->slots[slot];
+    savePanel_.close(false);
+    saveForm_ = std::make_unique<PresetSaveForm>(current.bank, juce::String(entry.name), slot, tagsOf(slot), true);
+    presetDialogOpen_ = true;
+    savePanel_.show(*saveForm_, [safe = juce::Component::SafePointer<BesselEditor>(this), slot, entry,
+                                 root = current.bankRoot, initialTags = tagsOf(slot)](bool save) {
+        if (!safe || safe->closing_) return;
+        safe->presetDialogOpen_ = false;
+        if (save && safe->saveForm_) {
+            std::string why;
+            const auto now = safe->processor_.readEditorState();
+            if (now.bankRoot != root || !now.bank || !now.bank->slots[slot] || now.bank->slots[slot]->token != entry.token)
+                safe->presetNote_ = "The preset changed meanwhile. Rename it again.";
+            else
+                safe->presetNote_ = safe->processor_.requestEditorStorePreset(slot, safe->saveForm_->presetName().toStdString(),
+                                                                              entry.token, std::nullopt, safe->saveForm_->tags(), &why,
+                                                                              safe->saveForm_->tags() ^ initialTags)
+                    ? juce::String{} : "Not renamed: " + juce::String(why);
+        }
+        safe->refreshFromProcessor();
+    }, "Rename Preset " + juce::String(slot + 1).paddedLeft('0', 3));
+    refreshFromProcessor();
 }
 void BesselEditor::savePreset() {
     const auto current = processor_.readEditorState();
@@ -997,7 +1178,8 @@ void BesselEditor::showSaveAs(std::optional<std::uint32_t> selected) {
     }
     savePanel_.close(false);
     saveForm_ = std::make_unique<PresetSaveForm>(current.bank,
-        current.activePresetName.empty() ? "New Preset" : juce::String(current.activePresetName), *selected);
+        current.activePresetName.empty() ? "New Preset" : juce::String(current.activePresetName), *selected,
+        current.activePresetSlot ? tagsOf(*current.activePresetSlot) : TagMask{});
     presetDialogOpen_ = true;
     savePanel_.show(*saveForm_, [safe = juce::Component::SafePointer<BesselEditor>(this), bank = current.bank,
                                  root = current.bankRoot, sound = *snapshot.value](bool save) {
@@ -1013,7 +1195,7 @@ void BesselEditor::showSaveAs(std::optional<std::uint32_t> selected) {
             } else {
                 const auto expected = bank->slots[slot] ? bank->slots[slot]->token : PresetSlotToken{};
                 const bool accepted = safe->processor_.requestEditorSavePresetSnapshot(sound, slot,
-                    name.toStdString(), expected, safe->saveForm_->replaceApproved());
+                    name.toStdString(), expected, safe->saveForm_->replaceApproved(), safe->saveForm_->tags());
                 safe->presetNote_ = accepted ? juce::String{}
                     : juce::String("Save was not accepted. Wait until the current sound is ready.");
                 // Another sound over a position Songs play: those sections now play it.
@@ -2029,8 +2211,10 @@ BesselEditor::SavePanel::SavePanel() {
     addAndMakeVisible(save_);
     addAndMakeVisible(cancel_);
 }
-void BesselEditor::SavePanel::show(PresetSaveForm &form, std::function<void(bool)> done) {
+void BesselEditor::SavePanel::show(PresetSaveForm &form, std::function<void(bool)> done, juce::String title) {
     form_ = &form;
+    title_ = std::move(title);
+    formSize_ = form.getLocalBounds();
     done_ = std::move(done);
     addAndMakeVisible(form);
     setVisible(true);
@@ -2052,7 +2236,8 @@ void BesselEditor::SavePanel::close(bool save) {
     if (auto done = std::exchange(done_, nullptr)) done(save);
 }
 juce::Rectangle<int> BesselEditor::SavePanel::panel() const {
-    return getLocalBounds().withSizeKeepingCentre(480, 230);
+    return getLocalBounds().withSizeKeepingCentre(juce::jmin(getWidth() - 20, formSize_.getWidth() + 40),
+                                                 juce::jmin(getHeight() - 20, formSize_.getHeight() + 28 + 34 + 32 + 8));
 }
 void BesselEditor::SavePanel::paint(juce::Graphics &g) {
     g.fillAll(juce::Colours::black.withAlpha(.45f));
@@ -2063,12 +2248,13 @@ void BesselEditor::SavePanel::paint(juce::Graphics &g) {
     g.drawRoundedRectangle(area, 8, 1);
     g.setColour(ink);
     g.setFont(juce::FontOptions(18.0f, juce::Font::bold));
-    g.drawText("Save Preset As", area.reduced(20, 14).removeFromTop(26), juce::Justification::centredLeft);
+    g.drawText(title_, area.reduced(20, 14).removeFromTop(26), juce::Justification::centredLeft);
 }
 void BesselEditor::SavePanel::resized() {
     auto area = panel().reduced(20, 14);
     area.removeFromTop(34);
     auto buttons = area.removeFromBottom(32);
+    area.removeFromBottom(8);
     cancel_.setBounds(buttons.removeFromRight(100));
     buttons.removeFromRight(10);
     save_.setBounds(buttons.removeFromRight(100));
@@ -2631,7 +2817,7 @@ std::vector<BesselEditor::MenuEntry> BesselEditor::menuEntries(std::size_t menu,
         return {item(menuPresets, "Presets...", preset_.isEnabled()),
                 item(menuSave, "Save", save_.isEnabled()),
                 item(menuSaveAs, "Save As...", saveAs_.isEnabled()), separator(),
-                item(menuChooseLibrary, "Choose library...", library_.isEnabled())};
+                item(menuChooseLibrary, "Import library...", library_.isEnabled())};
     if (menu == blockMenu) {
         std::vector<MenuEntry> entries{item(menuUndo, "Undo", undo_.isEnabled(), false, "Cmd+Z"),
                                        item(menuRedo, "Redo", redo_.isEnabled(), false, "Shift+Cmd+Z"), separator()};
@@ -3296,11 +3482,18 @@ void BesselEditor::refreshFromProcessor() {
     preset_.setButtonText(state_.activePresetSlot
         ? juce::String(*state_.activePresetSlot + 1).paddedLeft('0', 3) + " / " + juce::String(state_.activePresetName)
         : blankSlot_ ? juce::String(*blankSlot_ + 1).paddedLeft('0', 3) + " / New preset (unsaved)"
-        : state_.bank ? "Unsaved rig / Presets..." : "Choose preset library...");
+        : juce::String("Preset"));
     preset_.setTooltip("Library: " + juce::String(state_.bankRoot) + "\nPreset: " +
                       juce::String(state_.activePresetName) + "\nRig: " + juce::String(state_.rigName));
     presetState_.setText(presetNote_.isNotEmpty() ? presetNote_ : juce::String(state_.presetStatus), juce::dontSendNotification);
     presetState_.setTooltip(presetState_.getText());
+    // The browser's last load done and something else playing since (a footswitch, another
+    // load): a click on that preset loads it again.
+    if (presetChosen_ && !state_.editorBusy && !state_.pending && state_.activePresetSlot != presetChosen_) presetChosen_.reset();
+    if (presetBrowser_.isVisible()) {
+        if (!state_.bank) presetBrowser_.setVisible(false); // No library any more.
+        else fillPresetBrowser();
+    }
     const auto canChoose = state_.assetEditingAvailable && !chooserActive_ && !presetDialogOpen_;
     selectAmp_.setEnabled(canChoose && state_.namAvailable);
     selectCab_.setEnabled(canChoose);
@@ -3631,6 +3824,7 @@ void BesselEditor::resized() {
     };
     tunerOverlay_.setBounds(getLocalBounds());
     savePanel_.setBounds(getLocalBounds());
+    presetBrowser_.setBounds(getLocalBounds());
     mapPanel_.setBounds(getLocalBounds());
     livePanel_.setBounds(getLocalBounds());
     globalPanel_.setBounds(getLocalBounds());

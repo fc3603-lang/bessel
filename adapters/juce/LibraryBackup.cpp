@@ -42,6 +42,9 @@ BackupReport writeBackup(const std::filesystem::path &library, const juce::File 
     if (choice.presets) {
         const auto snapshot = bank.refresh();
         if (!snapshot) report.failed.push_back("Presets: " + firstMessage(snapshot.diagnostics));
+        std::string tagsWhy;
+        const auto tags = readPresetTags(library, &tagsWhy);
+        if (snapshot && !tags) report.failed.push_back("Preset tags: " + tagsWhy + " (presets backed up without them)");
         for (auto slot = choice.first; snapshot && slot <= choice.last && slot < presetBankSlotCount; ++slot) {
             if (!snapshot.value->slots[slot]) continue;
             const auto label = "Preset " + position(slot).toStdString();
@@ -56,6 +59,11 @@ BackupReport writeBackup(const std::filesystem::path &library, const juce::File 
             entry->setProperty("slot", static_cast<int>(slot));
             entry->setProperty("name", juce::String(loaded.value->name));
             entry->setProperty("file", "presets/" + file.getFileName());
+            if (tags) {
+                juce::Array<juce::var> names;
+                for (const auto &n : tagNames(tags->slots[slot])) names.add(juce::String(n));
+                entry->setProperty("tags", names);
+            }
             presets.add(juce::var(entry));
             for (const auto &a : loaded.value->preset.assets) {
                 auto *asset = new juce::DynamicObject;
@@ -104,6 +112,7 @@ ImportPreview previewImport(const juce::File &backup, const std::filesystem::pat
     PresetBank bank(library);
     const auto snapshot = bank.refresh();
     if (!snapshot) { preview.error = "The library cannot be read: " + firstMessage(snapshot.diagnostics); return preview; }
+    const auto tagsNow = readPresetTags(library); // None (damaged): tags count as different.
     if (const auto *presets = index["presets"].getArray())
         for (const auto &entry : *presets) {
             ImportItem item;
@@ -118,6 +127,11 @@ ImportPreview previewImport(const juce::File &backup, const std::filesystem::pat
             }
             item.slot = static_cast<std::uint32_t>(slot);
             item.file = file.toStdString();
+            if (const auto *names = entry["tags"].getArray()) {
+                std::vector<std::string> list;
+                for (const auto &n : *names) list.push_back(n.toString().toStdString());
+                item.tags = tagMaskOf(list);
+            }
             if (std::any_of(preview.items.begin(), preview.items.end(), [&](const ImportItem &i) {
                     return i.kind == ImportItem::Kind::preset && i.slot == item.slot && i.problem.empty();
                 })) {
@@ -136,7 +150,8 @@ ImportPreview previewImport(const juce::File &backup, const std::filesystem::pat
             if (current) {
                 item.expected = current->token;
                 const auto encoded = decoded ? encodePreset(*decoded.value) : CodecResult<std::string>{};
-                item.same = encoded && sha256(*encoded.value) == current->token.contentHash && current->name == item.name;
+                item.same = encoded && sha256(*encoded.value) == current->token.contentHash && current->name == item.name &&
+                            (!item.tags || (tagsNow && tagsNow->slots[item.slot] == *item.tags));
                 item.conflict = !item.same;
             }
             item.take = item.problem.empty() && !item.conflict && !item.same;
@@ -194,7 +209,10 @@ BackupReport applyImport(const juce::File &backup, const std::filesystem::path &
             auto decoded = decodePreset(bytes);
             if (!decoded) { report.failed.push_back(label + ": cannot be read"); continue; }
             auto saved = bank.saveSlot({item.slot, item.name, std::move(*decoded.value), item.expected, true});
-            if (!saved) report.failed.push_back(label + ": " + firstMessage(saved.diagnostics) + " (preview again)");
+            if (!saved) { report.failed.push_back(label + ": " + firstMessage(saved.diagnostics) + " (preview again)"); continue; }
+            std::string why;
+            if (item.tags && !storePresetTags(library, item.slot, *item.tags, &why))
+                report.failed.push_back(label + ": imported, but its tags not: " + why);
             else report.done.push_back(label);
         } else if (item.kind == ImportItem::Kind::performance) {
             const auto bytes = bytesOf(backup.getChildFile(performanceSetFile));

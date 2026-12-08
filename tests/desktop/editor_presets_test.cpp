@@ -2,6 +2,8 @@
 #include "BesselEditor.hpp"
 #include "GlobalSetup.hpp"
 #include "LibraryBackup.hpp"
+#include "AssetLibrary.hpp"
+#include "PresetBrowser.hpp"
 #include "HostState.hpp"
 #include "bessel/application/preset_bank.hpp"
 #include "support/test_modules.hpp"
@@ -1415,4 +1417,244 @@ BESSEL_TEST(editor_presets_live_window_latch_and_layout_controls, "editor_preset
     CHECK(after.presetLayouts.empty());
     editor.reset();
     p.releaseResources();
+}
+
+// Preset tags and the browser's filter (12-08): any tag within a group, every group chosen;
+// Factory / User exclusive (neither: both); Favorites and the search narrow; a number is a
+// position. The tags file round-trips, and a damaged one is never overwritten.
+BESSEL_TEST(preset_tags_filter_and_tags_file, "editor_presets") {
+    const auto bit = [](std::string_view name) { return tagMaskOf({std::string(name)}); };
+    CHECK(presetTagCount() == 18 && bit("Clean") == 1u && bit("Indie") == (1u << 17) && bit("Nope") == 0u);
+    const PresetRow clean{false, 4, "Glass Clean", bit("Clean") | bit("Guitar") | bit("Jazz"), true};
+    const PresetRow lead{false, 9, "Big Lead", bit("Lead") | bit("Guitar") | bit("Metal"), false};
+    const PresetRow empty{false, 10, {}, 0, false};
+    const PresetRow factory{true, 0, "Factory One", bit("Crunch"), false};
+    PresetFilter f;
+    CHECK(presetMatches(f, clean) && presetMatches(f, factory) && !presetMatches(f, empty)); // Empty: User view only.
+    f.side = PresetFilter::Side::user;
+    CHECK(presetMatches(f, empty) && presetMatches(f, lead) && !presetMatches(f, factory));
+    f.side = PresetFilter::Side::factory;
+    CHECK(presetMatches(f, factory) && !presetMatches(f, clean));
+    f = {};
+    f.tags = bit("Clean") | bit("Lead"); // Either, within Character.
+    CHECK(presetMatches(f, clean) && presetMatches(f, lead) && !presetMatches(f, factory));
+    f.tags |= bit("Metal"); // And Genre Metal.
+    CHECK(!presetMatches(f, clean) && presetMatches(f, lead));
+    f = {};
+    f.favorites = true;
+    CHECK(presetMatches(f, clean) && !presetMatches(f, lead));
+    f = {};
+    f.search = "lead";
+    CHECK(presetMatches(f, lead) && !presetMatches(f, clean));
+    f.search = "5";
+    CHECK(presetMatches(f, clean) && !presetMatches(f, lead));
+    f.search = "005";
+    CHECK(presetMatches(f, clean));
+    f.side = PresetFilter::Side::user;
+    f.search = "11";
+    CHECK(presetMatches(f, empty));
+
+    PresetTagSet set;
+    set.slots[4] = clean.tags;
+    set.slots[119] = bit("Ambient");
+    CHECK(decodePresetTags(encodePresetTags(set)) == set);
+    CHECK(decodePresetTags("") == PresetTagSet{});
+    CHECK(!decodePresetTags("{not json"));
+    PresetDirectory d;
+    store(d.bank(), 4, nativeRig(2, "one"), "One");
+    CHECK(storePresetTags(d.bank(), 4, clean.tags));
+    CHECK(storePresetTags(d.bank(), 9, lead.tags));
+    const auto read = readPresetTags(d.bank());
+    CHECK(read && read->slots[4] == clean.tags && read->slots[9] == lead.tags);
+    CHECK(PresetBank(d.bank()).writeExtra(presetTagsFile, "{damaged").empty());
+    std::string why;
+    CHECK(!storePresetTags(d.bank(), 4, 0, &why) && !why.empty());
+    CHECK(*PresetBank(d.bank()).readExtra(presetTagsFile).value == "{damaged"); // Left as it was.
+}
+
+// One preset as a file: written and read back the same (name, tags and the preset's bytes).
+BESSEL_TEST(preset_file_round_trips_and_refuses_others, "editor_presets") {
+    PresetDirectory d;
+    const juce::File file(juce::String((d.path / "One.besselpreset").string()));
+    PresetFileContents contents{"Glass Clean", tagMaskOf({"Clean", "Jazz"}), scenedRig(3, "glass")};
+    CHECK(writePresetFile(file, contents));
+    const auto back = readPresetFile(file);
+    CHECK(back && back->name == "Glass Clean" && back->tags == contents.tags);
+    CHECK(*encodePreset(back->preset).value == *encodePreset(contents.preset).value);
+    const juce::File other(juce::String((d.path / "Other.besselpreset").string()));
+    CHECK(other.replaceWithText("{\"format\":\"something\"}"));
+    std::string why;
+    CHECK(!readPresetFile(other, &why) && !why.empty());
+}
+
+// Rename (12-08): the preset in the library gets the new name and tags; edits not saved stay
+// unsaved, the window stays bound to it, and the next Save is not refused as stale. Save then
+// keeps the tags.
+BESSEL_TEST(editor_presets_rename_keeps_unsaved_edits_and_binding, "editor_presets") {
+    PresetDirectory directory;
+    BesselProcessor p;
+    setGain(p, 2);
+    chooseBank(p, directory.bank());
+    CHECK(p.requestEditorSavePresetSnapshot(*p.captureEditorPresetSaveSnapshot().value, 40, "Clean two", {}, false,
+                                            tagMaskOf({"Clean"})));
+    waitEditor(p);
+    auto state = p.readEditorState();
+    CHECK(state.activePresetSlot == 40 && state.presetTags && state.presetTags->slots[40] == tagMaskOf({"Clean"}));
+    const auto token = state.activePresetToken;
+    setGain(p, 3); // Not saved.
+    std::string why;
+    CHECK(!p.requestEditorStorePreset(41, "Nothing there", {}, std::nullopt, std::nullopt, &why) && !why.empty());
+    CHECK(p.requestEditorStorePreset(40, "Renamed", token, std::nullopt, tagMaskOf({"Lead", "Rock"}), &why));
+    waitEditor(p);
+    state = p.readEditorState();
+    CHECK(state.bank->slots[40]->name == "Renamed" && state.activePresetName == "Renamed");
+    CHECK(state.activePresetSlot == 40 && state.activePresetToken == state.bank->slots[40]->token &&
+          state.activePresetToken != token);
+    CHECK(state.presetTags->slots[40] == tagMaskOf({"Lead", "Rock"}));
+    CHECK_NEAR(state.requestedGain, 3, 1e-6); // The edit stays, unsaved.
+    CHECK_NEAR(slotValue(PresetBank(directory.bank()).readSlot(40).value->preset), .5625f, 1e-7); // Saved as it was.
+    CHECK(p.requestEditorSavePreset(40, state.activePresetName, state.activePresetToken, true));
+    waitEditor(p);
+    state = p.readEditorState();
+    CHECK(state.error.empty() && state.activePresetSlot == 40);
+    CHECK_NEAR(slotValue(PresetBank(directory.bank()).readSlot(40).value->preset), normalized(3), 1e-6);
+    CHECK(state.presetTags->slots[40] == tagMaskOf({"Lead", "Rock"})); // Save keeps them.
+    // A stale token (renamed elsewhere since) is refused by the library.
+    CHECK(p.requestEditorStorePreset(40, "Again", token, std::nullopt, std::nullopt));
+    waitEditor(p);
+    CHECK(p.readEditorState().bank->slots[40]->name == "Renamed" && !p.readEditorState().error.empty());
+}
+
+// Import preset: only into an empty position, and the sound playing stays as it is.
+BESSEL_TEST(editor_presets_import_only_into_an_empty_position, "editor_presets") {
+    PresetDirectory directory;
+    store(directory.bank(), 4, nativeRig(2, "four"), "Four");
+    BesselProcessor p;
+    setGain(p, 5);
+    chooseBank(p, directory.bank());
+    std::string why;
+    CHECK(!p.requestEditorStorePreset(4, "Over", {}, nativeRig(1, "x"), std::nullopt, &why) && !why.empty());
+    CHECK(p.requestEditorStorePreset(7, "Imported", {}, scenedRig(4, "imp"), tagMaskOf({"Bass"}), &why));
+    waitEditor(p);
+    const auto state = p.readEditorState();
+    CHECK(state.bank->slots[7] && state.bank->slots[7]->name == "Imported" && state.bank->slots[4]->name == "Four");
+    CHECK(state.presetTags->slots[7] == tagMaskOf({"Bass"}));
+    CHECK(!state.activePresetSlot);
+    CHECK_NEAR(state.requestedGain, 5, 1e-6);
+    CHECK(*encodePreset(PresetBank(directory.bank()).readSlot(7).value->preset).value ==
+          *encodePreset(*validatePreset(scenedRig(4, "imp")).value).value);
+}
+
+// A library backup carries each preset's tags.
+BESSEL_TEST(editor_presets_backup_keeps_tags, "editor_presets") {
+    PresetDirectory a, b;
+    store(a.bank(), 4, scenedRig(2, "first"), "First");
+    CHECK(storePresetTags(a.bank(), 4, tagMaskOf({"Crunch", "Blues"})));
+    const juce::File global(juce::String((a.path / "Global Setup.json").string()));
+    const juce::File folder(juce::String((a.path / "Tags.besselbackup").string()));
+    CHECK(writeBackup(a.bank(), global, folder, {0, 119, true, false, false}).failed.empty());
+    auto preview = previewImport(folder, b.bank(), global);
+    CHECK(preview.error.empty() && preview.items.size() == 1 && preview.items[0].take);
+    CHECK(applyImport(folder, b.bank(), global, preview).failed.empty());
+    const auto tags = readPresetTags(b.bank());
+    CHECK(tags && tags->slots[4] == tagMaskOf({"Crunch", "Blues"}));
+    // The same preset there with other tags: not the same, so not taken unless ticked.
+    CHECK(storePresetTags(b.bank(), 4, 0));
+    preview = previewImport(folder, b.bank(), global);
+    CHECK(!preview.items[0].same && preview.items[0].conflict);
+}
+
+// The preset browser: the Preset button opens it over the editor; a click loads a preset, a
+// double click (after its first click) closes it without loading again; a click on an empty
+// position only selects it; User lists all 120 positions; Favorites are this user's.
+BESSEL_TEST(editor_presets_browser_clicks_filters_and_favorites, "editor_presets") {
+    juce::ScopedJuceInitialiser_GUI gui;
+    PresetDirectory directory;
+    const auto four = store(directory.bank(), 4, nativeRig(2, "four"), "Four");
+    store(directory.bank(), 9, nativeRig(4, "nine"), "Nine");
+    BesselProcessor p;
+    chooseBank(p, directory.bank());
+    auto editor = std::make_unique<BesselEditor>(p);
+    editor->refreshFromProcessor();
+    const auto find = [&](const juce::String &id) -> juce::Component * {
+        std::function<juce::Component *(juce::Component *)> walk = [&](juce::Component *c) -> juce::Component * {
+            if (c->getComponentID() == id) return c;
+            for (auto *child : c->getChildren()) if (auto *f = walk(child)) return f;
+            return nullptr;
+        };
+        return walk(editor.get());
+    };
+    auto *button = dynamic_cast<juce::Button *>(find("presetSelector"));
+    CHECK(button && button->getButtonText() == "Preset");
+    button->onClick();
+    auto *browser = dynamic_cast<PresetBrowser *>(find("presetBrowser"));
+    CHECK(browser && browser->isVisible() && browser->getBounds() == editor->getLocalBounds());
+    CHECK(browser->shown().size() == 2); // All: the saved ones.
+    browser->clickRow(0, false);
+    waitEditor(p);
+    CHECK(p.readEditorState().activePresetSlot == 4 && p.readEditorState().activePresetToken == four);
+    CHECK(browser->isVisible());
+    editor->refreshFromProcessor();
+    CHECK(button->getButtonText() == "005 / Four");
+    // A double click as JUCE sends it: clicked, clicked again, then double-clicked. Neither the
+    // second click nor the double click loads again; the double click closes.
+    browser->clickRow(1, false); // 010 Nine
+    browser->clickRow(1, false);
+    CHECK(browser->isVisible());
+    browser->clickRow(1, true);
+    CHECK(!browser->isVisible());
+    waitEditor(p);
+    CHECK(p.readEditorState().activePresetSlot == 9 && p.readEditorState().error.empty());
+    // Another preset played since (not from the browser): a click on the first one loads it.
+    CHECK(p.requestEditorLoadPreset(4, four)); waitEditor(p); editor->refreshFromProcessor();
+    button->onClick();
+    browser->clickRow(1, false);
+    waitEditor(p);
+    CHECK(p.readEditorState().activePresetSlot == 9);
+    browser->setVisible(false);
+    button->onClick();
+    PresetFilter user;
+    user.side = PresetFilter::Side::user;
+    browser->setFilter(user);
+    CHECK(browser->shown().size() == 120);
+    browser->clickRow(2, false); // Position 003, empty: selected only.
+    CHECK(browser->selected() && browser->selected()->slot == 2 && !p.readEditorState().editorBusy);
+    CHECK(p.readEditorState().activePresetSlot == 9);
+    // Favourites: per user (AssetLibrary), by library and position.
+    CHECK(AssetLibrary().setFavorite(juce::String(directory.bank().string()), 9, true));
+    browser->setVisible(false);
+    button->onClick();
+    PresetFilter favorites;
+    favorites.favorites = true;
+    browser->setFilter(favorites);
+    CHECK(browser->shown().size() == 1 && browser->shown()[0].slot == 9);
+    CHECK(AssetLibrary().setFavorite(juce::String(directory.bank().string()), 9, false));
+    editor.reset();
+}
+
+// Two windows: a tag ticked in one does not undo a tag the other set meanwhile (only the bits
+// asked are written); a rename while this window's load still waits for audio binds the window
+// to the renamed version once audio comes.
+BESSEL_TEST(editor_presets_tags_and_rename_with_another_window_or_a_pending_load, "editor_presets") {
+    PresetDirectory directory;
+    const auto four = store(directory.bank(), 4, nativeRig(2, "four"), "Four");
+    CHECK(storePresetTags(directory.bank(), 4, tagMaskOf({"Metal"}), nullptr, tagMaskOf({"Metal"})));
+    CHECK(storePresetTags(directory.bank(), 4, tagMaskOf({"Clean"}), nullptr, tagMaskOf({"Clean"})));
+    CHECK(readPresetTags(directory.bank())->slots[4] == tagMaskOf({"Metal", "Clean"}));
+    CHECK(storePresetTags(directory.bank(), 4, 0, nullptr, tagMaskOf({"Metal"})));
+    CHECK(readPresetTags(directory.bank())->slots[4] == tagMaskOf({"Clean"}));
+
+    BesselProcessor p;
+    p.prepareToPlay(48000, 128);
+    juce::AudioBuffer<float> audio(2, 128);
+    chooseBank(p, directory.bank());
+    CHECK(p.requestEditorLoadPreset(4, four));
+    waitEditor(p); // Loaded, not yet bound: no audio has run.
+    CHECK(!p.readEditorState().activePresetSlot);
+    CHECK(p.requestEditorStorePreset(4, "Renamed", four, std::nullopt, std::nullopt));
+    waitEditor(p);
+    settle(p, audio);
+    const auto state = p.readEditorState();
+    CHECK(state.activePresetSlot == 4 && state.activePresetName == "Renamed" &&
+          state.activePresetToken == state.bank->slots[4]->token);
 }

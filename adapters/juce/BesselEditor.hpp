@@ -6,6 +6,7 @@
 #include "BesselProcessor.hpp"
 #include "AnalyserView.hpp"
 #include "PresetSaveForm.hpp"
+#include "PresetBrowser.hpp"
 #include "LivePanel.hpp"
 #include "ModelBrowser.hpp"
 #include "CabStageView.hpp"
@@ -17,6 +18,7 @@
 #include "Appearance.hpp"
 #include <array>
 #include <functional>
+#include <tuple>
 
 namespace bessel::desktop {
 class BesselEditor final : public juce::AudioProcessorEditor, private juce::Timer {
@@ -229,10 +231,23 @@ class BesselEditor final : public juce::AudioProcessorEditor, private juce::Time
     void requestAssets(std::string amp, std::string cab);
     void chooseLibrary();
     void saveTuner(); // The tuner settings into Global Setup.
-    void showPresets();
+    void showPresets(); // The preset browser (or the library chooser when there is no library).
     void savePreset();
-    void chooseEmptySlot(std::uint32_t slot);
     void showSaveAs(std::optional<std::uint32_t> slot = {});
+    // The preset browser's rows, its choices, its menus and their file actions.
+    void fillPresetBrowser();
+    void choosePreset(const PresetRow &, bool close);
+    void presetRowMenu(const PresetRow &);
+    void presetFileMenu();
+    void exportLibrary();
+    void importPresetFile(std::uint32_t slot);
+    void exportPresetFile(std::uint32_t slot);
+    void renamePreset(std::uint32_t slot);
+    void toggleFavorite(std::uint32_t slot);
+    TagMask tagsOf(std::uint32_t slot) const;
+    // A file chooser (one at a time); then gets the file chosen, or none.
+    void chooseFile(const juce::String &title, const juce::File &initial, int flags, const juce::String &patterns,
+                    std::function<void(const juce::File &)> then);
     BesselProcessor &processor_;
     FlatLook look_;
     juce::Slider gain_;
@@ -292,7 +307,7 @@ class BesselEditor final : public juce::AudioProcessorEditor, private juce::Time
     class SavePanel final : public juce::Component {
       public:
         SavePanel();
-        void show(PresetSaveForm &form, std::function<void(bool save)> done);
+        void show(PresetSaveForm &form, std::function<void(bool save)> done, juce::String title = "Save Preset As");
         void close(bool save);
         void paint(juce::Graphics &) override;
         void resized() override;
@@ -301,6 +316,8 @@ class BesselEditor final : public juce::AudioProcessorEditor, private juce::Time
         juce::Rectangle<int> panel() const;
       private:
         PresetSaveForm *form_{};
+        juce::String title_;
+        juce::Rectangle<int> formSize_; // The form's own size when shown.
         std::function<void(bool)> done_;
         juce::TextButton save_{"Save"}, cancel_{"Cancel"};
     };
@@ -394,7 +411,13 @@ class BesselEditor final : public juce::AudioProcessorEditor, private juce::Time
     AnalyserView analyser_{processor_, [this] { return analyserSettings(); }};
     AnalyserSettings analyserSettings() const; // The shown analyser module's display parameters.
     std::unique_ptr<juce::FileChooser> chooser_;
+    PresetBrowser presetBrowser_;
     SavePanel savePanel_;
+    std::vector<std::uint32_t> favorites_; // This user's, for the library open now (AssetLibrary).
+    std::optional<std::uint32_t> presetChosen_; // Loaded by the browser's last click.
+    std::string favoritesRoot_; // The library favorites_ belong to.
+    // What the browser rows were built from.
+    std::tuple<const void *, const void *, std::optional<std::uint32_t>, std::vector<std::uint32_t>> presetRowsFrom_;
     // MIDI > Control Map: every MIDI CC map of the rig, each with its takeover, range and
     // Remove; then the macros, each with its knob, M (MIDI Learn), Remove and its targets.
     class MapPanel final : public juce::Component {

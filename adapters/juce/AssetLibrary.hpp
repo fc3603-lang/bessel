@@ -1,6 +1,7 @@
 #pragma once
 
 #include <juce_core/juce_core.h>
+#include <cstdint>
 #include <optional>
 #include <string>
 #include <vector>
@@ -38,6 +39,10 @@ class AssetLibrary {
     // that has none (a project does not record it). Empty when none.
     juce::String presetLibrary() const;
     bool setPresetLibrary(const juce::String &folder);
+    // Favourite presets of this user (12-08), by library folder and position; never in a preset
+    // or the library. "factory" stands for the factory library.
+    std::vector<std::uint32_t> favorites(const juce::String &library) const;
+    bool setFavorite(const juce::String &library, std::uint32_t slot, bool favorite);
 
   private:
     juce::var read() const;

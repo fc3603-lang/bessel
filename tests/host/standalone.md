@@ -19,6 +19,7 @@
 | Global Setup 的 MIDI 选 MIDI output 设备（与 MIDI input 不同）；开 Scene，给 Scene 2 加 PC 和 CC，切换 Scene，用 MIDI 监视器看该输出口 | 进入 Scene 2 时依次收到这两条，通道、数据、顺序正确；控制器发来的 MIDI 不出现在输出口；输出与输入同一设备时也能选，详情行提示“设备若回送输入，场景 PC 会回来变成换预设”。待本人验证 |
 | 锁定式脚踏：Live 里给它的开关打开 Latch（若该开关有长按，先改成 Nothing）；踩、再踩 | 每踩一次都执行短按动作，没有长按。替身开关：在第 2 页给一个开关选 “Same as page 1 switch 1”，踩它与踩第 1 页的开关效果相同。预设专用布局：载入一个预设后在 Live 选 “This preset: …”，换到别的预设再回来，布局随之切换；没有设专用布局的预设不改变当前布局。待本人验证 |
 | Global Setup：改采样率／缓冲后看详情行；打开 Mute output；点 Clear peaks；在 Display 把窗口大小设为 125%，关闭 App 再打开 | 详情行显示 “Actual: ” 设备读回的新值；Mute 时所有输出静音、输出读数标 “muted”，重开 App 不静音；Clear peaks 清掉 max 读数；窗口按 125% 打开，改 A4 等其他设置不改变手动调过的窗口大小。待本人验证 |
+| 预设浏览器：点 Preset；点 User、Favorites、By Tag 选 Clean 和 Rock、搜 “5”；单击一个预设、双击另一个；右键一个预设加标签和收藏；File 里 Export preset、选中一个空位置后 Import preset、Rename、Export library | 单击即换音色、浏览器不关；双击换音色并回到主界面；筛选按规则缩小；导入的预设出现在所选空位置且当前声音不变；改名后 Save 不报冲突；导出的备份能在 Live 窗口导入且标签还在。待本人验证 |
 | 控制器发送 Program Change 0 和 1 | 分别调出预设库的 001 和 002；发送超过 119 的 PC 时不动作。待本人验证 |
 | 演出（第 12 步）：选好预设库，点 Live；新建 Song，载入两个预设各点一次“Add section”；新建 Setlist 并加入该 Song；右键第一个开关设为 Next section、长按设为 Song start，在第一个开关的 CC 框填脚踏的 CC 号；踩、长踩、在屏幕上点 | 每踩一次进入下一段（同一预设内只换 Scene，换预设时直接在该段的 Scene 中打开）；长踩回到本曲开头；页面开关换页；调音开关打开／关闭调音表；该 CC 原有的 Control Map 条目标为“不生效”。待本人验证 |
 | Global Setup：IN1 输入校准 +6、打开监听 EQ（第二段 1000 Hz +6 dB），关闭 App 再打开 | 输入表读数与声音随之变化；重开后设备选择、校准、EQ 和调音表 A4 都还在，音频自动打开。Input & EQ 的 Restore defaults 把校准和 EQ 恢复默认，设备选择不变；General 的 Restore defaults 恢复调音表和显示。待本人验证 |

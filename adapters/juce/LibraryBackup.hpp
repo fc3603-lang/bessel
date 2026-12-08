@@ -1,6 +1,7 @@
 #pragma once
 
 #include "bessel/application/preset_bank.hpp"
+#include "PresetTags.hpp"
 #include <juce_core/juce_core.h>
 #include <filesystem>
 #include <string>
@@ -8,7 +9,7 @@
 
 namespace bessel::desktop {
 // A backup of a preset library: a folder "<name>.besselbackup" holding backup.json (what is in
-// it), the chosen presets (presets/NNN.preset), the library's Songs, Setlists and layouts,
+// it, with each preset's name and tags), the chosen presets (presets/NNN.preset), the library's Songs, Setlists and layouts,
 // Global Setup, and the list of NAM / IR files the presets use (path and SHA-256; the files
 // themselves are not copied). Message thread or a worker, never audio.
 struct BackupChoice {
@@ -37,6 +38,7 @@ struct ImportItem {
     std::string expectedBytes; // Songs and layouts / Global Setup: the file as the preview saw it.
     std::string file;          // Preset: its file in the backup, as the preview checked it.
     std::string sourceHash;    // SHA-256 of the backup's file as the preview read it.
+    std::optional<TagMask> tags; // Preset: its tags in the backup (none in an older backup).
 };
 struct ImportPreview {
     std::vector<ImportItem> items;

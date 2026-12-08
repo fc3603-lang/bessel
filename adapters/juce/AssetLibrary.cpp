@@ -1,4 +1,5 @@
 #include "AssetLibrary.hpp"
+#include <algorithm>
 
 namespace bessel::desktop {
 namespace {
@@ -60,6 +61,28 @@ juce::String AssetLibrary::presetLibrary() const {
 bool AssetLibrary::setPresetLibrary(const juce::String &folder) {
     if (!juce::File::isAbsolutePath(folder)) return false;
     return writeKey("presetLibrary", folder);
+}
+
+std::vector<std::uint32_t> AssetLibrary::favorites(const juce::String &library) const {
+    std::vector<std::uint32_t> slots;
+    const auto root = read(); // Kept: the list below points into it.
+    if (const auto *list = root["favorites"][juce::Identifier(library.isEmpty() ? "-" : library)].getArray())
+        for (const auto &v : *list)
+            if (v.isInt() && static_cast<int>(v) >= 0) slots.push_back(static_cast<std::uint32_t>(static_cast<int>(v)));
+    return slots;
+}
+bool AssetLibrary::setFavorite(const juce::String &library, std::uint32_t slot, bool favorite) {
+    if (library.isEmpty()) return false;
+    auto all = read()["favorites"];
+    if (!all.isObject()) all = juce::var(new juce::DynamicObject);
+    auto slots = favorites(library);
+    slots.erase(std::remove(slots.begin(), slots.end(), slot), slots.end());
+    if (favorite) slots.push_back(slot);
+    std::sort(slots.begin(), slots.end());
+    juce::Array<juce::var> list;
+    for (const auto s : slots) list.add(static_cast<int>(s));
+    all.getDynamicObject()->setProperty(juce::Identifier(library), list);
+    return writeKey("favorites", all);
 }
 
 std::vector<AssetLibrary::Entry> AssetLibrary::entries(Kind kind) const {

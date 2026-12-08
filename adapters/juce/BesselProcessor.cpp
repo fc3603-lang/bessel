@@ -888,6 +888,19 @@ struct BesselProcessor::Impl {
     std::atomic<EditorJob> editorJob{EditorJob::none};
     std::string bankRoot, activePresetName, presetStatus;
     std::shared_ptr<const PresetBankSnapshot> bank;
+    std::shared_ptr<const PresetTagSet> presetTags;
+    std::string presetTagsError;
+    // Writes tags for a position in the background job (no lock held); the result is published by
+    // publishTags under the main lock. Empty: written; otherwise why not.
+    std::string writeTags(const std::string &root, std::uint32_t slot, std::optional<TagMask> tags,
+                          std::shared_ptr<const PresetTagSet> &written, TagMask bits = ~TagMask{}) {
+        if (!tags) return {};
+        std::string why;
+        auto set = storePresetTags(root, slot, *tags, &why, bits);
+        if (!set) return why.empty() ? std::string("tags not saved") : why;
+        written = std::make_shared<const PresetTagSet>(std::move(*set));
+        return {};
+    }
     std::shared_ptr<const PerformanceSet> performance = std::make_shared<const PerformanceSet>();
     std::string performanceError;
     std::string performanceBytes; // The set's file as last read or written here (compared before writing).
@@ -1529,7 +1542,7 @@ struct BesselProcessor::Impl {
     // copied/validated here; the worker never recaptures the content at confirm.
     bool queuePresetSave(EditorPresetSaveSnapshotPtr captured, std::uint32_t slot,
                          std::string name, PresetSlotToken expected, bool replaceOccupied,
-                         BusLayout buses) {
+                         BusLayout buses, std::optional<TagMask> tags = std::nullopt) {
         if (!captured || !bank || bankRoot.empty() || slot >= presetBankSlotCount) {
             error = presetStatus = "Choose a library, valid saved snapshot and position 001..120";
             return false;
@@ -1551,15 +1564,18 @@ struct BesselProcessor::Impl {
         const auto root = bankRoot;
         presetStatus = "Saving preset " + std::to_string(slot + 1);
         return startEditorJob(EditorJob::save,
-            [this, root, request = std::move(request), originalIdentity = identity, buses](std::uint64_t) {
+            [this, root, request = std::move(request), originalIdentity = identity, buses, tags](std::uint64_t) {
                 auto saved = PresetBank(root).saveSlot(request);
                 if (!saved) throw std::runtime_error(diagnostic(saved.diagnostics));
                 auto snapshot = std::make_shared<const PresetBankSnapshot>(std::move(saved.value->snapshot));
                 const auto entry = snapshot->slots[saved.value->slot];
                 if (!entry) throw std::runtime_error("Saved preset readback is missing");
+                std::shared_ptr<const PresetTagSet> written;
+                const auto tagProblem = writeTags(root, saved.value->slot, tags, written);
                 std::lock_guard commit(mutex);
                 if (bankRoot != root) return;
                 bank = std::move(snapshot); error.clear();
+                if (written) { presetTags = std::move(written); presetTagsError.clear(); }
                 const auto current = captureSound(buses, true);
                 const auto currentIdentity = current ? identityFor(*current.value)
                     : CodecResult<std::string>{std::nullopt, {}};
@@ -1576,6 +1592,7 @@ struct BesselProcessor::Impl {
                     presetStatus = "Saved " + std::to_string(saved.value->slot + 1) +
                         "; current sound changed and was not linked";
                 }
+                if (!tagProblem.empty()) presetStatus += "; tags not saved: " + tagProblem;
             });
     }
     bool startEditorJob(EditorJob kind, std::function<void(std::uint64_t)> work) {
@@ -2545,6 +2562,7 @@ EditorState BesselProcessor::readEditorState() const {
         if (ampSeen && cabSeen) state.swapToken = state.editToken;
     }
     state.bankRoot = x.bankRoot; state.bank = x.bank;
+    state.presetTags = x.presetTags; state.presetTagsError = x.presetTagsError;
     state.performance = x.performance; state.performanceError = x.performanceError;
     state.setlistPosition = x.setlistPosition;
     state.footLayout = x.footLayout; state.footPage = x.footPage;
@@ -4065,7 +4083,8 @@ CodecResult<EditorPresetSaveSnapshotPtr> BesselProcessor::captureEditorPresetSav
 }
 bool BesselProcessor::requestEditorSavePresetSnapshot(EditorPresetSaveSnapshotPtr snapshot,
                                                      std::uint32_t slot, std::string name,
-                                                     PresetSlotToken expected, bool replaceOccupied) {
+                                                     PresetSlotToken expected, bool replaceOccupied,
+                                                     std::optional<TagMask> tags) {
     readEditorState();
     auto &x = *impl_;
     std::unique_lock lifecycle(x.assetLifecycle, std::try_to_lock);
@@ -4073,7 +4092,84 @@ bool BesselProcessor::requestEditorSavePresetSnapshot(EditorPresetSaveSnapshotPt
     std::unique_lock lock(x.mutex, std::try_to_lock);
     if (!lock.owns_lock() || x.editorBusy.load()) return false;
     return x.queuePresetSave(std::move(snapshot), slot, std::move(name), std::move(expected),
-                             replaceOccupied, layoutOf(getBusesLayout()));
+                             replaceOccupied, layoutOf(getBusesLayout()), tags);
+}
+bool BesselProcessor::requestEditorStorePreset(std::uint32_t slot, std::string name, PresetSlotToken expected,
+                                               std::optional<RigPreset> preset, std::optional<TagMask> tags,
+                                               std::string *refusal, TagMask tagBits) {
+    const auto refuse = [&](std::string why) { if (refusal) *refusal = std::move(why); return false; };
+    readEditorState();
+    auto &x = *impl_;
+    std::unique_lock lifecycle(x.assetLifecycle, std::try_to_lock);
+    if (!lifecycle.owns_lock()) return refuse("busy now. Try again.");
+    std::unique_lock lock(x.mutex, std::try_to_lock);
+    if (!lock.owns_lock() || x.editorBusy.load()) return refuse("busy now. Try again.");
+    if (!x.bank || x.bankRoot.empty() || slot >= presetBankSlotCount) return refuse("Choose a library and position 001..120");
+    const bool rename = !preset;
+    name = juce::String(name).trim().toStdString();
+    if (name.empty()) return refuse("Give the preset a name");
+    if (rename && !x.bank->slots[slot]) return refuse("That position is empty");
+    if (!rename && (x.bank->slots[slot] || expected != PresetSlotToken{})) return refuse("Import only into an empty position");
+    if (preset) {
+        auto valid = validatePreset(*preset);
+        if (!valid) return refuse(diagnostic(valid.diagnostics));
+        if (!nativeLayout(*valid.value)) return refuse("Not a preset this editor can store");
+        preset = std::move(*valid.value);
+    }
+    const auto root = x.bankRoot;
+    x.presetStatus = (rename ? "Renaming preset " : "Importing preset ") + std::to_string(slot + 1);
+    return x.startEditorJob(Impl::EditorJob::save,
+        [&x, root, slot, name, expected, preset = std::move(preset), tags, rename, tagBits](std::uint64_t) mutable {
+            PresetBank library(root);
+            RigPreset payload;
+            if (rename) {
+                auto loaded = library.readSlot(slot, expected); // From the library, not the sound now.
+                if (!loaded) throw std::runtime_error(diagnostic(loaded.diagnostics));
+                payload = std::move(loaded.value->preset);
+            } else payload = std::move(*preset);
+            auto saved = library.saveSlot({slot, name, std::move(payload), expected, rename, {}});
+            if (!saved) throw std::runtime_error(diagnostic(saved.diagnostics));
+            auto snapshot = std::make_shared<const PresetBankSnapshot>(std::move(saved.value->snapshot));
+            std::shared_ptr<const PresetTagSet> written;
+            const auto tagProblem = x.writeTags(root, slot, tags, written, tagBits);
+            std::lock_guard commit(x.mutex);
+            if (x.bankRoot != root) return;
+            x.bank = std::move(snapshot); x.error.clear();
+            // A load of this preset still waiting for audio binds to the renamed version.
+            if (rename && x.pendingBankBinding && x.pendingBankBinding->root == root &&
+                x.pendingBankBinding->slot == slot && x.pendingBankBinding->token == expected) {
+                x.pendingBankBinding->name = name;
+                x.pendingBankBinding->token = saved.value->token;
+            }
+            if (written) { x.presetTags = std::move(written); x.presetTagsError.clear(); }
+            // This window's preset renamed: still bound to it, at its new version.
+            if (rename && x.activePresetSlot == slot && x.activePresetToken == expected)
+                x.bindBank({root, name, slot, saved.value->token, {}});
+            x.presetStatus = (rename ? "Renamed " : "Imported ") + std::to_string(slot + 1) + ": " + name +
+                (tagProblem.empty() ? std::string{} : "; tags not saved: " + tagProblem);
+        });
+}
+bool BesselProcessor::requestEditorPresetTags(std::uint32_t slot, TagMask tags, TagMask tagBits, std::string *refusal) {
+    const auto refuse = [&](std::string why) { if (refusal) *refusal = std::move(why); return false; };
+    readEditorState();
+    auto &x = *impl_;
+    std::unique_lock lifecycle(x.assetLifecycle, std::try_to_lock);
+    if (!lifecycle.owns_lock()) return refuse("busy now. Try again.");
+    std::unique_lock lock(x.mutex, std::try_to_lock);
+    if (!lock.owns_lock() || x.editorBusy.load()) return refuse("busy now. Try again.");
+    if (!x.bank || x.bankRoot.empty() || slot >= presetBankSlotCount || !x.bank->slots[slot])
+        return refuse("Choose a saved preset");
+    const auto root = x.bankRoot;
+    x.presetStatus = "Saving tags of " + std::to_string(slot + 1);
+    return x.startEditorJob(Impl::EditorJob::save, [&x, root, slot, tags, tagBits](std::uint64_t) {
+        std::shared_ptr<const PresetTagSet> written;
+        const auto problem = x.writeTags(root, slot, tags, written, tagBits);
+        if (!problem.empty()) throw std::runtime_error("Tags not saved: " + problem);
+        std::lock_guard commit(x.mutex);
+        if (x.bankRoot != root) return;
+        x.presetTags = std::move(written); x.presetTagsError.clear();
+        x.presetStatus = "Tags saved for " + std::to_string(slot + 1);
+    });
 }
 bool BesselProcessor::requestEditorBank(std::string root) {
     readEditorState();
@@ -4098,9 +4194,13 @@ bool BesselProcessor::requestEditorBank(std::string root) {
             raw = *bytes.value;
             set = decodePerformanceSet(raw, &why);
         } else why = diagnostic(bytes.diagnostics);
+        std::string tagsWhy;
+        auto tags = readPresetTags(path, &tagsWhy);
         std::lock_guard commit(x.mutex);
         if (x.bankRoot != path.string()) { x.clearBankBinding(); x.setlistPosition.reset(); }
         x.bankRoot = path.string(); x.bank = std::move(snapshot);
+        x.presetTags = tags ? std::make_shared<const PresetTagSet>(std::move(*tags)) : nullptr;
+        x.presetTagsError = tags ? std::string{} : "Preset tags: " + tagsWhy;
         x.performance = std::make_shared<const PerformanceSet>(set.value_or(PerformanceSet{}));
         x.performanceError = set ? std::string{} : "Songs and layouts: " + why;
         x.performanceBytes = raw;
@@ -4168,6 +4268,7 @@ bool BesselProcessor::requestEditorLoadPreset(std::uint32_t slot, PresetSlotToke
             auto refreshed = library.refresh();
             if (!refreshed) throw std::runtime_error(diagnostic(refreshed.diagnostics));
             auto snapshot = std::make_shared<const PresetBankSnapshot>(std::move(*refreshed.value));
+            auto tagsNow = readPresetTags(root); // Another window may have changed them.
             auto preset = std::move(loaded.value->preset);
             const auto sourceLayout = *nativeLayout(preset);
             const auto assets = inspectRig(preset, preset.controls, sourceLayout);
@@ -4178,6 +4279,7 @@ bool BesselProcessor::requestEditorLoadPreset(std::uint32_t slot, PresetSlotToke
             std::lock_guard commit(x.mutex);
             if (x.assetEpoch.load() != epoch || x.bankRoot != root) return;
             x.bank = std::move(snapshot);
+            if (tagsNow) { x.presetTags = std::make_shared<const PresetTagSet>(std::move(*tagsNow)); x.presetTagsError.clear(); }
             if (!x.nativeCurrent(buses)) throw std::runtime_error("Current sound changed before native preset preparation");
             if (!x.engine) { x.layout = buses; x.spec = {48000, 128, 2 * interfacePairs}; }
             auto values = x.values();
