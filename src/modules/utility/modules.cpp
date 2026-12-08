@@ -13,7 +13,7 @@ enum class Operation { copy, gain, split, merge, monoToStereo, stereoToMono, del
 class UtilityProcessor final : public Processor {
   public:
     UtilityProcessor(Operation operation, const NodeSpec &node, std::uint32_t delay = 0)
-        : operation_(operation), gain_(node.gain), targetGain_(node.gain), mix_(node.mixGains),
+        : operation_(operation), gain_(node.gain), targetGain_(node.gain),
           delay_(delay), history_(static_cast<std::size_t>(node.channels) * delay, 0.0f) {}
 
     void process(std::span<const ConstAudioPort> inputs, std::span<const AudioPort> outputs,
@@ -26,11 +26,6 @@ class UtilityProcessor final : public Processor {
                 if (--rampRemaining_ == 0)
                     gain_ = targetGain_;
             }
-            for (std::size_t side = 0; side < 2; ++side)
-                if (mixRemaining_[side]) {
-                    mix_[side] += mixStep_[side];
-                    if (--mixRemaining_[side] == 0) mix_[side] = mixTarget_[side];
-                }
             for (std::size_t c = 0; c < outputs[0].channels.size(); ++c) {
                 const auto inputChannel = operation_ == Operation::monoToStereo ? 0 : c;
                 float value = inputs.empty() ? 0.0f : inputs[0].channels[inputChannel][f];
@@ -41,10 +36,7 @@ class UtilityProcessor final : public Processor {
                     value *= bypass_ ? 1.0f : gain_;
                     break;
                 case Operation::split:
-                    outputs[1].channels[c][f] = value;
-                    break;
-                case Operation::merge:
-                    value = inputs[0].channels[c][f] * mix_[0] + inputs[1].channels[c][f] * mix_[1];
+                case Operation::merge: // Their own processors (below).
                     break;
                 case Operation::monoToStereo:
                     value = inputs[0].channels[0][f];
@@ -73,8 +65,6 @@ class UtilityProcessor final : public Processor {
         cursor_ = 0;
         gain_ = targetGain_;
         rampRemaining_ = 0;
-        mix_ = mixTarget_;
-        mixRemaining_ = {};
     }
 
     bool setParameter(std::string_view id, float value) noexcept override {
@@ -82,20 +72,6 @@ class UtilityProcessor final : public Processor {
     }
     bool setParameterSmooth(std::string_view id, float value,
                             std::uint32_t frames) noexcept override {
-        if (operation_ == Operation::merge && std::isfinite(value) &&
-            (id == "level_a" || id == "level_b")) {
-            // The level of one of the two paths being summed.
-            if (value < -mergeLevelMaximum || value > mergeLevelMaximum) return false;
-            const std::size_t side = id == "level_a" ? 0 : 1;
-            if (frames && value == mixTarget_[side]) return true;
-            mixTarget_[side] = value;
-            if (frames == 0) { mix_[side] = value; mixRemaining_[side] = 0; }
-            else {
-                mixStep_[side] = (value - mix_[side]) / static_cast<float>(frames);
-                mixRemaining_[side] = frames;
-            }
-            return true;
-        }
         if (operation_ != Operation::gain || !std::isfinite(value))
             return false;
         if (id == "bypass" && (value == 0 || value == 1)) {
@@ -124,8 +100,6 @@ class UtilityProcessor final : public Processor {
     float targetGain_, gainStep_{};
     std::uint32_t rampRemaining_{};
     bool bypass_{};
-    std::array<float, 2> mix_, mixTarget_{mix_}, mixStep_{};
-    std::array<std::uint32_t, 2> mixRemaining_{};
     std::uint32_t delay_{};
     std::vector<float> history_;
     std::uint32_t cursor_{};
@@ -260,11 +234,222 @@ class OutputProcessor final : public Processor {
     bool mono_{}, muted_{}, started_{};
 };
 
+// A value that glides to its target in a set number of frames (none before the first block:
+// a new plan starts from the stored setting at once).
+struct Glide {
+    float value{}, target{}, step{};
+    std::uint32_t remaining{};
+    void set(float to, std::uint32_t frames) {
+        target = to;
+        if (frames == 0) { value = to; remaining = 0; return; }
+        step = (to - value) / static_cast<float>(frames);
+        remaining = frames;
+    }
+    float next() {
+        if (remaining && --remaining == 0) value = target;
+        else if (remaining) value += step;
+        return value;
+    }
+    bool moving() const { return remaining != 0; }
+};
+// One channel of a two-pole state-variable filter (TPT), low-pass and high-pass at once.
+struct Svf {
+    float s1{}, s2{};
+    void process(float x, float g, float k, float &low, float &high) {
+        const float a1 = 1 / (1 + g * (g + k));
+        const float v1 = a1 * (s1 + g * (x - s2));
+        const float v2 = s2 + g * v1;
+        s1 = 2 * v1 - s1;
+        s2 = 2 * v2 - s2;
+        if (std::abs(s1) < 1e-20f) s1 = 0; // No subnormals once the input is silent.
+        if (std::abs(s2) < 1e-20f) s2 = 0;
+        low = v2;
+        high = x - k * v1 - v2;
+    }
+};
+constexpr std::size_t junctionChannels = 2;
+
+// Split: one input, outputs A and B. Balance (the default) sends the input to both at unity,
+// balance turning B down (towards -100 %) or A (towards +100 %); A/B shares it out (half each at
+// 0 %); Crossover sends A the lows and B the highs (a fourth-order Linkwitz-Riley pair: each side
+// two Butterworth sections, whose sum is flat), balance as in Balance. At the defaults the input
+// passes to both outputs unchanged. Mode changes fade over 20 ms once it has sounded; the
+// filters run only while some of the crossover is in.
+class SplitProcessor final : public Processor {
+  public:
+    explicit SplitProcessor(double rate) : rate_(rate) {
+        fade_ = static_cast<std::uint32_t>(std::max(1.0, rate * .02));
+        a_.set(1, 0); b_.set(1, 0); filtered_.set(0, 0);
+        coefficients(cutoff_);
+    }
+    void process(std::span<const ConstAudioPort> inputs, std::span<const AudioPort> outputs,
+                 std::uint32_t frames) noexcept override {
+        if (outputs.size() < 2) return;
+        started_ = started_ || frames > 0;
+        const auto channels = std::min(outputs[0].channels.size(), junctionChannels);
+        for (std::uint32_t f = 0; f < frames; ++f) {
+            const float ga = a_.next(), gb = b_.next(), mix = filtered_.next();
+            const bool filtering = mix > 0 || filtered_.moving();
+            if (filtering && cutoff_ != cutoffTarget_ && (counter_++ & 15) == 0) {
+                // Towards the new corner on a log scale, recomputed every 16 frames.
+                cutoff_ = std::exp(std::log(cutoff_) + (std::log(cutoffTarget_) - std::log(cutoff_)) * .25f);
+                if (std::abs(cutoff_ - cutoffTarget_) < .01f) cutoff_ = cutoffTarget_;
+                coefficients(cutoff_);
+            }
+            for (std::size_t c = 0; c < channels; ++c) {
+                const float x = inputs.empty() ? 0.0f : inputs[0].channels[c][f];
+                float low = x, high = x;
+                if (filtering) {
+                    float l1, h1, l2, h2, unused;
+                    lows_[0][c].process(x, g_, k_, l1, unused);
+                    lows_[1][c].process(l1, g_, k_, l2, unused);
+                    highs_[0][c].process(x, g_, k_, unused, h1);
+                    highs_[1][c].process(h1, g_, k_, unused, h2);
+                    low = x + (l2 - x) * mix;
+                    high = x + (h2 - x) * mix;
+                }
+                outputs[0].channels[c][f] = low * ga;
+                outputs[1].channels[c][f] = high * gb;
+            }
+        }
+        // Filters not in use are cleared, so the next Crossover starts from silence (it fades in).
+        if (filtered_.value == 0 && !filtered_.moving() && dirty_) { clearFilters(); dirty_ = false; }
+        if (filtered_.value > 0) dirty_ = true;
+    }
+    void reset() noexcept override {
+        clearFilters();
+        a_.set(a_.target, 0); b_.set(b_.target, 0); filtered_.set(filtered_.target, 0);
+        cutoff_ = cutoffTarget_;
+        coefficients(cutoff_);
+    }
+    bool setParameter(std::string_view id, float value) noexcept override { return setParameterSmooth(id, value, 0); }
+    bool setParameterSmooth(std::string_view id, float value, std::uint32_t frames) noexcept override {
+        if (!std::isfinite(value)) return false;
+        if (id == "mode") {
+            if (value != 0 && value != 1 && value != 2) return false;
+            mode_ = static_cast<int>(value);
+            filtered_.set(mode_ == 2 ? 1.f : 0.f, started_ ? fade_ : 0);
+            gains(started_ ? fade_ : 0);
+            return true;
+        }
+        if (id == "balance") {
+            if (value < -100 || value > 100) return false;
+            balance_ = value;
+            gains(started_ ? std::max(frames, 64u) : frames);
+            return true;
+        }
+        if (id == "crossover") {
+            if (value < 80 || value > 8000) return false;
+            cutoffTarget_ = value;
+            if (!started_ || filtered_.value == 0) { cutoff_ = value; coefficients(value); }
+            return true;
+        }
+        return false;
+    }
+
+  private:
+    void gains(std::uint32_t frames) {
+        float a = 1, b = 1;
+        if (mode_ == 1) { // A/B: shared out.
+            b = (balance_ + 100) / 200;
+            a = 1 - b;
+        } else { // Balance and Crossover: one side turned down.
+            if (balance_ > 0) a = 1 - balance_ / 100;
+            if (balance_ < 0) b = 1 + balance_ / 100;
+        }
+        a_.set(a, frames);
+        b_.set(b, frames);
+    }
+    void coefficients(float hz) {
+        const double nyquistSafe = std::min<double>(hz, rate_ * .45);
+        g_ = static_cast<float>(std::tan(3.14159265358979323846 * nyquistSafe / rate_));
+        k_ = static_cast<float>(std::sqrt(2.0)); // Butterworth: Q 0.7071.
+    }
+    void clearFilters() {
+        for (auto &stage : lows_) stage = {};
+        for (auto &stage : highs_) stage = {};
+    }
+    double rate_;
+    std::uint32_t fade_{};
+    int mode_{};
+    float balance_{}, cutoff_{500}, cutoffTarget_{500}, g_{}, k_{};
+    Glide a_, b_, filtered_;
+    std::array<std::array<Svf, junctionChannels>, 2> lows_{}, highs_{};
+    std::uint32_t counter_{};
+    bool started_{}, dirty_{};
+};
+
+// Merge: inputs A and B summed, each at its level (stored on the node: NodeSpec::mixGains), its
+// balance on a stereo node (pan; a mono node has none) and B's polarity (invert_b, a 20 ms ramp
+// through zero once it has sounded). At the defaults: A x level A + B x level B, as always.
+class MergeProcessor final : public Processor {
+  public:
+    MergeProcessor(const NodeSpec &node, double rate) : mono_(node.channels < 2) {
+        fade_ = static_cast<std::uint32_t>(std::max(1.0, rate * .02));
+        levels_[0].set(node.mixGains[0], 0);
+        levels_[1].set(node.mixGains[1], 0);
+        for (auto &side : pans_) for (auto &g : side) g.set(1, 0);
+        polarity_.set(1, 0);
+    }
+    void process(std::span<const ConstAudioPort> inputs, std::span<const AudioPort> outputs,
+                 std::uint32_t frames) noexcept override {
+        if (outputs.empty() || inputs.size() < 2) return;
+        started_ = started_ || frames > 0;
+        const auto channels = std::min(outputs[0].channels.size(), junctionChannels);
+        for (std::uint32_t f = 0; f < frames; ++f) {
+            const float la = levels_[0].next(), lb = levels_[1].next(), sign = polarity_.next();
+            std::array<std::array<float, junctionChannels>, 2> pan{};
+            for (std::size_t side = 0; side < 2; ++side)
+                for (std::size_t c = 0; c < junctionChannels; ++c) pan[side][c] = pans_[side][c].next();
+            for (std::size_t c = 0; c < channels; ++c)
+                outputs[0].channels[c][f] = inputs[0].channels[c][f] * la * pan[0][c] +
+                                            inputs[1].channels[c][f] * lb * pan[1][c] * sign;
+        }
+    }
+    void reset() noexcept override {
+        for (auto &level : levels_) level.set(level.target, 0);
+        for (auto &side : pans_) for (auto &g : side) g.set(g.target, 0);
+        polarity_.set(polarity_.target, 0);
+    }
+    bool setParameter(std::string_view id, float value) noexcept override { return setParameterSmooth(id, value, 0); }
+    bool setParameterSmooth(std::string_view id, float value, std::uint32_t frames) noexcept override {
+        if (!std::isfinite(value)) return false;
+        if (id == "level_a" || id == "level_b") {
+            // The level of one of the two paths being summed.
+            if (value < -mergeLevelMaximum || value > mergeLevelMaximum) return false;
+            auto &level = levels_[id == "level_a" ? 0 : 1];
+            if (frames && value == level.target) return true; // A repeated target keeps its ramp.
+            level.set(value, frames);
+            return true;
+        }
+        if (id == "pan_a" || id == "pan_b") {
+            if (value < -100 || value > 100) return false;
+            auto &side = pans_[id == "pan_a" ? 0 : 1];
+            const float left = mono_ || value <= 0 ? 1.f : 1 - value / 100;
+            const float right = mono_ || value >= 0 ? 1.f : 1 + value / 100;
+            const auto glide = started_ ? std::max(frames, 64u) : frames;
+            side[0].set(left, glide);
+            side[1].set(right, glide);
+            return true;
+        }
+        if (id == "invert_b") {
+            if (value != 0 && value != 1) return false;
+            polarity_.set(value != 0 ? -1.f : 1.f, started_ ? fade_ : 0);
+            return true;
+        }
+        return false;
+    }
+
+  private:
+    bool mono_;
+    std::uint32_t fade_{};
+    std::array<Glide, 2> levels_;
+    std::array<std::array<Glide, junctionChannels>, 2> pans_;
+    Glide polarity_;
+    bool started_{};
+};
 } // namespace
-std::vector<ParameterDefinition> mergeParameters() {
-    return {{"level_a", "linear", -mergeLevelMaximum, mergeLevelMaximum, 1, 1, 64, false},
-            {"level_b", "linear", -mergeLevelMaximum, mergeLevelMaximum, 1, 1, 64, false}};
-}
+std::vector<ParameterDefinition> mergeParameters() { return effectParameters("utility.merge"); }
 namespace {
 ModuleDefinition makeUtility(const NodeSpec &node, Operation operation, bool input = false,
                              bool output = false, double rate = 48000) {
@@ -289,6 +474,7 @@ ModuleDefinition makeUtility(const NodeSpec &node, Operation operation, bool inp
     if (operation == Operation::split)
         descriptor.outputs = {{"a", node.channels, PortKind::audio},
                               {"b", node.channels, PortKind::audio}};
+    if (operation == Operation::split) descriptor.parameters = effectParameters("utility.split");
     if (operation == Operation::merge) {
         descriptor.inputs = {{"a", node.channels, PortKind::audio},
                              {"b", node.channels, PortKind::audio}};
@@ -311,6 +497,8 @@ ModuleDefinition makeUtility(const NodeSpec &node, Operation operation, bool inp
         descriptor.tailFrames = delay;
     if (input) return {std::move(descriptor), std::make_unique<InputProcessor>(node.channels, rate)};
     if (output) return {std::move(descriptor), std::make_unique<OutputProcessor>(rate)};
+    if (operation == Operation::split) return {std::move(descriptor), std::make_unique<SplitProcessor>(rate)};
+    if (operation == Operation::merge) return {std::move(descriptor), std::make_unique<MergeProcessor>(node, rate)};
     return {std::move(descriptor), std::make_unique<UtilityProcessor>(operation, node, delay)};
 }
 } // namespace
@@ -318,23 +506,26 @@ ModuleDefinition makeUtility(const NodeSpec &node, Operation operation, bool inp
 void ModuleRegistry::add(std::string typeId, ModuleFactory factory, ModuleStateEstimator estimator) {
     if (typeId.empty() || !factory)
         throw std::invalid_argument("module registration requires ID and factory");
-    estimators_.insert_or_assign(typeId, std::move(estimator));
-    factories_.insert_or_assign(std::move(typeId), std::move(factory));
+    if (tables_.use_count() > 1) tables_ = std::make_shared<Tables>(*tables_); // Copy on write.
+    tables_->estimators.insert_or_assign(typeId, std::move(estimator));
+    tables_->factories.insert_or_assign(std::move(typeId), std::move(factory));
 }
 
 std::uint64_t ModuleRegistry::stateSamples(const NodeSpec &node, const ProcessSpec &spec) const {
-    const auto found = estimators_.find(node.typeId);
-    return found == estimators_.end() || !found->second ? 0 : found->second(node, spec);
+    const auto found = tables_->estimators.find(node.typeId);
+    return found == tables_->estimators.end() || !found->second ? 0 : found->second(node, spec);
 }
 
 ModuleDefinition ModuleRegistry::create(const NodeSpec &node, const ProcessSpec &spec) const {
-    const auto found = factories_.find(node.typeId);
-    if (found == factories_.end())
+    const auto found = tables_->factories.find(node.typeId);
+    if (found == tables_->factories.end())
         throw std::invalid_argument("unsupported module type: " + node.typeId);
     return found->second(node, spec);
 }
 
 ModuleRegistry makeBuiltinRegistry() {
+    // Made once (over a thousand types): every caller gets a copy sharing the tables.
+    static const ModuleRegistry builtin = [] {
     ModuleRegistry registry;
     registry.add("utility.input", [](const NodeSpec &n, const ProcessSpec &spec) {
         return makeUtility(n, Operation::copy, true, false, spec.sampleRate);
@@ -344,10 +535,12 @@ ModuleRegistry makeBuiltinRegistry() {
     });
     // A shunt carries signal through a grid cell unchanged (a cable that
     // changes row lands on one).
+    for (auto [id, operation] : {std::pair{"utility.split", Operation::split}, {"utility.merge", Operation::merge}})
+        registry.add(id, [operation](const NodeSpec &n, const ProcessSpec &spec) {
+            return makeUtility(n, operation, false, false, spec.sampleRate);
+        });
     for (auto [id, operation] : {std::pair{"utility.gain", Operation::gain},
                                  {"utility.shunt", Operation::copy},
-                                 {"utility.split", Operation::split},
-                                 {"utility.merge", Operation::merge},
                                  {"utility.mono_to_stereo", Operation::monoToStereo},
                                  {"utility.stereo_to_mono", Operation::stereoToMono},
                                  {"utility.delay", Operation::delay},
@@ -358,5 +551,7 @@ ModuleRegistry makeBuiltinRegistry() {
     }
     registerEffects(registry);
     return registry;
+    }();
+    return builtin;
 }
 } // namespace bessel

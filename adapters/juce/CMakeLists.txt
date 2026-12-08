@@ -7,7 +7,7 @@ include("${PROJECT_SOURCE_DIR}/cmake/JuceDependency.cmake")
 #   bessel_midi_au  AU   aumf Bsmc Hnkl, MIDI-controlled effect with MIDI output: a trial, staged only.
 # MIDI output does not change an AU's type (only MIDI input makes it aumf).
 set(_bessel_plugin_sources BesselProcessor.cpp HostParameter.cpp BesselEditor.cpp PresetSaveForm.cpp
-    AssetLibrary.cpp GlobalSetup.cpp PerformanceSet.cpp LivePanel.cpp LibraryBackup.cpp GlobalPanel.cpp AnalyserView.cpp Appearance.cpp)
+    AssetLibrary.cpp GlobalSetup.cpp PerformanceSet.cpp LivePanel.cpp LibraryBackup.cpp GlobalPanel.cpp AnalyserView.cpp Appearance.cpp ModelBrowser.cpp CabStageView.cpp EqCurveView.cpp GlobalEqPanel.cpp AuditionBar.cpp InlineTuner.cpp PresetTags.cpp PresetBrowser.cpp)
 function(bessel_add_plugin target formats code product bundle midi)
     juce_add_plugin(${target}
         COMPANY_NAME "HANKEL DSP"
@@ -35,7 +35,7 @@ function(bessel_add_plugin target formats code product bundle midi)
     target_compile_definitions(${target} PUBLIC
         JUCE_WEB_BROWSER=0 JUCE_USE_CURL=0 JUCE_VST3_CAN_REPLACE_VST2=0)
     target_link_libraries(${target} PRIVATE
-        bessel_core bessel_desktop_contract bessel_host_state juce::juce_audio_processors
+        bessel_core bessel_desktop_contract bessel_host_state juce::juce_audio_processors juce::juce_audio_formats
         PUBLIC juce::juce_recommended_config_flags)
 endfunction()
 bessel_add_plugin(bessel_plugin AU Bssl "BESSEL Development" "com.hankeldsp.bessel.development" FALSE)
@@ -89,10 +89,12 @@ if(BUILD_TESTING)
         "${PROJECT_SOURCE_DIR}/tests/desktop/editor_routing_test.cpp"
         "${PROJECT_SOURCE_DIR}/tests/desktop/editor_effects_test.cpp"
         "${PROJECT_SOURCE_DIR}/tests/desktop/editor_snapshot_test.cpp"
+        "${PROJECT_SOURCE_DIR}/tests/desktop/editor_audition_test.cpp"
         "${PROJECT_SOURCE_DIR}/tests/desktop/preset_save_form_test.cpp")
     target_include_directories(bessel_editor_tests PRIVATE "${PROJECT_SOURCE_DIR}/tests")
     target_link_libraries(bessel_editor_tests PRIVATE bessel_standalone_support)
     target_compile_definitions(bessel_editor_tests PRIVATE
+        BESSEL_SOURCE_DIR="${PROJECT_SOURCE_DIR}"
         BESSEL_ENABLE_NAM=$<BOOL:${BESSEL_ENABLE_NAM}>
         BESSEL_TEST_EDITOR_USER_ASSETS=$<BOOL:${BESSEL_TEST_USER_ASSETS}>)
     if(BESSEL_TEST_USER_ASSETS)
@@ -121,6 +123,8 @@ if(BUILD_TESTING)
         add_test(NAME desktop_editor_routing_reference COMMAND bessel_editor_tests --group editor_routing_reference)
         set_tests_properties(desktop_editor_routing_reference PROPERTIES LABELS "desktop;editor;routing;assets" TIMEOUT 180)
     endif()
+    add_test(NAME desktop_editor_audition COMMAND bessel_editor_tests --group editor_audition)
+    set_tests_properties(desktop_editor_audition PROPERTIES LABELS "desktop;editor;audition" TIMEOUT 180)
     add_test(NAME desktop_preset_save_form COMMAND bessel_editor_tests --group preset_save_form)
     set_tests_properties(desktop_preset_save_form PROPERTIES LABELS "desktop;editor;presets" TIMEOUT 60)
     add_executable(bessel_juce_processor_tests

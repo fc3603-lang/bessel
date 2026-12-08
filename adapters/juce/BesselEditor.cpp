@@ -1,9 +1,11 @@
 #include "BesselEditor.hpp"
 #include "AssetLibrary.hpp"
+#include "LibraryBackup.hpp"
 #include "GlobalSetup.hpp"
 #include "Appearance.hpp"
 #include "bessel/application/graph_edit.hpp"
 #include "bessel/modules/effects.hpp"
+#include "bessel/modules/cab_models.hpp"
 #include <cctype>
 #include <regex>
 #include <map>
@@ -12,6 +14,121 @@
 
 namespace bessel::desktop {
 namespace {
+// The knob pages of a module: one page when its knobs fit (slots in order, rows of `columns`).
+// Otherwise tabs by function: the parameters of one group ("b1_..." a band, "t2_..." a tap,
+// "v3_..." a voice; the others together as Main, first) stay together and start on a row with
+// room for them, and as many groups as fit go on a tab, named by them ("Band 1-2").
+struct KnobPage {
+    juce::String name;
+    std::vector<const EditorParameter *> slots; // nullptr: an empty slot.
+};
+// Where knob slot i sits on the knob card (layout units): its caption above, the knob and its
+// value below; two rows of eight. The A and M buttons sit at its top right.
+juce::Rectangle<int> knobSlot(std::size_t i) {
+    return {196 + static_cast<int>(i % 8) * 82, 566 + static_cast<int>(i / 8) * 72, 80, 56};
+}
+std::vector<KnobPage> knobPages(const std::vector<const EditorParameter *> &all, std::size_t perPage, std::size_t columns) {
+    // An amp head's graphic EQ ("geq_<Hz>") and Expert ("ex_") settings: pages of their own after
+    // Main, however few the controls.
+    const auto pageOf = [](const std::string &id) {
+        if (id.rfind("ex_", 0) == 0) return std::string("ex");
+        if (id.rfind("geq_", 0) == 0 && id.size() > 4 && std::isdigit(static_cast<unsigned char>(id[4]))) return std::string("geq");
+        return std::string{};
+    };
+    const bool paged = std::any_of(all.begin(), all.end(), [&](const EditorParameter *p) { return !pageOf(p->id).empty(); });
+    if (all.size() <= perPage && !paged) return {{{}, all}};
+    const auto keyOf = [&](const std::string &id) {
+        if (const auto page = pageOf(id); !page.empty()) return page;
+        return id.size() > 3 && std::isalpha(static_cast<unsigned char>(id[0])) && std::isdigit(static_cast<unsigned char>(id[1])) && id[2] == '_'
+                   ? id.substr(0, 2) : std::string{};
+    };
+    std::vector<std::pair<std::string, std::vector<const EditorParameter *>>> groups{{std::string{}, {}}};
+    for (const auto *p : all) {
+        const auto key = keyOf(p->id);
+        auto it = std::find_if(groups.begin(), groups.end(), [&](const auto &g) { return g.first == key; });
+        if (it == groups.end()) it = groups.insert(groups.end(), {key, {}});
+        it->second.push_back(p);
+    }
+    if (groups.front().second.empty()) groups.erase(groups.begin());
+    const auto title = [](const std::string &key) {
+        if (key.empty()) return juce::String("Main");
+        if (key == "ex") return juce::String("Expert");
+        if (key == "geq") return juce::String("GEQ");
+        const auto kind = key[0] == 'b' ? juce::String("Band") : key[0] == 't' ? juce::String("Tap") : key[0] == 'v' ? juce::String("Voice")
+                                                                                                                    : juce::String(key.substr(0, 1)).toUpperCase();
+        return kind + " " + juce::String(key.substr(1));
+    };
+    std::vector<KnobPage> pages;
+    std::vector<juce::String> names;
+    std::size_t at = perPage; // Next free slot on the last page (full: a new page).
+    const auto finish = [&] {
+        if (pages.empty()) return;
+        // "Band 1", "Band 2" -> "Band 1-2"; otherwise joined.
+        juce::String name;
+        for (std::size_t i = 0; i < names.size(); ++i) {
+            const auto kind = names[i].upToLastOccurrenceOf(" ", false, false);
+            std::size_t j = i;
+            while (j + 1 < names.size() && names[j + 1].upToLastOccurrenceOf(" ", false, false) == kind && kind != "Main") ++j;
+            name << (name.isEmpty() ? "" : ", ") << names[i] << (j > i ? "-" + names[j].fromLastOccurrenceOf(" ", false, false) : juce::String{});
+            i = j;
+        }
+        pages.back().name = name;
+        names.clear();
+    };
+    for (const auto &[key, members] : groups) {
+        if (key == "ex" || key == "geq") at = perPage; // A page of its own.
+        for (std::size_t m = 0; m < members.size();) {
+            const std::size_t left = members.size() - m;
+            // A group starts where its row (or, longer than a row, the page) still has room.
+            const std::size_t rowLeft = columns - at % columns;
+            if (at < perPage && left <= columns && left > rowLeft) at += rowLeft;
+            if (at >= perPage) {
+                finish();
+                pages.push_back({{}, std::vector<const EditorParameter *>(perPage, nullptr)});
+                at = 0;
+            }
+            if (names.empty() || names.back() != title(key)) names.push_back(title(key));
+            while (m < members.size() && at < perPage) pages.back().slots[at++] = members[m++];
+        }
+    }
+    finish();
+    return pages;
+}
+// A catalogue cab: its placement canvas takes the card's first three columns; the knobs fill the
+// other five, two rows, a page per microphone ("Mic A": A's voicing, placement and mix, the cuts
+// and the Single / Dual switch; "Mic B": B's).
+std::vector<KnobPage> cabKnobPages(const std::vector<const EditorParameter *> &all, std::size_t perPage, std::size_t columns) {
+    std::vector<KnobPage> pages{{"Mic A", std::vector<const EditorParameter *>(perPage, nullptr)},
+                                {"Mic B", std::vector<const EditorParameter *>(perPage, nullptr)}};
+    std::array<std::size_t, 2> used{};
+    for (const auto *p : all) {
+        const bool b = p->id.rfind("mic_b", 0) == 0 || p->id.rfind("b_", 0) == 0;
+        auto &at = used[b ? 1 : 0];
+        if (at >= 10) continue;
+        pages[b ? 1 : 0].slots[(at / 5) * columns + 3 + at % 5] = p;
+        ++at;
+    }
+    return pages;
+}
+bool isCatalogueCab(const std::string &type) { return findCabModel(type) != nullptr; }
+// A Parametric EQ: its curve takes the card's first five columns; a page per band ("Band 1" ...),
+// whose Freq, Gain and Q fill the last three columns of the first row, Type, Slope and On those of
+// the second. The page shown is the band selected on the curve.
+std::vector<KnobPage> peqKnobPages(const std::vector<const EditorParameter *> &all, std::size_t perPage, std::size_t columns) {
+    std::vector<KnobPage> pages;
+    static constexpr std::array<const char *, 6> order{"freq", "gain", "q", "type", "slope", "on"};
+    for (std::size_t b = 0; b < peqBands; ++b) {
+        KnobPage page{"Band " + juce::String(static_cast<int>(b) + 1), std::vector<const EditorParameter *>(perPage, nullptr)};
+        for (std::size_t i = 0; i < order.size(); ++i) {
+            const auto id = "b" + std::to_string(b + 1) + "_" + order[i];
+            for (const auto *p : all)
+                if (p->id == id) page.slots[(i / 3) * columns + columns - 3 + i % 3] = p;
+        }
+        pages.push_back(std::move(page));
+    }
+    return pages;
+}
+bool isParametricEq(const std::string &type) { return type == "eq.parametric"; }
 // Colours by role from the appearance in use (they follow its changes: Global Setup > Display).
 const Palette &pal = currentPalette();
 const juce::Colour &paper = pal.background, &ink = pal.text, &line = pal.line, &accent = pal.accent;
@@ -70,9 +187,8 @@ View viewOf(float width, float height) {
     const auto scale = juce::jmax(.01f, juce::jmin(width / 1000.0f, height / 760.0f));
     return {scale, (width - 1000 * scale) / 2, (height - 760 * scale) / 2};
 }
-// Twelve columns between the IN and OUT markers.
-constexpr float gridLeft = BesselEditor::gridLeft, gridStepX = BesselEditor::gridStepX,
-                gridTop = BesselEditor::gridTop, gridStepY = BesselEditor::gridStepY;
+// Twelve columns between the IN and OUT markers (the member functions use BesselEditor's own).
+constexpr float gridTop = BesselEditor::gridTop, gridStepY = BesselEditor::gridStepY;
 // IN n / OUT n beside grid row n - 1; IN1 and OUT1 are the main bus.
 constexpr float inputX = 46, outputX = 954;
 // Beside the row the rig draws that pair at (EditorState::inputRows / outputRows).
@@ -80,7 +196,6 @@ juce::Point<float> markerPoint(const EditorState &state, bool input, std::int32_
     const auto row = pair >= 0 && pair < interfacePairs ? (input ? state.inputRows : state.outputRows)[static_cast<std::size_t>(pair)] : 0;
     return {input ? inputX : outputX, gridTop + static_cast<float>(row) * gridStepY};
 }
-bool atInputMarker(juce::Point<float> p) { return p.x == inputX; }
 bool atOutputMarker(juce::Point<float> p) { return p.x == outputX; }
 struct Marker {
     bool input{};
@@ -132,10 +247,7 @@ void BesselEditor::ModuleButton::mouseDown(const juce::MouseEvent &event) {
 }
 void BesselEditor::ModuleButton::mouseDoubleClick(const juce::MouseEvent &event) {
     if (!isEnabled() || event.mods.isPopupMenu() || isLevel(instanceId)) return;
-    // A shunt has no bypass: as on an empty cell, it offers a module to put
-    // there, which keeps its cables.
-    if (owner_.isShunt(instanceId)) owner_.showReplaceMenu(instanceId);
-    else owner_.toggleBypass(instanceId);
+    if (!owner_.isShunt(instanceId)) owner_.toggleBypass(instanceId); // An older rig's cable point has none.
 }
 void BesselEditor::ModuleButton::mouseDrag(const juce::MouseEvent &event) {
     if (menuClick_) return;
@@ -190,15 +302,7 @@ void BesselEditor::ModuleButton::timerCallback() {
     if (!moving) stopTimer();
     repaint();
 }
-void BesselEditor::ModuleButton::mouseMove(const juce::MouseEvent &event) {
-    const auto area = getLocalBounds().toFloat();
-    if (!area.isEmpty())
-        pointer_ = {juce::jlimit(0.f, 1.f, event.position.x / area.getWidth()),
-                    juce::jlimit(0.f, 1.f, event.position.y / area.getHeight())};
-    owner_.trackPointer(event.getEventRelativeTo(&owner_).getPosition());
-    repaint();
-    juce::Button::mouseMove(event);
-}
+void BesselEditor::ModuleButton::mouseMove(const juce::MouseEvent &event) { juce::Button::mouseMove(event); }
 void BesselEditor::ModuleButton::paintButton(juce::Graphics &g, bool over, bool down) {
     animateTowards(over && isEnabled(), down && isEnabled());
     const auto area = getLocalBounds().toFloat();
@@ -222,79 +326,32 @@ void BesselEditor::ModuleButton::paintButton(juce::Graphics &g, bool over, bool 
         }
         return;
     }
-    // A glass disc: tinted body, a soft shadow below, a bright rim on top, a specular
-    // highlight that leans towards the pointer, and a caustic glow at the bottom.
+    // A flat disc in its family's calm colour: hover lifts it a little and tints it, a press
+    // presses it in, selection grows a ring around it (springs, as the controls below ease).
     const auto *node = owner_.shownNode(instanceId);
     const bool level = isLevel(instanceId);
-    // Opaque throughout, so the label colour is judged on what is really drawn: bypassed takes
-    // the palette's bypassed colour (Custom included), disabled is faded towards the window.
     auto tint = level || !node ? accent : moduleTint(node->typeId, pal);
-    if (level) // A muted OUT shows it on its disc: a silent saved project is never a mystery.
+    if (level) // A muted OUT shows it on its disc.
         if (const auto marker = markerOf(owner_.state_, instanceId); marker && !marker->input)
             for (const auto &parameter : marker->shown.parameters)
                 if (parameter.id == "mute" && parameter.value != 0) tint = pal.danger;
     if (bypassed) tint = pal.bypassed;
     if (!isEnabled()) tint = tint.interpolatedWith(paper, .45f);
     const auto base = juce::jmin(area.getWidth(), area.getHeight()) * .5f - 6;
-    const auto r = base * (1 + .05f * hover - .06f * press);
+    const auto r = base * (1 + .04f * hover - .06f * press);
     const auto disc = juce::Rectangle<float>(r * 2, r * 2).withCentre(centre);
-    // Shadow.
-    {
-        const auto shadow = disc.translated(0, 2.5f + 1.5f * hover - press).expanded(1.5f);
-        juce::ColourGradient fall(juce::Colours::black.withAlpha(pal.dark ? .45f : .22f), shadow.getCentre(),
-                                  juce::Colours::transparentBlack, shadow.getCentre().translated(r + 3, 0), true);
-        g.setGradientFill(fall);
-        g.fillEllipse(shadow.expanded(2));
-    }
-    // Selection: a ring that grows in, with a soft glow.
-    // Selected: always fully drawn (a still frame shows it); the spring only grows it in.
     if (getToggleState() || select > .01f) {
-        const auto shown = getToggleState() ? 1.f : juce::jmin(1.f, select);
-        const auto grow = .4f + .6f * juce::jmin(1.2f, getToggleState() ? juce::jmax(select, .0f) : select);
-        for (int k = 3; k >= 1; --k) {
-            g.setColour(tint.withAlpha(.10f * shown));
-            g.drawEllipse(disc.expanded(2.f + 2.f * static_cast<float>(k) * grow), 2.f * static_cast<float>(k));
-        }
-        g.setColour(ink.withAlpha(shown));
+        const auto grow = .4f + .6f * juce::jmin(1.2f, select);
+        g.setColour(ink.withAlpha(getToggleState() ? 1.f : juce::jmin(1.f, select)));
         g.drawEllipse(disc.expanded(3.f * grow + 1), 2.f);
     } else if (hasKeyboardFocus(true)) {
         g.setColour(ink.withAlpha(.6f));
         g.drawEllipse(disc.expanded(3), 1.5f);
     }
-    // Body: lit from the pointer's side.
-    const auto light = juce::Point<float>(disc.getX() + disc.getWidth() * (.25f + .5f * pointer_.x),
-                                          disc.getY() + disc.getHeight() * (.15f + .3f * pointer_.y));
-    {
-        juce::ColourGradient body(tint.brighter(.35f + .15f * hover), light, tint.darker(.45f),
-                                  centre.translated(0, r * 1.1f), true);
-        body.addColour(.55, tint);
-        g.setGradientFill(body);
-        g.fillEllipse(disc);
-    }
-    // Caustic: light gathered at the bottom edge, as through a lens.
-    {
-        juce::ColourGradient caustic(juce::Colours::white.withAlpha(0.f), centre.translated(0, r * .2f),
-                                     juce::Colours::white.withAlpha(.28f), centre.translated(0, r), false);
-        g.setGradientFill(caustic);
-        g.fillEllipse(disc.reduced(r * .12f).translated(0, r * .08f));
-    }
-    // Specular highlight, leaning towards the pointer.
-    {
-        const auto lean = (pointer_.x - .5f) * r * .35f * juce::jmin(1.f, .4f + hover);
-        const auto spot = juce::Rectangle<float>(r * 1.3f, r * .78f).withCentre({centre.x + lean, centre.y - r * .48f});
-        juce::ColourGradient shine(juce::Colours::white.withAlpha(.62f + .18f * hover), spot.getCentreX(), spot.getY(),
-                                   juce::Colours::white.withAlpha(0.f), spot.getCentreX(), spot.getBottom(), false);
-        g.setGradientFill(shine);
-        g.fillEllipse(spot);
-    }
-    // Rim: bright above, darker below.
-    {
-        juce::ColourGradient rim(juce::Colours::white.withAlpha(.7f), centre.x, disc.getY(),
-                                 juce::Colours::black.withAlpha(pal.dark ? .35f : .2f), centre.x, disc.getBottom(), false);
-        rim.addColour(.5, juce::Colours::white.withAlpha(.12f));
-        g.setGradientFill(rim);
-        g.drawEllipse(disc.reduced(.75f), 1.5f);
-    }
+    g.setColour(tint.brighter(.08f * hover));
+    g.fillEllipse(disc);
+    g.setColour(tint.darker(.25f));
+    g.drawEllipse(disc.reduced(.5f), 1);
     g.setColour(bypassed && isEnabled() ? pal.onBypassed : textOn(tint));
     g.setFont(juce::FontOptions(juce::jlimit(9.f, 12.f, getWidth() * .18f), juce::Font::bold));
     g.drawText(getButtonText(), disc.reduced(3), juce::Justification::centred);
@@ -304,9 +361,7 @@ BesselEditor::BesselEditor(BesselProcessor &processor)
     { // The tuner's settings are this user's (Global Setup), the same in every window.
         const auto global = GlobalSetup().read();
         processor_.setTunerReference(global.tunerReference);
-        processor_.setTunerMutes(global.tunerMutes);
         displayScale_ = global.displayScale;
-        smallTunerOn_ = global.smallTuner;
         useAppearance(global);
         shownAppearance_ = global.appearance;
     }
@@ -386,23 +441,23 @@ BesselEditor::BesselEditor(BesselProcessor &processor)
     tap_.setComponentID("tapTempo");
     tap_.setTooltip("Tap the tempo (used while the host sends none)");
     tap_.onClick = [this] { tapTempoAt(juce::Time::getMillisecondCounterHiRes()); };
+    tempo_.setComponentID("tempo");
+    tempo_.setJustificationType(juce::Justification::centred);
+    tempo_.setEditable(true, true, false);
+    tempo_.onTextChange = [this] { typeTempo(tempo_.getText()); };
+    addAndMakeVisible(tempo_);
     addHere_.setComponentID("addHere");
     addHere_.onClick = [this] { if (selectedCell_ >= 0) showAddMenu(selectedCell_); };
     addChildComponent(addHere_);
-    pagePrev_.setComponentID("pagePrev");
-    pageNext_.setComponentID("pageNext");
-    pageLabel_.setComponentID("pageLabel");
-    pageLabel_.setJustificationType(juce::Justification::centred);
-    pagePrev_.setTooltip("Previous page of this module's controls");
-    pageNext_.setTooltip("Next page of this module's controls");
-    const auto flip = [this](int by) {
-        knobPage_ = static_cast<std::size_t>(std::max(0, static_cast<int>(knobPage_) + by));
-        learning_.reset(); // Learn was for a knob of the other page.
-        refreshFromProcessor();
-    };
-    pagePrev_.onClick = [flip] { flip(-1); };
-    pageNext_.onClick = [flip] { flip(1); };
-    for (auto *c : std::initializer_list<juce::Component *>{&pagePrev_, &pageLabel_, &pageNext_}) addChildComponent(c);
+    for (std::size_t t = 0; t < knobTabs_.size(); ++t) {
+        knobTabs_[t].setComponentID("knobTab" + juce::String(static_cast<int>(t)));
+        knobTabs_[t].onClick = [this, t] {
+            knobPage_ = t;
+            learning_.reset(); // Learn was for a knob of the other tab.
+            refreshFromProcessor();
+        };
+        addChildComponent(knobTabs_[t]);
+    }
     midi_.setComponentID("midi");
     midi_.setTooltip("Control Map: the MIDI controls mapped to this rig's knobs");
     midi_.onClick = [this] { toggleMapPanel(); };
@@ -412,39 +467,34 @@ BesselEditor::BesselEditor(BesselProcessor &processor)
     addAndMakeVisible(live_);
     addChildComponent(livePanel_);
     addChildComponent(globalPanel_);
-    smallTuner_.setComponentID("smallTuner");
-    smallTuner_.setJustificationType(juce::Justification::centred);
-    smallTuner_.setTooltip("What the tuner hears (Global Setup > Display)");
-    addChildComponent(smallTuner_);
     tuner_.setComponentID("tuner");
-    tuner_.setClickingTogglesState(true);
-    tuner_.setTooltip("Show the tuner: the pitch of the main input, before any processing");
-    tuner_.onClick = [this] { showTuner(tuner_.getToggleState()); };
+    tuner_.onOpen = [this] { showTuner(true); };
+    addAndMakeVisible(tuner_);
+    tunerMute_.setComponentID("mute");
+    tunerMute_.setTooltip("Silence the output (to tune quietly); click again to play");
+    tunerMute_.onClick = [this] { setTunerMuted(!tunerMuted_); }; // Shown on / off by refresh.
     tunerOverlay_.setComponentID("tunerOverlay");
     tunerOverlay_.setAlwaysOnTop(true); // Module buttons added later go beneath it.
     addChildComponent(tunerOverlay_);
+    addChildComponent(presetBrowser_);
     addChildComponent(savePanel_);
     addChildComponent(mapPanel_);
+    presetBrowser_.onClose = [this] { presetBrowser_.setVisible(false); };
+    presetBrowser_.onChoose = [this](const PresetRow &row, bool close) { choosePreset(row, close); };
+    presetBrowser_.onRowMenu = [this](const PresetRow &row) { presetRowMenu(row); };
+    presetBrowser_.onFileMenu = [this] { presetFileMenu(); };
     tunerOverlay_.sync();
-    for (auto *handle : {&cableOut_, &cableIn_}) {
-        handle->setClickingTogglesState(false);
-        addChildComponent(*handle);
+    for (std::size_t i = 0; i < auxCount; ++i) {
+        aux_[i].setComponentID("auxInput" + juce::String(static_cast<int>(i)));
+        aux_[i].setTooltip("Aux / Sidechain input: where this module's second input takes its signal from");
+        aux_[i].onChange = [this, i] {
+            const auto chosen = aux_[i].getSelectedId();
+            if (chosen < 1 || auxPorts_[i].empty()) return;
+            const auto &[source, port] = auxSources_[i][static_cast<std::size_t>(chosen - 1)];
+            if (!requestAuxInput(selected_, auxPorts_[i], source, port)) refreshFromProcessor();
+        };
+        addChildComponent(aux_[i]);
     }
-    cableOut_.setComponentID("cableOut");
-    cableIn_.setComponentID("cableIn");
-    cableOut_.setTooltip("Draw a cable from this module (click its end: a module, an empty cell or OUT)");
-    cableIn_.setTooltip("Draw a cable into this module (click its start: a module or IN)");
-    cableOut_.onClick = [this] { startCable(true); };
-    cableIn_.onClick = [this] { startCable(false); };
-    branchHere_.setComponentID("branchHere");
-    joinHere_.setComponentID("joinHere");
-    fillHere_.setComponentID("fillHere");
-    branchHere_.setTooltip("Draw a branch from this point: then click where it goes (a module, a cell, another cable point or OUT)");
-    joinHere_.setTooltip("Join a cable into this point: then click where it comes from (a module, a cable point or IN)");
-    branchHere_.onClick = [this] { startCable(true); };
-    joinHere_.onClick = [this] { startCable(false); };
-    fillHere_.onClick = [this] { showReplaceMenu(selected_); };
-    for (auto *b : {&branchHere_, &joinHere_, &fillHere_}) addChildComponent(*b);
     library_.setComponentID("presetLibrary");
     preset_.setComponentID("presetSelector");
     save_.setComponentID("presetSave");
@@ -503,17 +553,73 @@ BesselEditor::BesselEditor(BesselProcessor &processor)
         resized();
     };
     addChildComponent(analyser_);
-    model_.setComponentID("moduleModel");
-    model_.setTooltip("The model of this module. Choosing another replaces it in place; "
-                      "the new model starts from its own default settings.");
-    model_.onChange = [this] {
-        const auto *node = shownNode(selected_);
-        const auto index = model_.getSelectedItemIndex();
-        if (!node || index < 0 || index >= static_cast<int>(modelTypes_.size()) ||
-            modelTypes_[static_cast<std::size_t>(index)] == node->typeId) return;
-        replaceAndSelect(selected_, modelTypes_[static_cast<std::size_t>(index)], {});
+    modelButton_.setComponentID("moduleModelBrowse");
+    modelButton_.setTooltip("Choose the model from all of them, a page at a time, with filters and search; "
+                            "the new model starts from its own default settings.");
+    modelButton_.onClick = [this] {
+        if (const auto *node = shownNode(selected_))
+        {
+            if (shelfKind(*node) >= 0) openShelf(*node);
+            else if (const auto *catalogue = modelCatalogueFor(node->typeId)) modelBrowser_.open(*catalogue, node->typeId, modelEditable_);
+        }
     };
-    addChildComponent(model_);
+    addChildComponent(modelButton_);
+    kindBox_.setComponentID("moduleKind");
+    kindBox_.setTooltip("The kind of this block: another kind replaces the module, which starts from its own "
+                        "default settings (Undo brings this one back).");
+    kindBox_.onChange = [this] {
+        const auto *node = shownNode(selected_);
+        const auto place = node ? blockPlaceOf(node->typeId) : BlockPlace{};
+        const auto chosen = kindBox_.getSelectedId() - 1;
+        if (!place.group || chosen < 0 || chosen == place.kind || chosen >= static_cast<int>(place.group->kinds.size())) return;
+        // A refusal says why and the box shows the module as it is (sendGraphEdit, refresh).
+        if (const auto *type = kindDefault(place.group->kinds[static_cast<std::size_t>(chosen)]))
+            replaceAndSelect(selected_, type->typeId, {});
+    };
+    addChildComponent(kindBox_);
+    addChildComponent(modelBrowser_);
+    cabStage_.onChange = [this](const std::string &id, float value) {
+        if (!stageTarget_.empty() && stageTarget_ == knobsTarget_) processor_.requestEditorParameter(stageTarget_, id, value);
+    };
+    cabStage_.onGesture = [this](const std::string &id, bool begin) {
+        if (begin) stageTarget_ = knobsTarget_;
+        if (!stageTarget_.empty()) processor_.editorParameterGesture(stageTarget_, id, begin);
+        if (!begin) stageTarget_.clear();
+    };
+    addChildComponent(cabStage_);
+    peqView_.setComponentID("peqCurve");
+    peqView_.bandDefault = [](int band) {
+        return EqCurveView::Band{true, 0, 0, peqDefaultHz[static_cast<std::size_t>(band)], 0, 1};
+    };
+    peqView_.onEdit = [this](int band, const std::string &id, float value) {
+        if (!peqTarget_.empty() && peqTarget_ == knobsTarget_)
+            processor_.requestEditorParameter(peqTarget_, "b" + std::to_string(band + 1) + "_" + id, value);
+    };
+    peqView_.onGesture = [this](int band, const std::string &id, bool begin) {
+        if (begin && peqGestures_++ == 0) peqTarget_ = knobsTarget_;
+        if (!peqTarget_.empty()) processor_.editorParameterGesture(peqTarget_, "b" + std::to_string(band + 1) + "_" + id, begin);
+        if (!begin && peqGestures_ > 0 && --peqGestures_ == 0) peqTarget_.clear();
+    };
+    peqView_.onSelect = [this](int band) {
+        knobPage_ = static_cast<std::size_t>(band);
+        learning_.reset(); // Learn was for a knob of another band.
+        refreshFromProcessor();
+    };
+    // The spectrum of what the module passes on (its own tap, written by the audio thread).
+    peqView_.spectrum = [this](std::vector<float> &left, std::vector<float> &right) {
+        return !knobsTarget_.empty() && processor_.readAnalyser(knobsTarget_, left, right, 4096);
+    };
+    addChildComponent(peqView_);
+    addChildComponent(globalEq_);
+    addChildComponent(audition_);
+    addChildComponent(globalEqCard_);
+    for (std::size_t t = 0; t < outputTabs_.size(); ++t) {
+        outputTabs_[t].setComponentID(t == 0 ? "outputPresetTab" : "outputGlobalEqTab");
+        outputTabs_[t].setTooltip(t == 0 ? "This output's level, Stereo / Mono and Mute: saved with the preset"
+                                         : "This machine's Global EQ on this output: not saved with presets or projects");
+        outputTabs_[t].onClick = [this, t] { showOutputGlobalEq(t == 1); };
+        addChildComponent(outputTabs_[t]);
+    }
     port_.setComponentID("interfacePort");
     port_.setTooltip("Which interface this IN / OUT is: the one shown in its row now takes the other's row");
     port_.onChange = [this] {
@@ -537,17 +643,25 @@ BesselEditor::BesselEditor(BesselProcessor &processor)
         processor_.requestEditorParameter(selected_, "bypass", bypass_.getToggleState() ? 1.f : 0.f);
         refreshFromProcessor();
     };
+    convert_.setComponentID("convertRouting");
+    convert_.setTooltip("Save this older routing as tracks: the same sound, one undo step");
+    convert_.onClick = [this] { requestGraphEdit(EditorGraphEdit{EditorGraphEdit::Kind::convert, {}, {}, -1, {}, {}}); };
+    addChildComponent(convert_);
+    convertNote_.setComponentID("convertNote");
+    convertNote_.setText("Older routing format: convert it to change the Split / Merge settings", juce::dontSendNotification);
+    convertNote_.setJustificationType(juce::Justification::topLeft);
+    convertNote_.setMinimumHorizontalScale(1.f);
+    addChildComponent(convertNote_);
     removeModule_.setComponentID("removeModule");
     removeModule_.onClick = [this] {
-        // A selected Merge stands for its parallel path.
-        const bool junction = !shownNode(selected_) && inspected(selected_);
-        requestGraphEdit({junction ? EditorGraphEdit::Kind::unbranch : EditorGraphEdit::Kind::remove,
-                          selected_, {}, -1, {}, {}});
+        // A selected Split / Merge: its menu says what happens to the track below.
+        if (!shownNode(selected_) && inspected(selected_)) { showJunctionMenu(selected_); return; }
+        requestGraphEdit({EditorGraphEdit::Kind::remove, selected_, {}, -1, {}, {}});
     };
     for (std::size_t i = 0; i < knobCount; ++i) {
         auto &knob = knobs_[i];
         knob.setSliderStyle(juce::Slider::RotaryVerticalDrag);
-        knob.setTextBoxStyle(juce::Slider::TextBoxBelow, false, 96, 20);
+        knob.setTextBoxStyle(juce::Slider::TextBoxBelow, false, 78, 16);
         knob.setColour(juce::Slider::textBoxTextColourId, ink);
         knob.setColour(juce::Slider::textBoxBackgroundColourId, pal.field);
         knob.setColour(juce::Slider::textBoxOutlineColourId, line);
@@ -557,10 +671,16 @@ BesselEditor::BesselEditor(BesselProcessor &processor)
                 processor_.requestEditorParameter(knobsTarget_, knobIds_[i],
                                                   static_cast<float>(knobs_[i].getValue()));
         };
+        // The gesture ends on what it began on, even if the knob was given another parameter
+        // meanwhile (a program change, a Scene, undo): the host must not be left with it open.
         knob.onDragStart = [this, i] {
+            knobGestures_[i] = {knobsTarget_, knobIds_[i]};
             if (!knobIds_[i].empty()) processor_.editorParameterGesture(knobsTarget_, knobIds_[i], true);
         };
-        knob.onDragEnd = [this, i] { processor_.editorParameterGesture(knobsTarget_, knobIds_[i], false); };
+        knob.onDragEnd = [this, i] {
+            const auto [target, id] = std::exchange(knobGestures_[i], {});
+            if (!id.empty()) processor_.editorParameterGesture(target, id, false);
+        };
         addChildComponent(knob);
         auto &automate = automate_[i];
         automate.onClick = [this, i] {
@@ -583,7 +703,7 @@ BesselEditor::BesselEditor(BesselProcessor &processor)
     cabFile_.setComponentID("cabFile");
     assetState_.setComponentID("assetState");
     for (auto *component : std::initializer_list<juce::Component *>{
-             &gain_, &tap_, &tuner_, &midi_, &save_, &saveAs_,
+             &gain_, &tap_, &tunerMute_, &midi_, &save_, &saveAs_,
              &stateLabel_, &meterIn_, &meterOut_, &setupNote_,
              &selectAmp_, &selectCab_, &removeAmp_, &removeCab_, &micB_, &spectrum_, &ampFile_, &cabFile_, &assetState_,
              &library_, &preset_, &presetState_, &inspectorTitle_, &swapPrev_, &swapNext_,
@@ -615,8 +735,15 @@ BesselEditor::BesselEditor(BesselProcessor &processor)
 BesselEditor::~BesselEditor() {
     closing_ = true;
     stopTimer();
+    // No host gesture outlives the window: drags in progress end, then whatever else is open.
+    cabStage_.cancelDrag();
+    peqView_.cancelDrag();
+    globalEq_.cancelDrag();
+    globalEqCard_.cancelDrag();
+    processor_.editorParameterGesture({}, {}, false);
     sendReleases(true); // A button pressed just before closing is not left held.
-    processor_.setTunerShown(false); // A closed window never leaves the output muted.
+    processor_.setTunerMuted(false); // A closed window never leaves the output muted.
+    if (audition_.isVisible()) audition_.close(); // Stops the DI and puts the rig from before A/B back.
     chooser_.reset();
     savePanel_.close(false);
     saveForm_.reset();
@@ -790,64 +917,287 @@ void BesselEditor::showPresets() {
     const auto &current = state_; // As shown; see chooseLibrary.
     if (chooserActive_ || presetDialogOpen_) return;
     if (!current.bank) { chooseLibrary(); return; }
-    // One flat menu in three columns of 40: no submenus, whose choices a host
-    // may not pass back.
-    juce::PopupMenu menu;
-    menu.addItem(1001, "Choose library...");
-    menu.addSeparator();
-    for (std::uint32_t slot = 0; slot < presetBankSlotCount; ++slot) {
-        if (slot > 0 && slot % 40 == 0) menu.addColumnBreak();
-        const auto &entry = current.bank->slots[slot];
-        const auto title = juce::String(slot + 1).paddedLeft('0', 3) + "  " +
-            (entry ? juce::String(entry->name) : juce::String("Empty / Save here..."));
-        menu.addItem(static_cast<int>(slot + 1), title, true, current.activePresetSlot == slot);
+    junctionDrag_.reset();
+    favorites_ = AssetLibrary().favorites(juce::String(current.bankRoot));
+    favoritesRoot_ = current.bankRoot;
+    presetChosen_.reset();
+    presetRowsFrom_ = {};
+    fillPresetBrowser();
+    presetBrowser_.setVisible(true);
+    presetBrowser_.toFront(true);
+}
+TagMask BesselEditor::tagsOf(std::uint32_t slot) const {
+    return state_.presetTags && slot < presetBankSlotCount ? state_.presetTags->slots[slot] : TagMask{};
+}
+void BesselEditor::fillPresetBrowser() {
+    // Rebuilt only when what it shows changed (refresh runs ten times a second).
+    if (favoritesRoot_ != state_.bankRoot) { // Another library: its favourites.
+        favoritesRoot_ = state_.bankRoot;
+        favorites_ = AssetLibrary().favorites(juce::String(state_.bankRoot));
     }
-    menu.showMenuAsync(juce::PopupMenu::Options().withTargetComponent(&preset_),
-        [safe = juce::Component::SafePointer<BesselEditor>(this), bank = current.bank,
-         root = current.bankRoot](int result) {
-            if (!safe || safe->closing_ || result == 0) return;
-            if (result == 1001) { safe->chooseLibrary(); return; }
-            if (result < 1 || result > static_cast<int>(presetBankSlotCount)) return;
-            const auto slot = static_cast<std::uint32_t>(result - 1);
-            if (safe->state_.bankRoot != root) {
-                safe->presetNote_ = "Library changed. Open the preset list again.";
-            } else if (!bank->slots[slot]) {
-                safe->chooseEmptySlot(slot);
+    decltype(presetRowsFrom_) from{state_.bank.get(), state_.presetTags.get(), state_.activePresetSlot, favorites_};
+    if (from != presetRowsFrom_) {
+        presetRowsFrom_ = from;
+        std::vector<PresetRow> rows; // The factory library ships empty for now (12-08).
+        for (std::uint32_t slot = 0; state_.bank && slot < presetBankSlotCount; ++slot) {
+            const auto &entry = state_.bank->slots[slot];
+            rows.push_back({false, slot, entry ? juce::String(entry->name) : juce::String(), entry ? tagsOf(slot) : TagMask{},
+                            std::find(favorites_.begin(), favorites_.end(), slot) != favorites_.end()});
+        }
+        presetBrowser_.setRows(std::move(rows), state_.activePresetSlot);
+    }
+    const auto status = presetNote_.isNotEmpty() ? presetNote_ : juce::String(state_.presetStatus);
+    presetBrowser_.setNote(state_.presetTagsError.empty() ? status : status + "  " + juce::String(state_.presetTagsError));
+}
+void BesselEditor::choosePreset(const PresetRow &row, bool close) {
+    const auto &bank = state_.bank;
+    // A question waiting for this click: the rest of a double click only marks it to close after.
+    if (waitingChoice_) {
+        if (close && waitingChoice_->slot == row.slot && !row.factory) waitingChoice_->close = true;
+        return;
+    }
+    if (row.factory || !bank || row.slot >= presetBankSlotCount || !bank->slots[row.slot]) return;
+    // The preset this click (or the one before, of a double click) loaded, or the one playing:
+    // not loaded again (edits would go); a double click only closes.
+    const bool playing = state_.activePresetSlot == row.slot && state_.activePresetToken == bank->slots[row.slot]->token;
+    if (presetChosen_ == row.slot || playing) {
+        if (close) presetBrowser_.setVisible(false);
+        return;
+    }
+    const auto token = bank->slots[row.slot]->token;
+    if (chooserActive_ || presetDialogOpen_) return;
+    // Asked only of a settled sound that differs. Not settled (a load still applying, a busy
+    // processor): the load itself is refused as busy; a rig that cannot be saved: nothing to save.
+    if (processor_.editorSoundEdited() != true) { loadChosen(row.slot, token, close); return; }
+    waitingChoice_ = WaitingChoice{row.slot, token, state_.bankRoot, close, false};
+    presetDialogOpen_ = true;
+    const auto current = state_.activePresetSlot
+        ? juce::String(*state_.activePresetSlot + 1).paddedLeft('0', 3) + " " + juce::String(state_.activePresetName)
+        : juce::String("The current sound");
+    presetBrowser_.askUnsaved(current + " has unsaved changes. Save them before loading " +
+                                  juce::String(row.slot + 1).paddedLeft('0', 3) + " " + row.name + "?",
+        [safe = juce::Component::SafePointer<BesselEditor>(this)](PresetBrowser::Unsaved answer) {
+            if (!safe || safe->closing_ || !safe->waitingChoice_) return;
+            safe->presetDialogOpen_ = false;
+            using Unsaved = PresetBrowser::Unsaved;
+            if (answer == Unsaved::cancel) {
+                safe->waitingChoice_.reset();
+            } else if (answer == Unsaved::discard) {
+                const auto chosen = *std::exchange(safe->waitingChoice_, std::nullopt);
+                safe->loadChosen(chosen.slot, chosen.token, chosen.close);
                 return;
             } else {
-                // A refusal says why; the current sound stays.
-                std::string why;
-                safe->presetNote_ = safe->processor_.requestEditorLoadPreset(slot, bank->slots[slot]->token, &why)
-                    ? juce::String{} : "Preset not loaded: " + juce::String(why);
+                safe->waitingChoice_->saving = true;
+                safe->savePreset(); // Save, or Save As for a sound with no position yet.
             }
             safe->refreshFromProcessor();
         });
+    refreshFromProcessor();
 }
-// An empty position: start a new blank preset there, or save the current
-// sound to it.
-void BesselEditor::chooseEmptySlot(std::uint32_t slot) {
-    const auto number = juce::String(slot + 1).paddedLeft('0', 3);
-    juce::PopupMenu menu;
-    menu.addItem(1, "New blank preset at " + number);
-    menu.addItem(2, "Save the current sound to " + number + "...");
-    menu.showMenuAsync(juce::PopupMenu::Options().withTargetComponent(&preset_),
-        [safe = juce::Component::SafePointer<BesselEditor>(this), slot, root = state_.bankRoot](int result) {
+void BesselEditor::loadChosen(std::uint32_t slot, PresetSlotToken token, bool close) {
+    std::string why;
+    if (processor_.requestEditorLoadPreset(slot, std::move(token), &why)) {
+        presetChosen_ = slot;
+        presetNote_ = {};
+        if (close) presetBrowser_.setVisible(false);
+    } else {
+        presetChosen_.reset();
+        presetNote_ = "Preset not loaded: " + juce::String(why); // The current sound stays.
+    }
+    refreshFromProcessor();
+}
+void BesselEditor::settleWaitingChoice() {
+    // Saving: once the save (or the Save As form) is done, load if the edits are saved now.
+    if (!waitingChoice_ || !waitingChoice_->saving) return;
+    if (!presetBrowser_.isVisible() || state_.bankRoot != waitingChoice_->root) { waitingChoice_.reset(); return; }
+    if (presetDialogOpen_ || chooserActive_ || state_.editorBusy || state_.pending) return;
+    const auto chosen = *std::exchange(waitingChoice_, std::nullopt);
+    if (processor_.editorSoundEdited() != false) {
+        presetNote_ = "Not loaded: the changes were not saved." + (presetNote_.isEmpty() ? juce::String{} : " " + presetNote_);
+        return;
+    }
+    loadChosen(chosen.slot, chosen.token, chosen.close);
+}
+void BesselEditor::toggleFavorite(std::uint32_t slot) {
+    const bool on = std::find(favorites_.begin(), favorites_.end(), slot) == favorites_.end();
+    if (!AssetLibrary().setFavorite(juce::String(state_.bankRoot), slot, on)) presetNote_ = "Favourites could not be saved";
+    favorites_ = AssetLibrary().favorites(juce::String(state_.bankRoot));
+    refreshFromProcessor();
+}
+void BesselEditor::presetRowMenu(const PresetRow &row) {
+    if (row.factory || chooserActive_ || presetDialogOpen_) return;
+    const auto number = juce::String(row.slot + 1).paddedLeft('0', 3);
+    juce::PopupMenu menu; // Flat: headings and ticks, no submenus.
+    if (row.empty()) {
+        menu.addItem(1, "New blank preset at " + number);
+        menu.addItem(2, "Save the current sound to " + number + "...");
+        menu.addItem(3, "Import preset to " + number + "...");
+    } else {
+        menu.addItem(10, "Favorite", true, row.favorite);
+        int bit = 0;
+        for (const auto &group : presetTagGroups()) {
+            menu.addSectionHeader(juce::String(std::string(group.name)));
+            for (std::size_t i = 0; i < group.tags.size(); ++i, ++bit)
+                menu.addItem(100 + bit, juce::String(std::string(group.tags[i])), true, (row.tags >> bit) & 1u);
+        }
+        menu.addSeparator();
+        menu.addItem(11, "Rename...");
+        menu.addItem(12, "Export preset...");
+    }
+    menu.showMenuAsync(juce::PopupMenu::Options(),
+        [safe = juce::Component::SafePointer<BesselEditor>(this), row, root = state_.bankRoot](int result) {
             if (!safe || safe->closing_ || result == 0) return;
-            const auto &bank = safe->state_.bank;
-            if (safe->state_.bankRoot != root || !bank || bank->slots[slot]) {
+            if (safe->state_.bankRoot != root) {
                 safe->presetNote_ = "Library changed. Open the preset list again.";
                 safe->refreshFromProcessor();
                 return;
             }
-            if (result == 2) { safe->showSaveAs(slot); return; }
-            std::string why;
-            if (safe->processor_.requestEditorBlankRig(&why)) {
-                safe->blankSlot_ = slot;
-                safe->blankRoot_ = root;
-                safe->presetNote_ = {};
-            } else safe->presetNote_ = "Blank preset not opened: " + juce::String(why);
+            if (result == 1 || result == 2) {
+                // As the empty position's own menu: a blank preset there, or the sound saved there.
+                if (result == 2) { safe->showSaveAs(row.slot); return; }
+                std::string why;
+                if (safe->processor_.requestEditorBlankRig(&why)) {
+                    safe->blankSlot_ = row.slot;
+                    safe->blankRoot_ = root;
+                    safe->presetNote_ = {};
+                } else safe->presetNote_ = "Blank preset not opened: " + juce::String(why);
+            } else if (result == 3) safe->importPresetFile(row.slot);
+            else if (result == 10) safe->toggleFavorite(row.slot);
+            else if (result == 11) safe->renamePreset(row.slot);
+            else if (result == 12) safe->exportPresetFile(row.slot);
+            else if (result >= 100 && result < 100 + presetTagCount()) {
+                std::string why;
+                const auto bit = TagMask{1} << (result - 100); // Only this one: another window's stay.
+                const auto mask = (row.tags & bit) ? TagMask{} : bit;
+                safe->presetNote_ = safe->processor_.requestEditorPresetTags(row.slot, mask, bit, &why)
+                    ? juce::String{} : "Tags not saved: " + juce::String(why);
+            }
             safe->refreshFromProcessor();
         });
+}
+void BesselEditor::presetFileMenu() {
+    if (chooserActive_ || presetDialogOpen_) return;
+    const auto chosen = presetBrowser_.selected();
+    const bool emptyUser = chosen && !chosen->factory && chosen->empty();
+    const bool savedUser = chosen && !chosen->factory && !chosen->empty();
+    juce::PopupMenu menu;
+    menu.addItem(1, "Import library...");
+    menu.addItem(2, "Export library...", state_.bank != nullptr);
+    menu.addSeparator();
+    menu.addItem(3, "Import preset..." + (emptyUser ? juce::String{} : juce::String("  (select an empty position)")), emptyUser);
+    menu.addItem(4, "Export preset...", savedUser);
+    menu.addItem(5, "Rename...", savedUser);
+    menu.showMenuAsync(juce::PopupMenu::Options(),
+        [safe = juce::Component::SafePointer<BesselEditor>(this), slot = chosen ? chosen->slot : 0u](int result) {
+            if (!safe || safe->closing_ || result == 0) return;
+            switch (result) {
+            case 1: safe->chooseLibrary(); break;
+            case 2: safe->exportLibrary(); break;
+            case 3: safe->importPresetFile(slot); break;
+            case 4: safe->exportPresetFile(slot); break;
+            case 5: safe->renamePreset(slot); break;
+            default: break;
+            }
+        });
+}
+void BesselEditor::chooseFile(const juce::String &title, const juce::File &initial, int flags, const juce::String &patterns,
+                              std::function<void(const juce::File &)> then) {
+    if (chooserActive_ || presetDialogOpen_) return;
+    chooser_ = std::make_unique<juce::FileChooser>(title, initial, patterns);
+    chooserActive_ = true;
+    refreshFromProcessor();
+    chooser_->launchAsync(flags, [safe = juce::Component::SafePointer<BesselEditor>(this), then = std::move(then)](const juce::FileChooser &c) {
+        if (!safe || safe->closing_) return;
+        safe->chooserActive_ = false;
+        const auto file = c.getResult();
+        if (file != juce::File()) then(file);
+        safe->refreshFromProcessor();
+    });
+}
+void BesselEditor::exportLibrary() {
+    if (!state_.bank) return;
+    const auto root = state_.bankRoot;
+    chooseFile("Export the preset library", juce::File::getSpecialLocation(juce::File::userDocumentsDirectory)
+                                                .getChildFile("BESSEL Library.besselbackup"),
+               juce::FileBrowserComponent::saveMode | juce::FileBrowserComponent::canSelectFiles, "*.besselbackup",
+               [this, root](const juce::File &chosen) {
+                   // The same backup as the Live window's (presets, their tags, Songs and layouts,
+                   // Global Setup).
+                   const auto destination = chosen.withFileExtension(".besselbackup");
+                   if (destination.exists()) {
+                       presetNote_ = destination.getFileName() + " exists already: choose a new name";
+                       return;
+                   }
+                   const auto report = writeBackup(root, GlobalSetup().file(), destination, BackupChoice{});
+                   presetNote_ = "Exported " + juce::String(static_cast<int>(report.done.size())) + " items to " +
+                                 destination.getFileName() +
+                                 (report.failed.empty() ? juce::String{} : "; failed: " + juce::String(report.failed.front()));
+               });
+}
+void BesselEditor::importPresetFile(std::uint32_t slot) {
+    if (!state_.bank || slot >= presetBankSlotCount || state_.bank->slots[slot]) {
+        presetNote_ = "Select an empty position to import a preset into";
+        refreshFromProcessor();
+        return;
+    }
+    const auto root = state_.bankRoot;
+    chooseFile("Import a preset", juce::File::getSpecialLocation(juce::File::userDocumentsDirectory),
+               juce::FileBrowserComponent::openMode | juce::FileBrowserComponent::canSelectFiles,
+               juce::String("*") + presetFileExtension, [this, slot, root](const juce::File &file) {
+                   std::string why;
+                   auto contents = readPresetFile(file, &why);
+                   if (!contents) { presetNote_ = "Not imported: " + juce::String(why); return; }
+                   if (state_.bankRoot != root || !state_.bank || state_.bank->slots[slot]) {
+                       presetNote_ = "Not imported: the position is no longer empty";
+                       return;
+                   }
+                   presetNote_ = processor_.requestEditorStorePreset(slot, contents->name, {}, std::move(contents->preset),
+                                                                     contents->tags, &why)
+                       ? juce::String{} : "Not imported: " + juce::String(why);
+               });
+}
+void BesselEditor::exportPresetFile(std::uint32_t slot) {
+    if (!state_.bank || slot >= presetBankSlotCount || !state_.bank->slots[slot]) return;
+    const auto root = state_.bankRoot;
+    const auto entry = *state_.bank->slots[slot];
+    const auto tags = tagsOf(slot);
+    const auto name = juce::File::createLegalFileName(juce::String(slot + 1).paddedLeft('0', 3) + " " + juce::String(entry.name));
+    chooseFile("Export the preset", juce::File::getSpecialLocation(juce::File::userDocumentsDirectory).getChildFile(name + presetFileExtension),
+               juce::FileBrowserComponent::saveMode | juce::FileBrowserComponent::canSelectFiles | juce::FileBrowserComponent::warnAboutOverwriting,
+               juce::String("*") + presetFileExtension, [this, slot, root, entry, tags](const juce::File &chosen) {
+                   // The preset as the library holds it (not the sound now).
+                   auto loaded = PresetBank(std::filesystem::path(root)).readSlot(slot, entry.token);
+                   std::string why = loaded || loaded.diagnostics.empty() ? std::string{} : loaded.diagnostics.front().message;
+                   const auto file = chosen.withFileExtension(presetFileExtension);
+                   const bool ok = loaded && writePresetFile(file, {entry.name, tags, std::move(loaded.value->preset)}, &why);
+                   presetNote_ = ok ? "Exported " + file.getFileName() : "Not exported: " + juce::String(why);
+               });
+}
+void BesselEditor::renamePreset(std::uint32_t slot) {
+    const auto current = processor_.readEditorState();
+    if (chooserActive_ || presetDialogOpen_ || !current.bank || slot >= presetBankSlotCount || !current.bank->slots[slot]) return;
+    const auto entry = *current.bank->slots[slot];
+    savePanel_.close(false);
+    saveForm_ = std::make_unique<PresetSaveForm>(current.bank, juce::String(entry.name), slot, tagsOf(slot), true);
+    presetDialogOpen_ = true;
+    savePanel_.show(*saveForm_, [safe = juce::Component::SafePointer<BesselEditor>(this), slot, entry,
+                                 root = current.bankRoot, initialTags = tagsOf(slot)](bool save) {
+        if (!safe || safe->closing_) return;
+        safe->presetDialogOpen_ = false;
+        if (save && safe->saveForm_) {
+            std::string why;
+            const auto now = safe->processor_.readEditorState();
+            if (now.bankRoot != root || !now.bank || !now.bank->slots[slot] || now.bank->slots[slot]->token != entry.token)
+                safe->presetNote_ = "The preset changed meanwhile. Rename it again.";
+            else
+                safe->presetNote_ = safe->processor_.requestEditorStorePreset(slot, safe->saveForm_->presetName().toStdString(),
+                                                                              entry.token, std::nullopt, safe->saveForm_->tags(), &why,
+                                                                              safe->saveForm_->tags() ^ initialTags)
+                    ? juce::String{} : "Not renamed: " + juce::String(why);
+        }
+        safe->refreshFromProcessor();
+    }, "Rename Preset " + juce::String(slot + 1).paddedLeft('0', 3));
+    refreshFromProcessor();
 }
 void BesselEditor::savePreset() {
     const auto current = processor_.readEditorState();
@@ -876,7 +1226,8 @@ void BesselEditor::showSaveAs(std::optional<std::uint32_t> selected) {
     }
     savePanel_.close(false);
     saveForm_ = std::make_unique<PresetSaveForm>(current.bank,
-        current.activePresetName.empty() ? "New Preset" : juce::String(current.activePresetName), *selected);
+        current.activePresetName.empty() ? "New Preset" : juce::String(current.activePresetName), *selected,
+        current.activePresetSlot ? tagsOf(*current.activePresetSlot) : TagMask{});
     presetDialogOpen_ = true;
     savePanel_.show(*saveForm_, [safe = juce::Component::SafePointer<BesselEditor>(this), bank = current.bank,
                                  root = current.bankRoot, sound = *snapshot.value](bool save) {
@@ -892,7 +1243,7 @@ void BesselEditor::showSaveAs(std::optional<std::uint32_t> selected) {
             } else {
                 const auto expected = bank->slots[slot] ? bank->slots[slot]->token : PresetSlotToken{};
                 const bool accepted = safe->processor_.requestEditorSavePresetSnapshot(sound, slot,
-                    name.toStdString(), expected, safe->saveForm_->replaceApproved());
+                    name.toStdString(), expected, safe->saveForm_->replaceApproved(), safe->saveForm_->tags());
                 safe->presetNote_ = accepted ? juce::String{}
                     : juce::String("Save was not accepted. Wait until the current sound is ready.");
                 // Another sound over a position Songs play: those sections now play it.
@@ -1908,8 +2259,10 @@ BesselEditor::SavePanel::SavePanel() {
     addAndMakeVisible(save_);
     addAndMakeVisible(cancel_);
 }
-void BesselEditor::SavePanel::show(PresetSaveForm &form, std::function<void(bool)> done) {
+void BesselEditor::SavePanel::show(PresetSaveForm &form, std::function<void(bool)> done, juce::String title) {
     form_ = &form;
+    title_ = std::move(title);
+    formSize_ = form.getLocalBounds();
     done_ = std::move(done);
     addAndMakeVisible(form);
     setVisible(true);
@@ -1931,7 +2284,8 @@ void BesselEditor::SavePanel::close(bool save) {
     if (auto done = std::exchange(done_, nullptr)) done(save);
 }
 juce::Rectangle<int> BesselEditor::SavePanel::panel() const {
-    return getLocalBounds().withSizeKeepingCentre(480, 230);
+    return getLocalBounds().withSizeKeepingCentre(juce::jmin(getWidth() - 20, formSize_.getWidth() + 40),
+                                                 juce::jmin(getHeight() - 20, formSize_.getHeight() + 28 + 34 + 32 + 8));
 }
 void BesselEditor::SavePanel::paint(juce::Graphics &g) {
     g.fillAll(juce::Colours::black.withAlpha(.45f));
@@ -1942,12 +2296,13 @@ void BesselEditor::SavePanel::paint(juce::Graphics &g) {
     g.drawRoundedRectangle(area, 8, 1);
     g.setColour(ink);
     g.setFont(juce::FontOptions(18.0f, juce::Font::bold));
-    g.drawText("Save Preset As", area.reduced(20, 14).removeFromTop(26), juce::Justification::centredLeft);
+    g.drawText(title_, area.reduced(20, 14).removeFromTop(26), juce::Justification::centredLeft);
 }
 void BesselEditor::SavePanel::resized() {
     auto area = panel().reduced(20, 14);
     area.removeFromTop(34);
     auto buttons = area.removeFromBottom(32);
+    area.removeFromBottom(8);
     cancel_.setBounds(buttons.removeFromRight(100));
     buttons.removeFromRight(10);
     save_.setBounds(buttons.removeFromRight(100));
@@ -2020,9 +2375,6 @@ void BesselEditor::selectOutputLevel() {
     selectModule(outputLevelId);
 }
 void BesselEditor::selectModule(const std::string &id) {
-    // While a cable is being drawn, a click on another module ends it there.
-    if (cable_ && cable_->id != id) { finishCable(id); return; }
-    if (cable_) { cable_.reset(); repaint(); }
     const auto current = processor_.readEditorState();
     const bool exists = std::any_of(current.nodes.begin(), current.nodes.end(),
         [&](const EditorNode &node) { return node.instanceId == id; }) ||
@@ -2053,8 +2405,8 @@ void BesselEditor::removeModule(bool amp) {
     // Acts on the selected module of that kind, else on the picker-managed
     // "amp" / "cab". Those two keep their file-based contract; any other
     // module is removed through the generic graph command.
-    if (!shownNode(selected_) && inspected(selected_)) { // A selected Merge: remove its parallel path.
-        requestGraphEdit({EditorGraphEdit::Kind::unbranch, selected_, {}, -1, {}, {}});
+    if (!shownNode(selected_) && inspected(selected_)) { // A selected Split / Merge: its menu.
+        showJunctionMenu(selected_);
         return;
     }
     const auto *selected = shownNode(selected_);
@@ -2099,38 +2451,80 @@ void BesselEditor::configureKnobs(const EditorNode *selected, bool show, int shi
                      (!parameter.discrete || !parameter.choices.empty() || parameter.maximum - parameter.minimum > 1))
                 all.push_back(&parameter);
         }
-    // Pages of knobCount knobs (a Parametric EQ band each); a newly selected module starts at
-    // its first page.
-    const std::size_t pages = std::max<std::size_t>(1, (all.size() + knobCount - 1) / knobCount);
+    // Every knob on one page of two rows of eight when they fit; otherwise tabs by function
+    // (a newly selected module starts at its first tab).
+    const bool cabStage = selected && show && isCatalogueCab(selected->typeId);
+    const bool peq = selected && show && isParametricEq(selected->typeId);
+    // A drag in progress ends when its module is no longer the one shown.
+    if (!stageTarget_.empty() && (!cabStage || knobsTarget_ != stageTarget_)) cabStage_.cancelDrag();
+    if (peqGestures_ > 0 && (!peq || knobsTarget_ != peqTarget_)) peqView_.cancelDrag();
+    const auto pages = cabStage ? cabKnobPages(all, knobCount, knobColumns)
+                       : peq    ? peqKnobPages(all, knobCount, knobColumns)
+                                : knobPages(all, knobCount, knobColumns);
+    peqView_.setVisible(peq);
+    cabStage_.setVisible(cabStage);
+    if (cabStage) {
+        CabStageView::State placement;
+        for (const auto &p : selected->parameters) {
+            if (p.id == "mic_a_axis") placement.axisA = p.value;
+            else if (p.id == "mic_a_distance") placement.distanceA = p.value;
+            else if (p.id == "mic_b_axis") placement.axisB = p.value;
+            else if (p.id == "mic_b_distance") placement.distanceB = p.value;
+            else if (p.id == "mode") placement.dual = p.value >= .5f;
+        }
+        placement.enabled = state_.supportedGain && !state_.editorBusy && !chooserActive_ && !presetDialogOpen_;
+        cabStage_.show(placement);
+    }
     if (knobsTarget_ != knobPageFor_) {
         knobPageFor_ = knobsTarget_;
         knobPage_ = 0;
     }
-    knobPage_ = std::min(knobPage_, pages - 1);
-    std::vector<const EditorParameter *> continuous;
-    for (std::size_t i = knobPage_ * knobCount; i < std::min(all.size(), (knobPage_ + 1) * knobCount); ++i)
-        continuous.push_back(all[i]);
-    juce::String pageName = juce::String(static_cast<int>(knobPage_) + 1) + " / " + juce::String(static_cast<int>(pages));
-    if (!continuous.empty()) {
-        const auto &first = continuous.front()->id;
-        const bool band = first.size() > 3 && (first[0] == 'b' || first[0] == 't' || first[0] == 'v') && first[2] == '_' &&
-                          std::all_of(continuous.begin(), continuous.end(),
-                                      [&](const EditorParameter *p) { return p->id.compare(0, 3, first, 0, 3) == 0; });
-        if (band) pageName = (first[0] == 'b' ? "Band " : first[0] == 't' ? "Tap " : "Voice ") + juce::String::charToString(first[1]);
+    knobPage_ = std::min(knobPage_, pages.size() - 1);
+    const auto &continuous = pages[knobPage_].slots; // By slot: empty slots are gaps.
+    for (std::size_t t = 0; t < knobTabs_.size(); ++t) {
+        const bool used = pages.size() > 1 && t < pages.size();
+        knobTabs_[t].setVisible(used);
+        if (!used) continue;
+        knobTabs_[t].setButtonText(pages[t].name);
+        knobTabs_[t].setToggleState(t == knobPage_, juce::dontSendNotification);
+        knobTabs_[t].setColour(juce::TextButton::buttonColourId, t == knobPage_ ? currentPalette().accent : currentPalette().raised);
+        knobTabs_[t].setColour(juce::TextButton::textColourOffId, t == knobPage_ ? currentPalette().onAccent : currentPalette().text);
     }
-    pageLabel_.setText(pageName, juce::dontSendNotification);
-    for (auto *c : std::initializer_list<juce::Component *>{&pagePrev_, &pageLabel_, &pageNext_})
-        c->setVisible(pages > 1);
-    pagePrev_.setEnabled(knobPage_ > 0);
-    pageNext_.setEnabled(knobPage_ + 1 < pages);
     std::string signature = selected && show ? selected->instanceId + "/" + selected->typeId + "#" +
                                                    std::to_string(knobPage_) : std::string{};
     const bool reconfigure = signature != knobsFor_;
     knobsFor_ = std::move(signature);
-    const bool enabled = state_.supportedGain && !state_.editorBusy && !chooserActive_ && !presetDialogOpen_;
+    const bool ready = state_.supportedGain && !state_.editorBusy && !chooserActive_ && !presetDialogOpen_;
+    // A Split / Merge only shown (an older rig, not converted): its knobs would change nothing.
+    const bool unsaved = show && std::any_of(state_.junctions.begin(), state_.junctions.end(), [&](const EditorJunction &j) {
+        return j.instanceId == knobsTarget_ && !j.stored;
+    });
+    const bool enabled = ready && !unsaved;
+    if (peq) { // The curve shows every band; the knobs, the band selected on it.
+        EqCurveView::Bands bands;
+        for (const auto &p : selected->parameters) {
+            if (p.id.size() < 4 || p.id[0] != 'b' || p.id[2] != '_') continue;
+            const auto band = static_cast<std::size_t>(p.id[1] - '1');
+            if (band >= peqBands) continue;
+            const auto name = p.id.substr(3);
+            auto &b = bands[band];
+            if (name == "on") b.on = p.value >= .5f;
+            else if (name == "type") b.type = static_cast<int>(std::lround(p.value));
+            else if (name == "slope") b.slope = static_cast<int>(std::lround(p.value));
+            else if (name == "freq") b.freq = p.value;
+            else if (name == "q") b.q = p.value;
+            else if (name == "gain") b.gain = p.value;
+        }
+        peqView_.sampleRate = processor_.getSampleRate() > 0 ? processor_.getSampleRate() : 48000;
+        peqView_.select(static_cast<int>(knobPage_));
+        peqView_.show(bands, enabled);
+    }
+    convert_.setVisible(unsaved);
+    convert_.setEnabled(ready && state_.editToken.has_value() && !state_.pending);
+    convertNote_.setVisible(unsaved);
     for (std::size_t i = 0; i < knobCount; ++i) {
         auto &knob = knobs_[i];
-        if (i >= continuous.size()) {
+        if (i >= continuous.size() || continuous[i] == nullptr) {
             knobIds_[i].clear();
             knob.setComponentID({}); // An unused knob must not answer to a parameter.
             knob.setVisible(false);
@@ -2207,125 +2601,57 @@ void BesselEditor::configureKnobs(const EditorNode *selected, bool show, int shi
     if (bypass) bypass_.setToggleState(bypass->value != 0, juce::dontSendNotification);
 }
 std::optional<juce::Point<float>> BesselEditor::pointOf(const std::string &id, bool source, int depth) const {
+    (void)depth;
     // Endpoints, adaptors and level trims sit inside the IN and OUT markers.
     if (const auto marker = markerOf(state_, id); marker && (shownNode(id) || !isLevel(id)))
         return markerPoint(state_, marker->input, marker->pair);
     if (const auto *node = shownNode(id))
         return node->slot >= 0 ? std::optional(cellCentre(node->slot)) : std::nullopt;
     if (id == state_.inputId) return markerPoint(state_, true, 0);
-    for (const auto &junction : state_.junctions) {
-        if (junction.instanceId != id) continue;
-        if (depth > 8) return std::nullopt;
-        // A junction sits in the gap beside the module its main ("a") path
-        // touches; with nothing on that path, beside its other neighbour.
-        const Connection *main = nullptr, *other = nullptr;
-        for (const auto &wire : state_.connections) {
-            if (wire.kind != PortKind::audio) continue;
-            if (junction.split) {
-                if (wire.sourceId == id && wire.sourcePort == "a") main = &wire;
-                if (wire.destinationId == id) other = &wire;
-            } else {
-                if (wire.destinationId == id && wire.destinationPort == "a") main = &wire;
-                if (wire.sourceId == id) other = &wire;
-            }
-        }
-        const auto beside = [&](const Connection *wire, bool ahead) -> std::optional<juce::Point<float>> {
-            if (!wire) return std::nullopt;
-            const auto &neighbour = ahead ? wire->destinationId : wire->sourceId;
-            for (const auto &j : state_.junctions)
-                if (j.instanceId == neighbour) return std::nullopt; // Not anchored on another junction.
-            const auto point = pointOf(neighbour, !ahead, depth + 1);
-            if (!point) return std::nullopt;
-            return juce::Point<float>(point->x + (ahead ? -gridStepX / 2 : gridStepX / 2), point->y);
-        };
-        if (const auto point = beside(main, junction.split)) return point;
-        if (const auto point = beside(other, !junction.split)) return point;
-        // Between two junctions on both sides: fall back to the far neighbour.
-        if (main) {
-            const auto point = pointOf(junction.split ? main->destinationId : main->sourceId, !junction.split, depth + 1);
-            if (point) return juce::Point<float>(point->x + (junction.split ? -gridStepX / 4 : gridStepX / 4), point->y);
-        }
-        return std::nullopt;
-    }
+    if (const auto point = junctionPoint(id)) return point;
     // The output endpoint and its bus adaptor share the output marker.
     return source && id != state_.outputId ? std::optional<juce::Point<float>>{} : markerPoint(state_, false, 0);
 }
+std::optional<juce::Point<float>> BesselEditor::junctionPoint(const std::string &id) const {
+    for (const auto &junction : state_.junctions) {
+        if (junction.instanceId != id) continue;
+        if (junction.row < 0 || junction.gap < 0) return std::nullopt; // An older rig's: not on a track.
+        auto point = gapPoint(junction.row, junction.gap);
+        // A Split and its Merge in one gap: side by side.
+        for (const auto &other : state_.junctions)
+            if (other.instanceId == junction.partner && other.gap == junction.gap && other.row == junction.row)
+                point.x += junction.split ? -7.f : 7.f;
+        return point;
+    }
+    return std::nullopt;
+}
 std::vector<juce::Point<float>> BesselEditor::wirePoints(const Connection &wire) const {
     if (wire.kind != PortKind::audio) return {};
+    // An aux input is chosen in its module's card and shown as a badge there, not drawn.
+    if (std::any_of(state_.aux.begin(), state_.aux.end(), [&](const AuxInput &a) {
+            return a.node == wire.destinationId && a.port == wire.destinationPort && a.source == wire.sourceId;
+        }))
+        return {};
     const auto from = pointOf(wire.sourceId, true), to = pointOf(wire.destinationId, false);
     if (!from || !to || *from == *to) return {};
-    const auto junction = [&](const std::string &id) {
-        return std::any_of(state_.junctions.begin(), state_.junctions.end(),
-                           [&](const EditorJunction &j) { return j.instanceId == id; });
+    if (from->y == to->y) return {*from, *to}; // Along one track.
+    const auto junction = [&](const std::string &id) -> const EditorJunction * {
+        for (const auto &j : state_.junctions) if (j.instanceId == id) return &j;
+        return nullptr;
     };
-    const bool fromJunction = junction(wire.sourceId), toJunction = junction(wire.destinationId);
-    // Drawn cables follow the cable rules: along the source's row (from IN,
-    // the destination's), stepping rows in the gap just before the
-    // destination (into OUT, in the gap after the last column).
-    if (!fromJunction && !toJunction && cablesDrawn()) {
-        if (from->y == to->y) return {*from, *to};
-        const auto gap = atInputMarker(*from) ? gridLeft - gridStepX / 2
-                       : atOutputMarker(*to) ? gridLeft + (static_cast<float>(gridColumns) - .5f) * gridStepX
-                                            : to->x - gridStepX / 2;
+    // A Split's B: down in its gap, along the track below. Into a Merge's B: along, up in its gap.
+    if (const auto *j = junction(wire.sourceId); j && j->split && wire.sourcePort == "b") return {*from, {from->x, to->y}, *to};
+    if (const auto *j = junction(wire.destinationId); j && !j->split && wire.destinationPort == "b")
+        return {*from, {to->x, from->y}, *to};
+    if (!state_.routingLocked.empty()) { // An older free-cable rig, shown as it is: in the gap beside.
+        const auto gap = from->x + gridStepX / 2;
         return {*from, {gap, from->y}, {gap, to->y}, *to};
     }
-    std::vector<juce::Point<float>> points;
-    if (fromJunction && toJunction && wire.sourcePort == "b") {
-        // An empty second path runs along the next row, where modules can be
-        // dropped onto it.
-        const auto row = from->y + gridStepY <= gridTop + 3 * gridStepY + 1 ? from->y + gridStepY
-                                                                            : from->y - gridStepY;
-        points = {*from, {from->x, row}, {to->x, row}, *to};
-    } else if (fromJunction || toJunction) {
-        // Out of a fork: down (or up) in its gap, then along the row. Into a
-        // join: along the row, then up (or down) in its gap.
-        if (from->y == to->y) points = {*from, *to};
-        else if (fromJunction) points = {*from, {from->x, to->y}, *to};
-        else points = {*from, {to->x, from->y}, *to};
-    }
-    if (!points.empty()) {
-        std::vector<juce::Point<float>> distinct;
-        for (const auto &point : points)
-            if (distinct.empty() || distinct.back() != point) distinct.push_back(point);
-        return distinct.size() < 2 ? std::vector<juce::Point<float>>{} : distinct;
-    }
-    // Straight along a row while no module sits in between.
-    if (from->y == to->y && to->x > from->x) {
-        bool blocked = false;
-        for (const auto &node : state_.nodes) {
-            if (node.slot < 0) continue;
-            const auto c = cellCentre(node.slot);
-            blocked = blocked || (c.y == from->y && c.x > from->x + 1 && c.x < to->x - 1);
-        }
-        if (!blocked) return {*from, *to};
-    }
-    // Otherwise the wire leaves to the right, travels in the gaps between
-    // cells and enters from the left, so it never runs through a module.
-    const auto leave = atInputMarker(*from) ? gridLeft - gridStepX / 2 : from->x + gridStepX / 2;
-    const auto enter = atOutputMarker(*to) ? gridLeft + (static_cast<float>(gridColumns) - .5f) * gridStepX : to->x - gridStepX / 2;
-    if (std::abs(leave - enter) < 1 && from->y != to->y)
-        return {*from, {leave, from->y}, {leave, to->y}, *to};
-    // Wires sharing a gap are drawn a few pixels apart.
-    const auto index = static_cast<int>(&wire - state_.connections.data());
-    const auto apart = index >= 0 && index < static_cast<int>(state_.connections.size())
-        ? static_cast<float>(index % 5 - 2) * 3 : 0.f;
-    const auto gap = from->y + (to->y < from->y ? -gridStepY / 2 : gridStepY / 2) + apart;
-    return {*from, {leave, from->y}, {leave, gap}, {enter, gap}, {enter, to->y}, *to};
-}
-const Connection *BesselEditor::wireThrough(std::int32_t slot) const {
-    const auto cell = cellCentre(slot);
-    for (const auto &wire : state_.connections) {
-        const auto points = wirePoints(wire);
-        for (std::size_t i = 1; i < points.size(); ++i) {
-            const auto a = points[i - 1], b = points[i];
-            const bool onHorizontal = a.y == b.y && std::abs(cell.y - a.y) < 1 &&
-                cell.x > std::min(a.x, b.x) && cell.x < std::max(a.x, b.x);
-            const bool onVertical = a.x == b.x && std::abs(cell.x - a.x) < 1 &&
-                cell.y >= std::min(a.y, b.y) && cell.y <= std::max(a.y, b.y);
-            if (onHorizontal || onVertical) return &wire;
-        }
-    }
-    return nullptr;
+    // A track running on into the one below: past its last cell, down between the tracks, back
+    // to the start of the next one, along it.
+    const auto right = gridLeft + (static_cast<float>(gridColumns) - .5f) * gridStepX, left = gridLeft - gridStepX / 2;
+    const auto lane = from->y + gridStepY / 2;
+    return {*from, {right, from->y}, {right, lane}, {left, lane}, {left, to->y}, *to};
 }
 bool BesselEditor::requestAddModule(std::int32_t slot, const std::string &typeId,
                                     const std::string &assetPath) {
@@ -2333,21 +2659,8 @@ bool BesselEditor::requestAddModule(std::int32_t slot, const std::string &typeId
     if (slot < 0 || slot >= gridSlots) return false;
     for (const auto &node : state_.nodes)
         if (node.slot == slot) return false;
-    // Prefer the connection drawn through this cell; otherwise add at the end
-    // of the chain, on the connection that reaches the output marker.
-    const Connection *through = wireThrough(slot), *last = nullptr;
-    for (const auto &wire : state_.connections) {
-        const auto points = wirePoints(wire);
-        if (!points.empty() && points.back() == markerPoint(state_, false, 0)) last = &wire;
-    }
-    if (through)
-        return sendGraphEdit({EditorGraphEdit::Kind::insert, through->sourceId, through->destinationId, slot,
-                              typeId, assetPath}, state_.editToken);
-    // Off the wires the module is placed with no cable, to be drawn; a rig
-    // whose layout takes no drawn cables puts it before the output instead.
-    return sendGraphEdit({EditorGraphEdit::Kind::add, last ? last->sourceId : std::string{},
-                          last ? last->destinationId : std::string{}, slot, typeId, assetPath},
-                         state_.editToken);
+    // The cell's column sets its place on its track; empty cells pass the signal on.
+    return sendGraphEdit({EditorGraphEdit::Kind::insert, {}, {}, slot, typeId, assetPath}, state_.editToken);
 }
 void BesselEditor::withModuleFile(const EditorModuleType &type, std::function<void(std::string)> then) {
     if (type.file.empty()) { then({}); return; }
@@ -2367,34 +2680,34 @@ void BesselEditor::withModuleFile(const EditorModuleType &type, std::function<vo
         });
 }
 namespace {
-bool isModelFamily(const std::string &category) { return category == "Drive"; }
 void addModuleTypes(juce::PopupMenu &menu, const std::vector<EditorModuleType> &types, bool nam,
                     const std::string &except = {}) {
-    // A family whose members are models of one kind of module (Drive) is one
-    // entry: the model is chosen in the inspector, not here.
-    const auto exceptFamily = [&] {
-        for (const auto &type : types)
-            if (type.typeId == except && isModelFamily(type.category)) return type.category;
-        return std::string{};
-    }();
-    std::vector<std::string> listed;
-    for (std::size_t i = 0; i < types.size(); ++i) {
-        if (types[i].typeId == except) continue;
-        if (isModelFamily(types[i].category)) {
-            if (types[i].category == exceptFamily ||
-                std::find(listed.begin(), listed.end(), types[i].category) != listed.end()) continue;
-            listed.push_back(types[i].category);
-            menu.addItem(static_cast<int>(i + 1), juce::String(types[i].category));
-            continue;
-        }
-        menu.addItem(static_cast<int>(i + 1), juce::String(types[i].category) + "  /  " +
-                     juce::String(types[i].title) + (types[i].file.empty() ? "" : "..."),
-                     types[i].typeId != "amp" || nam);
+    // One entry per block (blockGroups), adding its first kind's first type; the kind and the
+    // model are chosen in the card (Type, the model browser). The block of `except` is left out.
+    const auto exceptGroup = except.empty() ? nullptr : blockPlaceOf(except).group;
+    bool first = true, section = false; // A section's separator, even when its first block is left out.
+    for (const auto &group : blockGroups()) {
+        section |= group.sectionStart;
+        if (&group == exceptGroup) continue;
+        const auto at = std::find_if(types.begin(), types.end(), [&](const EditorModuleType &t) {
+            return blockKindHas(group.kinds.front(), t.typeId);
+        });
+        if (at == types.end()) continue;
+        if (section && !first) menu.addSeparator();
+        first = section = false;
+        menu.addItem(static_cast<int>(at - types.begin()) + 1,
+                     juce::String(std::string(group.name)) + (at->file.empty() ? "" : "..."), at->typeId != "amp" || nam);
     }
 }
 }
+// The first module type of a kind, as the add menu adds it.
+const EditorModuleType *BesselEditor::kindDefault(const BlockKind &kind) {
+    for (const auto &type : BesselProcessor::editorModuleTypes())
+        if (blockKindHas(kind, type.typeId)) return &type;
+    return nullptr;
+}
 void BesselEditor::showAddMenu(std::int32_t slot) {
-    const auto types = BesselProcessor::editorModuleTypes();
+    const auto &types = BesselProcessor::editorModuleTypes();
     juce::PopupMenu menu;
     menu.addSectionHeader("Add module");
     addModuleTypes(menu, types, state_.namAvailable);
@@ -2447,7 +2760,7 @@ bool BesselEditor::requestUndo(bool redo) {
     return accepted;
 }
 bool BesselEditor::keyPressed(const juce::KeyPress &key) {
-    if (cable_ && key.isKeyCode(juce::KeyPress::escapeKey)) { cable_.reset(); syncCableHandles(); repaint(); return true; }
+    if (junctionDrag_ && key.isKeyCode(juce::KeyPress::escapeKey)) { junctionDrag_.reset(); repaint(); return true; }
     if (learning_ && key.isKeyCode(juce::KeyPress::escapeKey)) {
         learning_.reset(); // The earlier map, if any, stays.
         assetNote_ = "MIDI Learn cancelled";
@@ -2503,10 +2816,6 @@ std::vector<BesselEditor::MenuEntry> BesselEditor::moduleMenuEntries(const std::
         // Opens a second, flat menu: a nested submenu did not deliver its choice
         // in Logic (reported by the user; the flat add menu does work there).
         item(1004, "Replace with...", ready && id != "g"), separator()};
-    // Parallel paths are drawn with the + handles; an older Split / Merge
-    // path can still be removed.
-    if (!state_.junctions.empty()) entries.push_back(item(1003, "Remove parallel path", ready));
-    entries.push_back(separator());
     entries.push_back(item(1005, "Channels A-D", ready && performance, node->channels != 0));
     entries.push_back(item(1006, "Ignore Scenes", ready && performance, node->sceneIgnore));
     entries.push_back(separator());
@@ -2514,7 +2823,7 @@ std::vector<BesselEditor::MenuEntry> BesselEditor::moduleMenuEntries(const std::
     return entries;
 }
 void BesselEditor::showModuleMenu(const std::string &id) {
-    cable_.reset();
+    junctionDrag_.reset();
     selectModule(id);
     if (!shownNode(id) || !state_.editToken || chooserActive_ || presetDialogOpen_) return;
     popupOf(moduleMenuEntries(id)).showMenuAsync(juce::PopupMenu::Options().withTargetComponent(&moduleButton(id)),
@@ -2543,7 +2852,6 @@ void BesselEditor::runModuleCommand(const std::string &id, int result) {
         refreshFromProcessor();
         return;
     }
-    if (result == 1003) { requestGraphEdit({EditorGraphEdit::Kind::unbranch, id, {}, -1, {}, {}}); return; }
     if (result == 1001) {
         // "amp" / "cab" keep their file-picker contract.
         if (id == "amp") requestAssets({}, state_.cabPath);
@@ -2553,12 +2861,12 @@ void BesselEditor::runModuleCommand(const std::string &id, int result) {
 }
 std::vector<BesselEditor::MenuEntry> BesselEditor::menuEntries(std::size_t menu, const std::string &blockId) const {
     const bool panelsFree = !chooserActive_ && !presetDialogOpen_;
-    if (menu == 0)
+    if (menu == presetMenu)
         return {item(menuPresets, "Presets...", preset_.isEnabled()),
                 item(menuSave, "Save", save_.isEnabled()),
                 item(menuSaveAs, "Save As...", saveAs_.isEnabled()), separator(),
-                item(menuChooseLibrary, "Choose library...", library_.isEnabled())};
-    if (menu == 1) {
+                item(menuChooseLibrary, "Import library...", library_.isEnabled())};
+    if (menu == blockMenu) {
         std::vector<MenuEntry> entries{item(menuUndo, "Undo", undo_.isEnabled(), false, "Cmd+Z"),
                                        item(menuRedo, "Redo", redo_.isEnabled(), false, "Shift+Cmd+Z"), separator()};
         auto module = moduleMenuEntries(blockId);
@@ -2571,11 +2879,13 @@ std::vector<BesselEditor::MenuEntry> BesselEditor::menuEntries(std::size_t menu,
         entries.push_back(item(menuMoveRight, "Move right", selected && swapNext_.isVisible() && swapNext_.isEnabled()));
         return entries;
     }
-    if (menu == 2)
-        return {item(menuTuner, "Tuner", tuner_.isEnabled(), tuner_.getToggleState()), separator(),
+    if (menu == toolsMenu)
+        return {item(menuTuner, "Tuner", true, tunerOpen_), separator(),
                 item(menuControlMap, "Control Map: MIDI, macros, Modifiers, Scene MIDI...", midi_.isEnabled(), mapPanel_.isVisible()),
-                item(menuLive, "Live: footswitches, Setlists, Songs, backup...", live_.isEnabled(), livePanel_.isVisible())};
-    if (menu == 3) {
+                item(menuLive, "Live: footswitches, Setlists, Songs, backup...", live_.isEnabled(), livePanel_.isVisible()),
+                separator(), item(menuGlobalEq, "Global EQ (this machine)...", true, globalEq_.isVisible()),
+                item(menuAudition, "DI Audition", true, audition_.isVisible())};
+    if (menu == settingsMenu) {
         const auto global = GlobalSetup().read();
         return {item(menuGlobalSetup, "Global Setup...", panelsFree), separator(), header("Appearance"),
                 item(menuNight, "Night", true, global.appearance == Appearance::night),
@@ -2590,7 +2900,7 @@ std::vector<BesselEditor::MenuEntry> BesselEditor::menuEntries(std::size_t menu,
     return {};
 }
 void BesselEditor::showMenu(std::size_t menu) {
-    cable_.reset();
+    junctionDrag_.reset();
     const auto blockId = selected_;
     popupOf(menuEntries(menu, blockId)).showMenuAsync(juce::PopupMenu::Options().withTargetComponent(&menus_[menu]),
         [safe = juce::Component::SafePointer<BesselEditor>(this), blockId](int result) {
@@ -2618,16 +2928,18 @@ bool BesselEditor::runMenuCommand(int id, const std::string &blockId) {
     case menuRedo: requestUndo(true); break;
     case menuMoveLeft: swapSelected(-1); break;
     case menuMoveRight: swapSelected(1); break;
-    case menuTuner: tuner_.setToggleState(!tuner_.getToggleState(), juce::dontSendNotification); showTuner(tuner_.getToggleState()); break;
+    case menuTuner: showTuner(!tunerOpen_); break;
     case menuControlMap: toggleMapPanel(); break;
     case menuLive: toggleLivePanel(); break;
+    case menuGlobalEq: showGlobalEqPanel(); break;
+    case menuAudition: if (audition_.isVisible()) audition_.close(); else audition_.open(); break;
     case menuGlobalSetup: openGlobalSetup(); break;
     case menuNight: storeGlobal([](GlobalSettings &g) { g.appearance = Appearance::night; }); break;
     case menuDay: storeGlobal([](GlobalSettings &g) { g.appearance = Appearance::day; }); break;
     case menuSystem: storeGlobal([](GlobalSettings &g) { g.appearance = Appearance::system; }); break;
     case menuCustom: // Its colours are chosen in Global Setup.
         storeGlobal([](GlobalSettings &g) { g.appearance = Appearance::custom; });
-        // The editor's own panel, also in the Standalone (whose Global Setup callback opens its device page).
+        // Global Setup, where the Custom colours are chosen.
         if (!globalPanel_.isVisible()) showGlobalPanel();
         break;
     case menuSize100: case menuSize125: case menuSize150:
@@ -2638,7 +2950,7 @@ bool BesselEditor::runMenuCommand(int id, const std::string &blockId) {
     return true;
 }
 void BesselEditor::toggleMapPanel() {
-    cable_.reset();
+    junctionDrag_.reset();
     mapPanel_.setVisible(!mapPanel_.isVisible());
     if (mapPanel_.isVisible()) {
         mapPanel_.sync();
@@ -2646,7 +2958,7 @@ void BesselEditor::toggleMapPanel() {
     }
 }
 void BesselEditor::toggleLivePanel() {
-    cable_.reset();
+    junctionDrag_.reset();
     livePanel_.setVisible(!livePanel_.isVisible());
     if (livePanel_.isVisible()) {
         livePanel_.sync(state_);
@@ -2654,8 +2966,8 @@ void BesselEditor::toggleLivePanel() {
     }
 }
 void BesselEditor::openGlobalSetup() {
-    if (setupCallback_) setupCallback_();
-    else if (!globalPanel_.isVisible()) showGlobalPanel();
+    if (setupCallback_) setupCallback_(); // The Standalone reads its device lists now.
+    if (!globalPanel_.isVisible()) showGlobalPanel();
 }
 void BesselEditor::storeGlobal(const std::function<void(GlobalSettings &)> &change) {
     // The same path as Global Setup's own controls.
@@ -2669,7 +2981,7 @@ void BesselEditor::storeGlobal(const std::function<void(GlobalSettings &)> &chan
 void BesselEditor::showReplaceMenu(const std::string &id) {
     const auto *node = shownNode(id);
     if (!node || !state_.editToken || chooserActive_ || presetDialogOpen_) return;
-    const auto types = BesselProcessor::editorModuleTypes();
+    const auto &types = BesselProcessor::editorModuleTypes();
     juce::PopupMenu menu;
     menu.addSectionHeader("Replace " + moduleTitle(*node) + " with");
     addModuleTypes(menu, types, state_.namAvailable, node->typeId);
@@ -2691,141 +3003,259 @@ bool BesselEditor::replaceAndSelect(const std::string &id, const std::string &ty
     if (accepted) { pendingSlot_ = slot; refreshFromProcessor(); }
     return accepted;
 }
+// The Cab and NAM Amp browsers ----------------------------------------------
+int BesselEditor::shelfKind(const EditorNode &node) {
+    if (isAmp(node.typeId)) return 0;
+    return node.typeId == "cab.ir" || findCabModel(node.typeId) ? 1 : -1;
+}
+std::string BesselEditor::shelfCurrent(const EditorNode &node) {
+    return (shelfKind(node) == 0 || node.typeId == "cab.ir") && !node.assetPath.empty() ? "file:" + node.assetPath : node.typeId;
+}
+void BesselEditor::fillShelf(int kind) {
+    auto &c = shelves_[static_cast<std::size_t>(kind)];
+    auto &text = shelfText_[static_cast<std::size_t>(kind)];
+    c = ModelCatalogue{kind == 0 ? "NAM capture" : "Cab model", kind == 0 ? "NAM Amp" : "Cab", {"User"}, {}, {}, 0};
+    text.clear();
+    for (const auto &entry : AssetLibrary().entries(kind == 0 ? AssetLibrary::Kind::nam : AssetLibrary::Kind::ir)) {
+        const auto &type = text.emplace_back("file:" + entry.path.toStdString());
+        const auto &title = text.emplace_back((juce::String(entry.number).paddedLeft('0', 3) + " " + entry.name +
+                                               (entry.exists() ? "" : " (file missing)")).toStdString());
+        c.entries.push_back({type, title, entry.number, 0, 0});
+        c.lastNumber = std::max(c.lastNumber, entry.number);
+    }
+}
+void BesselEditor::openShelf(const EditorNode &node) {
+    const int kind = shelfKind(node);
+    fillShelf(kind);
+    shownShelf_ = kind;
+    const auto noun = juce::String(kind == 0 ? "NAM" : "IR");
+    modelBrowser_.openShelf({kind == 0 ? nullptr : modelCatalogueFor(node.typeId), &shelves_[static_cast<std::size_t>(kind)],
+                             "Import " + noun + "...", "Export " + noun + "...",
+                             [this, kind] { importToShelf(kind); }, [this, kind] { exportFromShelf(kind); }},
+                            shelfCurrent(node), modelEditable_);
+}
+// The selected NAM Amp / Cab IR takes the file; a catalogue cab becomes a Cab IR with it.
+void BesselEditor::useFile(const std::string &path) {
+    const auto *node = shownNode(selected_);
+    if (!node) return;
+    if (isAmp(node->typeId) || node->typeId == "cab.ir") {
+        const bool accepted = state_.editToken && processor_.requestEditorModuleAsset(selected_, path, *state_.editToken);
+        assetNote_ = accepted ? juce::String{} : juce::String("Processor busy or rig changed. Try again when ready.");
+        refreshFromProcessor();
+    } else {
+        replaceAndSelect(selected_, "cab", path);
+    }
+}
+void BesselEditor::importToShelf(int kind) {
+    if (chooserActive_ || presetDialogOpen_ || !modelEditable_) return;
+    // The module and rig as shown now: a restore or preset load while the dialog is open makes
+    // the file go to the library only.
+    const auto id = selected_;
+    const auto token = state_.editToken;
+    chooser_ = std::make_unique<juce::FileChooser>(kind == 0 ? "Import a NAM capture" : "Import an IR (WAV)",
+        juce::File::getSpecialLocation(juce::File::userDocumentsDirectory), kind == 0 ? "*.nam" : "*.wav");
+    chooserActive_ = true;
+    refreshFromProcessor();
+    chooser_->launchAsync(juce::FileBrowserComponent::openMode | juce::FileBrowserComponent::canSelectFiles,
+        [safe = juce::Component::SafePointer<BesselEditor>(this), kind, id, token](const juce::FileChooser &chooser) {
+            if (!safe || safe->closing_) return;
+            safe->chooserActive_ = false;
+            safe->refreshFromProcessor(); // What may be edited now, with the dialog gone.
+            const auto file = chooser.getResult();
+            if (file.getFullPathName().isEmpty()) return;
+            const auto stored = AssetLibrary().store(kind == 0 ? AssetLibrary::Kind::nam : AssetLibrary::Kind::ir, file);
+            // The new file goes to the module it was imported for, if the rig is still the same.
+            const bool same = token && safe->state_.editToken == token && safe->selected_ == id && safe->shownNode(id);
+            if (same && safe->modelEditable_) safe->useFile((stored ? stored->path : file.getFullPathName()).toStdString());
+            else safe->assetNote_ = "Imported to the library; the rig changed meanwhile, so no module took it.";
+            if (!stored) safe->assetNote_ = "The library could not keep the file (full, unreadable or not writable).";
+            if (const auto *node = safe->shownNode(safe->selected_); node && safe->modelBrowser_.isVisible() && shelfKind(*node) >= 0)
+                safe->openShelf(*node);
+            safe->refreshFromProcessor();
+        });
+}
+void BesselEditor::exportFromShelf(int kind) {
+    const auto *node = shownNode(selected_);
+    if (!node || chooserActive_ || presetDialogOpen_ || shelfCurrent(*node).rfind("file:", 0) != 0) return;
+    const juce::File source(juce::String(node->assetPath)); // Only a user file: factory cabs are not exported.
+    chooser_ = std::make_unique<juce::FileChooser>(kind == 0 ? "Export the NAM capture" : "Export the IR",
+        juce::File::getSpecialLocation(juce::File::userDocumentsDirectory).getChildFile(source.getFileName()),
+        kind == 0 ? "*.nam" : "*.wav");
+    chooserActive_ = true;
+    refreshFromProcessor();
+    chooser_->launchAsync(juce::FileBrowserComponent::saveMode | juce::FileBrowserComponent::canSelectFiles |
+                              juce::FileBrowserComponent::warnAboutOverwriting,
+        [safe = juce::Component::SafePointer<BesselEditor>(this), source](const juce::FileChooser &chooser) {
+            if (!safe || safe->closing_) return;
+            safe->chooserActive_ = false;
+            const auto target = chooser.getResult();
+            if (target.getFullPathName().isNotEmpty() && target != source)
+                safe->assetNote_ = source.copyFileTo(target) ? "Exported to " + target.getFullPathName()
+                                                             : juce::String("Export failed: ") + target.getFullPathName();
+            safe->refreshFromProcessor();
+        });
+}
 bool BesselEditor::isShunt(std::string_view id) const {
     const auto *node = shownNode(id);
     return node && node->typeId == "utility.shunt";
 }
+juce::Point<float> BesselEditor::gapPoint(std::int32_t row, std::int32_t gap) {
+    return {gridLeft + (static_cast<float>(gap) - .5f) * gridStepX, gridTop + static_cast<float>(row) * gridStepY};
+}
+std::optional<std::pair<std::int32_t, std::int32_t>> BesselEditor::gapAt(juce::Point<int> position) const {
+    const auto design = viewOf(static_cast<float>(getWidth()), static_cast<float>(getHeight())).toDesign(position.toFloat());
+    std::optional<std::pair<std::int32_t, std::int32_t>> best;
+    float nearest = 11;
+    for (std::int32_t row = 0; row < gridRows; ++row) {
+        if (state_.tracks[static_cast<std::size_t>(row)].source == TrackSource::none) continue; // Off.
+        for (std::int32_t gap = 0; gap <= gridColumns; ++gap)
+            if (const auto distance = gapPoint(row, gap).getDistanceFrom(design); distance < nearest) {
+                nearest = distance;
+                best = std::pair{row, gap};
+            }
+    }
+    return best;
+}
 namespace {
-bool drawnCables(const EditorState &state_) {
-    std::map<std::string, int> in, out;
-    for (const auto &c : state_.connections)
-        if (c.kind == PortKind::audio) { ++out[c.sourceId]; ++in[c.destinationId]; }
-    const auto junction = [&](const std::string &id) {
-        return std::any_of(state_.junctions.begin(), state_.junctions.end(),
-                           [&](const EditorJunction &j) { return j.instanceId == id; });
-    };
-    for (const auto &node : state_.nodes)
-        if (node.typeId == "utility.shunt" ||
-            (node.slot >= 0 && in[node.instanceId] == 0 && out[node.instanceId] == 0) || // Placed with no cable.
-            (!junction(node.instanceId) && (in[node.instanceId] > 1 || out[node.instanceId] > 1)))
-            return true;
-    return false;
+juce::String trackName(std::int32_t row) { return juce::String::charToString(static_cast<juce::juce_wchar>('A' + row)); }
 }
-} // namespace
-bool BesselEditor::startCable(bool outgoing) {
-    if (!state_.supportedGain || !state_.editToken) return false;
-    if (cable_ && cable_->id == selected_ && cable_->outgoing == outgoing) cable_.reset(); // Again: cancel.
-    else { cable_ = CableStart{selected_, outgoing, *state_.editToken}; pointer_.reset(); }
-    syncCableHandles();
-    repaint();
-    return cable_.has_value();
-}
-bool BesselEditor::finishCable(const std::string &target, std::int32_t emptySlot) {
-    if (!cable_) return false;
-    const auto start = *cable_;
-    cable_.reset();
-    syncCableHandles();
-    repaint();
-    if (target.empty() && !start.outgoing) {
-        presetNote_ = {};
-        assetNote_ = "A cable into a module starts at a module or IN";
-        return false;
-    }
-    const auto from = start.outgoing ? start.id : target, to = start.outgoing ? target : start.id;
-    // A module with several outputs or inputs (a crossover's Low / High, a mixer's A-D): the
-    // cable's ports are chosen from a short menu; every other module has one of each.
-    const auto portsOf = [&](const std::string &id, bool output) {
-        std::vector<std::string_view> ports;
-        if (const auto *node = shownNode(id); node && !hasPlainPorts(node->typeId)) {
-            const auto all = effectPorts(node->typeId);
-            const auto side = output ? all.outputs : all.inputs;
-            if (side.size() > 1) // Only a side with a choice asks.
-                for (const auto port : side) ports.push_back(port);
-        }
-        return ports;
-    };
-    const auto outs = portsOf(from, true), ins = portsOf(to, false);
-    const auto slot = target.empty() ? emptySlot : -1;
-    if (outs.empty() && ins.empty())
-        // The processor removes the cable when it is drawn (the same gesture
-        // again), else draws it. A marker stands for the trim or adaptor there.
-        return sendGraphEdit({EditorGraphEdit::Kind::connect, from, to, slot, {}, {}}, start.token);
-    const auto name = [](std::string_view port) {
-        auto text = juce::String(std::string(port));
-        return text.substring(0, 1).toUpperCase() + text.substring(1);
-    };
+void BesselEditor::showGapMenu(std::int32_t row, std::int32_t gap) {
+    if (row < 0 || row >= gridRows || chooserActive_ || presetDialogOpen_) return;
+    const bool ready = state_.editToken.has_value() && !state_.editorBusy && !state_.pending && state_.routingLocked.empty();
+    const bool splits = std::any_of(state_.junctions.begin(), state_.junctions.end(),
+                                    [&](const EditorJunction &j) { return j.split && j.row == row; });
+    const bool below = row + 1 < gridRows && state_.tracks[static_cast<std::size_t>(row + 1)].source == TrackSource::none;
+    const bool runsOn = state_.tracks[static_cast<std::size_t>(row)].sink == TrackSink::row;
     juce::PopupMenu menu;
-    menu.addSectionHeader("Cable");
-    std::vector<std::pair<std::string, std::string>> choices;
-    for (const auto out : outs.empty() ? std::vector<std::string_view>{""} : outs)
-        for (const auto in : ins.empty() ? std::vector<std::string_view>{""} : ins) {
-            choices.push_back({std::string(out), std::string(in)});
-            menu.addItem(static_cast<int>(choices.size()),
-                         (out.empty() ? juce::String("Out") : name(out)) + " -> " + (in.empty() ? juce::String("In") : name(in)));
-        }
-    menu.showMenuAsync(juce::PopupMenu::Options().withTargetComponent(this).withMousePosition(),
-        [safe = juce::Component::SafePointer<BesselEditor>(this), from, to, slot, choices, token = start.token](int picked) {
-            if (!safe || picked < 1) return;
-            EditorGraphEdit edit{EditorGraphEdit::Kind::connect, from, to, slot, {}, {}};
-            edit.firstPort = choices[static_cast<std::size_t>(picked - 1)].first;
-            edit.secondPort = choices[static_cast<std::size_t>(picked - 1)].second;
-            safe->sendGraphEdit(std::move(edit), token);
+    menu.addSectionHeader("Track " + trackName(row) + ", gap " + juce::String(gap));
+    menu.addItem(1, row + 1 < gridRows ? "Split to track " + trackName(row + 1) + " below" : juce::String("Split (no track below)"),
+                 ready && below && !splits && !runsOn && state_.tracks[static_cast<std::size_t>(row)].source != TrackSource::split);
+    const auto at = viewOf(static_cast<float>(getWidth()), static_cast<float>(getHeight())).toScreen(gapPoint(row, gap));
+    menu.showMenuAsync(juce::PopupMenu::Options().withTargetComponent(this).withTargetScreenArea(
+                           localAreaToGlobal(juce::Rectangle<int>(juce::roundToInt(at.x) - 8, juce::roundToInt(at.y) - 8, 16, 16))),
+        [safe = juce::Component::SafePointer<BesselEditor>(this), row, gap](int result) {
+            if (!safe || safe->closing_ || result != 1) return;
+            EditorGraphEdit edit{EditorGraphEdit::Kind::split, {}, {}, -1, {}, {}};
+            edit.row = row;
+            edit.gap = gap;
+            safe->requestGraphEdit(std::move(edit));
         });
-    return true;
 }
-void BesselEditor::syncCableHandles() {
-    const auto *node = shownNode(selected_);
-    // Not on an older Split / Merge layout, which takes no drawn cables.
-    const bool editable = state_.supportedGain && !state_.editorBusy && !state_.pending && node &&
-                          state_.editToken && state_.junctions.empty() && !chooserActive_ && !presetDialogOpen_;
-    const bool onGrid = node && node->slot >= 0;
-    const auto marker = onGrid ? std::nullopt : markerOf(state_, selected_);
-    const bool out = editable && (onGrid || (marker && marker->input));
-    const bool in = editable && (onGrid || (marker && !marker->input));
-    cableOut_.setVisible(out);
-    cableIn_.setVisible(in);
-    cableOut_.setToggleState(cable_ && cable_->outgoing, juce::dontSendNotification);
-    cableIn_.setToggleState(cable_ && !cable_->outgoing, juce::dontSendNotification);
-    if (!out && !in) return;
-    const auto centre = marker ? markerPoint(state_, marker->input, marker->pair) : cellCentre(node->slot);
-    const auto view = viewOf(static_cast<float>(getWidth()), static_cast<float>(getHeight()));
-    const float reach = isShunt(selected_) ? 16.f : marker ? 30.f : 33.f;
-    const auto place = [&](juce::Component &handle, float x) {
-        const auto bounds = view.toScreen(juce::Rectangle<float>(x - 9, centre.y - 9, 18, 18));
-        if (handle.getBounds() == bounds) return; // Unchanged: no reordering on every refresh.
-        handle.setBounds(bounds);
-        handle.toFront(false); // Above the module buttons around it.
-    };
-    place(cableOut_, centre.x + reach);
-    place(cableIn_, centre.x - reach);
-}
-std::vector<juce::Point<float>> BesselEditor::forkPoints() const {
-    // A node feeding several cables splits where a branch turns off its row; a node taking
-    // several cables merges where one turns onto its row. Straight ones part or meet at the node.
-    // Counted per port: a crossover's Low and High are two signals, not a split.
-    std::map<std::pair<std::string, std::string>, int> out, in;
-    for (const auto &c : state_.connections)
-        if (c.kind == PortKind::audio) { ++out[{c.sourceId, c.sourcePort}]; ++in[{c.destinationId, c.destinationPort}]; }
-    const auto junction = [&](const std::string &id) {
-        return std::any_of(state_.junctions.begin(), state_.junctions.end(),
-                           [&](const EditorJunction &j) { return j.instanceId == id; });
-    };
-    std::vector<juce::Point<float>> points;
-    const auto add = [&](juce::Point<float> p) {
-        if (std::none_of(points.begin(), points.end(), [&](juce::Point<float> q) { return q.getDistanceFrom(p) < 1; }))
-            points.push_back(p);
-    };
-    for (const auto &c : state_.connections) {
-        if (c.kind != PortKind::audio) continue;
-        const auto wire = wirePoints(c);
-        if (wire.size() < 3) continue; // Same row: it parts or meets at the node itself.
-        if (out[{c.sourceId, c.sourcePort}] > 1 && !junction(c.sourceId)) add(wire[1]);
-        if (in[{c.destinationId, c.destinationPort}] > 1 && !junction(c.destinationId)) add(wire[wire.size() - 2]);
+void BesselEditor::showJunctionMenu(const std::string &id) {
+    const auto it = std::find_if(state_.junctions.begin(), state_.junctions.end(),
+                                 [&](const EditorJunction &j) { return j.instanceId == id; });
+    if (it == state_.junctions.end() || chooserActive_ || presetDialogOpen_) return;
+    auto ready = state_.editToken.has_value() && !state_.editorBusy && !state_.pending && state_.routingLocked.empty();
+    // What the track below leads on to is chosen first (as the processor refuses otherwise).
+    juce::String first;
+    if (std::any_of(state_.junctions.begin(), state_.junctions.end(), [&](const EditorJunction &j) { return j.row == it->row + 1; }))
+        first = "Remove the Split on track " + trackName(it->row + 1) + " first";
+    else if (it->row + 1 < gridRows && state_.tracks[static_cast<std::size_t>(it->row + 1)].sink == TrackSink::row)
+        first = "Track " + trackName(it->row + 1) + " runs on below: choose its OUT first";
+    ready = ready && first.isEmpty();
+    // The modules on the track below: never removed without asking.
+    std::size_t below = 0;
+    for (const auto &node : state_.nodes)
+        if (node.slot >= 0 && gridRow(node.slot) == it->row + 1) ++below;
+    juce::PopupMenu menu;
+    menu.addSectionHeader(juce::String(it->split ? "Split" : "Merge") + " on track " + trackName(it->row));
+    if (first.isNotEmpty()) menu.addItem(99, first, false);
+    if (below == 0) menu.addItem(1, "Remove Split", ready);
+    else {
+        menu.addItem(1, "Remove Split, keep the " + juce::String(below) + " module" + (below == 1 ? "" : "s") + " below (moved into track " +
+                            trackName(it->row) + ")", ready);
+        menu.addItem(2, "Remove Split and the " + juce::String(below) + " module" + (below == 1 ? "" : "s") + " below", ready);
     }
-    return points;
+    const auto point = junctionPoint(id).value_or(gapPoint(it->row, it->gap));
+    const auto at = viewOf(static_cast<float>(getWidth()), static_cast<float>(getHeight())).toScreen(point);
+    menu.showMenuAsync(juce::PopupMenu::Options().withTargetComponent(this).withTargetScreenArea(
+                           localAreaToGlobal(juce::Rectangle<int>(juce::roundToInt(at.x) - 8, juce::roundToInt(at.y) - 8, 16, 16))),
+        [safe = juce::Component::SafePointer<BesselEditor>(this), id](int result) {
+            if (!safe || safe->closing_ || result < 1 || result > 2) return;
+            EditorGraphEdit edit{EditorGraphEdit::Kind::unsplit, id, {}, -1, {}, {}};
+            edit.keep = result == 1;
+            safe->requestGraphEdit(std::move(edit));
+        });
+}
+bool BesselEditor::dropJunction(const std::string &id, juce::Point<int> position) {
+    const auto token = junctionDrag_ && junctionDrag_->token ? junctionDrag_->token : state_.editToken;
+    junctionDrag_.reset();
+    repaint();
+    const auto it = std::find_if(state_.junctions.begin(), state_.junctions.end(),
+                                 [&](const EditorJunction &j) { return j.instanceId == id; });
+    if (it == state_.junctions.end() || !token) return false;
+    const auto design = viewOf(static_cast<float>(getWidth()), static_cast<float>(getHeight())).toDesign(position.toFloat());
+    // The nearest gap of its own track, within half a cell.
+    std::int32_t target = -1;
+    float nearest = gridStepX / 2;
+    for (std::int32_t gap = 0; gap <= gridColumns; ++gap)
+        if (const auto d = std::abs(gapPoint(it->row, gap).x - design.x); d < nearest && std::abs(design.y - gapPoint(it->row, gap).y) < gridStepY / 2) {
+            nearest = d;
+            target = gap;
+        }
+    if (target < 0 || target == it->gap) return false;
+    EditorGraphEdit edit{EditorGraphEdit::Kind::junction, id, {}, -1, {}, {}};
+    edit.gap = target;
+    presetNote_ = {};
+    return sendGraphEdit(std::move(edit), token);
+}
+bool BesselEditor::requestAuxInput(const std::string &id, const std::string &port, const std::string &source,
+                                   const std::string &sourcePort) {
+    EditorGraphEdit edit{EditorGraphEdit::Kind::aux, id, source, -1, {}, {}};
+    edit.firstPort = port;
+    edit.secondPort = sourcePort;
+    return requestGraphEdit(std::move(edit));
+}
+void BesselEditor::syncAux(const EditorNode *selected, bool editable) {
+    const auto ports = selected ? auxPorts(selected->typeId) : std::vector<std::string>{};
+    for (std::size_t i = 0; i < auxCount; ++i) {
+        auto &box = aux_[i];
+        const bool shown = i < ports.size();
+        box.setVisible(shown);
+        if (!shown) { auxPorts_[i].clear(); continue; }
+        auxPorts_[i] = ports[i];
+        // None, the inputs this format carries, then every module output (the processor refuses a loop).
+        std::vector<std::pair<std::string, std::string>> sources{{std::string{}, std::string{}}};
+        juce::StringArray names{"None"};
+        for (std::int32_t pair = 0; pair < interfacePairs; ++pair) {
+            const auto &marker = state_.inputs[static_cast<std::size_t>(pair)];
+            if (!marker.available && marker.endpointId.empty()) continue;
+            sources.push_back({interfaceEndpointId(true, pair), {}});
+            names.add("IN " + juce::String(pair + 1));
+        }
+        for (const auto &node : state_.nodes) {
+            if (node.slot < 0 || node.instanceId == selected->instanceId || node.typeId == "utility.shunt") continue;
+            const auto outs = effectPorts(node.typeId).outputs;
+            for (const auto out : outs) {
+                sources.push_back({node.instanceId, std::string(out)});
+                names.add("Track " + trackName(gridRow(node.slot)) + ": " + moduleTitle(node) +
+                          (outs.size() > 1 ? " (" + juce::String(std::string(out)) + ")" : juce::String{}));
+            }
+        }
+        std::size_t chosen = 0;
+        for (const auto &a : state_.aux)
+            if (a.node == selected->instanceId && a.port == ports[i])
+                for (std::size_t k = 0; k < sources.size(); ++k) {
+                    const bool input = markerOf(state_, a.source).has_value();
+                    if (input ? sources[k].first == interfaceEndpointId(true, markerOf(state_, a.source)->pair)
+                              : sources[k].first == a.source && sources[k].second == a.sourcePort)
+                        chosen = k;
+                }
+        bool same = box.getNumItems() == names.size();
+        for (int k = 0; same && k < names.size(); ++k) same = box.getItemText(k) == names[k];
+        if (!same) { // Refilled only when the list changes.
+            box.clear(juce::dontSendNotification);
+            for (int k = 0; k < names.size(); ++k) box.addItem(names[k], k + 1);
+        }
+        auxSources_[i] = std::move(sources);
+        if (box.getSelectedId() != static_cast<int>(chosen) + 1) box.setSelectedId(static_cast<int>(chosen) + 1, juce::dontSendNotification);
+        box.setEnabled(editable);
+        box.setTooltip("Aux / Sidechain input (" + juce::String(ports[i]) + "): where it takes its signal from");
+    }
 }
 bool BesselEditor::assignPort(bool input, std::int32_t row, std::int32_t pair) {
-    EditorGraphEdit edit{EditorGraphEdit::Kind::assign, input ? "input" : "output", {}, row, {}, {}};
+    EditorGraphEdit edit{input ? EditorGraphEdit::Kind::input : EditorGraphEdit::Kind::output, {}, {}, -1, {}, {}};
+    edit.row = row;
     edit.pair = pair;
     return requestGraphEdit(std::move(edit));
 }
@@ -2835,14 +3265,35 @@ void BesselEditor::showPortMenu(bool input, std::int32_t row) {
     std::int32_t shownPair = row;
     for (std::int32_t pair = 0; pair < interfacePairs; ++pair)
         if (rows[static_cast<std::size_t>(pair)] == row) shownPair = pair;
-    const juce::String side = input ? "IN" : "OUT";
-    const bool ready = state_.editToken.has_value() && !state_.editorBusy && !state_.pending;
+    const juce::String side = input ? "IN " : "OUT ";
+    const bool ready = state_.editToken.has_value() && !state_.editorBusy && !state_.pending && state_.routingLocked.empty();
+    const auto &track = state_.tracks[static_cast<std::size_t>(row)];
+    // Flat (a nested submenu did not deliver its choice in Logic): the track's input or its end.
     juce::PopupMenu menu;
-    menu.addSectionHeader("Row " + juce::String::charToString(static_cast<juce::juce_wchar>('A' + row)) + ": interface");
-    for (std::int32_t pair = 0; pair < interfacePairs; ++pair) {
-        const auto &shown = (input ? state_.inputs : state_.outputs)[static_cast<std::size_t>(pair)];
-        menu.addItem(pair + 1, side + juce::String(pair + 1) + (shown.available ? juce::String{} : " (not carried here)"),
-                     ready && shown.available, pair == shownPair);
+    menu.addSectionHeader("Track " + trackName(row) + (input ? ": input" : ": output"));
+    if (input && track.source == TrackSource::split) {
+        menu.addItem(1, "From the Split on track " + trackName(row - 1) + " (remove the Split to change)", false, true);
+    } else if (input) {
+        menu.addItem(1, "None (off)", ready, track.source == TrackSource::none);
+        for (std::int32_t pair = 0; pair < interfacePairs; ++pair) {
+            const auto &shown = state_.inputs[static_cast<std::size_t>(pair)];
+            menu.addItem(10 + pair, side + juce::String(pair + 1) + (shown.available ? juce::String{} : " (not carried here)"),
+                         ready && shown.available, track.source == TrackSource::input && track.inputPair == pair);
+        }
+        if (row > 0) menu.addItem(2, "From track " + trackName(row - 1) + " above (in series)", ready, track.source == TrackSource::row);
+    } else {
+        menu.addItem(1, "None", ready && track.source != TrackSource::none, track.sink == TrackSink::none);
+        for (std::int32_t pair = 0; pair < interfacePairs; ++pair) {
+            const auto &shown = state_.outputs[static_cast<std::size_t>(pair)];
+            menu.addItem(10 + pair, side + juce::String(pair + 1) + (shown.available ? juce::String{} : " (not carried here)"),
+                         ready && shown.available && track.source != TrackSource::none,
+                         track.sink == TrackSink::output && track.outputPair == pair);
+        }
+        if (row + 1 < gridRows)
+            menu.addItem(2, "To track " + trackName(row + 1) + " below (in series)", ready && track.source != TrackSource::none,
+                         track.sink == TrackSink::row);
+        if (track.source == TrackSource::split)
+            menu.addItem(3, "Merge into track " + trackName(row - 1) + " above", ready, track.sink == TrackSink::merge);
     }
     juce::StringArray channels;
     std::int32_t current = -1;
@@ -2858,96 +3309,74 @@ void BesselEditor::showPortMenu(bool input, std::int32_t row) {
                                (input ? inputX : outputX) - 20, gridTop + static_cast<float>(row) * gridStepY - 20, 40, 40)))),
         [safe = juce::Component::SafePointer<BesselEditor>(this), input, row, shownPair](int result) {
             if (!safe || safe->closing_ || result < 1) return;
-            if (result <= interfacePairs) {
-                if (result - 1 != shownPair && !safe->assignPort(input, row, result - 1)) {
-                    safe->assetNote_ = "Processor busy or rig changed. Try again when ready.";
-                    safe->repaint();
-                }
+            if (result < 100) {
+                const auto choice = result >= 10 ? result - 10 : result == 1 ? trackOff : result == 2 ? trackNeighbour : trackMerge;
+                if (!safe->assignPort(input, row, choice)) safe->repaint(); // The reason is on the status line.
                 return;
             }
-            if (result >= 100 && safe->deviceChannels_.set) {
+            if (safe->deviceChannels_.set) {
                 const auto why = safe->deviceChannels_.set(input, shownPair, result - 101);
                 safe->assetNote_ = why;
                 safe->repaint();
             }
         });
 }
-void BesselEditor::trackPointer(juce::Point<int> position) {
-    if (!cable_) { if (pointer_) { pointer_.reset(); repaint(); } return; }
-    pointer_ = viewOf(static_cast<float>(getWidth()), static_cast<float>(getHeight())).toDesign(position.toFloat());
+void BesselEditor::mouseDown(const juce::MouseEvent &event) {
+    if (event.eventComponent != this || !state_.editToken || !state_.routingLocked.empty() || event.mods.isPopupMenu()) return;
+    const auto design = viewOf(static_cast<float>(getWidth()), static_cast<float>(getHeight())).toDesign(event.getPosition().toFloat());
+    // A Split / Merge under the press may be dragged along its track.
+    for (const auto &junction : state_.junctions)
+        if (const auto point = junctionPoint(junction.instanceId); point && point->getDistanceFrom(design) <= 9) {
+            junctionDrag_ = JunctionDrag{junction.instanceId, design, state_.editToken, false};
+            return;
+        }
+}
+void BesselEditor::mouseDrag(const juce::MouseEvent &event) {
+    if (!junctionDrag_ || event.eventComponent != this) return;
+    junctionDrag_->pointer = viewOf(static_cast<float>(getWidth()), static_cast<float>(getHeight())).toDesign(event.getPosition().toFloat());
+    junctionDrag_->moved = junctionDrag_->moved || event.getDistanceFromDragStart() > 4;
     repaint();
 }
-void BesselEditor::mouseMove(const juce::MouseEvent &event) {
-    trackPointer(event.getEventRelativeTo(this).getPosition());
-}
 void BesselEditor::mouseUp(const juce::MouseEvent &event) {
-    // A plain click on an empty cell opens the add menu for that cell.
-    if (event.eventComponent != this || !event.mouseWasClicked() || !state_.editToken ||
-        chooserActive_ || presetDialogOpen_) return;
+    if (event.eventComponent != this) return;
+    // A Split / Merge dragged along its track: dropped on a gap.
+    if (junctionDrag_ && junctionDrag_->moved) { dropJunction(junctionDrag_->id, event.getPosition()); return; }
+    junctionDrag_.reset();
+    if (!event.mouseWasClicked() || !state_.editToken || chooserActive_ || presetDialogOpen_) return;
     const auto design = viewOf(static_cast<float>(getWidth()), static_cast<float>(getHeight())).toDesign(event.getPosition().toFloat());
-    // The IN and OUT markers hold their level; while a cable is being drawn
-    // they are its other end. A marker with no endpoint yet starts a cable
-    // (the processor adds the endpoint with it).
+    // The IN and OUT markers: a track's input and end. A marker with a level selects it (its
+    // card holds the level); the menu is on the right-click, or a click on a marker with none.
     for (std::int32_t pair = 0; pair < interfacePairs; ++pair)
         for (const bool input : {true, false}) {
             if (markerPoint(state_, input, pair).getDistanceFrom(design) > 22) continue;
             const Marker marker{input, pair, (input ? state_.inputs : state_.outputs)[static_cast<std::size_t>(pair)]};
-            if (event.mods.isPopupMenu() && !cable_) {
-                showPortMenu(input, (input ? state_.inputRows : state_.outputRows)[static_cast<std::size_t>(pair)]);
-                return;
-            }
-            if (pair > 0 && !marker.shown.available && marker.shown.endpointId.empty()) {
-                presetNote_ = {};
-                assetNote_ = marker.title() + " carries no audio in this plug-in (Standalone will offer it)";
-                repaint();
-                return;
-            }
-            if (cable_) { finishCable(marker.endpoint()); return; }
+            const auto row = static_cast<std::int32_t>((input ? state_.inputRows : state_.outputRows)[static_cast<std::size_t>(pair)]);
+            const auto &track = state_.tracks[static_cast<std::size_t>(row)];
+            const bool ownsMarker = input ? track.source == TrackSource::input && track.inputPair == pair
+                                          : track.sink == TrackSink::output && track.outputPair == pair;
+            if (event.mods.isPopupMenu() || !ownsMarker) { showPortMenu(input, row); return; }
             if (pair == 0) {
                 if (input) selectModule(inputLevelId);
                 else selectOutputLevel();
             } else if (!marker.shown.levelId.empty()) {
                 selectModule(marker.shown.levelId);
-            } else if (state_.supportedGain && state_.editToken) {
-                cable_ = CableStart{marker.endpoint(), input, *state_.editToken};
-                assetNote_ = input ? "Click a module or cell for the cable from " + marker.title()
-                                   : "Click the module whose output goes to " + marker.title();
-                syncCableHandles();
-                repaint();
+            } else {
+                showPortMenu(input, row);
             }
             return;
         }
-    if (cable_) {
-        // Anywhere in a module's cell is that module, as for a drop.
-        const auto slot = cellAt(event.getPosition());
-        const auto at = std::find_if(state_.nodes.begin(), state_.nodes.end(),
-                                     [&](const EditorNode &n) { return slot >= 0 && n.slot == slot; });
-        if (at != state_.nodes.end()) finishCable(at->instanceId);
-        else if (slot >= 0) finishCable({}, slot);
-        else { cable_.reset(); syncCableHandles(); repaint(); } // A click elsewhere ends it.
+    // A Split / Merge: a click selects it (its settings below); its menu is on the right-click.
+    for (const auto &junction : state_.junctions)
+        if (const auto point = junctionPoint(junction.instanceId); point && point->getDistanceFrom(design) <= 9) {
+            if (event.mods.isPopupMenu()) showJunctionMenu(junction.instanceId);
+            else selectModule(junction.instanceId);
+            return;
+        }
+    // A gap of a track that is on: offers a Split to the track below.
+    if (const auto gap = gapAt(event.getPosition()); gap && state_.routingLocked.empty()) {
+        showGapMenu(gap->first, gap->second);
         return;
     }
-    // A click on a fork or join offers to remove that parallel path.
-    for (const auto &junction : state_.junctions)
-        if (const auto point = pointOf(junction.instanceId, junction.split);
-            point && point->getDistanceFrom(design) <= 9) {
-            // A plain click on a join opens its two levels; the menu is on the
-            // context click, and on a fork (which has no settings).
-            if (!junction.parameters.empty() && !event.mods.isPopupMenu()) {
-                selectModule(junction.instanceId);
-                return;
-            }
-            juce::PopupMenu menu;
-            menu.addSectionHeader(junction.split ? "Split" : "Merge");
-            menu.addItem(1, "Remove parallel path");
-            menu.showMenuAsync(juce::PopupMenu::Options().withTargetComponent(this).withTargetScreenArea(
-                    localAreaToGlobal(juce::Rectangle<int>(event.getPosition().x - 6, event.getPosition().y - 6, 12, 12))),
-                [safe = juce::Component::SafePointer<BesselEditor>(this), id = junction.instanceId](int result) {
-                    if (safe && !safe->closing_ && result == 1)
-                        safe->requestGraphEdit({EditorGraphEdit::Kind::unbranch, id, {}, -1, {}, {}});
-                });
-            return;
-        }
     const auto slot = cellAt(event.getPosition());
     if (slot < 0) return;
     for (const auto &node : state_.nodes)
@@ -2961,7 +3390,7 @@ void BesselEditor::mouseUp(const juce::MouseEvent &event) {
     repaint();
 }
 void BesselEditor::mouseDoubleClick(const juce::MouseEvent &event) {
-    if (event.eventComponent != this || cable_ || !state_.editToken || chooserActive_ || presetDialogOpen_) return;
+    if (event.eventComponent != this || !state_.editToken || chooserActive_ || presetDialogOpen_) return;
     const auto slot = cellAt(event.getPosition());
     if (slot < 0 || std::any_of(state_.nodes.begin(), state_.nodes.end(), [&](const EditorNode &n) { return n.slot == slot; }))
         return;
@@ -3002,7 +3431,8 @@ BesselEditor::ModuleButton *BesselEditor::moduleAt(juce::Point<int> position,
     return nullptr;
 }
 void BesselEditor::beginDrag(ModuleButton &button) {
-    if (cable_) { cable_.reset(); syncCableHandles(); repaint(); } // A drag is not a cable's end.
+    // A press alone may be a click that ends a cable here (selectModule); only a
+    // drag that starts (dragTo) ends the cable instead.
     dragId_ = button.instanceId;
     dragToken_ = state_.editToken;
     dragging_ = false;
@@ -3037,24 +3467,22 @@ void BesselEditor::endDrag(ModuleButton &button, juce::Point<int> position) {
             }
     if (target)
         sendGraphEdit({EditorGraphEdit::Kind::swap, id, target->instanceId, -1, {}, {}}, token);
-    else if (slot >= 0) {
-        // Dropped on a wire that is not its own: the module moves onto that
-        // connection (another path, or elsewhere on its own). Otherwise the
-        // cell only repositions it within its run.
-        const auto *wire = wireThrough(slot);
-        if (wire && wire->sourceId != id && wire->destinationId != id)
-            sendGraphEdit({EditorGraphEdit::Kind::move, id, wire->destinationId, slot, {}, {}, wire->sourceId}, token);
-        else
-            sendGraphEdit({EditorGraphEdit::Kind::place, id, {}, slot, {}, {}}, token);
-    }
+    else if (slot >= 0) // An empty cell, on its track or another: the module moves there.
+        sendGraphEdit({EditorGraphEdit::Kind::place, id, {}, slot, {}, {}}, token);
 }
 void BesselEditor::refreshFromProcessor() {
     {
         const auto tempo = processor_.tempoInForce();
         const bool host = processor_.tempoFromHost();
-        if (tempo != shownTempo_) { shownTempo_ = tempo; repaint(); }
-        tap_.setEnabled(!host);
-        tap_.setTooltip(host ? "Following the host's clock" : "Tap the tempo (used while the host sends none)");
+        if (tempo != shownTempo_) shownTempo_ = tempo;
+        if (!tempo_.isBeingEdited()) tempo_.setText(juce::String(shownTempo_, 1), juce::dontSendNotification);
+        if (host != tempoLocked_ || tempo_.getTooltip().isEmpty()) { // Only on a change (setEditable resets accessibility).
+            tempoLocked_ = host;
+            tempo_.setEditable(!host, !host, false);
+            tempo_.setTooltip(host ? "The host's tempo" : "Click to type the tempo (20-300 BPM)");
+            tap_.setEnabled(!host);
+            tap_.setTooltip(host ? "Following the host's clock" : "Tap the tempo (used while the host sends none)");
+        }
     }
     sendReleases(false);
     checkLearn();
@@ -3063,14 +3491,12 @@ void BesselEditor::refreshFromProcessor() {
     // processor); a processor busy for longer than the limit is shown as such.
     const auto readAt = juce::Time::getMillisecondCounterHiRes();
     if (!read.contended) lastFullReadMs_ = readAt;
-    const bool held = read.contended && !state_.contended && readAt - lastFullReadMs_ <= contendedHoldMs;
+    const bool held = holdsBusyRead(read.contended, state_.contended, readAt, lastFullReadMs_);
     if (!held) state_ = std::move(read);
-    cablesDrawn_ = drawnCables(state_);
-    // A cable being drawn ends when its rig changed (another token) or its
-    // start is gone: it belonged to the rig it was started on.
-    if (cable_ && !held && (!state_.editToken || *state_.editToken != cable_->token ||
-                            !(shownNode(cable_->id) || markerOf(state_, cable_->id)))) {
-        cable_.reset();
+    // A Split / Merge being dragged ends when its rig changed or it is gone.
+    if (junctionDrag_ && !held && (!state_.editToken || junctionDrag_->token != state_.editToken ||
+                                   !junctionPoint(junctionDrag_->id))) {
+        junctionDrag_.reset();
         repaint();
     }
     // The preset library folder chosen last: remembered once it opens,
@@ -3104,11 +3530,19 @@ void BesselEditor::refreshFromProcessor() {
     preset_.setButtonText(state_.activePresetSlot
         ? juce::String(*state_.activePresetSlot + 1).paddedLeft('0', 3) + " / " + juce::String(state_.activePresetName)
         : blankSlot_ ? juce::String(*blankSlot_ + 1).paddedLeft('0', 3) + " / New preset (unsaved)"
-        : state_.bank ? "Unsaved rig / Presets..." : "Choose preset library...");
+        : juce::String("Preset"));
     preset_.setTooltip("Library: " + juce::String(state_.bankRoot) + "\nPreset: " +
                       juce::String(state_.activePresetName) + "\nRig: " + juce::String(state_.rigName));
+    settleWaitingChoice(); // Before the note below shows: it may leave one.
     presetState_.setText(presetNote_.isNotEmpty() ? presetNote_ : juce::String(state_.presetStatus), juce::dontSendNotification);
     presetState_.setTooltip(presetState_.getText());
+    // The browser's last load done and something else playing since (a footswitch, another
+    // load): a click on that preset loads it again.
+    if (presetChosen_ && !state_.editorBusy && !state_.pending && state_.activePresetSlot != presetChosen_) presetChosen_.reset();
+    if (presetBrowser_.isVisible()) {
+        if (!state_.bank) presetBrowser_.setVisible(false); // No library any more.
+        else fillPresetBrowser();
+    }
     const auto canChoose = state_.assetEditingAvailable && !chooserActive_ && !presetDialogOpen_;
     selectAmp_.setEnabled(canChoose && state_.namAvailable);
     selectCab_.setEnabled(canChoose);
@@ -3126,7 +3560,8 @@ void BesselEditor::refreshFromProcessor() {
     junctionNodes_.clear();
     for (const auto &junction : state_.junctions)
         if (!junction.parameters.empty())
-            junctionNodes_.push_back({junction.instanceId, "utility.merge", {}, -1, junction.parameters});
+            junctionNodes_.push_back({junction.instanceId, junction.split ? "utility.split" : "utility.merge", {}, -1,
+                                      junction.parameters});
     // A held state predates the edit being waited for: wait for a full reading.
     if (pendingSlot_ >= 0 && state_.editToken && !held) {
         for (const auto &node : state_.nodes)
@@ -3280,7 +3715,20 @@ void BesselEditor::refreshFromProcessor() {
     // threshold; OUT: Stereo / Mono and Mute).
     const EditorNode *knobNode = levelSelected ? nullptr : selected;
     int knobShift = 0;
-    if (levelSelected)
+    // An OUT marker: its preset settings, or this machine's Global EQ of that output.
+    const auto outputMarker = showChain && levelSelected ? markerOf(state_, selected_) : std::nullopt;
+    const bool output = outputMarker && !outputMarker->input;
+    const bool globalCard = output && outputGlobal_;
+    for (std::size_t t = 0; t < outputTabs_.size(); ++t) {
+        const bool on = (t == 1) == outputGlobal_;
+        outputTabs_[t].setVisible(output);
+        outputTabs_[t].setColour(juce::TextButton::buttonColourId, on ? currentPalette().accent : currentPalette().raised);
+        outputTabs_[t].setColour(juce::TextButton::textColourOffId, on ? currentPalette().onAccent : currentPalette().text);
+    }
+    if (globalCard) globalEqCard_.showOutput(static_cast<std::size_t>(std::max(0, outputMarker->pair)));
+    if (globalCard != globalEqCard_.isVisible()) globalEqCard_.setVisible(globalCard);
+    if (globalCard) gain_.setVisible(false);
+    if (levelSelected && !globalCard)
         if (const auto marker = markerOf(state_, selected_))
             if (!marker->shown.parameters.empty()) {
                 markerKnobs_ = {marker->shown.endpointId, marker->input ? "utility.input" : "utility.output", {}, -1,
@@ -3290,34 +3738,52 @@ void BesselEditor::refreshFromProcessor() {
             }
     configureKnobs(knobNode, showChain, knobShift);
     const bool generic = showChain && selected && !levelSelected && !selectedAmp && !selectedCab;
-    // Models of the selected module's family, when it has one.
-    std::vector<std::string> models;
-    juce::StringArray modelNames;
-    if (generic)
+    // A module with models (a head, a drive, a reverb): its card has a button that opens the
+    // model browser (too many for a list box).
+    // A Cab IR's card can go back to a catalogue cab (its browser's Factory side).
+    // A Cab IR and a NAM Amp: their files, in the browser's User side (openShelf).
+    const bool customIr = showChain && selected && selectedCab && selected->typeId == "cab.ir";
+    const bool namCard = showChain && selected && selectedAmp;
+    const bool head = ((generic || customIr) && modelCatalogueFor(selected->typeId) != nullptr) || namCard;
+    modelEditable_ = canEdit && (!namCard || state_.namAvailable);
+    modelButton_.setVisible(head);
+    modelButton_.setEnabled(true); // The browser shows the list even when no choice can be made now.
+    if (head)
         for (const auto &type : BesselProcessor::editorModuleTypes())
-            if (type.typeId == selected->typeId && isModelFamily(type.category))
-                for (const auto &other : BesselProcessor::editorModuleTypes())
-                    if (other.category == type.category) { models.push_back(other.typeId); modelNames.add(other.title); }
-    model_.setVisible(!models.empty());
-    model_.setEnabled(canEdit);
-    if (!models.empty()) {
-        if (models != modelTypes_) {
-            modelTypes_ = models;
-            model_.clear(juce::dontSendNotification);
-            model_.addItemList(modelNames, 1);
+            if (type.typeId == selected->typeId) modelButton_.setButtonText(juce::String(type.title) + "  ...");
+    if (customIr || namCard)
+        modelButton_.setButtonText(selected->assetPath.empty() ? juce::String(namCard ? "Choose a capture  ..." : "Choose an IR  ...")
+                                   : juce::File(juce::String(selected->assetPath)).getFileNameWithoutExtension() + "  ...");
+    {
+        const auto place = generic ? blockPlaceOf(selected->typeId) : BlockPlace{};
+        const bool kinds = place.group && place.group->kinds.size() > 1;
+        kindBox_.setVisible(kinds);
+        kindBox_.setEnabled(canEdit);
+        if (kinds) {
+            bool same = kindBox_.getNumItems() == static_cast<int>(place.group->kinds.size());
+            for (int i = 0; same && i < kindBox_.getNumItems(); ++i)
+                same = kindBox_.getItemText(i) == juce::String(std::string(place.group->kinds[static_cast<std::size_t>(i)].label));
+            if (!same) {
+                kindBox_.clear(juce::dontSendNotification);
+                for (std::size_t k = 0; k < place.group->kinds.size(); ++k)
+                    kindBox_.addItem(juce::String(std::string(place.group->kinds[k].label)), static_cast<int>(k) + 1);
+            }
+            if (kindBox_.getSelectedId() != place.kind + 1) kindBox_.setSelectedId(place.kind + 1, juce::dontSendNotification);
         }
-        const auto current = std::find(models.begin(), models.end(), selected->typeId);
-        model_.setSelectedItemIndex(static_cast<int>(current - models.begin()), juce::dontSendNotification);
-    } else modelTypes_.clear();
+    }
+    if (modelBrowser_.isVisible()) {
+        const bool shelf = head && shelfKind(*selected) >= 0;
+        if (shelf && modelBrowser_.showsShelf() && shelfKind(*selected) == shownShelf_)
+            modelBrowser_.sync(shelfCurrent(*selected), modelEditable_);
+        else if (head && !shelf && !modelBrowser_.showsShelf() && modelCatalogueFor(selected->typeId) == modelBrowser_.catalogue())
+            modelBrowser_.sync(selected->typeId, canEdit);
+        else modelBrowser_.setVisible(false); // Its module is gone or no longer selected.
+    }
     removeModule_.setVisible(generic);
     addHere_.setVisible(showChain && selected_.empty() && selectedCell_ >= 0);
     addHere_.setEnabled(state_.editToken.has_value() && !state_.editorBusy && !state_.pending);
     removeModule_.setEnabled(canEdit);
-    const bool point = generic && selected->typeId == "utility.shunt";
-    for (auto *b : {&branchHere_, &joinHere_, &fillHere_}) {
-        b->setVisible(point);
-        b->setEnabled(canEdit && state_.junctions.empty());
-    }
+    syncAux(generic ? selected : nullptr, canEdit && state_.routingLocked.empty());
     // The Gain readout line belongs to the host-mapped Gain knob (not to a module with knobs).
     stateLabel_.setVisible(!generic && !selectedAmp && !selectedCab && !selected_.empty());
     juce::String assetStatus;
@@ -3355,31 +3821,33 @@ void BesselEditor::refreshFromProcessor() {
         if (std::abs(state_.requestedGain - *state_.appliedGain) > .0001f) status += "  |  Pending";
     }
     stateLabel_.setText(status, juce::dontSendNotification);
-    const bool tunerShown = tuner_.getToggleState();
     // Mutes only while it can be seen: a hidden window never leaves the track silent.
     // (An editor in no window at all, as in tests, counts as seen.)
-    processor_.setTunerShown(tunerShown && isVisible() && (getPeer() == nullptr || isShowing()));
-    tunerOverlay_.setVisible(tunerShown);
+    processor_.setTunerMuted(tunerMuted_ && isVisible() && (getPeer() == nullptr || isShowing()));
+    tunerOverlay_.setVisible(tunerOpen_);
+    tunerMute_.setToggleState(tunerMuted_, juce::dontSendNotification);
+    tunerMute_.setColour(juce::TextButton::buttonOnColourId, pal.danger);
     if (mapPanel_.isVisible()) mapPanel_.sync();
     if (livePanel_.isVisible()) livePanel_.sync(state_);
-    smallTuner_.setVisible(smallTunerOn_);
-    // The small tuner reads at most ten times a second (the analysis takes a few ms).
-    if (const auto now = juce::Time::getMillisecondCounterHiRes(); smallTunerOn_ && now - smallTunerAt_ >= 100) {
-        smallTunerAt_ = now;
-        const auto reading = tunerShown ? tunerReading_ : processor_.readTuner();
-        smallTuner_.setText(reading ? juce::String(reading->note) + juce::String(reading->octave) + "  " +
-                                          (reading->cents >= 0 ? "+" : "") + juce::String(juce::roundToInt(reading->cents)) + " cents"
-                                    : juce::String("-"),
-                            juce::dontSendNotification);
-    }
-    // A footswitch asked for the tuner: shown or hidden as its button would.
+    // A footswitch asked for the tuner: the full tuner and Mute, or neither (for the stage).
     const bool toggled = tunerToggles_ && *tunerToggles_ != state_.tunerToggles;
     tunerToggles_ = state_.tunerToggles;
     if (toggled) {
-        showTuner(!tuner_.getToggleState()); // Refreshes again, with the count seen.
+        const bool open = !tunerOpen_;
+        tunerMuted_ = open;
+        showTuner(open); // Refreshes again, with the count seen.
         return;
     }
-    tunerReading_ = tunerShown ? processor_.readTuner() : std::nullopt;
+    // Always on while the window shows: read at every refresh while the full tuner is open, else ten
+    // times a second, less often at high sample rates (the analysis grows with the rate; about
+    // 2 ms a read at 48 kHz, 29 ms at 192 kHz in a release build).
+    const double every = 100 * juce::jmax(1.0, processor_.getSampleRate() / 48000);
+    const bool seen = isVisible() && (getPeer() == nullptr || isShowing());
+    if (const auto now = juce::Time::getMillisecondCounterHiRes(); seen && (tunerOpen_ || now - tunerAt_ >= every)) {
+        tunerAt_ = now;
+        tunerReading_ = processor_.readTuner();
+        tuner_.show(tunerReading_);
+    }
     auto next = processor_.readMeters();
     const auto now = juce::Time::getMillisecondCounterHiRes();
     if (next.sequence == 0) { lastSequence_ = 0; observedCallback_ = false; }
@@ -3405,6 +3873,7 @@ void BesselEditor::resized() {
     };
     tunerOverlay_.setBounds(getLocalBounds());
     savePanel_.setBounds(getLocalBounds());
+    presetBrowser_.setBounds(getLocalBounds());
     mapPanel_.setBounds(getLocalBounds());
     livePanel_.setBounds(getLocalBounds());
     globalPanel_.setBounds(getLocalBounds());
@@ -3413,15 +3882,16 @@ void BesselEditor::resized() {
     // Save As, Scenes, the NAM / IR libraries, IN / OUT meters. Grid (92-525). Block editor
     // (525-738): identity card, knobs, level and actions. Status line (738-760).
     for (std::size_t m = 0; m < menus_.size(); ++m)
-        bounds(menus_[m], 130 + static_cast<int>(m) * 58, 7, m + 1 == menus_.size() ? 62 : 54, 26);
+        bounds(menus_[m], 130 + static_cast<int>(m) * 58 + (m > 0 ? 8 : 0), 7, m == settingsMenu ? 62 : 54, 26);
     bounds(undo_, 380, 7, 50, 26);
     bounds(redo_, 434, 7, 50, 26);
     bounds(tap_, 498, 7, 44, 26);
     bounds(library_, 614, 7, 72, 26);
     bounds(midi_, 690, 7, 50, 26);
     bounds(live_, 744, 7, 46, 26);
-    bounds(smallTuner_, 798, 10, 102, 20);
-    bounds(tuner_, 906, 7, 78, 26);
+    bounds(tempo_, 545, 7, 40, 26);
+    bounds(tuner_, 798, 7, 130, 26);
+    bounds(tunerMute_, 934, 7, 50, 26);
     bounds(preset_, 16, 56, 240, 30);
     bounds(save_, 262, 56, 58, 30);
     bounds(saveAs_, 324, 56, 70, 30);
@@ -3431,8 +3901,10 @@ void BesselEditor::resized() {
     bounds(meterOut_, 880, 66, 104, 22);
     bounds(presetState_, 16, 740, 360, 18);
     // Block editor. Identity card (12-182): the module, its model or port, its file.
-    bounds(inspectorTitle_, 196, 530, 650, 16); // The knob card's header: name, Channel, status.
-    bounds(model_, 16, 630, 162, 24);
+    // The knob card's header (name, Channel, status) is laid out with the knob tabs below.
+    bounds(modelButton_, 16, 630, 162, 24);
+    bounds(kindBox_, 76, 556, 102, 22); // Right of the badge, under its caption.
+    modelBrowser_.setBounds(getLocalBounds());
     bounds(port_, 16, 630, 162, 24);
     bounds(ampFile_, 16, 660, 162, 22);
     bounds(cabFile_, 16, 660, 162, 22);
@@ -3446,32 +3918,50 @@ void BesselEditor::resized() {
     bounds(removeCab_, 100, 688, 78, 26);
     // Knobs (186-856): name above, value below; a cable point's actions, an empty cell's Add.
     for (std::size_t i = 0; i < knobCount; ++i) {
-        const auto x = 196 + static_cast<int>(i) * 110;
-        bounds(knobs_[i], x, 566, 100, 110);
-        bounds(automate_[i], x + 78, 562, 24, 16);
-        bounds(learn_[i], x + 78, 580, 24, 16);
+        const auto slot = knobSlot(i);
+        // The value box scales with the window, as the rest of the card does.
+        knobs_[i].setTextBoxStyle(juce::Slider::TextBoxBelow, false, juce::roundToInt(78 * view.scale),
+                                  juce::jmax(10, juce::roundToInt(16 * view.scale)));
+        bounds(knobs_[i], slot.getX(), slot.getY(), slot.getWidth(), slot.getHeight());
+        bounds(automate_[i], slot.getRight() - 18, slot.getY() - 2, 20, 13);
+        bounds(learn_[i], slot.getRight() - 18, slot.getY() + 12, 20, 13);
     }
-    bounds(branchHere_, 196, 586, 170, 30);
-    bounds(joinHere_, 376, 586, 170, 30);
-    bounds(fillHere_, 556, 586, 190, 30);
+    bounds(cabStage_, 196, 558, 240, 138); // A catalogue cab's placement: the first three knob columns.
+    bounds(peqView_, 196, 558, 404, 138);  // A Parametric EQ's curve: the first five knob columns.
+    bounds(globalEqCard_, 196, 556, 660, 140); // An OUT marker's Global EQ: the whole card.
+    bounds(outputTabs_[0], 600, 535, 104, 18);
+    bounds(outputTabs_[1], 708, 535, 146, 18);
+    globalEq_.setBounds(getLocalBounds());
+    bounds(audition_, 16, 478, 968, 44); // Under track D's modules, over the grid's foot.
+    // The tabs, right of the card's header.
+    {
+        int right = 850, count = 0;
+        for (const auto &tab : knobTabs_) count += tab.isVisible() ? 1 : 0;
+        const int each = count > 0 ? juce::jmin(110, 420 / count) : 0;
+        for (int t = count; t-- > 0;) {
+            bounds(knobTabs_[static_cast<std::size_t>(t)], right - each, 535, each - 4, 18);
+            right -= each;
+        }
+        bounds(inspectorTitle_, 196, 536, count > 0 ? right - 200 : 650, 16);
+    }
+    for (std::size_t i = 0; i < auxCount; ++i) bounds(aux_[i], 16, 630 + 26 * static_cast<int>(i), 162, 22);
     bounds(addHere_, 196, 586, 190, 30);
     for (std::size_t b = 0; b < looper_.size(); ++b) bounds(looper_[b], 196 + static_cast<int>(b) * 64, 704, 60, 24);
     for (std::size_t b = 0; b < toneMatch_.size(); ++b) bounds(toneMatch_[b], 196 + static_cast<int>(b) * 104, 704, 100, 24);
-    bounds(assetState_, 196, 680, 650, 22);
-    bounds(stateLabel_, 196, 706, 650, 22);
+    bounds(assetState_, 196, 698, 650, 16); // Under the second knob row, above the status.
+    bounds(stateLabel_, 196, 714, 650, 16);
     // Level and actions (860-988): an IN / OUT's level, else Channels, pages, extras,
     // bypass, move and remove.
     bounds(gain_, 866, 548, 116, 122);
     for (std::size_t b = 0; b < channels_.size(); ++b) bounds(channels_[b], 864 + static_cast<int>(b) * 30, 548, 28, 24);
-    bounds(pagePrev_, 864, 578, 24, 24);
-    bounds(pageLabel_, 890, 578, 68, 24);
-    bounds(pageNext_, 960, 578, 24, 24);
     bounds(micB_, 864, 608, 120, 24);
     bounds(spectrum_, 864, 608, 120, 24);
     bounds(bypass_, 864, 638, 120, 24);
     bounds(swapPrev_, 864, 670, 58, 24);
     bounds(swapNext_, 926, 670, 58, 24);
     bounds(removeModule_, 864, 702, 120, 24);
+    bounds(convert_, 864, 638, 120, 24); // Where bypass is: a Split / Merge has none.
+    bounds(convertNote_, 16, 630, 162, 64); // Where aux inputs are: a Split / Merge has none.
     bounds(analyser_, 16, 98, 968, 422); // Over the grid.
     const int side = juce::jmax(34, juce::roundToInt(48 * view.scale));
     for (auto &button : modules_) {
@@ -3482,7 +3972,9 @@ void BesselEditor::resized() {
         const auto at = view.toScreen(centre);
         button->setBounds(juce::roundToInt(at.x) - side / 2, juce::roundToInt(at.y) - side / 2, side, side);
     }
-    syncCableHandles();
+    // A replaced head gets a new grid button: keep the open model browser above it (every
+    // refresh ends here).
+    if (modelBrowser_.isVisible()) modelBrowser_.toFront(false);
 }
 void BesselEditor::paint(juce::Graphics &g) {
     g.fillAll(paper);
@@ -3505,27 +3997,19 @@ void BesselEditor::paint(juce::Graphics &g) {
         g.addTransform(juce::AffineTransform::translation(-view.x, -view.y).scaled(1.0f / view.scale));
         const auto y = [&](float design) { return view.y + design * view.scale; };
         const auto w = static_cast<float>(getWidth()), h = static_cast<float>(getHeight());
-        juce::ColourGradient chrome(pal.raised, 0, 0, pal.panel, 0, y(40), false);
-        g.setGradientFill(chrome);
-        g.fillRect(juce::Rectangle<float>(0, 0, w, y(40)));
         g.setColour(pal.panel);
+        g.fillRect(juce::Rectangle<float>(0, 0, w, y(40)));
         g.fillRect(juce::Rectangle<float>(0, y(40), w, y(92) - y(40)));
         g.fillRect(juce::Rectangle<float>(0, y(525), w, h - y(525)));
-        // The grid: a faint glow from the top, the glass blocks sit on it.
-        juce::ColourGradient glow(accent.withAlpha(pal.dark ? .06f : .05f), w / 2, y(92), paper.withAlpha(0.f), w / 2, y(420), true);
-        g.setGradientFill(glow);
-        g.fillRect(juce::Rectangle<float>(0, y(92), w, y(525) - y(92)));
         g.setColour(line.withAlpha(.7f));
         for (float at : {40.f, 92.f, 525.f, 738.f}) g.fillRect(juce::Rectangle<float>(0, y(at), w, 1));
     }
     for (float x : {372.f, 490.f, 606.f}) { g.setColour(line); g.drawVerticalLine(juce::roundToInt(x), 12, 28); }
     text("BESSEL", 16, 3, 90, 22, 17, true);
     g.setColour(accent);
-    g.fillEllipse(83, 16, 5, 5);
+    g.fillEllipse(71, 16, 5, 5);
     caption("HANKEL DSP", 16, 22, 110);
-    // Tap tempo: the tempo in force (the host's when it sends one).
-    text(juce::String(shownTempo_, 1), 545, 8, 44, 24, 13, true);
-    caption("BPM", 586, 12, 20);
+    caption("BPM", 586, 12, 20); // Beside the tempo field.
     caption("PRESET", 16, 41, 100);
     caption("SCENE", 410, 41, 100);
     const auto meter = [&](float x, juce::String name, float value) {
@@ -3540,19 +4024,15 @@ void BesselEditor::paint(juce::Graphics &g) {
     // The hint sits on the status line.
     g.setColour(pal.muted);
     g.setFont(juce::FontOptions(juce::jmax(9.0f, 9.0f / view.scale)));
-    g.drawText(state_.supportedGain ? cable_ ? "Click a module, empty cell, IN or OUT to end the cable  |  Esc: cancel"
-                                    : "Click: select  |  right-click: menu  |  +: draw a cable  |  drag: move"
+    g.drawText(state_.supportedGain ? !state_.routingLocked.empty() ? juce::String("Older free-cable routing: plays as it is, routing not editable")
+                                    : juce::String("Click: select  |  click a gap: Split  |  drag a module: move / swap  |  IN / OUT: input and end")
                : waiting ? "Waiting for audio from the host to finish loading"
                          : "Rig controls unavailable while loading or unsupported",
                juce::Rectangle<float>(380, 740, 370, 18), juce::Justification::centred, true);
     // Four rows are spatial cells, never simulated physical input/output buses.
     // A cell's position never implies a connection: wires come from the rig.
-    if (selectedCell_ >= 0) { // The selected empty cell: a glowing ring.
+    if (selectedCell_ >= 0) { // The selected empty cell: an accent ring.
         const auto c = cellCentre(selectedCell_);
-        for (int k = 3; k >= 1; --k) {
-            g.setColour(accent.withAlpha(.08f));
-            g.drawEllipse(c.x - 16 - 2.f * k, c.y - 16 - 2.f * k, 32 + 4.f * k, 32 + 4.f * k, 2.f * k);
-        }
         g.setColour(accent);
         g.drawEllipse(c.x - 17, c.y - 17, 34, 34, 2);
     }
@@ -3573,11 +4053,8 @@ void BesselEditor::paint(juce::Graphics &g) {
             path.startNewSubPath(points.front());
             for (std::size_t i = 1; i < points.size(); ++i) path.lineTo(points[i]);
             path = path.createPathWithRoundedCorners(9);
-            // A soft glow under the cable, then the cable.
-            g.setColour((waiting ? accent.withAlpha(.55f) : accent).withMultipliedAlpha(.18f));
-            g.strokePath(path, juce::PathStrokeType(6, juce::PathStrokeType::curved, juce::PathStrokeType::rounded));
             g.setColour(waiting ? accent.withAlpha(.55f) : accent);
-            g.strokePath(path, juce::PathStrokeType(2.5f, juce::PathStrokeType::curved, juce::PathStrokeType::rounded));
+            g.strokePath(path, juce::PathStrokeType(2, juce::PathStrokeType::curved, juce::PathStrokeType::rounded));
             // Arrowhead where the wire meets a module or OUT: direction is explicit. A cable
             // point (shunt) only carries the cable on, so it takes none.
             const auto end = points.back(), before = points[points.size() - 2];
@@ -3593,87 +4070,52 @@ void BesselEditor::paint(juce::Graphics &g) {
                 g.fillPath(head);
             }
         }
-        // Where a branch leaves or joins a cable: a small glass bead.
-        for (const auto point : forkPoints()) {
-            const auto bead = juce::Rectangle<float>(11, 11).withCentre(point);
+        // Tracks that are off: a faint dashed line where their signal would run.
+        for (std::int32_t row = 0; row < gridRows; ++row) {
+            if (state_.tracks[static_cast<std::size_t>(row)].source != TrackSource::none || !state_.routingLocked.empty()) continue;
+            juce::Path rail, dashed;
+            const auto y = gridTop + static_cast<float>(row) * gridStepY;
+            rail.startNewSubPath(inputX + 22, y);
+            rail.lineTo(outputX - 22, y);
+            const float dashes[] = {4, 6};
+            juce::PathStrokeType(1).createDashedStroke(dashed, rail, dashes, 2);
+            g.setColour(line.withAlpha(.8f));
+            g.fillPath(dashed);
+        }
+        // Splits and Merges: a diamond in their gap (S / M), the selected one ringed; one being
+        // dragged shows where it would go.
+        for (const auto &junction : state_.junctions) {
+            const auto point = junctionPoint(junction.instanceId);
+            if (!point) continue;
+            juce::Path diamond;
+            diamond.addQuadrilateral(point->x, point->y - 9, point->x + 9, point->y, point->x, point->y + 9, point->x - 9, point->y);
             g.setColour(waiting ? accent.withAlpha(.55f) : accent);
-            g.fillEllipse(bead);
-            g.setColour(juce::Colours::white.withAlpha(.55f));
-            g.fillEllipse(bead.reduced(3).translated(-1, -1.5f));
+            g.fillPath(diamond);
+            g.setColour(pal.onAccent);
+            g.setFont(juce::FontOptions(9.f, juce::Font::bold));
+            g.drawText(junction.split ? "S" : "M", juce::Rectangle<float>(point->x - 9, point->y - 9, 18, 18), juce::Justification::centred);
+            if (junction.instanceId == selected_) {
+                g.setColour(ink);
+                g.drawEllipse(juce::Rectangle<float>(26, 26).withCentre(*point), 1.5f);
+            }
         }
-        // With drawn cables, a module or shunt missing its input or output
-        // cable is marked where the signal stops.
-        if (cablesDrawn())
-            for (const auto &node : state_.nodes) {
-                if (node.slot < 0) continue;
-                const auto c = cellCentre(node.slot);
-                const auto has = [&](bool in) {
-                    return std::any_of(state_.connections.begin(), state_.connections.end(), [&](const Connection &w) {
-                        return (in ? w.destinationId : w.sourceId) == node.instanceId;
-                    });
-                };
-                const float r = node.typeId == "utility.shunt" ? 9.f : 27.f;
-                g.setColour(pal.danger);
-                for (const bool in : {true, false})
-                    if (!has(in)) {
-                        const auto x = c.x + (in ? -r : r);
-                        g.drawLine(x - 4, c.y - 4, x + 4, c.y + 4, 2);
-                        g.drawLine(x - 4, c.y + 4, x + 4, c.y - 4, 2);
-                    }
+        if (junctionDrag_ && junctionDrag_->moved)
+            if (const auto from = junctionPoint(junctionDrag_->id)) {
                 g.setColour(accent);
+                g.drawEllipse(juce::Rectangle<float>(18, 18).withCentre({junctionDrag_->pointer.x, from->y}), 1.5f);
             }
-        // While a cable is drawn, the cells it may end in are ringed.
-        if (cable_) {
-            const auto *from = shownNode(cable_->id);
-            const auto marker = from && from->slot >= 0 ? std::nullopt : markerOf(state_, cable_->id);
-            const auto column = marker ? (marker->input ? -1 : gridColumns)
-                              : from && from->slot >= 0 ? gridColumn(from->slot) : -1;
-            g.setColour(accent.withAlpha(.3f));
-            const auto occupied = [&](std::int32_t slot) {
-                return std::any_of(state_.nodes.begin(), state_.nodes.end(), [&](const EditorNode &n) { return n.slot == slot; });
-            };
-            // Outgoing: any later cell (an empty one takes a shunt); incoming:
-            // only modules in earlier cells. The rules decide the rest.
-            // A module shows the port the cable takes: its input on the
-            // left, or its output on the right.
-            for (std::int32_t slot = 0; slot < gridSlots; ++slot)
-                if (cable_->outgoing ? gridColumn(slot) > column : gridColumn(slot) < column && occupied(slot)) {
-                    const auto c = cellCentre(slot);
-                    if (!occupied(slot)) { g.drawEllipse(c.x - 17, c.y - 17, 34, 34, 1.5f); continue; }
-                    const auto x = c.x + (cable_->outgoing ? -31.f : 31.f);
-                    g.setColour(accent.withAlpha(.85f));
-                    g.fillEllipse(x - 6, c.y - 6, 12, 12);
-                    g.setColour(pal.onAccent);
-                    g.drawLine(x - 3.5f, c.y, x + 3.5f, c.y, 1.5f);
-                    g.drawLine(x, c.y - 3.5f, x, c.y + 3.5f, 1.5f);
-                    g.setColour(accent.withAlpha(.3f));
-                }
-            g.setColour(accent);
+        // Tracks fed (ended) in series or by a Split (Merge): a short label at their end instead
+        // of an interface marker.
+        for (std::int32_t row = 0; row < gridRows; ++row) {
+            const auto &track = state_.tracks[static_cast<std::size_t>(row)];
+            const auto y = gridTop + static_cast<float>(row) * gridStepY;
+            g.setColour(pal.muted);
+            g.setFont(juce::FontOptions(10.f, juce::Font::bold));
+            if (track.source == TrackSource::row)
+                g.drawText("from " + trackName(row - 1), juce::Rectangle<float>(inputX - 30, y - 8, 60, 16), juce::Justification::centred);
+            if (track.sink == TrackSink::row)
+                g.drawText("to " + trackName(row + 1), juce::Rectangle<float>(outputX - 30, y - 8, 60, 16), juce::Justification::centred);
         }
-        // The cable being started follows the pointer.
-        if (cable_ && pointer_) {
-            const auto *from = shownNode(cable_->id);
-            const auto marker = from && from->slot >= 0 ? std::nullopt : markerOf(state_, cable_->id);
-            const auto anchor = marker ? markerPoint(state_, marker->input, marker->pair)
-                              : from && from->slot >= 0 ? cellCentre(from->slot) : juce::Point<float>{};
-            if (marker || (from && from->slot >= 0)) {
-                juce::Path rubber;
-                rubber.startNewSubPath(anchor);
-                rubber.lineTo(*pointer_);
-                juce::Path dashed;
-                const float dashes[] = {6, 5};
-                juce::PathStrokeType(2).createDashedStroke(dashed, rubber, dashes, 2);
-                g.setColour(accent.withAlpha(.75f));
-                g.fillPath(dashed);
-                g.fillEllipse(juce::Rectangle<float>(8, 8).withCentre(*pointer_));
-            }
-        }
-        // Forks and joins: a dot where the paths part and meet.
-        for (const auto &junction : state_.junctions)
-            if (const auto point = pointOf(junction.instanceId, junction.split)) {
-                g.setColour(waiting ? accent.withAlpha(.55f) : accent);
-                g.fillEllipse(point->x - 5, point->y - 5, 10, 10);
-            }
         // IN1-4 and OUT1-4: filled while in use (IN1 / OUT1 always), an
         // outline while free, faint where this plug-in carries no audio.
         for (std::int32_t pair = 0; pair < interfacePairs; ++pair)
@@ -3681,6 +4123,12 @@ void BesselEditor::paint(juce::Graphics &g) {
                 const Marker marker{input, pair, (input ? state_.inputs : state_.outputs)[static_cast<std::size_t>(pair)]};
                 const auto point = markerPoint(state_, input, pair);
                 const bool used = pair == 0 || !marker.shown.endpointId.empty();
+                const auto markerRowAt = static_cast<std::size_t>((input ? state_.inputRows : state_.outputRows)[static_cast<std::size_t>(pair)]);
+                const auto &track = state_.tracks[markerRowAt];
+                if (state_.routingLocked.empty() &&
+                    (input ? track.source == TrackSource::row || track.source == TrackSource::split
+                           : track.sink == TrackSink::row || track.sink == TrackSink::merge))
+                    continue; // Its track takes or sends its signal along the grid: labelled above.
 
                 float level = 1;
                 const auto levelId = interfaceLevelId(input, pair);
@@ -3727,24 +4175,42 @@ void BesselEditor::paint(juce::Graphics &g) {
             g.setColour(ink);
             g.drawText(title, juce::Rectangle<float>(c.x - room / 2, c.y + 24, room, 18),
                        juce::Justification::centred, true);
+            // Its aux inputs: where they come from ("SC: IN 2"), above the module.
+            juce::String aux;
+            int count = 0;
+            for (const auto &a : state_.aux)
+                if (a.node == node.instanceId) {
+                    ++count;
+                    if (const auto marker = markerOf(state_, a.source)) aux = "IN " + juce::String(marker->pair + 1);
+                    else if (const auto *source = shownNode(a.source)) aux = moduleCaption(source->typeId);
+                }
+            if (count > 0) {
+                g.setColour(pal.muted);
+                g.setFont(juce::FontOptions(9.f, juce::Font::bold));
+                g.drawText(count == 1 ? "SC: " + aux : "AUX x" + juce::String(count),
+                           juce::Rectangle<float>(c.x - room / 2, c.y - 40, room, 12), juce::Justification::centred, true);
+                g.setFont(juce::FontOptions(juce::jmax(11.0f, 10.0f / view.scale)));
+            }
+        }
+        if (!state_.routingLocked.empty()) { // Played as it is: say why its routing is not editable.
+            g.setColour(pal.danger);
+            g.setFont(juce::FontOptions(11.f, juce::Font::bold));
+            g.drawText("Routing locked: " + juce::String(state_.routingLocked), juce::Rectangle<float>(20, 500, 960, 18),
+                       juce::Justification::centred, true);
         }
     } else text("The loaded rig cannot be edited here yet.", 30, 301, 700, 30, 16);
-    // Block editor: three glass cards (identity, knobs, level and actions).
-    const auto card = [&](juce::Rectangle<float> r) {
-        g.setColour(juce::Colours::white.withAlpha(pal.dark ? .035f : .55f));
-        g.fillRoundedRectangle(r, 10);
-        juce::ColourGradient rim(juce::Colours::white.withAlpha(pal.dark ? .16f : .9f), r.getX(), r.getY(),
-                                 juce::Colours::white.withAlpha(pal.dark ? .03f : .2f), r.getX(), r.getBottom(), false);
-        g.setGradientFill(rim);
-        g.drawRoundedRectangle(r.reduced(.5f), 10, 1);
-        g.setColour(juce::Colours::black.withAlpha(pal.dark ? .25f : .06f));
-        g.drawRoundedRectangle(r.expanded(.5f), 10.5f, 1);
+    // Block editor: three flat cards (identity, knobs, level and actions).
+    const auto card = [&](juce::Rectangle<float> r) { // Flat: the window colour, a hairline.
+        g.setColour(paper);
+        g.fillRoundedRectangle(r, 8);
+        g.setColour(line);
+        g.drawRoundedRectangle(r.reduced(.5f), 8, 1);
     };
     card({12, 532, 170, 200});
     card({188, 532, 666, 200});
     card({860, 532, 128, 200});
     {
-        // The identity: the selected module's glass colour and name, or the empty cell.
+        // The identity: the selected module's colour and name, or the empty cell.
         const auto *node = shownNode(selected_);
         const auto marker = markerOf(state_, selected_);
         juce::Colour tint = accent;
@@ -3753,35 +4219,38 @@ void BesselEditor::paint(juce::Graphics &g) {
         else if (node && node->typeId != "utility.shunt") { tint = moduleTint(node->typeId, pal); badge = moduleButton(selected_).getButtonText(); }
         else if (node) badge = "+";
         else if (selectedCell_ >= 0) badge = "+";
+        const EditorJunction *junction = nullptr;
+        for (const auto &j : state_.junctions) if (j.instanceId == selected_) junction = &j;
+        if (!node && !marker && junction) badge = junction->split ? "S" : "M"; // A Split / Merge: its letter.
         if (badge.isNotEmpty()) {
             const juce::Rectangle<float> disc(24, 542, 44, 44);
-            juce::ColourGradient body(tint.brighter(.35f), disc.getX() + 12, disc.getY() + 8, tint.darker(.45f),
-                                      disc.getCentreX(), disc.getBottom() + 4, true);
-            g.setGradientFill(body);
+            g.setColour(tint);
             g.fillEllipse(disc);
-            juce::ColourGradient shine(juce::Colours::white.withAlpha(.6f), disc.getCentreX(), disc.getY(),
-                                       juce::Colours::white.withAlpha(0.f), disc.getCentreX(), disc.getCentreY(), false);
-            g.setGradientFill(shine);
-            g.fillEllipse(disc.reduced(7, 0).withHeight(22).translated(0, 2));
             g.setColour(textOn(tint));
             g.setFont(juce::FontOptions(juce::jmax(9.0f, 9.0f / view.scale), juce::Font::bold));
             g.drawText(badge.substring(0, 6), disc, juce::Justification::centred, false);
             // The name under the disc.
             const auto name = marker ? juce::String(marker->input ? "Input " : "Output ") + marker->title()
-                              : node ? moduleTitle(*node) : juce::String("Empty cell");
+                              : node ? moduleTitle(*node)
+                              : junction ? juce::String(junction->split ? "Split" : "Merge") + " (track " +
+                                               juce::String::charToString(static_cast<juce::juce_wchar>('A' + junction->row)) + ")"
+                                         : juce::String("Empty cell");
             text(name, 16, 594, 162, 22, 14, true);
         }
     }
-    if (model_.isVisible()) caption("MODEL", 16, 616, 100);
+    if (modelButton_.isVisible()) caption("MODEL", 16, 616, 100);
+    if (kindBox_.isVisible()) caption("TYPE", 76, 542, 100);
     if (port_.isVisible()) caption("PORT", 16, 616, 100);
     if (ampFile_.isVisible() || cabFile_.isVisible()) caption("FILE", 16, 646, 100);
     if (gain_.isVisible()) caption("LEVEL", 868, 534, 100);
     g.setColour(ink);
     g.setFont(juce::FontOptions(juce::jmax(11.0f, 10.0f / view.scale)));
     for (std::size_t i = 0; i < knobCount; ++i)
-        if (knobs_[i].isVisible())
-            g.drawText(knobs_[i].getName(), juce::Rectangle<float>(196.f + static_cast<float>(i) * 110, 546, 78, 16),
+        if (knobs_[i].isVisible()) {
+            const auto slot = knobSlot(i).toFloat();
+            g.drawText(knobs_[i].getName(), juce::Rectangle<float>(slot.getX(), slot.getY() - 13, 60, 12),
                        juce::Justification::centredLeft, true);
+        }
     {
         static constexpr std::array<const char *, 4> names{"Night", "Day", "Follow system", "Custom"};
         g.setColour(pal.muted);
@@ -3810,19 +4279,12 @@ void BesselEditor::paintOverChildren(juce::Graphics &g) {
 // Tuner layer ----------------------------------------------------------------
 BesselEditor::TunerOverlay::TunerOverlay(BesselEditor &owner) : owner_(owner) {
     mute_.setComponentID("tunerMute");
-    thru_.setComponentID("tunerThru");
     lower_.setComponentID("tunerReferenceDown");
     higher_.setComponentID("tunerReferenceUp");
-    mute_.setTooltip("Silence the output while the tuner is shown");
-    thru_.setTooltip("Keep the output playing while the tuner is shown");
+    mute_.setTooltip("Silence the output (the same Mute as the top bar's)");
     lower_.setTooltip("Lower the reference pitch of A4 by 1 Hz");
     higher_.setTooltip("Raise the reference pitch of A4 by 1 Hz");
-    for (auto *button : {&mute_, &thru_}) {
-        button->setClickingTogglesState(true);
-        button->setRadioGroupId(1);
-    }
-    mute_.onClick = [this] { owner_.processor_.setTunerMutes(true); owner_.saveTuner(); sync(); };
-    thru_.onClick = [this] { owner_.processor_.setTunerMutes(false); owner_.saveTuner(); sync(); };
+    mute_.onClick = [this] { owner_.setTunerMuted(!owner_.tunerMuted_); }; // Shown on / off by sync.
     const auto step = [this](double by) {
         owner_.processor_.setTunerReference(std::round(owner_.processor_.tunerReference()) + by);
         owner_.saveTuner();
@@ -3831,10 +4293,42 @@ BesselEditor::TunerOverlay::TunerOverlay(BesselEditor &owner) : owner_(owner) {
     };
     lower_.onClick = [step] { step(-1); };
     higher_.onClick = [step] { step(1); };
-    for (auto *button : {&mute_, &thru_, &lower_, &higher_}) addAndMakeVisible(button);
+    close_.setComponentID("tunerClose");
+    close_.setTooltip("Close the tuner");
+    close_.onClick = [this] { owner_.showTuner(false); };
+    for (auto *button : {&mute_, &lower_, &higher_, &close_}) addAndMakeVisible(button);
+}
+void BesselEditor::showGlobalEqPanel(std::size_t pair) {
+    junctionDrag_.reset();
+    globalEq_.showOutput(pair);
+    globalEq_.setVisible(true);
+    globalEq_.toFront(true);
+}
+void BesselEditor::setGlobalEqSink(std::function<void(std::size_t, const OutputEq &)> sink) {
+    globalEq_.onLive = sink;
+    globalEqCard_.onLive = std::move(sink);
+}
+void BesselEditor::setOutputSampleRate(double rate) {
+    globalEq_.setSampleRate(rate);
+    globalEqCard_.setSampleRate(rate);
+}
+std::optional<std::size_t> BesselEditor::globalEqEditing() const {
+    if (globalEq_.editing()) return globalEq_.output();
+    if (globalEqCard_.editing()) return globalEqCard_.output();
+    return std::nullopt;
+}
+void BesselEditor::setOutputSpectrum(std::function<bool(std::size_t, std::vector<float> &, std::vector<float> &)> spectrum) {
+    globalEq_.spectrum = spectrum;
+    globalEqCard_.spectrum = std::move(spectrum);
+}
+void BesselEditor::showOutputGlobalEq(bool global) {
+    if (global == outputGlobal_) return;
+    if (!global) globalEqCard_.cancelDrag();
+    outputGlobal_ = global;
+    refreshFromProcessor();
 }
 void BesselEditor::showGlobalPanel() {
-    cable_.reset();
+    junctionDrag_.reset();
     globalPanel_.sync();
     globalPanel_.setVisible(true);
     globalPanel_.toFront(true);
@@ -3881,7 +4375,6 @@ void BesselEditor::applyDisplay(const GlobalSettings &g) {
     useAppearance(g);
     if (shownAppearance_ != g.appearance) { shownAppearance_ = g.appearance; repaint(); }
     if (paletteSeen_ != appearanceGeneration()) applyTheme();
-    smallTunerOn_ = g.smallTuner;
     // Only a new size resizes: another Global Setup change leaves a window the user resized.
     if (g.displayScale != displayScale_) {
         displayScale_ = g.displayScale;
@@ -3894,13 +4387,10 @@ void BesselEditor::saveTuner() {
     GlobalSetup setup;
     auto global = setup.read();
     global.tunerReference = processor_.tunerReference();
-    global.tunerMutes = processor_.tunerMutes();
     setup.write(global);
 }
 void BesselEditor::TunerOverlay::sync() {
-    const bool mutes = owner_.processor_.tunerMutes();
-    mute_.setToggleState(mutes, juce::dontSendNotification);
-    thru_.setToggleState(!mutes, juce::dontSendNotification);
+    mute_.setToggleState(owner_.tunerMuted_, juce::dontSendNotification);
     const auto reference = owner_.processor_.tunerReference();
     lower_.setEnabled(reference > BesselProcessor::tunerReferenceMin);
     higher_.setEnabled(reference < BesselProcessor::tunerReferenceMax);
@@ -3917,8 +4407,8 @@ void BesselEditor::TunerOverlay::resized() {
     };
     at(lower_, 24, 30);
     at(higher_, 174, 30);
-    at(mute_, 340, 64);
-    at(thru_, 410, 64);
+    at(mute_, 410, 64);
+    close_.setBounds(juce::Rectangle<float>(area.getX() + 10 * sx, area.getY() + 10 * sy, 26 * sx, 26 * sy).toNearestInt());
 }
 void BesselEditor::TunerOverlay::mouseDown(const juce::MouseEvent &event) {
     // Inside the panel a click does nothing; anywhere else it closes the tuner.
@@ -3975,11 +4465,30 @@ void BesselEditor::TunerOverlay::paint(juce::Graphics &g) {
     const auto row = area.getBottom() - 46 * sy;
     g.drawText("A4 = " + juce::String(juce::roundToInt(owner_.processor_.tunerReference())) + " Hz",
                juce::Rectangle<float>(area.getX() + 58 * sx, row, 112 * sx, 30 * sy), juce::Justification::centred);
-    g.drawText("Output", juce::Rectangle<float>(area.getX() + 270 * sx, row, 66 * sx, 30 * sy), juce::Justification::centredRight);
+
 }
 void BesselEditor::showTuner(bool shown) {
-    tuner_.setToggleState(shown, juce::dontSendNotification);
+    tunerOpen_ = shown;
     tunerOverlay_.sync();
     refreshFromProcessor();
+}
+void BesselEditor::setTunerMuted(bool muted) {
+    tunerMuted_ = muted;
+    tunerOverlay_.sync();
+    refreshFromProcessor();
+}
+// A typed tempo: a number of 20-300 BPM is the tap tempo; anything else shows the tempo again.
+bool BesselEditor::typeTempo(const juce::String &text) {
+    const auto t = text.trim();
+    const bool number = t.isNotEmpty() && t.containsOnly("0123456789.") && t.indexOfChar('.') == t.lastIndexOfChar('.');
+    const auto bpm = t.getDoubleValue();
+    const bool ok = number && !processor_.tempoFromHost() && bpm >= 20 && bpm <= 300;
+    if (ok) {
+        processor_.setTapTempo(std::round(bpm * 10) / 10);
+        tapTimes_.clear();
+    }
+    shownTempo_ = processor_.tempoInForce();
+    tempo_.setText(juce::String(shownTempo_, 1), juce::dontSendNotification);
+    return ok;
 }
 }

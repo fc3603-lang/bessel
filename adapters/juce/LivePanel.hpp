@@ -58,6 +58,7 @@ class LivePanel final : public juce::Component {
     std::optional<std::size_t> learning_;
     std::optional<std::size_t> editing_; // The switch the set-up menu is for, while its choices are made.
     bool dragging_{}; // A Performance slider's host gesture is open (closed before its row goes).
+    std::pair<std::string, std::string> dragged_; // Its (instance, parameter).
     void endDrag();
     std::uint64_t learnSince_{};
     // Footswitches.

@@ -1,8 +1,11 @@
 #pragma once
 #include "bessel/application/rig_service.hpp"
+#include "bessel/application/graph_edit.hpp"
 #include "bessel/application/preset_bank.hpp"
 #include "bessel/application/serial_asset_order.hpp"
+#include "bessel/engine/audition.hpp"
 #include "PerformanceSet.hpp"
+#include "PresetTags.hpp"
 #include <juce_audio_processors/juce_audio_processors.h>
 #include <array>
 #include <thread>
@@ -89,54 +92,50 @@ struct EditorNode {
 struct EditorModuleType {
     std::string typeId, title, category, file;
 };
-// A graph edit addressed by stable instance IDs, never by screen position.
+// A graph edit addressed by stable instance IDs, never by screen position. The grid is four
+// tracks (graph_edit.hpp, "Tracks"); every edit keeps them whole.
+// input / output: pair >= 0 an interface pair; these for the rest.
+inline constexpr std::int32_t trackOff = -1, trackNeighbour = -2, trackMerge = -3;
 struct EditorGraphEdit {
     enum class Kind {
-        swap,   // Exchange the signal roles and grid cells of first and second.
-        place,  // Move first to the empty grid cell slot; in a serial chain it
-                // also takes the place in the signal order that the cell implies.
-        remove, // Remove first and reconnect its neighbours.
-        insert, // Add a typeId module. With a slot, in a serial chain, the cell
-                // decides its place in the signal order; with slot -1 it goes
-                // after first, in the next free cell.
-        replace, // Put a typeId module in first's cell and place in the chain.
-        move,    // Take first out of its place and insert it on the connection
-                 // source -> second, at the empty cell slot.
-        branch,  // Give first a parallel path: Split before it, Merge after it.
-        unbranch, // Remove the Split / Merge pair around first (a module or a
-                  // junction) while one of its two paths holds no module.
-        connect,    // The cable gesture first -> second (FM9-style grid cables;
-                    // the IN / OUT markers by any node at that end): removes
-                    // the cable when it is drawn, else draws it, filling the
-                    // empty cells between with shunts. With second empty it
-                    // lands on a new shunt in the empty cell slot.
-        disconnect, // Remove the cable first -> second.
-        assign,     // Draw interface pair `pair` beside grid row slot, on the input side when
-                    // first is "input", else the output side (the pair there takes its old row).
-        add         // Add a typeId module at the empty cell slot with no
-                    // cable, to be drawn (FM9-style). Where the rig's layout
-                    // takes no drawn cables (Split / Merge, a wrapped chain) it
-                    // is inserted on first -> second instead, as insert does.
+        swap,     // Exchange the places of first and second (cells and places in the signal).
+        place,    // Move first to the empty cell slot (same or another track).
+        remove,   // Remove first; its track closes behind it.
+        insert,   // Add a typeId module in the empty cell slot (-1: the next empty cell after first on its
+                  // track; after the input level "g", on the track IN 1 feeds from its first cell).
+        replace,  // Put a typeId module in first's place.
+        input,    // Track row's input: an interface pair, trackOff, or trackNeighbour (the track above).
+        output,   // Track row's end: an interface pair, trackOff, trackNeighbour (on into the track
+                  // below) or trackMerge (back into its Split's Merge).
+        split,    // A Split in gap `gap` of track row, to the track below, with its Merge.
+        junction, // Move Split / Merge first to gap `gap` of its track.
+        unsplit,  // Remove Split / Merge first with its partner; the track below's modules move
+                  // into the track above (keep) or are removed (!keep). Never implicit.
+        aux,      // Feed aux input firstPort of first from second (an input endpoint or a module,
+                  // its output secondPort); second empty disconnects it.
+        convert   // Save an older rig's routing as the tracks it is shown on (same sound).
     } kind{Kind::swap};
     std::string first, second;
     std::int32_t slot{-1};
-    // insert: an editorModuleTypes() typeId. second, when set, names the
-    // destination of the connection first -> second to insert on; otherwise
-    // the single connection leaving first is used. Types that need a file
-    // ("amp", "cab") also need assetPath.
+    // insert / replace: an editorModuleTypes() typeId; types that need a file ("amp", "cab") also
+    // need assetPath.
     std::string typeId, assetPath;
-    std::string source; // move: the source of the connection to move onto.
-    std::int32_t pair{-1}; // assign: the interface pair.
-    // connect / disconnect: the ports of a module with several (empty: its first, as on every
-    // other module): the output first's cable leaves, the input it enters on second.
-    std::string firstPort, secondPort;
+    std::int32_t pair{-1};          // input / output.
+    std::int32_t row{-1}, gap{-1};  // input / output / split: the track; split / junction: the gap.
+    bool keep{true};                // unsplit.
+    std::string firstPort, secondPort; // aux.
 };
-// A Split or Merge of the current rig. Junctions take no grid cell: the editor
-// draws them where the wires fork and join.
+// A Split or Merge of the current rig, in gap `gap` of track `row` (graph_edit "Tracks"); partner
+// is its Merge (Split), empty for a Split whose track below has its own OUT.
 struct EditorJunction {
     std::string instanceId;
     bool split{};
-    // A Merge exposes the level of each of its two paths ("level_a", "level_b").
+    std::int32_t row{-1}, gap{-1};
+    std::string partner;
+    // False for one an older rig is only shown with (laid out on tracks, not saved yet): its
+    // settings change once its routing is converted (Kind::convert or any routing edit).
+    bool stored{true};
+    // A Split's mode, balance and crossover; a Merge's levels, pans and B polarity.
     std::vector<EditorParameter> parameters;
     bool operator==(const EditorJunction &) const = default;
 };
@@ -182,6 +181,19 @@ struct EditorState {
     std::vector<EditorNode> nodes;
     std::vector<Connection> connections;
     std::vector<EditorJunction> junctions;
+    // The four tracks: each one's input and end (graph_edit Track; modules by their cells), and
+    // the aux inputs. routingLocked: why the rig's routing cannot be edited (an older free-cable
+    // rig that does not fit on tracks; it plays as it is), else empty.
+    struct Track {
+        TrackSource source{TrackSource::none};
+        std::int32_t inputPair{-1};
+        TrackSink sink{TrackSink::none};
+        std::int32_t outputPair{-1};
+        bool operator==(const Track &) const = default;
+    };
+    std::array<Track, gridRows> tracks;
+    std::vector<AuxInput> aux;
+    std::string routingLocked;
     std::string inputId, outputId; // Main interface endpoints, drawn beside the grid.
     // IN 1-4 and OUT 1-4, one per grid row (index = interface pair).
     std::array<EditorInterface, 4> inputs, outputs;
@@ -212,6 +224,10 @@ struct EditorState {
     std::string ampPath, cabPath, requestedAmpPath, requestedCabPath;
     std::string bankRoot, activePresetName, presetStatus;
     std::shared_ptr<const PresetBankSnapshot> bank;
+    // Each position's tags (PresetTags.hpp; none without a library or when its file cannot be
+    // read: presetTagsError says why).
+    std::shared_ptr<const PresetTagSet> presetTags;
+    std::string presetTagsError;
     // The library's Songs, Setlists and layouts (empty set without a library), why they could
     // not be read, and where the player is in them (none until a section is played).
     std::shared_ptr<const PerformanceSet> performance;
@@ -221,6 +237,34 @@ struct EditorState {
     std::uint32_t tunerToggles{};           // Counts tuner switches: show / hide it on a change.
     std::optional<std::uint32_t> activePresetSlot;
     PresetSlotToken activePresetToken;
+};
+// DI audition (design 13.1, Phase 6): a loaded DI played in place of the live input, two captured
+// rigs (A and B) to switch between, and a trim at the end of the chain that can make B as loud as
+// A. None of it is saved with a preset or the host state, and nothing plays until asked.
+struct AuditionReading {
+    enum class Clip { none, loading, ready, failed };
+    Clip clip{Clip::none};
+    std::string name;  // The file's name (never saved anywhere).
+    std::string error; // Why the last load failed.
+    std::string note;  // The last refusal or warning, for the user.
+    double seconds{}, sourceRate{};
+    std::uint32_t channels{};
+    std::uint64_t hash{}; // auditionHash of the decoded file: which DI a comparison used.
+    bool playing{}, sounding{};
+    double position{};
+    std::array<double, 2> loop{};
+    // What the chain plays now: measured under the rig now sounding, after the last capture or
+    // switch (levelCurrent), and the level each slot got that way.
+    AuditionLevel level;
+    bool levelCurrent{};
+    std::array<bool, 2> captured{};
+    std::array<std::optional<AuditionLevel>, 2> slotLevel;
+    std::int32_t slot{-1}; // The captured rig that sounds (-1: none, or changed since).
+    // A captured rig was switched in: saves keep the rig from before the first switch until Adopt
+    // (or another rig change); Reset puts that rig back.
+    bool candidate{};
+    bool matching{};
+    float trimDb{};
 };
 // The footswitch page shown, if the set has it.
 const FootswitchPage *footPageOf(const EditorState &);
@@ -320,16 +364,13 @@ class BesselProcessor final : public juce::AudioProcessor {
     std::optional<LooperReading> readLooper(const std::string &instanceId) const;
     // Tuner settings, kept for this processor's lifetime (not in the project).
     // Reference: the pitch of A4 that notes are named against (clamped to
-    // tunerReferenceMin..Max, 440 Hz at first). Mutes: whether the main output
-    // is silenced while the tuner is shown (true at first; false is "Thru").
-    // The editor reports whether the tuner is shown; the audio thread fades the
-    // output out and back in over one block when that and Mutes are both on.
+    // tunerReferenceMin..Max, 440 Hz at first). Muted: the tuner's Mute, as the
+    // editor reports it (only while its window shows); the audio thread fades
+    // the output out and back in over one block.
     static constexpr double tunerReferenceMin = 430, tunerReferenceMax = 450;
     void setTunerReference(double hz);
     double tunerReference() const;
-    void setTunerMutes(bool mutes);
-    bool tunerMutes() const;
-    void setTunerShown(bool shown);
+    void setTunerMuted(bool muted);
     // Steps back (or forward again) through the rig edits made in this editor
     // session: add, remove, replace, move, swap, parallel paths and file
     // choices. Parameter values and automation of modules that exist on both
@@ -358,7 +399,7 @@ class BesselProcessor final : public juce::AudioProcessor {
     // Scene); off, each Scene's stored values come back. A graph edit.
     bool requestEditorSceneIgnore(const std::string &instanceId, bool on, NativeEditToken expected);
     // Module types offered by the add menu, in menu order.
-    static std::vector<EditorModuleType> editorModuleTypes();
+    static const std::vector<EditorModuleType> &editorModuleTypes(); // Built once.
     // Non-RT: sets one module parameter in physical units. Prepared rigs post a
     // manual control applied at the next audio block (latest value per target
     // wins while the bounded control queue is busy); unprepared rigs store the
@@ -435,8 +476,9 @@ class BesselProcessor final : public juce::AudioProcessor {
     std::int32_t lastProgramChange() const noexcept;
     bool requestEditorAutomation(const std::string &instanceId, const std::string &parameterId,
                                  bool assign);
-    // Brackets a knob drag for the host (touch/latch automation). The end call
-    // closes whichever gesture is open; calls for unmapped parameters do nothing.
+    // Brackets a knob drag for the host (touch/latch automation). Several may be open at once (an
+    // EQ dot moves frequency and gain); an end closes that parameter's gesture, and an end with
+    // empty IDs closes every open one. Calls for unmapped parameters do nothing.
     void editorParameterGesture(const std::string &instanceId, const std::string &parameterId,
                                 bool begin);
     bool requestEditorBank(std::string root);
@@ -445,6 +487,10 @@ class BesselProcessor final : public juce::AudioProcessor {
     // A refusal sets refusal (when given) to why: busy now, or a reason that
     // lasts for this rig.
     // scene: the Scene (0..3) the preset opens in instead of its default one; -1 keeps the default.
+    // Whether the sound differs from the preset as last loaded or saved (the Scene in force aside).
+    // None when that cannot be told now: busy, still applying, or a rig that cannot be saved.
+    // Message thread.
+    std::optional<bool> editorSoundEdited();
     bool requestEditorLoadPreset(std::uint32_t slot, PresetSlotToken expected, std::string *refusal = nullptr,
                                  std::int32_t scene = -1);
     // Plays a Song section: preset position slot in Scene scene (-1: the preset's default).
@@ -474,14 +520,52 @@ class BesselProcessor final : public juce::AudioProcessor {
     bool requestEditorBlankRig(std::string *refusal = nullptr);
     CodecResult<RigPreset> snapshotEditorPresetForSave() const;
     CodecResult<EditorPresetSaveSnapshotPtr> captureEditorPresetSaveSnapshot() const;
+    // tags: the position's tags once saved (none: as they are).
     bool requestEditorSavePresetSnapshot(EditorPresetSaveSnapshotPtr snapshot, std::uint32_t slot,
                                          std::string name, PresetSlotToken expected,
-                                         bool replaceOccupied);
+                                         bool replaceOccupied, std::optional<TagMask> tags = std::nullopt);
+    // Writes a library position without touching the sound (12-08 preset browser). Without a
+    // preset: renames the one there (read from the library, so edits not saved stay unsaved; this
+    // window stays bound to it). With one: imports it into the empty position (expected empty).
+    // tags: the position's tags once written (none: as they are). A refusal says why.
+    // tagBits: which tags are written (the rest stay as the file has them: a Rename writes only
+    // the ones the user changed, so another window's tags are not undone).
+    bool requestEditorStorePreset(std::uint32_t slot, std::string name, PresetSlotToken expected,
+                                  std::optional<RigPreset> preset, std::optional<TagMask> tags,
+                                  std::string *refusal = nullptr, TagMask tagBits = ~TagMask{});
+    // Sets a position's tags only: the bits in tagBits become those of tags.
+    bool requestEditorPresetTags(std::uint32_t slot, TagMask tags, TagMask tagBits, std::string *refusal = nullptr);
     BeginResult loadPreset(RigPreset, RigLoadMode = RigLoadMode::replaceRig,
                            bool adoptPresetHostBindings = false);
+    // DI audition, message thread. A refusal says why in refusal (when given) and in the reading's
+    // note. Load: decodes and converts the file in the background (stops playing first). Play:
+    // never otherwise (not on load, prepare, a host state or the editor opening). The DI replaces
+    // every live input while it sounds; an offline render never gets it.
+    bool auditionLoad(std::string path, std::string *refusal = nullptr);
+    bool auditionPlay(bool play, std::string *refusal = nullptr);
+    void auditionLoop(double startSeconds, double endSeconds);
+    // Capture: the rig as it sounds now becomes slot A (0) or B (1). Switch: that slot's rig
+    // replaces the sounding one (the first switch keeps the rig from before it), the loop starts
+    // again and the slot's level is measured anew.
+    bool auditionCapture(std::int32_t slot, std::string *refusal = nullptr);
+    bool auditionSwitch(std::int32_t slot, std::string *refusal = nullptr);
+    // Match: B gets A's level (A minus B, within auditionTrimLimitDb) once both are measured; off:
+    // no trim. Only the audition trim moves, never a parameter of the rig.
+    bool auditionMatch(bool on, std::string *refusal = nullptr);
+    // Adopt: the trim goes into OUT 1's level (an ordinary parameter edit) and the sounding rig
+    // stays as the rig; the A/B session ends.
+    bool auditionAdopt(std::string *refusal = nullptr);
+    // Reset (and closing the bar or editor): stops, no trim, no slots, and the rig from before the
+    // first switch comes back, unless the rig was changed by other means since.
+    void auditionReset();
+    AuditionReading readAudition();
 
   private:
     static BusesProperties busesFor(Interfaces);
+    // setStateInformation's work; audition: an A/B switch (keeps the library binding and the
+    // audition session). Returns the accepted request's ticket, or none.
+    std::optional<PlanTicket> restoreState(const void *, int, bool audition);
+    bool auditionRefuse(std::string *refusal, std::string why);
     void startProgramChanges();
     static void reportAfterRecall(BesselProcessor &, std::shared_ptr<std::atomic<bool>> alive, int left);
     void stopProgramChanges() noexcept; // Joins; call before taking the processor's locks.

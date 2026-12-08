@@ -396,7 +396,8 @@ LivePanel::~LivePanel() { endDrag(); }
 void LivePanel::endDrag() {
     if (!dragging_) return;
     dragging_ = false;
-    processor_.editorParameterGesture({}, {}, false);
+    // Only this panel's gesture: the editor may have others open (several can be).
+    processor_.editorParameterGesture(dragged_.first, dragged_.second, false);
 }
 
 void LivePanel::startBackup() {
@@ -492,7 +493,6 @@ void LivePanel::applyImport() {
         say("Imported. The library is busy: choose it again to see the imported presets");
     const auto global = GlobalSetup().read();
     processor_.setTunerReference(global.tunerReference);
-    processor_.setTunerMutes(global.tunerMutes);
     refreshSoon();
 }
 void LivePanel::showReport(const BackupReport &report, const juce::String &what) {
@@ -958,7 +958,9 @@ void LivePanel::rebuild() {
         else row->value.setEnabled(false);
         // A drag is one gesture for the host, as on the knobs (it records automation that way).
         row->value.onDragStart = [this, address = c.address] {
+            endDrag();
             processor_.editorParameterGesture(address.instanceId, address.parameterId, true);
+            dragged_ = {address.instanceId, address.parameterId};
             dragging_ = true;
         };
         row->value.onDragEnd = [this] { endDrag(); };

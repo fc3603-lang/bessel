@@ -185,8 +185,10 @@ struct AssetReference {
 // adds AssetReference::role (a Cab's second microphone); older assets are the main ones.
 // Schema 7 adds module Channels, Scene Ignore, Scene Revert and Modifiers; older states have
 // none (Revert off: edits stay, as Scenes behaved). Schema 7 also adds macro Control Map entries
-// and Scene MIDI.
-inline constexpr std::uint32_t currentPresetSchema = 9;
+// and Scene MIDI. Schema 10 gives the catalogue amp heads their own controls (amp_topologies.hpp):
+// each model's panel, a GEQ page on some, an Expert page on all; older values are carried over
+// where the model has the control, dropped where it has not.
+inline constexpr std::uint32_t currentPresetSchema = 10;
 inline constexpr std::string_view assetRoleMicB = "b";
 struct RigPreset {
     std::uint32_t schemaVersion{currentPresetSchema};

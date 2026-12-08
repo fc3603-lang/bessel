@@ -44,7 +44,7 @@ python3 tools/validation/verify-desktop.py --output outputs/validation/my-deskto
 
 1. 标准库契约与实际处理器：总线、时钟、状态、设备门控；实际 processor／bridge 输出比较、零帧与分段、恢复顺序、并发快照、错误保持旧音色，以及受检 C++ 分配／释放。模拟设备测试只证明门控状态机。
 2. 隔离格式：VST3 测试真正加载暂存包、创建无编辑器实例、处理常量输入、改变参数、序列化，并在 96 kHz 的新实例恢复。独立版 `--verify-closed` 在 AppKit 初始化前检查真实后端构造未创建设备。AU 另有 `bessel_au_format_probe`，通过 Apple 的进程内 AudioComponentRegister 加载实际 AU 包，检查参数、音频和新实例恢复；一些执行沙箱会拒绝注册并返回失败，不做跳过。它需要允许进程内注册的执行环境，作为独立命令记录，不计入默认 CTest 的 26 组。
-3. 真实操作：独立版启动／Apply settings 界面与实际状态单独观察；Logic AU、Cubase VST3、真实声卡按 [Logic 清单](../../tests/host/logic-au.md)、[Cubase 清单](../../tests/host/cubase-vst3.md)、[独立版清单](../../tests/host/standalone.md) 验证。没有本人的具体授权不安装、扫描插件或开启物理音频。
+3. 真实操作：独立版启动、Global Setup 的设备选择与实际状态单独观察（自动化启动设 `BESSEL_STANDALONE_NO_AUDIO=1`）；Logic AU、Cubase VST3、真实声卡按 [Logic 清单](../../tests/host/logic-au.md)、[Cubase 清单](../../tests/host/cubase-vst3.md)、[独立版清单](../../tests/host/standalone.md) 验证。没有本人的具体授权不安装、扫描插件或开启物理音频。
 
 物理驱动锁、任意系统分配器、deadline／dropout、端到端延迟、峰值内存、Windows／Intel／通用包和其他 macOS 版本尚未据此验证。
 

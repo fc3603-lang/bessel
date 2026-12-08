@@ -19,6 +19,9 @@
 #include <cstring>
 #include <cstdlib>
 #include <filesystem>
+#include <set>
+#include <thread>
+#include <chrono>
 #include <fstream>
 #include <iterator>
 using namespace bessel;
@@ -884,4 +887,160 @@ BESSEL_TEST(legacy_v7_control_states_open_and_sound_the_same, "legacy_state") {
         CHECK(preset && preset.migrated && preset.value->controls == expected);
     }
     CHECK(renders.size() == 2 && renders[0] != renders[1]);
+}
+
+// Routing saved by the 66e56cc build (tests/fixtures/v9-routing, written through its own edit
+// paths before tracks; the writer is kept in outputs/2026-12-01-phase2/v9-writer.cpp). Each
+// opens and plays exactly as written, its state is given back unchanged until an edit, and the
+// editor shows it on tracks (the same cables) or, where it does not fit, as it is with its routing
+// locked (edits refused, saying why). On tracks, the first routing edit that keeps the order (a
+// module one empty cell further along its track) still sounds the same.
+namespace {
+std::vector<float> v9Render(const std::string &hostState) {
+    BesselProcessor p;
+    p.setNonRealtime(true);
+    p.prepareToPlay(48000, 128);
+    p.setStateInformation(hostState.data(), static_cast<int>(hostState.size()));
+    CHECK(p.lastError().empty());
+    std::vector<float> out;
+    juce::AudioBuffer<float> b(2, 128);
+    juce::MidiBuffer midi;
+    for (int block = 0; block < 120; ++block) {
+        for (int f = 0; f < 128; ++f) {
+            const int n = block * 128 + f;
+            float x = n < 4096 ? .5f * std::sin(2 * 3.14159265f * 220 * n / 48000.f) * std::exp(-n / 2000.f) : 0.f;
+            if (n == 6000) x = .8f;
+            b.setSample(0, f, x);
+            b.setSample(1, f, -.5f * x);
+        }
+        p.processBlock(b, midi);
+        for (int f = 0; f < 128; ++f) for (int c = 0; c < 2; ++c) out.push_back(b.getSample(c, f));
+    }
+    return out;
+}
+} // namespace
+BESSEL_TEST(legacy_v9_routing_opens_plays_and_reads_as_tracks, "legacy_state") {
+    const auto dir = std::filesystem::path(BESSEL_SOURCE_DIR) / "tests" / "fixtures" / "v9-routing";
+    const auto read = [](const std::filesystem::path &file) {
+        std::ifstream in(file, std::ios::binary);
+        return std::string(std::istreambuf_iterator<char>(in), {});
+    };
+    const std::set<std::string> locked{"free_cables", "shunt_two_inputs"};
+    std::size_t count = 0;
+    for (const auto &entry : std::filesystem::directory_iterator(dir)) {
+        if (entry.path().extension() != ".hoststate") continue;
+        ++count;
+        const auto name = entry.path().stem().string();
+        const auto bytes = read(entry.path());
+        const auto golden = read(dir / (name + ".f32"));
+        std::vector<float> expected(golden.size() / sizeof(float));
+        std::memcpy(expected.data(), golden.data(), golden.size());
+        const auto rendered = v9Render(bytes);
+        CHECK(rendered.size() == expected.size());
+        bool same = rendered.size() == expected.size();
+        for (std::size_t i = 0; same && i < rendered.size(); ++i) same = rendered[i] == expected[i];
+        if (!same) std::fprintf(stderr, "  %s: render differs\n", name.c_str());
+        CHECK(same);
+        // Opened (no audio): shown on tracks or locked; its state given back unchanged.
+        BesselProcessor p;
+        p.setStateInformation(bytes.data(), static_cast<int>(bytes.size()));
+        CHECK(p.lastError().empty());
+        juce::MemoryBlock given; p.getStateInformation(given);
+        // The same document; only its schema number is the current one now (schema 10: amp head
+        // controls; these routing fixtures have no catalogue head, so nothing else moves).
+        const auto givenState = decodeHostState(std::string(static_cast<const char *>(given.getData()), given.getSize()));
+        const auto savedState = decodeHostState(bytes);
+        CHECK(givenState && savedState);
+        const auto a = encodeDawState(std::get<DawState>(givenState.value->core));
+        const auto b = encodeDawState(std::get<DawState>(savedState.value->core));
+        CHECK(a && b && *a.value == *b.value);
+        const auto shown = p.readEditorState();
+        CHECK(shown.routingLocked.empty() != locked.contains(name));
+        if (locked.contains(name)) {
+            CHECK(shown.editToken);
+            const auto refused = shown.editToken &&
+                !p.requestEditorGraphEdit({EditorGraphEdit::Kind::remove, shown.nodes.back().instanceId, {}, -1, {}, {}}, *shown.editToken);
+            CHECK(refused && p.lastError().find("does not fit on four tracks") != std::string::npos);
+            // A file request that adds or removes nothing is not a routing edit: not refused.
+            CHECK(p.requestEditorAssets("", ""));
+            for (int i = 0; i < 20000 && p.readEditorState().editorBusy; ++i) std::this_thread::sleep_for(std::chrono::milliseconds(1));
+            CHECK(!p.readEditorState().editorBusy && p.lastError().empty());
+            continue;
+        }
+        CHECK(std::none_of(shown.nodes.begin(), shown.nodes.end(), [](const EditorNode &n) { return n.typeId == "utility.shunt"; }));
+        // A module one empty cell further along its track (the order unchanged): the first edit.
+        // (One that would leave its Split's range is refused, rightly: the next is tried.)
+        std::vector<std::pair<std::string, std::int32_t>> candidates;
+        for (const auto &n : shown.nodes) {
+            if (n.slot < 0 || gridColumn(n.slot) + 1 >= gridColumns) continue;
+            const auto next = gridSlot(gridRow(n.slot), gridColumn(n.slot) + 1);
+            const bool free = std::none_of(shown.nodes.begin(), shown.nodes.end(), [&](const EditorNode &o) { return o.slot == next; });
+            const bool junctionThere = std::any_of(shown.junctions.begin(), shown.junctions.end(), [&](const EditorJunction &j) {
+                return j.row == gridRow(n.slot) && j.gap == gridColumn(n.slot) + 1;
+            });
+            if (free && !junctionThere) candidates.push_back({n.instanceId, next});
+        }
+        if (candidates.empty() && name != "join_points") continue; // Nothing to move (the blank preset): its render was checked above.
+        p.prepareToPlay(48000, 128);
+        CHECK(p.lastError().empty());
+        {
+            juce::AudioBuffer<float> audio(2, 128); juce::MidiBuffer midi;
+            for (int i = 0; i < 3; ++i) { audio.clear(); p.processBlock(audio, midi); }
+        }
+        bool accepted = false;
+        // Split / Merge only shown (made from the older cables): Convert saves them, the same sound.
+        const bool shownOnly = std::any_of(shown.junctions.begin(), shown.junctions.end(), [](const EditorJunction &j) { return !j.stored; });
+        if (name == "join_points") {
+            CHECK(shownOnly);
+            const auto token = p.readEditorState().editToken;
+            accepted = token && p.requestEditorGraphEdit({EditorGraphEdit::Kind::convert, {}, {}, -1, {}, {}}, *token);
+            candidates.clear();
+        }
+        for (const auto &[moved, to] : candidates) {
+            const auto token = p.readEditorState().editToken;
+            if (token && p.requestEditorGraphEdit({EditorGraphEdit::Kind::place, moved, {}, to, {}, {}}, *token)) { accepted = true; break; }
+        }
+        // Else a Merge with no module after it on its track, moved to the track's end (the same sound).
+        for (const auto &j : shown.junctions) {
+            if (accepted || j.split || j.gap >= gridColumns) continue;
+            const bool after = std::any_of(shown.nodes.begin(), shown.nodes.end(), [&](const EditorNode &n) {
+                return n.slot >= 0 && gridRow(n.slot) == j.row && gridColumn(n.slot) >= j.gap;
+            });
+            if (after) continue;
+            EditorGraphEdit edit{EditorGraphEdit::Kind::junction, j.instanceId, {}, -1, {}, {}};
+            edit.gap = gridColumns;
+            const auto token = p.readEditorState().editToken;
+            accepted = token && p.requestEditorGraphEdit(edit, *token);
+        }
+        if (!accepted) std::fprintf(stderr, "  %s: no first edit accepted: %s\n", name.c_str(), p.lastError().c_str());
+        CHECK(accepted);
+        for (int i = 0; i < 2000 && p.readEditorState().editorBusy; ++i) {
+            juce::AudioBuffer<float> audio(2, 128); juce::MidiBuffer midi;
+            audio.clear(); p.processBlock(audio, midi);
+        }
+        {
+            juce::AudioBuffer<float> audio(2, 128); juce::MidiBuffer midi;
+            for (int i = 0; i < 3; ++i) { audio.clear(); p.processBlock(audio, midi); }
+        }
+        CHECK(p.lastError().empty());
+        if (name == "join_points") {
+            const auto now = p.readEditorState();
+            CHECK(!now.junctions.empty());
+            for (const auto &j : now.junctions) CHECK(j.stored);
+            const auto again = now.editToken && !p.requestEditorGraphEdit({EditorGraphEdit::Kind::convert, {}, {}, -1, {}, {}}, *now.editToken);
+            CHECK(again && p.lastError().find("already on tracks") != std::string::npos);
+        }
+        juce::MemoryBlock edited; p.getStateInformation(edited);
+        const auto after = v9Render(std::string(static_cast<const char *>(edited.getData()), edited.getSize()));
+        bool kept = after.size() == expected.size();
+        for (std::size_t i = 0; kept && i < after.size(); ++i) kept = after[i] == expected[i];
+        if (!kept) std::fprintf(stderr, "  %s: render after the first edit differs\n", name.c_str());
+        CHECK(kept);
+        // The saved routing is on tracks now: no shunt left.
+        const auto decoded = decodeHostState(std::string(static_cast<const char *>(edited.getData()), edited.getSize()));
+        CHECK(decoded);
+        for (const auto &n : std::get<DawState>(decoded.value->core).committed.graph.nodes) CHECK(n.typeId != "utility.shunt");
+        p.releaseResources();
+    }
+    CHECK(count == 9);
 }

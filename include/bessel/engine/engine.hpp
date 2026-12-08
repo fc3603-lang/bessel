@@ -161,8 +161,13 @@ class ModuleRegistry {
     [[nodiscard]] ModuleDefinition create(const NodeSpec &, const ProcessSpec &) const;
 
   private:
-    std::map<std::string, ModuleFactory, std::less<>> factories_;
-    std::map<std::string, ModuleStateEstimator, std::less<>> estimators_;
+    // Shared between copies (the built-in registry is made once and handed out as copies; with
+    // the catalogue models it has over a thousand types); copied when a copy adds to it.
+    struct Tables {
+        std::map<std::string, ModuleFactory, std::less<>> factories;
+        std::map<std::string, ModuleStateEstimator, std::less<>> estimators;
+    };
+    std::shared_ptr<Tables> tables_{std::make_shared<Tables>()};
 };
 
 // utility.input/output/gain/split/merge/mono_to_stereo/stereo_to_mono/delay/latency.

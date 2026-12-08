@@ -2,8 +2,8 @@
 
 namespace bessel::desktop {
 PresetSaveForm::PresetSaveForm(std::shared_ptr<const PresetBankSnapshot> bank,
-                               juce::String initialName, std::uint32_t selected)
-    : bank_(std::move(bank)) {
+                               juce::String initialName, std::uint32_t selected, TagMask tags, bool renaming)
+    : bank_(std::move(bank)), renaming_(renaming) {
     name_.setComponentID("presetName");
     position_.setComponentID("presetPosition");
     overwrite_.setComponentID("presetOverwrite");
@@ -29,7 +29,20 @@ PresetSaveForm::PresetSaveForm(std::shared_ptr<const PresetBankSnapshot> bank,
                             juce::dontSendNotification);
     position_.onChange = [this] { positionChanged(); };
     positionChanged();
-    setSize(440, 140);
+    position_.setEnabled(!renaming_);
+    if (renaming_) overwrite_.setVisible(false);
+    for (std::size_t g = 0; g < groupLabels_.size(); ++g) {
+        groupLabels_[g].setText(juce::String(std::string(presetTagGroups()[g].name)), juce::dontSendNotification);
+        addAndMakeVisible(groupLabels_[g]);
+    }
+    for (int bit = 0; bit < presetTagCount(); ++bit) {
+        auto &b = tagButtons_[static_cast<std::size_t>(bit)];
+        b.setButtonText(juce::String(std::string(presetTagName(bit))));
+        b.setComponentID("presetTag" + b.getButtonText());
+        b.setToggleState((tags >> bit) & 1u, juce::dontSendNotification);
+        addAndMakeVisible(b);
+    }
+    setSize(600, 236);
 }
 juce::String PresetSaveForm::presetName() const { return name_.getText().trim(); }
 void PresetSaveForm::focusName() {
@@ -40,6 +53,12 @@ std::uint32_t PresetSaveForm::selectedSlot() const {
     const auto selected = position_.getSelectedId();
     return selected >= 1 && selected <= static_cast<int>(presetBankSlotCount)
         ? static_cast<std::uint32_t>(selected - 1) : 0;
+}
+TagMask PresetSaveForm::tags() const {
+    TagMask mask{};
+    for (int bit = 0; bit < presetTagCount(); ++bit)
+        if (tagButtons_[static_cast<std::size_t>(bit)].getToggleState()) mask |= TagMask{1} << bit;
+    return mask;
 }
 bool PresetSaveForm::replaceApproved() const {
     return selectedSlotOccupied() && overwrite_.getToggleState();
@@ -52,7 +71,7 @@ void PresetSaveForm::positionChanged() {
     if (selected < 1 || selected > static_cast<int>(presetBankSlotCount))
         position_.setSelectedId(1, juce::dontSendNotification);
     overwrite_.setToggleState(false, juce::dontSendNotification);
-    overwrite_.setVisible(selectedSlotOccupied());
+    overwrite_.setVisible(!renaming_ && selectedSlotOccupied());
 }
 void PresetSaveForm::resized() {
     const auto width = getWidth();
@@ -63,6 +82,19 @@ void PresetSaveForm::resized() {
     name_.setBounds(fieldX, 8, fieldWidth, row);
     positionLabel_.setBounds(margin, 48, label, row);
     position_.setBounds(fieldX, 48, fieldWidth, row);
-    overwrite_.setBounds(fieldX, 88, fieldWidth, juce::jmax(1, juce::jmin(40, getHeight() - 96)));
+    overwrite_.setBounds(fieldX, 84, fieldWidth, 28);
+    // Tags: a line per group (wrapping), each tag a toggle.
+    int y = 120, bit = 0;
+    constexpr int tagWidth = 74, tagHeight = 24; // Six a line from 540 wide.
+    for (std::size_t g = 0; g < groupLabels_.size(); ++g) {
+        groupLabels_[g].setBounds(margin, y, label, tagHeight);
+        int x = fieldX;
+        for (std::size_t i = 0; i < presetTagGroups()[g].tags.size(); ++i, ++bit) {
+            if (x + tagWidth > width - margin && x > fieldX) { x = fieldX; y += tagHeight; }
+            tagButtons_[static_cast<std::size_t>(bit)].setBounds(x, y, tagWidth, tagHeight);
+            x += tagWidth;
+        }
+        y += tagHeight + 4;
+    }
 }
 } // namespace bessel::desktop

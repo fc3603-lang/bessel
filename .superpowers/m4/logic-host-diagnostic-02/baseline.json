@@ -1,6 +1,0 @@
-{
-  "adapters/juce/HostParameter.cpp": "2abc8dd7b975d888044dea22bc890b2c53e563a53379ece83e823852cf4eaa8d",
-  "adapters/juce/BesselProcessor.cpp": "30b2535cf13679e0934c6e09b5139ccb0486928ad67aef8be01fa7389bc3b6ab",
-  "tests/desktop/juce_processor_test.cpp": "6ef90d33751d21dce6ad9219a49dbe7064e1a0b666222b301e5c03200f5a895c",
-  "tests/desktop/au_format_probe.cpp": "5b71b5c08f9ee802b25e227d2bce6a2f3d34801220db6c2aa16c167dd6499093"
-}

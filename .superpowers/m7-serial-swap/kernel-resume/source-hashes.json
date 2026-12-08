@@ -1,5 +1,0 @@
-{
-  "include/bessel/application/serial_asset_order.hpp": "c087d56138cd4326d4ee23b0d8c9846b118c36f762810f04d3ff0f63e975fdc0",
-  "src/application/serial_asset_order.cpp": "dd3029763a43be1b8ff72ee4cc9eccff5243e18a44700202cb2f48181eb9d097",
-  "tests/unit/serial_asset_order_test.cpp": "dce36477b6a49bebcbf6f106f47b70e5a390aa804a1aa7ebf842ffd5a0634c58"
-}

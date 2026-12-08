@@ -1,29 +1,29 @@
 #include "JuceDeviceBackend.hpp"
 #include "BesselEditor.hpp"
 #include "GlobalSetup.hpp"
+#include "GlobalPanel.hpp"
+#include "Appearance.hpp"
 #include <iostream>
 #include <regex>
 #include <string_view>
 
 namespace bessel::desktop {
 namespace {
-class SettingsPanel final : public juce::Component {
-    void paint(juce::Graphics &g) override { g.fillAll(juce::Colour(0xff161b22)); }
-};
+const juce::String notFound{" (not found)"};
+constexpr const char *systemDefault = "System default", *noMidi = "None";
+// The device sections of Global Setup (12-08). Every choice applies at once and is saved; the saved
+// choice opens again at launch (deviceStartup). Nothing is ever switched to another device by itself.
 class MainContent final : public juce::Component, private juce::Timer {
   public:
     MainContent() : editor_(processor_), backend_(processor_), session_(backend_) {
         editor_.setResizable(false, false);
         addAndMakeVisible(editor_);
-        addChildComponent(settingsPanel_);
-        editor_.setGlobalSetupCallback([this] {
-            settingsVisible_ = !settingsVisible_;
-            if (settingsVisible_) fillDevices(); // The lists are read when the panel opens.
+        editor_.setGlobalSetupCallback([this] { // The device lists are read again when it opens.
+            fillDevices();
             refresh();
-            resized();
         });
         // The editor's IN / OUT menus pick the sound card channels too: the same choice as the
-        // rows on this page, applied the same way (Apply), and only while audio is off.
+        // Channels rows, applied the same way (at once, the device opened again).
         editor_.setDeviceChannels({
             [this](bool input, std::int32_t pair) {
                 juce::StringArray texts;
@@ -38,33 +38,33 @@ class MainContent final : public juce::Component, private juce::Timer {
             },
             [this](bool input, std::int32_t pair, std::int32_t start) -> juce::String {
                 if (pair < 0 || pair >= static_cast<std::int32_t>(devicePairs)) return "No such interface";
-                const auto state = session_.state();
-                if (state == DeviceSessionState::active || state == DeviceSessionState::opening)
-                    return "Turn audio off first (Audio settings: Disable audio), then choose the channels";
                 auto &box = (input ? inputRows_ : outputRows_)[static_cast<std::size_t>(pair)].port;
                 const auto before = box.getSelectedId();
+                if (before == start + 2) return {};
+                const bool wasOn = audioOn_.getToggleState(), wasAwaiting = awaitingChoice_;
                 box.setSelectedId(start + 2, juce::dontSendNotification);
-                apply_.onClick();
-                if (applied_) return {};
-                box.setSelectedId(before, juce::dontSendNotification); // Not applied: shown as before.
-                return uiError_.isEmpty() ? juce::String("Check the audio settings") : uiError_;
+                if (changed()) return {};
+                const auto why = uiError_.isEmpty() ? juce::String("Check the audio settings") : uiError_;
+                // Not taken: the choice before, as it was (on again if it was on).
+                box.setSelectedId(before, juce::dontSendNotification);
+                audioOn_.setToggleState(wasOn, juce::dontSendNotification);
+                awaitingChoice_ = wasAwaiting;
+                if (wasOn) applyNow();
+                else refresh();
+                return why;
             }});
-        inputLabel_.setText("Input device", juce::dontSendNotification);
-        outputLabel_.setText("Output device", juce::dontSendNotification);
-        input_.setTooltip("The audio interface to play from. System default follows macOS Sound settings.");
-        midiLabel_.setText("MIDI input", juce::dontSendNotification);
-        midiInput_.setTextToShowWhenEmpty("None (type the MIDI device's name)", juce::Colours::grey);
-        midiInput_.setTooltip("For the Control Map: opened with the audio device on Enable audio");
-        midiOutput_.setComponentID("midiOutput");
-        midiOutput_.setTextToShowWhenEmpty("MIDI output: none (type its name)", juce::Colours::grey);
-        midiOutput_.setTooltip("Scene MIDI goes out here (never what came in); opened on Enable audio. "
-                               "If it is the MIDI input's device and that echoes, a Scene's PC comes back as a preset change.");
-        midiOutput_.onTextChange = [this] { changed(); };
-        settingsPanel_.addAndMakeVisible(midiOutput_);
-        clock_.setText("Clock: the interface's own driver sets it; BESSEL cannot read whether it is locked",
-                       juce::dontSendNotification);
-        clock_.setColour(juce::Label::textColourId, juce::Colours::grey);
-        settingsPanel_.addAndMakeVisible(clock_);
+        // Audio.
+        audioOn_.setComponentID("audioOn");
+        audioOn_.setTooltip("Turn the audio device on or off (on at launch when the saved devices are there)");
+        audioOn_.onClick = [this] {
+            awaitingChoice_ = false;
+            if (audioOn_.getToggleState()) applyNow();
+            else {
+                session_.disable();
+                uiError_.clear();
+                refresh();
+            }
+        };
         muteOutput_.setComponentID("muteOutput");
         muteOutput_.setTooltip("Silence every output now (not kept: BESSEL always opens unmuted)");
         muteOutput_.onClick = [this] { backend_.bridge().setOutputMuted(muteOutput_.getToggleState()); };
@@ -75,15 +75,56 @@ class MainContent final : public juce::Component, private juce::Timer {
             heldOut_ = {};
             refresh();
         };
-        settingsPanel_.addAndMakeVisible(muteOutput_);
-        settingsPanel_.addAndMakeVisible(clearPeaks_);
+        inputLabel_.setText("Input device", juce::dontSendNotification);
+        outputLabel_.setText("Output device", juce::dontSendNotification);
+        input_.setComponentID("audioInput");
+        output_.setComponentID("audioOutput");
+        input_.setTooltip("The audio interface to play from. System default follows macOS Sound settings.");
         output_.setTooltip("The audio interface to play to. System default follows macOS Sound settings.");
         rateLabel_.setText("Sample rate", juce::dontSendNotification);
         blockLabel_.setText("Buffer", juce::dontSendNotification);
         routingLabel_.setText("Main pair", juce::dontSendNotification);
+        for (auto rate : {44100, 48000, 96000}) rate_.addItem(juce::String(rate) + " Hz", rate);
+        for (auto size : {64, 128, 256, 512}) block_.addItem(juce::String(size) + " samples", size);
+        routing_.addItem("Mono to Mono", 1);
+        routing_.addItem("Mono to Stereo", 2);
+        routing_.addItem("Stereo to Stereo", 3);
+        rate_.setSelectedId(48000);
+        block_.setSelectedId(128);
+        routing_.setSelectedId(3);
+        clock_.setText("Clock: the interface's own driver sets it; BESSEL cannot read whether it is locked",
+                       juce::dontSendNotification);
+        for (auto *c : std::initializer_list<juce::Component *>{&status_, &audioOn_, &muteOutput_, &clearPeaks_, &detail_,
+                                                               &inputLabel_, &input_, &outputLabel_, &output_, &rateLabel_,
+                                                               &rate_, &blockLabel_, &block_, &routingLabel_, &routing_, &clock_})
+            audioBody_.addAndMakeVisible(c);
+        audioBody_.layout = [this](juce::Rectangle<int> area) {
+            auto line = area.removeFromTop(28);
+            status_.setBounds(line.removeFromLeft(80));
+            audioOn_.setBounds(line.removeFromLeft(100));
+            muteOutput_.setBounds(line.removeFromLeft(120));
+            clearPeaks_.setBounds(line.removeFromLeft(110).reduced(0, 2));
+            detail_.setBounds(area.removeFromTop(34));
+            for (auto [label, box] : {std::pair<juce::Label *, juce::ComboBox *>{&inputLabel_, &input_}, {&outputLabel_, &output_}}) {
+                line = area.removeFromTop(32);
+                label->setBounds(line.removeFromLeft(110));
+                box->setBounds(line.reduced(0, 3));
+            }
+            line = area.removeFromTop(56);
+            auto first = line.removeFromLeft(150), second = line.removeFromLeft(150);
+            rateLabel_.setBounds(first.removeFromTop(24));
+            rate_.setBounds(first.reduced(0, 2).withTrimmedRight(10));
+            blockLabel_.setBounds(second.removeFromTop(24));
+            block_.setBounds(second.reduced(0, 2).withTrimmedRight(10));
+            routingLabel_.setBounds(line.removeFromTop(24));
+            routing_.setBounds(line.reduced(0, 2));
+            clock_.setBounds(area.removeFromTop(22));
+        };
+        // Channels: which device channels each IN and OUT of the grid rows uses.
         mappingLabel_.setText("Each IN and OUT of the grid rows plays from / to the device channels "
                               "chosen here. This belongs to this computer, not to presets.",
                               juce::dontSendNotification);
+        channelsBody_.addAndMakeVisible(mappingLabel_);
         for (std::size_t pair = 0; pair < devicePairs; ++pair)
             for (const bool input : {true, false}) {
                 auto &row = (input ? inputRows_ : outputRows_)[pair];
@@ -95,143 +136,110 @@ class MainContent final : public juce::Component, private juce::Timer {
                                     ". Not connected: it reads silence / goes nowhere.");
                 row.port.onChange = [this] { changed(); };
                 for (auto *component : std::initializer_list<juce::Component *>{&row.name, &row.port, &row.level})
-                    settingsPanel_.addAndMakeVisible(component);
+                    channelsBody_.addAndMakeVisible(component);
             }
-        settingsPanel_.addAndMakeVisible(mappingLabel_);
-        for (auto rate : {44100, 48000, 96000})
-            rate_.addItem(juce::String(rate) + " Hz", rate);
-        for (auto size : {64, 128, 256, 512})
-            block_.addItem(juce::String(size) + " samples", size);
-        routing_.addItem("Mono to Mono", 1);
-        routing_.addItem("Mono to Stereo", 2);
-        routing_.addItem("Stereo to Stereo", 3);
-        rate_.setSelectedId(48000);
-        block_.setSelectedId(128);
-        routing_.setSelectedId(3);
+        channelsBody_.layout = [this](juce::Rectangle<int> area) {
+            mappingLabel_.setBounds(area.removeFromTop(36));
+            for (const bool input : {true, false})
+                for (auto &row : input ? inputRows_ : outputRows_) {
+                    auto line = area.removeFromTop(30);
+                    row.name.setBounds(line.removeFromLeft(48));
+                    row.port.setBounds(line.removeFromLeft(190).reduced(0, 3));
+                    row.level.setBounds(line.withTrimmedLeft(8));
+                }
+        };
+        // MIDI: dropdowns of this computer's MIDI devices.
+        midiInLabel_.setText("MIDI input", juce::dontSendNotification);
+        midiOutLabel_.setText("MIDI output", juce::dontSendNotification);
+        midiInput_.setComponentID("midiInput");
+        midiOutput_.setComponentID("midiOutput");
+        midiInput_.setTooltip("For the Control Map: opened with the audio device");
+        midiOutput_.setTooltip("Scene MIDI goes out here (never what came in); opened with the audio device. "
+                               "If it is the MIDI input's device and that echoes, a Scene's PC comes back as a preset change.");
+        for (auto *c : std::initializer_list<juce::Component *>{&midiInLabel_, &midiInput_, &midiOutLabel_, &midiOutput_})
+            midiBody_.addAndMakeVisible(c);
+        midiBody_.layout = [this](juce::Rectangle<int> area) {
+            for (auto [label, box] : {std::pair<juce::Label *, juce::ComboBox *>{&midiInLabel_, &midiInput_}, {&midiOutLabel_, &midiOutput_}}) {
+                auto line = area.removeFromTop(32);
+                label->setBounds(line.removeFromLeft(110));
+                box->setBounds(line.reduced(0, 3));
+            }
+        };
+        for (auto *box : {&input_, &output_, &midiInput_, &midiOutput_, &rate_, &block_})
+            box->onChange = [this] { changed(); };
+        routing_.onChange = [this] {
+            fillPorts();
+            changed();
+        };
         fillPorts();
         // Defaults first (IN1 / OUT1 on channels 1+2, the rest not connected), then the saved choice.
         for (std::size_t pair = 0; pair < devicePairs; ++pair) {
             inputRows_[pair].port.setSelectedId(pair == 0 ? 2 : 1, juce::dontSendNotification);
             outputRows_[pair].port.setSelectedId(pair == 0 ? 2 : 1, juce::dontSendNotification);
         }
-        restore(GlobalSetup().read().device);
-        // Global Setup: input trims and the monitor EQ, applied at once and kept.
+        const auto saved = GlobalSetup().read().device;
+        restore(saved);
+        // Input & EQ: trims, applied at once and kept; Global EQ (each output pair) in the
+        // editor's panel, which plays here at once.
         trimLabel_.setText("Input trim (dB, -12 to 12), apart from any preset's input level", juce::dontSendNotification);
-        eqLabel_.setText("Monitor EQ on OUT1: frequency (Hz), gain (dB), Q for each band", juce::dontSendNotification);
-        settingsPanel_.addAndMakeVisible(trimLabel_);
-        settingsPanel_.addAndMakeVisible(eqLabel_);
+        eqLabel_.setText("Global EQ on OUT1-OUT4 (this machine only)", juce::dontSendNotification);
+        editor_.setGlobalEqSink([this](std::size_t pair, const OutputEq &eq) {
+            if (pair >= devicePairs) return;
+            liveEq_[pair] = eq;
+            backend_.bridge().setGlobalEq(liveEq_);
+        });
+        editor_.setOutputSpectrum([this](std::size_t pair, std::vector<float> &left, std::vector<float> &right) {
+            return backend_.bridge().readOutput(pair, left, right, 4096);
+        });
         for (std::size_t pair = 0; pair < devicePairs; ++pair) {
             trimFields_[pair].setComponentID("inputTrim" + juce::String(static_cast<int>(pair) + 1));
             trimFields_[pair].onReturnKey = [this] { commitGlobal(); };
             trimFields_[pair].onFocusLost = [this] { commitGlobal(); };
-            settingsPanel_.addAndMakeVisible(trimFields_[pair]);
+            trimBody_.addAndMakeVisible(trimFields_[pair]);
         }
-        for (auto &band : eqFields_)
-            for (auto &field : band) {
-                field.onReturnKey = [this] { commitGlobal(); };
-                field.onFocusLost = [this] { commitGlobal(); };
-                settingsPanel_.addAndMakeVisible(field);
-            }
-        eqOn_.setComponentID("monitorEqOn");
-        eqOn_.onClick = [this] { commitGlobal(); };
-        settingsPanel_.addAndMakeVisible(eqOn_);
+        globalEq_.setComponentID("openGlobalEq");
+        globalEq_.onClick = [this] {
+            editor_.globalSetup().setVisible(false);
+            editor_.showGlobalEqPanel();
+        };
         defaults_.setComponentID("globalDefaults");
-        defaults_.setTooltip("Input trims, monitor EQ and the tuner back to their defaults (the device choice stays)");
+        defaults_.setTooltip("Input trims and Global EQ back to their defaults (the devices stay as chosen)");
         defaults_.onClick = [this] {
             GlobalSetup setup;
             auto global = setup.read();
             const GlobalSettings fresh;
             global.inputTrimDb = fresh.inputTrimDb;
-            global.monitorEqOn = fresh.monitorEqOn;
-            global.monitorEq = fresh.monitorEq;
-            global.tunerReference = fresh.tunerReference;
-            global.tunerMutes = fresh.tunerMutes;
+            global.outputEq = fresh.outputEq;
             if (!setup.write(global)) uiError_ = "Global Setup could not be saved";
-            processor_.setTunerReference(global.tunerReference);
-            processor_.setTunerMutes(global.tunerMutes);
             showGlobal(global);
             refresh();
         };
-        settingsPanel_.addAndMakeVisible(defaults_);
-        tunerDisplay_.setComponentID("tunerAndDisplay");
-        tunerDisplay_.onClick = [this] {
-            settingsVisible_ = false;
-            refresh();
-            resized();
-            editor_.showGlobalPanel();
+        for (auto *c : std::initializer_list<juce::Component *>{&trimLabel_, &eqLabel_, &globalEq_, &defaults_})
+            trimBody_.addAndMakeVisible(c);
+        trimBody_.layout = [this](juce::Rectangle<int> area) {
+            trimLabel_.setBounds(area.removeFromTop(22));
+            auto line = area.removeFromTop(30);
+            for (auto &field : trimFields_) field.setBounds(line.removeFromLeft(80).reduced(4, 3));
+            eqLabel_.setBounds(area.removeFromTop(22));
+            line = area.removeFromTop(30);
+            globalEq_.setBounds(line.removeFromLeft(150).reduced(0, 2));
+            line.removeFromLeft(10);
+            defaults_.setBounds(line.removeFromLeft(150).reduced(0, 2));
         };
-        settingsPanel_.addAndMakeVisible(tunerDisplay_);
         showGlobal(GlobalSetup().read());
-        apply_.setButtonText("Apply settings");
-        enable_.setButtonText("Enable audio");
-        disable_.setButtonText("Disable audio");
-        for (auto *component : std::initializer_list<juce::Component *>{
-                 &status_, &detail_, &inputLabel_, &input_, &outputLabel_,
-                 &output_, &midiLabel_, &midiInput_, &rateLabel_, &rate_, &blockLabel_, &block_,
-                 &routingLabel_, &routing_, &apply_, &enable_, &disable_})
-            settingsPanel_.addAndMakeVisible(component);
-        input_.onChange = [this] { changed(); };
-        output_.onChange = [this] { changed(); };
-        midiInput_.onTextChange = [this] { changed(); };
-        rate_.onChange = [this] { changed(); };
-        block_.onChange = [this] { changed(); };
-        routing_.onChange = [this] {
-            fillPorts();
-            changed();
-        };
-        apply_.onClick = [this] {
-            DeviceSettings settings;
-            // Item 1 is the system default (an empty name), the others are the devices by name.
-            const auto name = [](const juce::ComboBox &box) {
-                const auto text = box.getText();
-                return box.getSelectedId() > 1
-                    ? (text.endsWith(" (not found)") ? text.dropLastCharacters(12) : text).toStdString()
-                    : std::string{};
-            };
-            settings.inputName = name(input_);
-            settings.outputName = name(output_);
-            settings.midiInputName = midiInput_.getText().trim().toStdString();
-            settings.midiOutputName = midiOutput_.getText().trim().toStdString();
-
-            settings.sampleRate = rate_.getSelectedId();
-            settings.bufferFrames = static_cast<std::uint32_t>(block_.getSelectedId());
-            settings.inputChannels = routing_.getSelectedId() == 3 ? 2 : 1;
-            settings.outputChannels = routing_.getSelectedId() == 1 ? 1 : 2;
-            // Item 1 is "Not connected", item k + 2 starts at device channel k.
-            for (std::size_t pair = 0; pair < devicePairs; ++pair) {
-                settings.inputStarts[pair] = inputRows_[pair].port.getSelectedId() - 2;
-                settings.outputStarts[pair] = outputRows_[pair].port.getSelectedId() - 2;
-            }
-            applied_ = session_.configure(settings);
-            if (applied_) { // Kept for the next launch (Global Setup), not opened then.
-                GlobalSetup setup;
-                auto global = setup.read();
-                global.device = std::move(settings);
-                setup.write(global);
-            }
-            uiError_ = applied_ ? juce::String{} : juce::String("Check the audio settings");
-            refresh();
-        };
-        enable_.onClick = [this] {
-            heldIn_ = {};
-            heldOut_ = {};
-            if (applied_ && !session_.enable())
-                uiError_ = session_.error();
-            else
-                uiError_.clear();
-            refresh();
-        };
-        disable_.onClick = [this] {
-            session_.disable();
-            uiError_.clear();
-            refresh();
-        };
+        auto &setup = editor_.globalSetup();
+        setup.addSection("Audio", audioBody_, [] { return 28 + 34 + 32 + 32 + 56 + 22; });
+        setup.addSection("Channels", channelsBody_, [] { return 36 + static_cast<int>(devicePairs) * 2 * 30; });
+        setup.addSection("MIDI", midiBody_, [] { return 64; });
+        setup.addSection("Input & EQ", trimBody_, [] { return 22 + 30 + 22 + 30; });
         setSize(editor_.getWidth(), editor_.getHeight()); // Global Setup > Display's window size.
+        start(saved);
         refresh();
         startTimer(100);
     }
     ~MainContent() override {
         stopTimer();
+        for (auto &field : trimFields_) field.onFocusLost = nullptr; // Not committed while members go.
         session_.disable();
     }
     void paint(juce::Graphics &graphics) override { graphics.fillAll(juce::Colour(0xff161b22)); }
@@ -239,124 +247,141 @@ class MainContent final : public juce::Component, private juce::Timer {
     void childBoundsChanged(juce::Component *child) override {
         if (child == &editor_ && editor_.getBounds() != getLocalBounds()) setSize(editor_.getWidth(), editor_.getHeight());
     }
-    void resized() override {
-        editor_.setBounds(getLocalBounds());
-        settingsPanel_.setBounds(getLocalBounds().removeFromBottom(600));
-        auto area = settingsPanel_.getLocalBounds().reduced(24, 12);
-        status_.setBounds(area.removeFromTop(26));
-        detail_.setBounds(area.removeFromTop(34));
-        const auto row = [&](juce::Label &label, juce::Component &field) {
-            auto line = area.removeFromTop(32);
-            label.setBounds(line.removeFromLeft(120));
-            field.setBounds(line.reduced(0, 3));
-        };
-        row(inputLabel_, input_);
-        row(outputLabel_, output_);
-        {
-            auto line = area.removeFromTop(32);
-            midiLabel_.setBounds(line.removeFromLeft(120));
-            midiInput_.setBounds(line.removeFromLeft(line.getWidth() / 2).reduced(0, 3));
-            midiOutput_.setBounds(line.reduced(6, 3));
-        }
-        auto line = area.removeFromTop(56);
-        auto first = line.removeFromLeft(170), second = line.removeFromLeft(170);
-        rateLabel_.setBounds(first.removeFromTop(24));
-        rate_.setBounds(first.reduced(0, 2));
-        blockLabel_.setBounds(second.removeFromTop(24));
-        block_.setBounds(second.reduced(0, 2));
-        routingLabel_.setBounds(line.removeFromTop(24));
-        routing_.setBounds(line.reduced(0, 2));
-        area.removeFromTop(10);
-        auto buttons = area.removeFromTop(32);
-        apply_.setBounds(buttons.removeFromLeft(175).reduced(0, 2));
-        buttons.removeFromLeft(10);
-        enable_.setBounds(buttons.removeFromLeft(175).reduced(0, 2));
-        buttons.removeFromLeft(10);
-        disable_.setBounds(buttons.reduced(0, 2));
-        area.removeFromTop(8);
-        mappingLabel_.setBounds(area.removeFromTop(24));
-        auto inputs = area.removeFromLeft(area.getWidth() / 2), outputs = area;
-        for (std::size_t pair = 0; pair < devicePairs; ++pair)
-            for (const bool input : {true, false}) {
-                auto &row = (input ? inputRows_ : outputRows_)[pair];
-                auto line = (input ? inputs : outputs).removeFromTop(30);
-                row.name.setBounds(line.removeFromLeft(48));
-                row.level.setBounds(line.removeFromRight(170));
-                row.port.setBounds(line.reduced(4, 3));
-            }
-        auto global = area.withTrimmedTop(static_cast<int>(devicePairs) * 30 + 8);
-        global.setX(inputs.getX());
-        global.setWidth(settingsPanel_.getWidth() - 48);
-        trimLabel_.setBounds(global.removeFromTop(22));
-        auto trims = global.removeFromTop(30);
-        for (auto &field : trimFields_) field.setBounds(trims.removeFromLeft(90).reduced(4, 3));
-        defaults_.setBounds(trims.removeFromRight(160).reduced(0, 2));
-        tunerDisplay_.setBounds(trims.removeFromRight(170).reduced(4, 2));
-        {
-            auto line = global.removeFromBottom(28);
-            muteOutput_.setBounds(line.removeFromLeft(130));
-            clearPeaks_.setBounds(line.removeFromLeft(120).reduced(4, 2));
-            clock_.setBounds(line);
-        }
-        eqLabel_.setBounds(global.removeFromTop(22));
-        auto eq = global.removeFromTop(30);
-        eqOn_.setBounds(eq.removeFromLeft(140));
-        for (auto &band : eqFields_) {
-            for (auto &field : band) field.setBounds(eq.removeFromLeft(70).reduced(3, 3));
-            eq.removeFromLeft(16);
-        }
-    }
+    void resized() override { editor_.setBounds(getLocalBounds()); }
 
   private:
+    // Launch: the saved devices open again when they are all there; the first run, or a device
+    // gone, opens Global Setup instead (silent until the user chooses). BESSEL_STANDALONE_NO_AUDIO
+    // keeps automated launches from opening a sound card.
+    void start(const std::optional<DeviceSettings> &saved) {
+        const auto lists = fillDevices();
+        const auto startup = deviceStartup(saved, lists[0], lists[1], lists[2], lists[3]);
+        const bool noAudio = juce::SystemStats::getEnvironmentVariable("BESSEL_STANDALONE_NO_AUDIO", {}).isNotEmpty();
+        if (startup.start && !noAudio) {
+            audioOn_.setToggleState(true, juce::dontSendNotification);
+            if (applyNow(false)) return;
+            editor_.globalSetup().setNotice(uiError_);
+        } else {
+            audioOn_.setToggleState(false, juce::dontSendNotification);
+            awaitingChoice_ = startup.ask && !noAudio; // Automated: no choice turns the card on by itself.
+            editor_.globalSetup().setNotice(noAudio && startup.start ? juce::String("Audio not started (BESSEL_STANDALONE_NO_AUDIO)")
+                                                                     : startup.notice);
+            if (!startup.ask) return;
+        }
+        showSetupWhenFree_ = true; // Shown by the first timer tick.
+    }
+    // A control changed: applied now. The first choice after launch asked for one turns audio on.
+    bool changed() {
+        if (awaitingChoice_) {
+            awaitingChoice_ = false;
+            audioOn_.setToggleState(true, juce::dontSendNotification);
+        }
+        return applyNow();
+    }
+    // The page's choice, applied: the device closes (its callback stopped and joined), takes the
+    // settings and opens again while Audio is on. Saved once it works (or configured while off),
+    // so a choice the device refuses never comes back at the next launch; Audio on is unticked then.
+    bool applyNow(bool save = true) {
+        const auto settings = chosenSettings();
+        session_.disable();
+        heldIn_ = {};
+        heldOut_ = {};
+        uiError_.clear();
+        if (!session_.configure(settings)) {
+            uiError_ = "Check the audio settings";
+            refresh();
+            return false;
+        }
+        bool ok = true;
+        if (audioOn_.getToggleState() && !session_.enable()) {
+            uiError_ = session_.error();
+            audioOn_.setToggleState(false, juce::dontSendNotification);
+            awaitingChoice_ = true; // The next choice tries again.
+            ok = false;
+        }
+        if (ok && save) {
+            GlobalSetup setup;
+            auto global = setup.read();
+            global.device = settings;
+            if (!setup.write(global)) uiError_ = "Global Setup could not be saved";
+        }
+        if (ok) editor_.globalSetup().setNotice({});
+        refresh();
+        return ok;
+    }
+    // Item 1 is none (System default, or no MIDI device); the others are devices by name.
+    static std::string chosenName(const juce::ComboBox &box) {
+        const auto text = box.getText();
+        return box.getSelectedId() > 1 ? (text.endsWith(notFound) ? text.dropLastCharacters(notFound.length()) : text).toStdString()
+                                       : std::string{};
+    }
+    DeviceSettings chosenSettings() const {
+        DeviceSettings settings;
+        settings.inputName = chosenName(input_);
+        settings.outputName = chosenName(output_);
+        settings.midiInputName = chosenName(midiInput_);
+        settings.midiOutputName = chosenName(midiOutput_);
+        settings.sampleRate = rate_.getSelectedId();
+        settings.bufferFrames = static_cast<std::uint32_t>(block_.getSelectedId());
+        settings.inputChannels = routing_.getSelectedId() == 3 ? 2 : 1;
+        settings.outputChannels = routing_.getSelectedId() == 1 ? 1 : 2;
+        // Item 1 is "Not connected", item k + 2 starts at device channel k.
+        for (std::size_t pair = 0; pair < devicePairs; ++pair) {
+            settings.inputStarts[pair] = inputRows_[pair].port.getSelectedId() - 2;
+            settings.outputStarts[pair] = outputRows_[pair].port.getSelectedId() - 2;
+        }
+        return settings;
+    }
+    // A device list; the one chosen stays chosen, and one gone is shown as not found, never replaced.
+    static void fillChoice(juce::ComboBox &box, const juce::String &none, const juce::StringArray &names, const juce::String &chosen) {
+        box.clear(juce::dontSendNotification);
+        box.addItem(none, 1);
+        for (int i = 0; i < names.size(); ++i)
+            if (names[i].isNotEmpty()) box.addItem(names[i], i + 2); // JUCE takes no empty item.
+        const auto at = names.indexOf(chosen);
+        if (at >= 0) box.setSelectedId(at + 2, juce::dontSendNotification);
+        else if (chosen.isNotEmpty()) {
+            box.addItem(chosen + notFound, names.size() + 2);
+            box.setSelectedId(names.size() + 2, juce::dontSendNotification);
+        } else box.setSelectedId(1, juce::dontSendNotification);
+    }
+    // This computer's audio inputs, outputs, MIDI inputs and outputs, listed (none opened).
+    std::array<juce::StringArray, 4> fillDevices() {
+        std::array<juce::StringArray, 4> lists{JuceDeviceBackend::deviceNames(true), JuceDeviceBackend::deviceNames(false),
+                                               JuceDeviceBackend::midiNames(true), JuceDeviceBackend::midiNames(false)};
+        const std::array<juce::ComboBox *, 4> boxes{&input_, &output_, &midiInput_, &midiOutput_};
+        for (std::size_t i = 0; i < boxes.size(); ++i)
+            fillChoice(*boxes[i], i < 2 ? systemDefault : noMidi, lists[i], juce::String(chosenName(*boxes[i])));
+        return lists;
+    }
     void refresh() {
-        settingsPanel_.setVisible(settingsVisible_);
-        for (auto *component : std::initializer_list<juce::Component *>{
-                 &status_, &detail_, &inputLabel_, &input_, &outputLabel_, &output_,
-                 &midiLabel_, &midiInput_, &rateLabel_, &rate_, &blockLabel_, &block_,
-                 &routingLabel_, &routing_, &apply_, &enable_, &disable_})
-            component->setVisible(settingsVisible_);
-        const bool active =
-            session_.state() == DeviceSessionState::active && backend_.isStreaming();
+        const auto &pal = currentPalette();
+        const bool active = session_.state() == DeviceSessionState::active && backend_.isStreaming();
         status_.setText(active ? "Audio on" : "Audio off", juce::dontSendNotification);
-        status_.setColour(juce::Label::textColourId,
-                          active ? juce::Colours::lightgreen : juce::Colours::white);
+        status_.setColour(juce::Label::textColourId, active ? pal.ok : pal.text);
+        clock_.setColour(juce::Label::textColourId, pal.muted);
         juce::String shared;
         for (const auto &conflict : backend_.conflicts()) shared << "  " << conflict;
-        // Before Apply: the rate and buffer now and after it; once on, the device's own (read back).
-        const auto chosen = juce::String(rate_.getSelectedId()) + " Hz / " + juce::String(block_.getSelectedId()) + " samples";
-        const auto& now = session_.settings();
-        const auto current = session_.state() != DeviceSessionState::configured
-                                 ? juce::String("none applied")
-                                 : juce::String(static_cast<int>(now.sampleRate)) + " Hz / " +
-                                       juce::String(static_cast<int>(now.bufferFrames)) + " samples";
         const auto details =
-            active                  ? "Actual: " + backend_.description() +
-                                          (backend_.midiInputName().isNotEmpty()
-                                               ? " | MIDI in " + backend_.midiInputName() : juce::String{}) +
-                                          (backend_.midiOutputName().isNotEmpty()
-                                               ? " | MIDI out " + backend_.midiOutputName() : juce::String{}) + shared +
-                                          (backend_.midiOutputName().isNotEmpty() &&
-                                                   backend_.midiOutputName() == backend_.midiInputName()
-                                               ? juce::String(" | MIDI in and out are one device: if it echoes, a Scene's PC "
-                                                              "comes back as a preset change")
-                                               : juce::String{})
+            active ? "Actual: " + backend_.description() +
+                         (backend_.midiInputName().isNotEmpty() ? " | MIDI in " + backend_.midiInputName() : juce::String{}) +
+                         (backend_.midiOutputName().isNotEmpty() ? " | MIDI out " + backend_.midiOutputName() : juce::String{}) +
+                         shared +
+                         (backend_.midiOutputName().isNotEmpty() && backend_.midiOutputName() == backend_.midiInputName()
+                              ? juce::String(" | MIDI in and out are one device: if it echoes, a Scene's PC "
+                                             "comes back as a preset change")
+                              : juce::String{})
             : uiError_.isNotEmpty() ? uiError_
-            : applied_ ? "Settings ready (" + chosen + "). Enable audio when your devices are ready."
-                       : "Now: " + current + ". After Apply: " + chosen + ". Audio stays off.";
+            : awaitingChoice_       ? juce::String("Choose the audio devices (audio starts as soon as you do), or turn Audio on to use those shown.")
+            : !audioOn_.getToggleState() ? juce::String("Audio is turned off.")
+                                         : juce::String("Audio off.");
         detail_.setText(details, juce::dontSendNotification);
-        for (auto *component : std::initializer_list<juce::Component *>{
-                 &input_, &output_, &midiInput_, &midiOutput_, &rate_, &block_, &routing_, &apply_})
-            component->setEnabled(!active);
-        mappingLabel_.setVisible(settingsVisible_);
         const auto inputNames = backend_.channelNames(true), outputNames = backend_.channelNames(false);
         const auto inputPeaks = backend_.bridge().takeInputPeaks();
         const auto outputPeaks = backend_.bridge().takeOutputPeaks();
         for (std::size_t pair = 0; pair < devicePairs; ++pair)
             for (const bool input : {true, false}) {
                 auto &row = (input ? inputRows_ : outputRows_)[pair];
-                for (auto *component : std::initializer_list<juce::Component *>{&row.name, &row.port, &row.level})
-                    component->setVisible(settingsVisible_);
-                row.port.setEnabled(!active);
                 // Channel names come from the device, so only once it is open.
                 const auto start = row.port.getSelectedId() - 2;
                 const auto &names = input ? inputNames : outputNames;
@@ -372,22 +397,38 @@ class MainContent final : public juce::Component, private juce::Timer {
                 }
                 row.level.setText(text, juce::dontSendNotification);
             }
-        enable_.setEnabled(!active && applied_);
-        disable_.setEnabled(active || backend_.hasDevice());
     }
     void timerCallback() override {
+        // The curves are drawn for the rate the outputs play at (48 kHz until a device runs).
+        editor_.setOutputSampleRate(session_.state() == DeviceSessionState::active && backend_.bridge().preparedRate() > 0
+                                        ? backend_.bridge().preparedRate() : 48000.0);
         // Global Setup changed elsewhere (an import, another BESSEL): shown and applied here,
         // so a later edit here does not put the old values back.
         const auto *focused = juce::Component::getCurrentlyFocusedComponent();
-        if (!(focused && settingsPanel_.isParentOf(focused)) && GlobalSetup().file().getLastModificationTime() != globalSeen_) {
+        if (!(focused && trimBody_.isParentOf(focused)) && GlobalSetup().file().getLastModificationTime() != globalSeen_) {
             const auto global = GlobalSetup().read();
             processor_.setTunerReference(global.tunerReference);
-            processor_.setTunerMutes(global.tunerMutes);
             showGlobal(global);
         }
+        // The device went away (unplugged): silent, and Global Setup asks for the hardware again.
         if (session_.state() == DeviceSessionState::active && !backend_.isStreaming()) {
             session_.disable();
-            uiError_ = "Audio device stopped. Enable audio to retry.";
+            audioOn_.setToggleState(false, juce::dontSendNotification);
+            awaitingChoice_ = true;
+            fillDevices();
+            editor_.globalSetup().setNotice("The audio device stopped (unplugged?). Choose the hardware again; audio stays off.");
+            showSetupWhenFree_ = true;
+        }
+        // Not over a file chooser or the preset form: once they close.
+        if (showSetupWhenFree_ && !editor_.dialogOpen()) {
+            showSetupWhenFree_ = false;
+            editor_.showGlobalPanel();
+        }
+        // Waiting for hardware with Global Setup open: the lists are read again every 2 s, so a
+        // device plugged back in appears.
+        if (awaitingChoice_ && editor_.globalSetup().isVisible() && ++relist_ >= 20) {
+            relist_ = 0;
+            fillDevices();
         }
         refresh();
     }
@@ -396,38 +437,19 @@ class MainContent final : public juce::Component, private juce::Timer {
         juce::Label name, level;
         juce::ComboBox port;
     };
-    // The devices of this computer; the one chosen before stays chosen when it is still there.
-    void fillDevices() {
-        for (const bool input : {true, false}) {
-            auto &box = input ? input_ : output_;
-            const auto chosen = box.getSelectedId() > 1 ? box.getText().upToLastOccurrenceOf(" (not found)", false, false)
-                                                        : juce::String{};
-            box.clear(juce::dontSendNotification);
-            box.addItem("System default", 1);
-            const auto names = JuceDeviceBackend::deviceNames(input);
-            for (int i = 0; i < names.size(); ++i) box.addItem(names[i], i + 2);
-            const auto at = names.indexOf(chosen);
-            if (at >= 0) box.setSelectedId(at + 2, juce::dontSendNotification);
-            else if (chosen.isNotEmpty()) { // Chosen before and gone now: shown, not silently replaced.
-                box.addItem(chosen + " (not found)", names.size() + 2);
-                box.setSelectedId(names.size() + 2, juce::dontSendNotification);
-            } else box.setSelectedId(1, juce::dontSendNotification);
-        }
-    }
-    // Global Setup's trims and monitor EQ: shown, and handed to the audio callback.
+    // Global Setup's trims and Global EQ: shown, and handed to the audio callback.
     void showGlobal(const GlobalSettings &global) {
         globalShown_ = global;
         globalSeen_ = GlobalSetup().file().getLastModificationTime();
         for (std::size_t pair = 0; pair < devicePairs; ++pair)
             trimFields_[pair].setText(juce::String(global.inputTrimDb[pair], 1), juce::dontSendNotification);
-        for (std::size_t b = 0; b < monitorBands; ++b) {
-            eqFields_[b][0].setText(juce::String(global.monitorEq[b].frequencyHz, 0), juce::dontSendNotification);
-            eqFields_[b][1].setText(juce::String(global.monitorEq[b].gainDb, 1), juce::dontSendNotification);
-            eqFields_[b][2].setText(juce::String(global.monitorEq[b].q, 2), juce::dontSendNotification);
-        }
-        eqOn_.setToggleState(global.monitorEqOn, juce::dontSendNotification);
         backend_.bridge().setInputTrims(global.inputTrimDb);
-        backend_.bridge().setMonitorEq(global.monitorEqOn, global.monitorEq);
+        // The file's Global EQ, except a pair being dragged in the editor: its newer values,
+        // not yet written, keep playing.
+        const auto editing = editor_.globalEqEditing();
+        for (std::size_t pair = 0; pair < devicePairs; ++pair)
+            if (!editing || *editing != pair) liveEq_[pair] = global.outputEq[pair];
+        backend_.bridge().setGlobalEq(liveEq_);
     }
     // Typed values, checked as numbers in range; anything else puts the stored values back.
     void commitGlobal() {
@@ -444,38 +466,26 @@ class MainContent final : public juce::Component, private juce::Timer {
             ok &= v.has_value();
             if (v) next.inputTrimDb[pair] = *v;
         }
-        for (std::size_t b = 0; b < monitorBands; ++b) {
-            const auto f = number(eqFields_[b][0], 20, 20000), g = number(eqFields_[b][1], -monitorGainLimitDb, monitorGainLimitDb),
-                       q = number(eqFields_[b][2], .1f, 10);
-            ok &= f && g && q;
-            if (f && g && q) next.monitorEq[b] = {*f, *g, *q};
-        }
-        next.monitorEqOn = eqOn_.getToggleState();
-        if (!ok) uiError_ = "Trims are -12 to 12 dB; EQ bands 20-20000 Hz, -12 to 12 dB, Q 0.1-10";
-        if (next == globalShown_) { showGlobal(next); refresh(); return; } // Nothing changed.
+        if (!ok) uiError_ = "Trims are -12 to 12 dB";
         GlobalSetup setup;
-        auto stored = setup.read();
+        auto stored = setup.read(); // The file as it is now (Global EQ may have changed it).
+        if (next.inputTrimDb == stored.inputTrimDb) { showGlobal(stored); refresh(); return; } // Nothing changed.
         stored.inputTrimDb = next.inputTrimDb;
-        stored.monitorEqOn = next.monitorEqOn;
-        stored.monitorEq = next.monitorEq;
         if (!setup.write(stored)) uiError_ = "Global Setup could not be saved";
         else if (ok) uiError_.clear();
-        showGlobal(next);
+        showGlobal(stored);
         refresh();
     }
-    // The choice saved last, shown again; audio stays off until Enable audio.
+    // The choice saved last, shown again (the device lists are read right after).
     void restore(const std::optional<DeviceSettings> &saved) {
         if (!saved) return;
-        for (const bool input : {true, false}) {
-            const auto &name = input ? saved->inputName : saved->outputName;
-            auto &box = input ? input_ : output_;
-            box.clear(juce::dontSendNotification);
-            box.addItem("System default", 1);
-            if (!name.empty()) box.addItem(juce::String(name), 2); // Checked when the panel opens.
-            box.setSelectedId(name.empty() ? 1 : 2, juce::dontSendNotification);
-        }
-        midiInput_.setText(juce::String(saved->midiInputName), juce::dontSendNotification);
-        midiOutput_.setText(juce::String(saved->midiOutputName), juce::dontSendNotification);
+        const auto show = [](juce::ComboBox &box, const char *none, const std::string &name) {
+            fillChoice(box, none, name.empty() ? juce::StringArray{} : juce::StringArray{juce::String(name)}, juce::String(name));
+        };
+        show(input_, systemDefault, saved->inputName);
+        show(output_, systemDefault, saved->outputName);
+        show(midiInput_, noMidi, saved->midiInputName);
+        show(midiOutput_, noMidi, saved->midiOutputName);
         rate_.setSelectedId(static_cast<int>(saved->sampleRate), juce::dontSendNotification);
         block_.setSelectedId(static_cast<int>(saved->bufferFrames), juce::dontSendNotification);
         routing_.setSelectedId(saved->inputChannels == 2 ? 3 : saved->outputChannels == 2 ? 2 : 1,
@@ -485,11 +495,6 @@ class MainContent final : public juce::Component, private juce::Timer {
             inputRows_[pair].port.setSelectedId(saved->inputStarts[pair] + 2, juce::dontSendNotification);
             outputRows_[pair].port.setSelectedId(saved->outputStarts[pair] + 2, juce::dontSendNotification);
         }
-    }
-    void changed() {
-        applied_ = false;
-        uiError_.clear();
-        refresh();
     }
     // Device channel choices; the main pair is as wide as the main-pair
     // setting, the other pairs are stereo. Channel numbers only: the device's own channel
@@ -511,32 +516,30 @@ class MainContent final : public juce::Component, private juce::Timer {
             }
     }
     BesselProcessor processor_{BesselProcessor::Interfaces::standalone, true};
-    BesselEditor editor_;
-    SettingsPanel settingsPanel_;
-    JuceDeviceBackend backend_;
-    DeviceSession session_;
-    juce::Label status_, detail_, inputLabel_, outputLabel_, midiLabel_, rateLabel_,
-        blockLabel_, routingLabel_;
-    juce::ComboBox input_, output_;
-    juce::TextEditor midiInput_, midiOutput_;
-    juce::Label clock_;
-    juce::ToggleButton muteOutput_{"Mute output"};
+    GlobalPanel::Body audioBody_, channelsBody_, midiBody_, trimBody_;
+    juce::Label status_, detail_, inputLabel_, outputLabel_, rateLabel_, blockLabel_, routingLabel_, clock_;
+    juce::ToggleButton audioOn_{"Audio on"}, muteOutput_{"Mute output"};
     juce::TextButton clearPeaks_{"Clear peaks"};
+    juce::ComboBox input_, output_, rate_, block_, routing_;
     std::array<float, devicePairs> heldIn_{}, heldOut_{}; // Highest readings since Clear peaks.
-    juce::ComboBox rate_, block_, routing_;
-    juce::TextButton apply_, enable_, disable_;
     juce::Label mappingLabel_;
     std::array<PortRow, devicePairs> inputRows_, outputRows_;
+    juce::Label midiInLabel_, midiOutLabel_;
+    juce::ComboBox midiInput_, midiOutput_;
     juce::Label trimLabel_, eqLabel_;
     std::array<juce::TextEditor, devicePairs> trimFields_;
-    std::array<std::array<juce::TextEditor, 3>, monitorBands> eqFields_;
-    juce::ToggleButton eqOn_{"Monitor EQ on"};
-    juce::TextButton defaults_{"Restore defaults"}, tunerDisplay_{"Tuner and display..."};
+    juce::TextButton globalEq_{"Global EQ..."}, defaults_{"Restore defaults"};
     GlobalSettings globalShown_;
+    std::array<OutputEq, devicePairs> liveEq_{}; // What the bridge plays: the file, plus a drag not yet written.
     juce::Time globalSeen_; // The Global Setup file's time when last shown.
-    bool settingsVisible_{};
-    bool applied_{};
+    bool awaitingChoice_{}; // Launched without its devices: the first choice turns audio on.
+    bool showSetupWhenFree_{}; // Global Setup to show once no dialog is open.
+    int relist_{};
     juce::String uiError_;
+    // After the sections they show (Global Setup holds them), so destroyed before them.
+    BesselEditor editor_;
+    JuceDeviceBackend backend_;
+    DeviceSession session_;
 };
 
 class MainWindow final : public juce::DocumentWindow {

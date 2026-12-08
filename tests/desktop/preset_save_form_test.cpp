@@ -138,7 +138,8 @@ BESSEL_TEST(preset_save_form_resizing_keeps_visible_controls_inside_and_separate
     PresetSaveForm form(bankWithOccupiedBoundaries(), "New", 0);
     CHECK(form.getWidth() >= 400);
     CHECK(form.getHeight() >= 120);
-    for (const auto size : {juce::Point<int>{320, 140}, {440, 140}, {640, 200}}) {
+    // Its own size and larger (12-08: the tags need 600 x 236).
+    for (const auto size : {juce::Point<int>{540, form.getHeight()}, {form.getWidth(), form.getHeight()}, {640, 260}, {760, 300}}) {
         form.setSize(size.x, size.y);
         int labels = 0;
         for (auto *child : form.getChildren()) {

@@ -38,7 +38,7 @@ endif()
 find_package(Threads REQUIRED)
 file(GLOB _bessel_engine_sources CONFIGURE_DEPENDS src/engine/*.cpp src/application/*.cpp src/control/*.cpp src/persistence/*.cpp)
 add_library(bessel_core STATIC ${_bessel_engine_sources} src/modules/utility/modules.cpp
-    src/modules/cab/cab.cpp src/modules/effects/effects.cpp src/assets/prepared_assets.cpp)
+    src/modules/cab/cab.cpp src/modules/cab/cab_models.cpp src/modules/effects/effects.cpp src/modules/amp/head_models.cpp src/modules/amp/amp_topologies.cpp src/modules/effects/drive_models.cpp src/modules/effects/drive_topologies.cpp src/modules/effects/effect_topologies.cpp src/modules/effects/effect_models.cpp src/modules/retired_models.cpp src/assets/prepared_assets.cpp)
 target_include_directories(bessel_core PUBLIC include)
 target_link_libraries(bessel_core PUBLIC Threads::Threads)
 target_compile_definitions(bessel_core PUBLIC BESSEL_ENABLE_NAM=$<BOOL:${BESSEL_ENABLE_NAM}>)
@@ -73,12 +73,20 @@ if(BUILD_TESTING)
     add_executable(bessel_core_tests tests/test_main.cpp tests/support/allocation_probe.cpp ${_bessel_test_sources})
     target_link_libraries(bessel_core_tests PRIVATE bessel_core)
     target_include_directories(bessel_core_tests PRIVATE tests)
-    foreach(_bessel_group smoke graph blocks latency parameters process queue guard transaction service stress control state version control_integration host_control cab assets preset_bank serial_asset_order graph_edit effects rate_adapter bypass pitch)
+    foreach(_bessel_group smoke graph blocks latency parameters process queue guard transaction service stress control state version control_integration host_control cab assets preset_bank serial_asset_order graph_edit effects heads drives fxcores cabs rate_adapter bypass pitch audition)
         add_test(NAME "core_${_bessel_group}" COMMAND bessel_core_tests --group "${_bessel_group}")
         set_tests_properties("core_${_bessel_group}" PROPERTIES LABELS "${_bessel_group}" TIMEOUT 60)
     endforeach()
     set_tests_properties(core_stress PROPERTIES TIMEOUT 300)
-    set_tests_properties(core_cab core_assets core_effects PROPERTIES TIMEOUT 180)
+    set_tests_properties(core_cab core_assets PROPERTIES TIMEOUT 180)
+    # Effects: about 285 s under TSan since the drive and effect catalogues (245 s with the heads alone, 172 s before).
+    set_tests_properties(core_effects PROPERTIES TIMEOUT 450)
+    # Amp head topologies (12-02): about 40 s in Debug, several times that under the sanitizers.
+    set_tests_properties(core_heads PROPERTIES TIMEOUT 450)
+    # Drive topologies (3B): their own group for the same reason.
+    set_tests_properties(core_drives PROPERTIES TIMEOUT 450)
+    # Focus effects (3C): their own group too.
+    set_tests_properties(core_fxcores PROPERTIES TIMEOUT 450)
     add_executable(bessel_host_contract_tests tests/test_main.cpp tests/support/allocation_probe.cpp
         tests/desktop/host_contract_test.cpp tests/desktop/host_contract_integration_test.cpp)
     target_link_libraries(bessel_host_contract_tests PRIVATE bessel_desktop_contract)
@@ -109,6 +117,10 @@ if(BUILD_TESTING)
         "${CMAKE_CURRENT_SOURCE_DIR}/tests/integration/test_state_process.py"
         "$<TARGET_FILE:bessel_state_probe>")
     set_tests_properties(state_process PROPERTIES LABELS "state;process" TIMEOUT 120)
+    # Rules that used to be prose in AGENTS.md / docs/development-rules.md, with a seeded self-test.
+    add_test(NAME repo_rules COMMAND "${Python3_EXECUTABLE}"
+        "${CMAKE_CURRENT_SOURCE_DIR}/tools/validation/check-repo-rules.py" --self-test)
+    set_tests_properties(repo_rules PROPERTIES LABELS "rules;smoke" TIMEOUT 60)
 endif()
 
 if(BESSEL_ENABLE_NAM)

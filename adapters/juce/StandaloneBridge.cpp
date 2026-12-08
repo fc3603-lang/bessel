@@ -1,10 +1,32 @@
 #include "StandaloneBridge.hpp"
 #include "bessel/desktop/host_contract.hpp"
+#include "bessel/engine/engine.hpp"
 #include <algorithm>
 #include <cmath>
 
 namespace bessel::desktop {
 namespace {
+// Each band's parameter IDs in the Parametric EQ: on, type, slope (switches), freq, q, gain.
+constexpr std::array<std::array<std::string_view, 6>, globalEqBands> bandIds{{
+    {"b1_on", "b1_type", "b1_slope", "b1_freq", "b1_q", "b1_gain"},
+    {"b2_on", "b2_type", "b2_slope", "b2_freq", "b2_q", "b2_gain"},
+    {"b3_on", "b3_type", "b3_slope", "b3_freq", "b3_q", "b3_gain"},
+    {"b4_on", "b4_type", "b4_slope", "b4_freq", "b4_q", "b4_gain"},
+    {"b5_on", "b5_type", "b5_slope", "b5_freq", "b5_q", "b5_gain"},
+}};
+// In the Parametric EQ's ranges and Global EQ's gain limit.
+OutputEq limited(OutputEq eq) noexcept {
+    const auto clamp = [](float v, float low, float high, float fallback) { return std::isfinite(v) ? std::clamp(v, low, high) : fallback; };
+    for (std::size_t b = 0; b < globalEqBands; ++b) {
+        auto &band = eq.bands[b];
+        band.type = std::clamp(band.type, 0, 4);
+        band.slope = band.slope ? 1 : 0;
+        band.frequencyHz = clamp(band.frequencyHz, 20, 20000, peqDefaultHz[b]);
+        band.gainDb = clamp(band.gainDb, -globalEqGainLimitDb, globalEqGainLimitDb, 0);
+        band.q = clamp(band.q, .2f, 16, 1);
+    }
+    return eq;
+}
 void raise(std::atomic<float> &peak, float value) noexcept {
     auto seen = peak.load(std::memory_order_relaxed);
     while (value > seen && !peak.compare_exchange_weak(seen, value, std::memory_order_relaxed)) {
@@ -57,15 +79,30 @@ bool StandaloneBridge::prepare(double rate, int frames, const ChannelRouting &ro
         midiFifo_.reset();
         frames_ = frames;
         routing_ = routing;
-        rate_ = rate;
-        eqSeen_ = 0; // Coefficients for this rate, and no state from before.
-        eqOn_ = false;
+        // Global EQ for this rate, from no state, set at once to the settings it was last given.
+        const auto registry = makeBuiltinRegistry();
+        for (std::size_t pair = 0; pair < devicePairs; ++pair) {
+            NodeSpec node;
+            node.instanceId = "global-eq-" + std::to_string(pair + 1);
+            node.typeId = "eq.parametric";
+            node.channels = 2;
+            eq_[pair] = registry.create(node, {rate, static_cast<std::uint32_t>(frames), 2}).processor;
+        }
+        eqSilent_.assign(static_cast<std::size_t>(frames), 0.f);
+        eqGlideFrames_ = static_cast<std::uint32_t>(std::lround(globalEqGlideMs * 1e-3 * rate));
+        {
+            std::lock_guard lock(eqMutex_);
+            eqSeen_ = eqVersion_.load(std::memory_order_acquire);
+            eqApplied_ = eqPending_;
+        }
+        applyGlobalEq(true);
         for (auto *peaks : {&inputPeaks_, &outputPeaks_})
             for (auto &peak : *peaks) peak.store(0, std::memory_order_relaxed);
         processor_.prepareToPlay(rate, frames);
         error_ = processor_.lastError();
         if (!error_.empty())
             return false;
+        preparedRate_.store(rate, std::memory_order_relaxed);
         ready_.store(true, std::memory_order_release);
         return true;
     } catch (const std::exception &e) {
@@ -151,28 +188,28 @@ void StandaloneBridge::audioDeviceIOCallbackWithContext(
             std::copy_n(metadata.data, metadata.numBytes, midiOutQueue_[index].data());
             midiOutSizes_[index] = static_cast<std::uint8_t>(metadata.numBytes);
         }
-        takeMonitorEq();
-        if (eqOn_)
-            for (int c = 0; c < 2; ++c) {
-                const auto source = outputChannels_[0][c];
-                if (source < 0) continue;
-                auto *data = view.getWritePointer(source);
-                for (std::size_t b = 0; b < monitorBands; ++b) {
-                    const auto &q = eq_[b];
-                    auto &z = eqState_[static_cast<std::size_t>(c)][b];
-                    for (int f = 0; f < count; ++f) { // Transposed direct form II.
-                        const double x = data[f], y = q.b0 * x + z[0];
-                        z[0] = q.b1 * x - q.a1 * y + z[1];
-                        z[1] = q.b2 * x - q.a2 * y;
-                        data[f] = static_cast<float>(y);
-                    }
-                    // A bad sample (NaN, infinity) never stays in the filter: it starts again.
-                    if (!std::isfinite(z[0]) || !std::isfinite(z[1])) {
-                        z = {};
-                        std::fill_n(data, count, 0.0f);
-                    }
-                }
+        takeGlobalEq();
+        for (std::size_t pair = 0; pair < devicePairs; ++pair) {
+            const auto left = outputChannels_[pair][0], right = outputChannels_[pair][1];
+            if (left < 0 || (routing_.outputs[pair][0] < 0 && routing_.outputs[pair][1] < 0) || !eq_[pair]) continue;
+            float *l = view.getWritePointer(left);
+            float *r = right >= 0 ? view.getWritePointer(right) : eqSilent_.data();
+            if (right < 0) std::fill_n(r, count, 0.0f);
+            const float *in[] = {l, r};
+            float *outs[] = {l, r};
+            const ConstAudioPort ip{std::span<const float *const>(in, 2)};
+            const AudioPort op{std::span<float *const>(outs, 2)};
+            eq_[pair]->process({&ip, 1}, {&op, 1}, static_cast<std::uint32_t>(count));
+            // A bad sample (NaN, infinity) never stays in the filters: they start again.
+            bool finite = true;
+            for (int f = 0; f < count && finite; ++f) finite = std::isfinite(l[f]) && std::isfinite(r[f]);
+            if (!finite) {
+                eq_[pair]->reset();
+                std::fill_n(l, count, 0.0f);
+                std::fill_n(r, count, 0.0f);
             }
+            outputTaps_[pair].write(l, right >= 0 ? r : nullptr, static_cast<std::uint32_t>(count));
+        }
         for (int c = 0; c < channels; ++c)
             std::fill_n(out[c] + offset, count, 0.0f);
         // Outputs sharing a device channel are summed.
@@ -222,32 +259,47 @@ void StandaloneBridge::setInputTrims(const std::array<float, devicePairs> &db) n
         trims_[p].store(std::pow(10.f, v / 20.f), std::memory_order_relaxed);
     }
 }
-void StandaloneBridge::setMonitorEq(bool on, const std::array<MonitorBand, monitorBands> &bands) noexcept {
+void StandaloneBridge::setGlobalEq(const std::array<OutputEq, devicePairs> &eq) noexcept {
     std::lock_guard lock(eqMutex_);
-    eqOnPending_ = on;
-    eqPending_ = bands;
+    for (std::size_t pair = 0; pair < devicePairs; ++pair) eqPending_[pair] = limited(eq[pair]);
     eqVersion_.fetch_add(1, std::memory_order_release);
 }
+// Audio thread (or prepare): hands eqApplied_ to the filters; what changed glides, or all of it
+// is set at once (snap).
+void StandaloneBridge::applyGlobalEq(bool snap) noexcept {
+    for (std::size_t pair = 0; pair < devicePairs; ++pair) {
+        if (!eq_[pair]) continue;
+        auto &p = *eq_[pair];
+        const auto &eq = eqApplied_[pair];
+        const auto glide = snap ? 0u : eqGlideFrames_;
+        p.setParameter("bypass", eq.on ? 0.f : 1.f); // Repeated: no change. Otherwise a crossfade.
+        for (std::size_t b = 0; b < globalEqBands; ++b) {
+            const auto &band = eq.bands[b];
+            const auto &id = bandIds[b];
+            p.setParameter(id[0], band.on ? 1.f : 0.f);
+            p.setParameter(id[1], static_cast<float>(band.type));
+            p.setParameter(id[2], static_cast<float>(band.slope));
+            p.setParameterSmooth(id[3], band.frequencyHz, glide);
+            p.setParameterSmooth(id[4], band.q, glide);
+            p.setParameterSmooth(id[5], band.gainDb, glide);
+        }
+        if (snap) p.reset();
+    }
+}
 // Audio thread: new settings, if there are any and the lock is free (else next block).
-void StandaloneBridge::takeMonitorEq() noexcept {
+void StandaloneBridge::takeGlobalEq() noexcept {
     const auto version = eqVersion_.load(std::memory_order_acquire);
     if (version == eqSeen_) return;
     std::unique_lock lock(eqMutex_, std::try_to_lock);
     if (!lock.owns_lock()) return;
-    const bool wasOn = eqOn_;
-    eqOn_ = eqOnPending_;
-    const auto bands = eqPending_;
+    eqApplied_ = eqPending_;
     lock.unlock();
     eqSeen_ = version;
-    for (std::size_t b = 0; b < monitorBands; ++b) { // RBJ peaking filters.
-        const double f = std::clamp(static_cast<double>(bands[b].frequencyHz), 20.0, .45 * rate_);
-        const double gain = std::clamp(static_cast<double>(bands[b].gainDb), -12.0, 12.0);
-        const double q = std::clamp(static_cast<double>(bands[b].q), .1, 10.0);
-        const double a = std::pow(10.0, gain / 40), w = 2 * 3.14159265358979323846 * f / rate_;
-        const double alpha = std::sin(w) / (2 * q), c = std::cos(w), a0 = 1 + alpha / a;
-        eq_[b] = {(1 + alpha * a) / a0, -2 * c / a0, (1 - alpha * a) / a0, -2 * c / a0, (1 - alpha / a) / a0};
-    }
-    if (!wasOn) eqState_ = {};
+    applyGlobalEq(false);
+}
+bool StandaloneBridge::readOutput(std::size_t pair, std::vector<float> &left, std::vector<float> &right,
+                                  std::size_t frames) const {
+    return pair < devicePairs && outputTaps_[pair].read(left, right, frames) != 0;
 }
 void StandaloneBridge::setOutputMuted(bool muted) noexcept { outputMuted_.store(muted, std::memory_order_relaxed); }
 bool StandaloneBridge::takeMidiOut(std::array<std::uint8_t, 3> &message, int &size) noexcept {
